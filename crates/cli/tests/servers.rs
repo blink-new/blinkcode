@@ -353,7 +353,7 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
 async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     use blinkcode_testkit::{
         Key, Reply, Terminal,
-        look::{has_begun, is_chosen},
+        look::{has_begun, is_chosen, is_idle},
     };
     use support::person::{ASKS, leave, open, say};
 
@@ -381,17 +381,18 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     terminal.type_text("2").unwrap();
     terminal.wait_for("team is trusted from now on").unwrap();
 
+    // The page behind it is there again, and changes while one looks at it.
     let fails = |screen: &str| screen.contains("doesn't work") && screen.contains("not ready yet");
-    terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for("doesn't work").unwrap();
+    terminal.wait_for("It ended").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     look(&terminal);
     terminal.wait_until("why it doesn't work", fails).unwrap();
     stage.write("ready", "");
     assert!(is_chosen(&terminal.screen(), "1 Start it again"), "{}", terminal.screen());
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("team was started again").unwrap();
+    terminal.press(Key::Escape).unwrap();
     say(&terminal, "go");
     terminal.wait_for("With it.").unwrap();
     assert!(knows(0), "{}", stage.asked()[0]);
@@ -400,6 +401,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     terminal.wait_for("mcp__team__echo").unwrap();
     terminal.type_text("2").unwrap();
     terminal.wait_for("team is off from now on").unwrap();
+    terminal.press(Key::Escape).unwrap();
     say(&terminal, "go on");
     terminal.wait_for("Without it.").unwrap();
     let last = stage.asked()[1]["messages"].as_array().unwrap().last().unwrap().to_string();

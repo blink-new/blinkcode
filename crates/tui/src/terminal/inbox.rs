@@ -21,7 +21,7 @@ use crate::{
     history::Earlier,
     own_theme::ThemeFile,
     payer::Help,
-    servers::Server,
+    servers::{MoreServers, Server},
     trust::{HeldBack, Trusted},
 };
 
@@ -72,6 +72,9 @@ pub enum Message {
     StatusLine(String),
     Commands(Vec<CustomCommand>),
     Servers(Vec<Server>),
+    MoreServers(MoreServers),
+    /// What came of an order about servers.
+    ServersSaid(Result<String, String>),
     /// Text from the clipboard, as if the terminal had pasted it.
     Pasted(String),
     /// The person's own keys, and what to say about it.

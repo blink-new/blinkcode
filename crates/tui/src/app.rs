@@ -45,7 +45,7 @@ use crate::{
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
     screen::Screen,
-    servers::{Server, ServerOrder},
+    servers::{OtherServer, Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
     style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
@@ -355,6 +355,10 @@ pub enum Effect {
     FindThemes,
     /// Show what is new.
     Changelog,
+    /// Look for servers of other tools; answer with [`App::set_more_servers`].
+    MoreServers,
+    /// Add these, as they stand on the screen; answer with [`App::servers_said`].
+    AddServers(Vec<OtherServer>),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
@@ -1125,13 +1129,7 @@ impl App {
 
     /// All servers as they are now. A view of one that is open changes with it.
     pub fn set_servers(&mut self, servers: Vec<Server>) {
-        self.servers = servers;
-        if self.is_choosing_server() {
-            self.list_again();
-        } else if self.menu.is_none() {
-            // They come a moment after the start, and somebody may be waiting.
-            self.offer_what_follows("mcp");
-        }
+        self.change_servers(|app| app.servers = servers);
         let Some(panel) = &mut self.panel else { return };
         let What::Server(shown, _) = &mut panel.what else { return };
         match self.servers.iter().find(|server| server.name == shown.name) {

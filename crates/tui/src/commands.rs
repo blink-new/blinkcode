@@ -67,12 +67,7 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
     builtin("trust", &[], "", "What this project would run by itself, and whether it may"),
-    builtin(
-        "mcp",
-        &["servers"],
-        "server",
-        "The servers that bring more tools: their state, on and off, sign in",
-    ),
+    builtin("mcp", &["servers"], "", "The servers that bring more tools, and those of your other tools"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
     builtin(
         "statusline",

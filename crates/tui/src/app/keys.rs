@@ -699,16 +699,12 @@ impl App {
                 self.rekeying = Some(action);
                 self.say(&format!("Press the new key for {action}. esc leaves it as it is"));
             }
-            Asked::Server(_) if self.servers.is_empty() => {
-                self.say("There are no servers here. blinkcode mcp add brings one");
-            }
-            Asked::Server(name) => match self.servers.iter().find(|server| server.name == name) {
-                Some(server) => self.open(What::Server(Box::new(server.clone()), 0)),
-                None => {
-                    let names: Vec<_> = self.servers.iter().map(|server| server.name.as_str()).collect();
-                    self.say(&format!("Which server? There are {}", names.join(", ")));
+            Asked::Server(name) => {
+                self.open_servers();
+                if !name.is_empty() && !self.open_server(&name) {
+                    self.servers_said(Err(format!("There is no server {name} here")));
                 }
-            },
+            }
             Asked::Copy => self.copy_answer(),
             Asked::Plan => match self.plan.clone() {
                 Some(plan) => self.open_words("The plan you approved", &plan),
@@ -910,7 +906,6 @@ impl App {
         let is_one_word = !rest.contains(char::is_whitespace);
         let is_known = !commands::choices(name).is_empty()
             || is("keys", name)
-            || (is("mcp", name) && !self.servers.is_empty())
             || (is("model", name) && !self.models.is_empty());
         // Sessions are found by what was said in them, so by any number of words.
         ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
@@ -930,10 +925,6 @@ impl App {
                 Item::new(*name, format!("{:<16} {what}", if keys.is_empty() { "no key" } else { &keys }))
             };
             return shortcuts::ACTIONS.iter().map(row).collect();
-        }
-        if is("mcp", name) {
-            let row = |server: &Server| Item::new(&server.name, server.summary());
-            return self.servers.iter().map(row).collect();
         }
         if is("statusline", name) {
             let shown = |part: &str| self.look.line_parts.iter().any(|shown| shown == part);
@@ -1044,10 +1035,6 @@ impl App {
         }
     }
 
-    pub(super) fn is_choosing_server(&self) -> bool {
-        self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) && is("mcp", self.command_name())
-    }
-
     pub(super) fn is_choosing_theme(&self) -> bool {
         self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) && is("theme", self.command_name())
     }
@@ -1144,9 +1131,7 @@ impl App {
 
     fn all_commands(&self) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
-            // Without servers there is none to name.
-            let takes_words =
-                !builtin.argument.is_empty() && (builtin.name != "mcp" || !self.servers.is_empty());
+            let takes_words = !builtin.argument.is_empty();
             Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(takes_words)
         });
         builtin.chain(self.custom_commands()).collect()
@@ -1429,6 +1414,7 @@ impl App {
         if self.panel_covers_prompt() {
             let what = self.panel.take().map(|panel| panel.what);
             if matches!(what, Some(What::Server(..))) {
+                self.page = None;
                 return;
             }
             if self.asked_with_u {

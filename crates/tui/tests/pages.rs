@@ -114,3 +114,98 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
     assert!(!person.press(Code::Enter).contains("new 3"));
     assert!(!person.press(Code::Escape).contains("a.txt"));
 }
+
+/// What other tools have, with the whole of every command, before anything of it runs here.
+fn other(name: &str, target: &str, is_ticked: bool, problem: Option<&str>) -> serde_json::Value {
+    json!({"name": name, "from": ["Claude Code", "Codex"], "target": target, "is_ticked": is_ticked,
+        "problem": problem})
+}
+
+fn more(found: &[serde_json::Value]) -> blinkcode_tui::MoreServers {
+    serde_json::from_value(json!({ "found": found })).unwrap()
+}
+
+fn here(names: &[&str]) -> Vec<blinkcode_tui::Server> {
+    let one = |name: &&str| json!({"name": name, "scope": "yours", "target": "run it", "state": "ready"});
+    serde_json::from_value(names.iter().map(one).collect()).unwrap()
+}
+
+fn added(person: &mut Person) -> Vec<String> {
+    let orders = person.app.take_effects().into_iter().filter_map(|effect| match effect {
+        blinkcode_tui::Effect::AddServers(which) => Some(which),
+        _ => None,
+    });
+    orders.flatten().map(|server| server.name).collect()
+}
+
+/// `/mcp` opens at once, also without a server. Those of other tools come a moment later: one key ticks them
+/// all, Enter adds the ticked ones, and one with a problem is never among them.
+#[test]
+fn the_servers_of_other_tools_are_added_with_two_keys() {
+    let mut person = Person::new();
+    let page = run(&mut person, "/mcp");
+    assert!(page.contains("Servers") && page.contains("esc back"), "{page}");
+    let command = "npx -y @example/files --root /srv/a/long/folder --and /another/one --read-only";
+    person.app.set_more_servers(more(&[
+        other("web", "https://a.example/mcp", true, None),
+        other("files", command, false, None),
+        other("broken", "", false, Some("It names no program")),
+    ]));
+    let page = person.screen();
+    assert!(page.contains("In Claude Code and Codex, and not here yet"), "{page}");
+    assert!(page.contains("enter add 1") && page.contains("a tick all"), "{page}");
+    person.waits(1_000);
+    let page = person.press(Code::Char('a'));
+    assert!(page.contains("enter add 2") && page.contains("--read-only"), "all of it can be read: {page}");
+    person.waits(1_000);
+    person.press(Code::Enter);
+    assert_eq!(added(&mut person), ["web", "files"]);
+    // A second Enter adds nothing twice.
+    person.waits(1_000);
+    person.press(Code::Enter);
+    assert_eq!(added(&mut person), [""; 0]);
+    person.app.servers_said(Ok("Added web, files. Their keys are in the system keychain".into()));
+    person.app.set_servers(here(&["files", "web"]));
+    person.app.set_more_servers(more(&[other("broken", "", false, Some("It names no program"))]));
+    let page = person.screen();
+    assert!(page.contains("Their keys are in the system keychain") && page.contains("starts when used"));
+    assert_eq!(person.press(Code::Escape).lines().filter(|row| row.contains("keychain")).count(), 0);
+    assert_eq!(person.sent(), []);
+}
+
+/// Servers come and go while somebody looks: the mark stays on the same one. When that one is gone, an Enter
+/// that was meant for it does nothing.
+#[test]
+fn the_mark_stays_on_the_same_server() {
+    let mut person = Person::new();
+    person.app.set_servers(here(&["one", "two"]));
+    run(&mut person, "/mcp");
+    person.app.set_more_servers(more(&[other("web", "https://a.example/mcp", false, None)]));
+    person.press(Code::Down);
+    assert!(person.press(Code::Down).marks("○ web"), "{}", person.screen());
+    person.app.set_servers(here(&["one", "two", "three"]));
+    assert!(person.screen().marks("○ web"), "{}", person.screen());
+    person.press(Code::Up);
+    assert!(person.screen().marks("three"), "{}", person.screen());
+    person.waits(1_000);
+    person.app.set_servers(here(&["one", "two"]));
+    person.press(Code::Enter);
+    assert!(!person.screen().contains("Start it again"), "{}", person.screen());
+}
+
+/// A server opens over the page, and Esc goes back to it.
+#[test]
+fn a_server_opens_over_the_page() {
+    let mut person = Person::new();
+    person.app.set_servers(here(&["one", "two"]));
+    run(&mut person, "/mcp");
+    person.press(Code::Down);
+    person.waits(1_000);
+    person.press(Code::Enter);
+    assert!(person.screen().contains("Start it again"), "{}", person.screen());
+    person.waits(1_000);
+    let page = person.press(Code::Escape);
+    assert!(page.marks("two") && page.contains("esc back"), "{page}");
+    let after = person.press(Code::Escape);
+    assert!(!after.contains("starts when used"), "{after}");
+}
