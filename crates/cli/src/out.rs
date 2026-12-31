@@ -19,8 +19,12 @@ pub fn note(text: &str) {
 
 /// The same text with `~` for the home folder of the person, as in `~/.claude/CLAUDE.md`.
 pub fn short(text: &str) -> String {
-    let home = std::env::home_dir().map(|home| home.display().to_string()).unwrap_or_default();
-    with_tilde(text, home.trim_end_matches(MAIN_SEPARATOR))
+    let home = std::env::home_dir().unwrap_or_default();
+    // On a Mac `/var` leads to `/private/var`, and both names come up.
+    let real = home.canonicalize().unwrap_or_default();
+    let [home, real] = [home, real].map(|home| home.display().to_string());
+    let text = with_tilde(text, real.trim_end_matches(MAIN_SEPARATOR));
+    with_tilde(&text, home.trim_end_matches(MAIN_SEPARATOR))
 }
 
 fn with_tilde(text: &str, home: &str) -> String {

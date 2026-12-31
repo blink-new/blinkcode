@@ -239,10 +239,15 @@ fn notice(text: String) -> Event {
     Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } }
 }
 
-/// No notice shows a long path where a short one does.
+/// Nothing shows a long path where a short one does.
 fn shortened(mut event: Event) -> Event {
-    if let EventBody::Notice { text } = &mut event.body {
-        *text = out::short(text);
+    match &mut event.body {
+        EventBody::Notice { text } => *text = out::short(text),
+        EventBody::Context { report } => {
+            report.parts.iter_mut().for_each(|part| part.name = out::short(&part.name));
+            report.advice.iter_mut().for_each(|advice| *advice = out::short(advice));
+        }
+        _ => {}
     }
     event
 }

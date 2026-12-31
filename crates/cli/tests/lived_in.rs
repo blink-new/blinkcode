@@ -75,6 +75,11 @@ fn more_than(lived_in: &str, empty: &str) -> Vec<String> {
     .collect()
 }
 
+/// A long path breaks a sentence somewhere else on each computer.
+fn in_one_line(screen: &str) -> String {
+    screen.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Without a count of tokens, which would have to fit the request.
 fn good_morning() -> Reply {
     let delta = json!({"content": "Good morning."});
@@ -129,15 +134,18 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
 
     say(terminal, "/hooks");
     let screen = terminal.wait_for("What the model was told beside your words").unwrap();
-    assert!(screen.contains("SessionStart") && screen.contains("from ~/.claude/settings.json"), "{screen}");
+    let text = in_one_line(&screen);
+    assert!(text.contains("SessionStart") && text.contains("from ~/.claude/settings.json"), "{screen}");
     say(terminal, "/context");
     let screen = terminal.wait_for("Your own set-up adds about").unwrap();
-    assert!(screen.contains("CLAUDE.md") && screen.contains("the list of skills"), "{screen}");
+    let text = in_one_line(&screen);
+    assert!(text.contains("~/.claude/CLAUDE.md") && text.contains("the list of skills"), "{screen}");
     say(terminal, "/doctor");
     let screen = terminal.wait_for("no such notifier").unwrap();
+    let text = in_one_line(&screen);
     for words in ["modle isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
     {
-        assert!(screen.contains(words), "{words}: {screen}");
+        assert!(text.contains(words), "{words}: {screen}");
     }
     assert!(!screen.contains("inputs") && !screen.contains(home), "{screen}");
 }
@@ -187,7 +195,7 @@ async fn a_guard_that_does_not_work_speaks_up() {
     let terminal = open(&stage, ASKS, &[]);
     // An unknown event, and a list of domains that opens nothing.
     let screen = terminal.wait_for("2 notes about your set-up · /doctor").unwrap();
-    let text = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = in_one_line(&screen);
     for words in [
         "There is no event `PermisionRequest`, so its hooks never run. Did you mean `PermissionRequest`?",
         "sandbox.network.deniedDomains has no effect in this version.",
