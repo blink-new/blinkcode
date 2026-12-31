@@ -757,6 +757,8 @@ async fn attached_pictures_are_seen_and_taken_away() {
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("One point.").unwrap();
     assert_eq!(stage.asked()[0].to_string().matches("data:image/png").count(), 1);
+    // Before that, the key would be about the turn.
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
