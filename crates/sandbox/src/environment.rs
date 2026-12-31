@@ -52,9 +52,14 @@ const LEADS_OUT: &[&str] = &[
 
 pub type Variables = Vec<(OsString, OsString)>;
 
+/// One of the person's variables, if a command gets it.
+#[cfg(unix)]
+pub fn passed_on(name: &str) -> Option<OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty() && !is_left_out(name.as_ref(), value))
+}
+
 /// The person's own variables without secrets, so that what works in their terminal works here.
 /// `added` comes last and is taken as it is. A sandbox brings some of its own.
-#[cfg_attr(not(unix), allow(dead_code, reason = "no command runs there yet"))]
 pub fn environment(added: &[(String, String)], cwd: &Path, sandbox: Option<Variables>) -> Variables {
     from(std::env::vars_os(), added, cwd, sandbox)
 }
@@ -68,12 +73,19 @@ fn from(
     let mut all: Vec<_> = own
         .filter(|(name, value)| !is_left_out(name, value))
         .filter(|(name, _)| sandbox.is_none() || !LEADS_OUT.iter().any(|out| name == out))
-        .map(|(name, value)| if name == "PATH" { (name, absolute_only(&value)) } else { (name, value) })
+        .map(
+            |(name, value)| {
+                if is_same(&name, "PATH") { (name, absolute_only(&value)) } else { (name, value) }
+            },
+        )
         .collect();
-    if !all.iter().any(|(name, value)| name == "PATH" && !value.is_empty()) {
-        set(&mut all, "PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    if !all.iter().any(|(name, value)| is_same(name, "PATH") && !value.is_empty()) {
+        set(&mut all, "PATH", USUAL_PATH);
     }
-    set(&mut all, "PWD", cwd);
+    // The shells of Windows write the folder in their own way.
+    if cfg!(unix) {
+        set(&mut all, "PWD", cwd);
+    }
     for (name, value) in sandbox.into_iter().flatten() {
         set(&mut all, name, value);
     }
@@ -85,8 +97,19 @@ fn from(
 
 fn set(all: &mut Variables, name: impl Into<OsString>, value: impl Into<OsString>) {
     let name = name.into();
-    all.retain(|(old, _)| *old != name);
+    all.retain(|(old, _)| !is_same(old, &name));
     all.push((name, value.into()));
+}
+
+const USUAL_PATH: &str = if cfg!(windows) {
+    r"C:\Windows\System32;C:\Windows"
+} else {
+    "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+};
+
+/// Windows says `Path`, and takes `PATH` for the same.
+fn is_same(name: &OsStr, other: impl AsRef<OsStr>) -> bool {
+    if cfg!(windows) { name.eq_ignore_ascii_case(other) } else { name == other.as_ref() }
 }
 
 fn is_left_out(name: &OsStr, value: &OsStr) -> bool {
@@ -101,6 +124,40 @@ fn is_left_out(name: &OsStr, value: &OsStr) -> bool {
         || STEERS_THE_SHELL.contains(&&*name)
         || name.split('_').any(|part| SECRET.contains(&part))
         || matches!(Masker::default().mask(&value), std::borrow::Cow::Owned(_))
+        || is_secret(&value)
+}
+
+/// Whatever the name says: a key that can be told by its shape, or an address with a password in
+/// it, as in `postgres://user:password@db.example.com/x`. The name of a folder can look like a
+/// key and is none.
+fn is_secret(value: &str) -> bool {
+    !value.starts_with('/') && blinkcode_config::has_secret(&without_local_logins(value))
+}
+
+/// `postgres:postgres@localhost` is in every manual, and no secret.
+fn without_local_logins(value: &str) -> String {
+    let mut parts = value.split("://");
+    let mut all = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part.find(|c: char| c.is_whitespace() || "/?#,|\"'".contains(c)).unwrap_or(part.len());
+        let host = part[..end].rsplit_once('@').map(|(_, host)| host);
+        let from = host.filter(|host| is_here(host)).map_or(0, |host| end - host.len());
+        all.push_str("://");
+        all.push_str(&part[from..]);
+    }
+    all
+}
+
+/// Whether `host:port` is this computer.
+fn is_here(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(rest),
+        None => host.split(':').next().unwrap_or(host),
+    };
+    let name = name.to_ascii_lowercase();
+    name == "localhost"
+        || name.ends_with(".localhost")
+        || name.parse::<std::net::IpAddr>().is_ok_and(|address| address.to_canonical().is_loopback())
 }
 
 /// A folder named relative to where we are would let a project put its own `git` first.
@@ -134,7 +191,8 @@ mod tests {
         let own = own.iter().map(|(name, value)| (OsString::from(name), OsString::from(value)));
         let added: Vec<_> = added.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
         let all = from(own, &added, Path::new("/work"), confined.then(Vec::new));
-        all.into_iter().map(|(n, v)| (n.into_string().unwrap(), v.into_string().unwrap())).collect()
+        let all = all.into_iter().map(|(n, v)| (n.into_string().unwrap(), v.into_string().unwrap()));
+        all.filter(|(name, _)| name != "PWD").collect()
     }
 
     fn names(all: &[(String, String)]) -> Vec<&str> {
@@ -156,7 +214,30 @@ mod tests {
             ("BLINKCODE_HOME", "x"),
             ("HARMLESS", "blnk_ak_0123456789abcdef0123456789abcdef"),
         ];
-        assert_eq!(names(&cleaned(&secret, &[], false)), ["PGPASSWORD_FILE", "PATH", "PWD"]);
+        assert_eq!(names(&cleaned(&secret, &[], false)), ["PGPASSWORD_FILE", "PATH"]);
+        let by_value = [
+            "postgres://user:password@db.example.com/x",
+            "https://user:0123@pypi.example.com/simple",
+            "http://user:password@proxy.example.com:8080",
+            "https://a:b@go.example.com,direct",
+            "postgres://postgres:postgres@localhost/x https://user:password@example.com",
+            "https://user:password@localhost.example.com/",
+            "https://user:pass@word@example.com/",
+            "ghp_0123456789abcdefghijABCDEFGHIJ012345",
+            "github_pat_0123456789abcdefghijABCDEFGHIJ",
+            "sk-proj-0123456789abcdefghijABCDEFGHIJ",
+            "AKIAIOSFODNN7EXAMPLE",
+            "xoxb-0123456789-abcdefghij",
+            "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+        ];
+        for value in by_value {
+            for confined in [false, true] {
+                let all = cleaned(&[("HARMLESS", value)], &[], confined);
+                assert!(!names(&all).contains(&"HARMLESS"), "{value}");
+            }
+            // The person can name it themselves.
+            assert!(names(&cleaned(&[], &[("HARMLESS", value)], true)).contains(&"HARMLESS"));
+        }
         let builds = [
             ("VIRTUAL_ENV", "/v"),
             ("JAVA_HOME", "/j"),
@@ -168,6 +249,13 @@ mod tests {
             ("HTTPS_PROXY", "http://proxy"),
             ("SSL_CERT_FILE", "/cert"),
             ("KEYBOARD", "us"),
+            ("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/dev"),
+            ("REDIS_URL", "redis://:pw123456@127.0.0.1/0"),
+            ("MONGO_URL", "mongodb://me:secret@[::1]:27017/x"),
+            ("ORIGIN", "ssh://git@github.com/a/b"),
+            ("REGISTRY", "https://registry.npmjs.org:443/@scope/name"),
+            ("TOOLS", "/opt/pypi-0123456789-tools-0123456789/bin"),
+            ("GOPROXY", "https://proxy.golang.org,direct"),
         ];
         let all = cleaned(&builds, &[], true);
         assert!(
@@ -199,13 +287,13 @@ mod tests {
     fn nothing_steers_the_shell() {
         let steers =
             [("BASH_ENV", "/x"), ("ENV", "/x"), ("BASH_FUNC_git%%", "() { evil; }"), ("PS4", "$(x)")];
-        assert_eq!(names(&cleaned(&steers, &[], false)), ["PATH", "PWD"]);
+        assert_eq!(names(&cleaned(&steers, &[], false)), ["PATH"]);
     }
 
     #[test]
     fn agents_and_buses_stay_outside_the_sandbox() {
         let own = [("SSH_AUTH_SOCK", "/s"), ("TMUX", "/t"), ("HOME", "/h")];
-        assert_eq!(names(&cleaned(&own, &[], true)), ["HOME", "PATH", "PWD"]);
-        assert_eq!(names(&cleaned(&own, &[], false)), ["SSH_AUTH_SOCK", "TMUX", "HOME", "PATH", "PWD"]);
+        assert_eq!(names(&cleaned(&own, &[], true)), ["HOME", "PATH"]);
+        assert_eq!(names(&cleaned(&own, &[], false)), ["SSH_AUTH_SOCK", "TMUX", "HOME", "PATH"]);
     }
 }

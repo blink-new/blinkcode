@@ -15,7 +15,8 @@ use super::clipboard::Copied;
 use crate::{
     app::Look,
     attach::Dropped,
-    commands::Choice,
+    changes::Since,
+    commands::{Choice, CustomCommand},
     trust::{HeldBack, Trusted},
 };
 
@@ -44,9 +45,19 @@ pub enum Message {
     },
     /// Earlier prompts have been read.
     History(Vec<String>),
-    Models(Vec<Choice>),
+    /// With true when better ones are on their way.
+    Models(Vec<Choice>, bool),
     Look(Look),
     StatusLine(String),
+    Commands(Vec<CustomCommand>),
+    /// Text from the clipboard, as if the terminal had pasted it.
+    Pasted(String),
+    /// The person's own keys, and what to say about it.
+    Shortcuts(String, Option<String>),
+    Changes {
+        since: Since,
+        found: Result<String, String>,
+    },
     /// The change that a question asks about.
     Preview {
         request_id: String,
@@ -56,6 +67,7 @@ pub enum Message {
     Status(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
+    WithoutSandbox,
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
     Copied {
@@ -140,6 +152,11 @@ impl Inbox {
         self.system(Message::Preview { request_id, path, change });
     }
 
+    /// The person's own commands and skills, for the list after `/`.
+    pub fn commands(&self, commands: Vec<CustomCommand>) {
+        self.system(Message::Commands(commands));
+    }
+
     /// What the person's own status command printed, colors and links included.
     pub fn status_line(&self, text: String) {
         self.system(Message::StatusLine(text));
@@ -148,6 +165,11 @@ impl Inbox {
     /// The project would run these. They stay off until the person says yes.
     pub fn hold(&self, held: HeldBack) {
         self.system(Message::Held(held));
+    }
+
+    /// Commands run without walls in this session.
+    pub fn without_sandbox(&self) {
+        self.system(Message::WithoutSandbox);
     }
 
     pub fn line(&self, line: String) {
@@ -168,6 +190,10 @@ impl Inbox {
     pub(super) fn bytes(&self, bytes: &[u8]) {
         self.lock().bytes.push(bytes.to_vec());
         self.0.changed.notify_one();
+    }
+
+    pub(super) fn has_bytes(&self) -> bool {
+        !self.lock().bytes.is_empty()
     }
 
     pub(super) fn system(&self, message: Message) {

@@ -16,7 +16,9 @@ extern crate self as blinkcode_engine;
 mod agent;
 mod answer;
 mod arguments;
+mod asides;
 mod calls;
+mod change;
 mod checks;
 mod compaction;
 mod copies;
@@ -32,6 +34,7 @@ mod loop_guard;
 mod mentions;
 mod meter;
 mod outbox;
+mod own;
 mod place;
 mod ports;
 mod prompt;
@@ -43,14 +46,17 @@ mod review;
 mod schedule;
 mod session;
 mod swarm;
+mod switch;
 mod toolbox;
 mod unseen;
 
 pub use arguments::parse_arguments;
+pub use change::NOT_SHOWN;
 pub use compaction::Compaction;
 pub use crew::{AgentDefinition, CrewLimits};
 pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
 pub use meter::{Limits, Spent};
+pub use own::PersonShell;
 pub use ports::{
     Files, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price,
     RewindWish, Servers, SessionLog, SkillText, Surroundings, ToolSource, Unrecorded, Verdict, Watch,
@@ -58,7 +64,7 @@ pub use ports::{
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
-pub use review::ReviewOptions;
+pub use review::{ReviewOptions, ReviewWhen};
 pub use session::{Agents, Resume, Session, SessionOptions};
 pub use swarm::SwarmSetup;
 

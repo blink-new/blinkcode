@@ -142,6 +142,11 @@ impl Composer {
         self.now = State { cursor: out.len(), text: out };
     }
 
+    pub fn has_pictures(&self) -> bool {
+        let is_picture = |chip: &Chip| matches!(chip.content, Content::Image { .. });
+        self.now.text.chars().any(|letter| self.chip(letter).is_some_and(is_picture))
+    }
+
     /// What is sent: text and images in the order they stand in.
     pub fn parts(&self) -> Vec<Part> {
         let mut parts = Vec::new();

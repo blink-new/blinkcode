@@ -15,11 +15,13 @@ use std::{
 use blinkcode_protocol::{Message, Part, Role, ToolContent, ToolResult};
 use serde_json::{Value, json};
 
-use crate::{Format, json as text, names::Names};
+use crate::{Format, json as text, names::Names, pictures};
 
 const NO_RESULT: &str = "No result: the call was interrupted. It may have partly run.";
 const NO_OUTPUT: &str = "(no output)";
 const NO_IMAGE: &str = "[A picture was here. This model can't see pictures.]";
+const OLD_IMAGE: &str =
+    "[An older picture was here. It was left out, because the provider takes no more large ones.]";
 
 /// Whose reasoning may go into this request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +68,8 @@ pub(crate) struct Rules<'a> {
     pub system_midway: bool,
     /// Reasoning in messages before this one is left out, because the provider refused it.
     pub reasoning_from: usize,
+    /// Pictures that would make the provider refuse the request, by their place in memory.
+    pub left_out: HashSet<usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -119,14 +123,14 @@ pub(crate) fn tidy<'a, M: Borrow<Message>>(messages: &'a [M], rules: &Rules) -> 
             // A result is taken from here by the answer that asked for it, and one that
             // nobody asked for is dropped.
             Role::System | Role::User | Role::Tool => {
-                let shown = show(message.parts.iter(), rules.images);
+                let shown = show(message.parts.iter(), rules);
                 add_user(&mut turns, shown);
             }
             Role::Assistant => {
                 let pieces = pieces(message, at >= rules.reasoning_from, rules, &mut ids);
                 let says_something = pieces.iter().any(|piece| !matches!(piece, Piece::Reasoning { .. }));
                 if says_something {
-                    let results = results(&pieces, &messages[at + 1..], rules.images);
+                    let results = results(&pieces, &messages[at + 1..], rules);
                     turns.push(Turn::Assistant(pieces));
                     if !results.is_empty() {
                         turns.push(Turn::Results(results));
@@ -163,11 +167,18 @@ fn add_user<'a>(turns: &mut Vec<Turn<'a>>, shown: Vec<Shown<'a>>) {
     }
 }
 
-fn show<'a>(parts: impl Iterator<Item = &'a Part>, images: bool) -> Vec<Shown<'a>> {
+fn picture<'a>(media_type: &'a str, data: &'a str, rules: &Rules) -> Shown<'a> {
+    match rules.images {
+        false => Shown::Text(NO_IMAGE),
+        true if rules.left_out.contains(&pictures::place(data)) => Shown::Text(OLD_IMAGE),
+        true => Shown::Image { media_type, data },
+    }
+}
+
+fn show<'a>(parts: impl Iterator<Item = &'a Part>, rules: &Rules) -> Vec<Shown<'a>> {
     parts
         .filter_map(|part| match part {
-            Part::Image { media_type, data } if images => Some(Shown::Image { media_type, data }),
-            Part::Image { .. } => Some(Shown::Text(NO_IMAGE)),
+            Part::Image { media_type, data } => Some(picture(media_type, data, rules)),
             _ => plain(part).map(Shown::Text),
         })
         .collect()
@@ -207,7 +218,7 @@ fn pieces<'a>(message: &'a Message, reasoning: bool, rules: &Rules, ids: &mut Id
 }
 
 /// The result of each call: the first one there is, before the model speaks again.
-fn results<'a, M: Borrow<Message>>(pieces: &[Piece], after: &'a [M], images: bool) -> Vec<Outcome<'a>> {
+fn results<'a, M: Borrow<Message>>(pieces: &[Piece], after: &'a [M], rules: &Rules) -> Vec<Outcome<'a>> {
     let mut found: Vec<&ToolResult> = after
         .iter()
         .map(Borrow::borrow)
@@ -228,7 +239,7 @@ fn results<'a, M: Borrow<Message>>(pieces: &[Piece], after: &'a [M], images: boo
             let result =
                 found.iter().position(|result| result.call_id == original_id).map(|at| found.remove(at));
             let (content, is_error) = match result {
-                Some(result) => (outcome(result, images), result.is_error),
+                Some(result) => (outcome(result, rules), result.is_error),
                 None => (vec![Shown::Text(NO_RESULT)], true),
             };
             Outcome { id: id.clone(), name: name.clone(), content, is_error }
@@ -236,15 +247,14 @@ fn results<'a, M: Borrow<Message>>(pieces: &[Piece], after: &'a [M], images: boo
         .collect()
 }
 
-fn outcome(result: &ToolResult, images: bool) -> Vec<Shown<'_>> {
+fn outcome<'a>(result: &'a ToolResult, rules: &Rules) -> Vec<Shown<'a>> {
     let shown: Vec<Shown> = result
         .content
         .iter()
         .filter_map(|content| match content {
             ToolContent::Text { text } if text.trim().is_empty() => None,
             ToolContent::Text { text } => Some(Shown::Text(text)),
-            ToolContent::Image { media_type, data } if images => Some(Shown::Image { media_type, data }),
-            ToolContent::Image { .. } => Some(Shown::Text(NO_IMAGE)),
+            ToolContent::Image { media_type, data } => Some(picture(media_type, data, rules)),
         })
         .collect();
     if shown.is_empty() { vec![Shown::Text(NO_OUTPUT)] } else { shown }
@@ -339,8 +349,14 @@ mod tests {
     fn view(messages: &[Message], format: Format) -> Vec<Turn<'_>> {
         let origin = origin(format);
         let names = Names::default();
-        let rules =
-            Rules { origin: &origin, names: &names, images: true, system_midway: true, reasoning_from: 0 };
+        let rules = Rules {
+            origin: &origin,
+            names: &names,
+            images: true,
+            system_midway: true,
+            reasoning_from: 0,
+            left_out: HashSet::new(),
+        };
         tidy(messages, &rules)
     }
 
@@ -489,8 +505,14 @@ mod tests {
         let messages = [Message { role: Role::User, parts: vec![image] }];
         let origin = origin(Format::Chat);
         let names = Names::default();
-        let rules =
-            Rules { origin: &origin, names: &names, images: false, system_midway: false, reasoning_from: 0 };
+        let rules = Rules {
+            origin: &origin,
+            names: &names,
+            images: false,
+            system_midway: false,
+            reasoning_from: 0,
+            left_out: HashSet::new(),
+        };
         assert_eq!(tidy(&messages, &rules), [Turn::User(vec![Shown::Text(NO_IMAGE)])]);
     }
 

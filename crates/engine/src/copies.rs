@@ -167,17 +167,28 @@ impl InCopy {
         let held = |confinement| held_to_copy(confinement, &self.copy, &self.project, &self.ours);
         match verdict {
             Verdict::Allow { by, confinement } => Verdict::Allow { by, confinement: held(confinement) },
-            Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
-                Verdict::Ask { reason, suggested_rule, destructive, confinement: held(confinement) }
+            Verdict::Ask { reason, suggested_rule, destructive, answered_by, facts, confinement } => {
+                let confinement = held(confinement);
+                Verdict::Ask { reason, suggested_rule, destructive, answered_by, facts, confinement }
             }
             deny @ Verdict::Deny { .. } => deny,
         }
     }
 }
 
-fn stricter(one: Verdict, other: Verdict) -> Verdict {
-    match (&one, &other) {
-        (Verdict::Deny { .. }, _) | (Verdict::Ask { .. }, Verdict::Ask { .. } | Verdict::Allow { .. }) => one,
+/// A no wins over a question, and a question over a yes. Of two questions the first is asked, and
+/// whoever answers it must be enough for both.
+fn stricter(mut one: Verdict, other: Verdict) -> Verdict {
+    match (&mut one, &other) {
+        (
+            Verdict::Ask { answered_by, destructive, .. },
+            Verdict::Ask { answered_by: there, destructive: destroys, .. },
+        ) => {
+            *answered_by = (*answered_by).max(*there);
+            *destructive |= destroys;
+            one
+        }
+        (Verdict::Deny { .. }, _) | (Verdict::Ask { .. }, Verdict::Allow { .. }) => one,
         (_, Verdict::Deny { .. } | Verdict::Ask { .. }) => other,
         (Verdict::Allow { .. }, Verdict::Allow { .. }) => one,
     }
@@ -229,6 +240,8 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
 mod tests {
     use std::fs;
 
+    use blinkcode_protocol::AnsweredBy;
+
     use super::*;
 
     fn sandbox(writable: &[&str]) -> Confinement {
@@ -252,6 +265,32 @@ mod tests {
         assert_eq!(held(&["/data/out/commands"], "/data/out"), sandbox(&["/data/out/commands"]), "plan mode");
         let free = held_to_copy(Confinement::None, &copy, Path::new("/project"), Path::new("/x"));
         assert_eq!(free, Confinement::None);
+    }
+
+    /// A command without walls is asked about twice, for the project and for where it really runs. A judge
+    /// or a hook that may answer one of the questions doesn't answer the other with it.
+    #[test]
+    fn of_two_questions_the_harder_one_says_who_answers() {
+        let ask = |answered_by, destructive| Verdict::Ask {
+            reason: format!("{answered_by:?}"),
+            suggested_rule: None,
+            destructive,
+            answered_by,
+            facts: json!({"for": "a judge"}),
+            confinement: Confinement::None,
+        };
+        let (easy, hard) = (AnsweredBy::Judge, AnsweredBy::Person);
+        for (one, other) in [((easy, false), (hard, true)), ((hard, true), (easy, false))] {
+            let both = stricter(ask(one.0, one.1), ask(other.0, other.1));
+            let Verdict::Ask { reason, answered_by, destructive, .. } = both else { panic!() };
+            assert_eq!((answered_by, destructive, reason), (hard, true, format!("{:?}", one.0)));
+        }
+        let no = || Verdict::Deny { reason: "no".into() };
+        assert!(matches!(stricter(ask(hard, false), no()), Verdict::Deny { .. }));
+        assert!(matches!(stricter(no(), ask(easy, false)), Verdict::Deny { .. }));
+        let yes = || Verdict::Allow { by: "a rule".into(), confinement: Confinement::None };
+        assert!(matches!(stricter(yes(), ask(easy, false)), Verdict::Ask { .. }));
+        assert!(matches!(stricter(ask(easy, false), yes()), Verdict::Ask { .. }));
     }
 
     /// A place that is closed for changes is closed in the copy too, whether it is there or not. And
@@ -284,6 +323,8 @@ mod tests {
                 reason: "It is not allowed yet.".into(),
                 suggested_rule: None,
                 destructive: false,
+                answered_by: AnsweredBy::Hook,
+                facts: serde_json::Value::Null,
                 confinement,
             };
             match request.access {

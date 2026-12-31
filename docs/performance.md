@@ -32,9 +32,10 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Take in what changed on MCP servers with 2,000 tools | 5 ms (same) |
 | Search a million files for a text | 1.5 times as long as it takes to read them all ([load.rs](../crates/tools/tests/load.rs)); 1.6 s on 4 cores |
 | Find a file among a million by name | Twice as long as walking the folders (same); 0.3 s on 4 cores |
-| Decide about a command, with 200 rules | 200 µs for 95 of 100 everyday commands ([load.rs](../crates/permissions/tests/load.rs)) |
+| Decide about a command, with 200 rules | 200 µs for 95 of 100 everyday commands, and on a slower computer as much more as it is slower ([load.rs](../crates/permissions/tests/load.rs)) |
+| Look up the files that rules refuse, before each command, in a project with 100,000 files | 10 ms (same) |
 | 1 GB of output from a command | Three times as long as copying it line by line, and 200 MB (same); 4.5 s and 9 MB on 4 cores |
-| What the sandbox adds to a command | 15 ms on Linux, where GitHub's machines take 6 to 9 ms with an Intel processor and 11 to 14 ms with one of AMD, and in proportion more on one that needs over 1.7 ms for the command alone; on macOS 50 ms on GitHub's virtual machine, where a real Mac takes about 12 ms ([load.rs](../crates/sandbox/tests/load.rs)) |
+| What the sandbox adds to a command | 15 ms on Linux, where GitHub's machines take 6 to 9 ms with an Intel processor and 11 to 14 ms with one of AMD, and in proportion more on one that needs over 1.7 ms for the command alone; on macOS 50 ms on GitHub's virtual machines, which take 24 to 34 ms, and in proportion more on one that needs over 5 ms for the command alone; a real Mac takes about 12 ms ([load.rs](../crates/sandbox/tests/load.rs)) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
 
@@ -57,13 +58,17 @@ Tokens are the one row where the smallest number isn't the goal: fewer only coun
 
 ## The screen
 
-Checked by [`crates/tui/tests/load.rs`](../crates/tui/tests/load.rs). The measured numbers are from a cloud machine with 4 cores on December 30, 2026.
+Checked by [`crates/tui/tests/load.rs`](../crates/tui/tests/load.rs), and with the whole program by [`crates/cli/tests/load.rs`](../crates/cli/tests/load.rs). The measured numbers are from a cloud machine with 4 cores on December 30, 2026.
 
 | What | Limit | Measured |
 |---|---|---|
 | Start to first frame, terminal that says its colors | 50 ms | 6 ms |
 | The same, terminal that answers nothing | 50 ms | 37 ms |
 | Key to screen while 1,000 tokens a second arrive | 25 ms in the middle, 60 ms at most | 10 ms, 16 ms |
+| Written to the terminal while 1,000 tokens a second arrive | 40 KB a second | 19 KB a second; 159 with every changed row written again |
+| Key to screen in a session of 10,000 messages, and there while an answer streams | 21 ms in the middle, 60 ms at most | 5 ms, 15 ms; 16 ms at most |
+| Key to screen after `@`, while a million files are still being looked through | the same | 10 ms, 15 ms at most |
+| Key to screen while a line of 10 MB is changed and a file of 1 GB is read, and with both open | the same | 5 ms, 15 ms; 16 ms at most |
 | Session of 100,000 events and 1 GB of output: first frame, one key, one page | 5 ms, 2 ms, 4 ms | 0.4 ms, 0.07 ms, 0.13 ms |
 | The same: memory | 150 MB | 97 MB |
 | Answer of 2 MB: the last frame of the stream | 5 ms | 0.8 ms |

@@ -6,7 +6,6 @@
 //! nothing in this file changes for it.
 
 mod around;
-mod careful;
 mod changes;
 mod draft;
 mod extensions;
@@ -16,6 +15,8 @@ mod ground;
 mod live;
 mod notes;
 pub mod offered;
+mod outputs;
+mod own_models;
 mod parts;
 mod prompt;
 mod provider;
@@ -33,7 +34,7 @@ mod walls;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use blinkcode_config::{Config, HeldBack};
+use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
 use blinkcode_protocol::Swarm;
 use blinkcode_store::StoreError;
@@ -42,11 +43,13 @@ use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
 use draft::{Draft, Handles};
+pub use facts::{brings_filters, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 pub use live::Live;
 use provider::{connect, other_provider};
 pub use swarm::homes as swarm_homes;
+pub use walls::Held;
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -115,7 +118,8 @@ pub struct Assembled {
     pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
-    #[allow(dead_code, reason = "the view of the screen is its first user")]
+    /// Skills and the person's own commands.
+    pub skills: Vec<Skill>,
     pub handles: Handles,
     /// The last swarm of the session, as it was before now.
     pub swarm: Option<Swarm>,
@@ -129,7 +133,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { notes, saved, config, live, waits, .. } = ground;
+    let Ground { notes, saved, config, live, waits, found, .. } = ground;
     Ok(Assembled {
         swarm: options.resume.as_ref().and_then(|resume| resume.swarm.clone()),
         session: Session::start(parts, options),
@@ -140,6 +144,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         config,
         live,
         held: waits,
+        skills: found.skills().to_vec(),
         handles,
     })
 }

@@ -24,7 +24,7 @@ The package `board` is behind an app with cards on lists. Eight faults were repo
 
 ## `board/dues.js`
 
-"A card that is due today is shown as late from the morning on, and `next friday` on a Friday means today." Rule: `status(due, now)` compares a day as text (`2024-05-01`) with a `Date` in UTC: `'none'` without one, `'late'` when the day is over, `'today'`, `'soon'` for the next three days, `'later'` else. `read(text, now)` turns `today`, `tomorrow`, `in 3 days`, `in 2 weeks`, `friday` or `next friday` (both the next one after today), `2024-05-01`, `5/1` or `5/1/2025` (month first; without a year the next such day, today included) into a day as text, without regard to case and spaces at the ends; `null` for everything else, and for days that don't exist.
+"A card that is due today is shown as late from the morning on, and `next friday` on a Friday means today." Rule: `status(due, now)` compares a day as text (`2024-05-01`) with a `Date` in UTC: `'none'` without one, `'late'` when the day is over, `'today'`, `'soon'` for the next three days, `'later'` else. `read(text, now)` turns `today`, `tomorrow`, `in 3 days` or `in 1 day`, `in 2 weeks` or `in 1 week`, `friday` or `next friday` (both the next one after today), `2024-05-01`, `5/1` or `5/1/2025` (month first; without a year the next such day, today included) into a day as text, without regard to case and spaces at the ends; `null` for everything else, and for days that don't exist.
 
 ## `board/syncing.js`
 

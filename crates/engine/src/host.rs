@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
+    asides::RunLimits,
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
@@ -32,6 +33,7 @@ use crate::{
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
+    switch::Switches,
     toolbox::Toolbox,
 };
 
@@ -40,6 +42,7 @@ pub(crate) struct Shared {
     pub parts: Parts,
     pub outbox: Outbox,
     pub meter: Arc<Meter>,
+    pub limits: RunLimits,
     /// Who used what, for the person who asks.
     pub usage: Mutex<UsageReport>,
     pub masker: Masker,
@@ -54,7 +57,9 @@ pub(crate) struct Shared {
     /// The plan the person said yes to. It outlives a summary.
     pub plan: Mutex<Option<String>>,
     pub crew: Crew,
-    /// What every new conversation begins with, and the same without instruction files.
+    /// What runs now and can be stopped alone.
+    pub switches: Arc<Switches>,
+    /// What the conversation of an agent begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
     /// What we add to every beginning: kinds of agents, and tools that are only named.
@@ -63,6 +68,7 @@ pub(crate) struct Shared {
     pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
+    pub own_addresses: bool,
     /// The model for agents, when the person set one.
     pub agent_model: Option<String>,
     /// Calls the person said no to. An agent isn't asked about the same one again.
@@ -295,6 +301,8 @@ pub(crate) enum Input {
     Note(String),
     /// A notice that wakes nobody. It goes with the next message.
     Aside(String),
+    /// A command the person ran, and what it printed. It wakes nobody either.
+    Own(String),
     /// Make the conversation smaller, with what the summary must keep.
     Compact(Option<String>),
     /// The person wants to know what fills the context.
@@ -304,7 +312,7 @@ pub(crate) enum Input {
 impl Input {
     /// Whether it is a reason to start working.
     pub fn wakes(&self) -> bool {
-        !matches!(self, Self::Aside(_) | Self::Look)
+        !matches!(self, Self::Aside(_) | Self::Own(_) | Self::Look)
     }
 }
 
@@ -424,6 +432,31 @@ impl AgentHost {
         self.woken.notify_one();
     }
 
+    /// Tells what a background command did, as `kind`: with a note that wakes the model, or not.
+    pub fn hear_background(&self, id: &str, note: String, ended: bool, kind: fn(String) -> Input) {
+        let note = self.shared.masker.mask(&note).into_owned();
+        let was_running = ended && lock(&self.background).remove(id).is_some();
+        if !note.is_empty() {
+            self.deliver(kind(format!("Background command {id}: {note}")));
+        }
+        // Last, so that a script that waits for it finds the note already there.
+        if was_running {
+            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
+        }
+    }
+
+    /// What the person ran since the last message.
+    pub fn take_own(&self) -> Vec<String> {
+        let mut inbox = lock(&self.inbox);
+        let (own, rest) =
+            std::mem::take(&mut *inbox).into_iter().partition(|input| matches!(input, Input::Own(_)));
+        *inbox = rest;
+        let own: VecDeque<Input> = own;
+        own.into_iter()
+            .filter_map(|input| if let Input::Own(text) = input { Some(text) } else { None })
+            .collect()
+    }
+
     /// Everything that waits, or `None` when the turn was interrupted: words that came after
     /// an interrupt belong to the next turn.
     pub fn take_inbox(&self, turn: &CancellationToken) -> Option<Vec<Input>> {
@@ -469,6 +502,17 @@ impl AgentHost {
         inbox.len() < before
     }
 
+    /// Until the person has said something new.
+    pub async fn until_prompt(&self) {
+        loop {
+            let woken = self.woken.notified();
+            if self.has_prompt() {
+                return;
+            }
+            woken.await;
+        }
+    }
+
     pub fn has_prompt(&self) -> bool {
         lock(&self.inbox).iter().any(|input| matches!(input, Input::Prompt(_)))
     }
@@ -487,6 +531,10 @@ fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
 
 #[async_trait::async_trait]
 impl SessionHost for AgentHost {
+    fn lost_outside(&self) -> Vec<String> {
+        lock(&self.shared.hooks.exported).inside.iter().map(|(name, _)| name.clone()).collect()
+    }
+
     fn permission_mode(&self) -> PermissionMode {
         self.mode()
     }
@@ -607,20 +655,23 @@ impl SessionHost for AgentHost {
         self.tools.find(query)
     }
 
+    fn folder_changed(&self, folder: &Path) {
+        // An agent has a shell of its own, which is nobody else's business.
+        if self.id.is_none() {
+            self.emit(EventBody::FolderChanged { folder: folder.display().to_string() });
+        }
+    }
+
     fn background_started(&self, id: &str, title: &str) {
         lock(&self.background).insert(id.to_owned(), title.to_owned());
         self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into() });
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
-        let note = self.shared.masker.mask(&note).into_owned();
-        let was_running = ended && lock(&self.background).remove(id).is_some();
-        if !note.is_empty() {
-            self.deliver(Input::Note(format!("Background command {id}: {note}")));
-        }
-        // Last, so that a script that waits for it finds the note already there.
-        if was_running {
-            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
-        }
+        self.hear_background(id, note, ended, Input::Note);
+    }
+
+    async fn sent_to_background(&self, call_id: &str) {
+        self.shared.switches.sent_behind(call_id).await;
     }
 }

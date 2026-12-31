@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use blinkcode_protocol::{PermissionMode, Question, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
@@ -23,6 +25,15 @@ pub trait SessionHost: Send + Sync {
     /// Find tools that are not in the request yet, and add them from the next call on.
     fn find_tools(&self, query: &str) -> Vec<ToolSpec>;
 
+    /// Returns when the person wants nobody to wait for this call any longer. What it started goes
+    /// on in the background, and the call returns.
+    async fn sent_to_background(&self, _call_id: &str) {
+        std::future::pending().await
+    }
+
+    /// The shell of this agent is in another folder now, and its next command begins there.
+    fn folder_changed(&self, _folder: &Path) {}
+
     /// A command goes on after its call returned. The session shows it, and a script waits for
     /// it before it ends.
     fn background_started(&self, id: &str, title: &str);
@@ -30,6 +41,11 @@ pub trait SessionHost: Send + Sync {
     /// Wake the model with `note`: the command ended, a line matched, or its time is up. An
     /// empty note wakes nobody, because the model already knows.
     fn background_event(&self, id: &str, note: String, ended: bool);
+
+    /// Variables that commands have in the sandbox and never outside it.
+    fn lost_outside(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// The mode that holds now. It can change while the session runs.
     fn permission_mode(&self) -> PermissionMode {
@@ -48,6 +64,8 @@ pub struct AgentRequest {
     pub isolation: Isolation,
     /// Go on with an earlier agent, with everything it knows.
     pub resume: Option<String>,
+    /// The call that asks for it.
+    pub call_id: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

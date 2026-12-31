@@ -61,8 +61,8 @@ async fn a_folded_result_opens_and_is_complete() {
     let terminal = ready(&stage, &[]);
     terminal.resize(90, 100).unwrap();
     say(&terminal, "read it");
-    terminal.wait_for("I read it.").unwrap();
-    assert!(!terminal.screen().contains("row 30 of the file"), "folded\n{}", terminal.screen());
+    let screen = terminal.wait_for("I read it.").unwrap();
+    assert!(!screen.contains("row 30 of the file"), "folded\n{screen}");
     terminal.press(Key::Ctrl('o')).unwrap();
     terminal.wait_for("▸").unwrap();
     // The answer comes after it, and what the program says about the turn.
@@ -75,8 +75,7 @@ async fn a_folded_result_opens_and_is_complete() {
     }
     terminal.wait_for("▸ Read").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("row 60 of the file").unwrap();
-    let screen = terminal.screen();
+    let screen = terminal.wait_for("row 60 of the file").unwrap();
     assert!((1..=60).all(|line| screen.contains(&format!("row {line} of the file"))), "{screen}");
 }
 
@@ -141,8 +140,7 @@ async fn characters_nobody_can_see_are_shown() {
     let stage = Stage::new([Reply::text("pay\u{200b}pal and \u{202e}evil")]).await;
     let terminal = ready(&stage, &[]);
     say(&terminal, "go");
-    terminal.wait_for("evil").unwrap();
-    let screen = terminal.screen().to_lowercase();
+    let screen = terminal.wait_for("evil").unwrap().to_lowercase();
     let line = screen.lines().find(|line| line.contains("evil")).unwrap();
     assert!(line.contains("200b") && line.contains("202e"), "{line:?}");
 }
@@ -194,8 +192,8 @@ async fn without_colors_every_state_has_its_word() {
     say(&terminal, "go");
     terminal.wait_for("+ two").unwrap();
     terminal.wait_for("− one").unwrap();
-    terminal.wait_until("the marked row", |screen| screen.contains("› 1  Yes")).unwrap();
-    assert!(terminal.screen().contains("failed"), "{}", terminal.screen());
+    let screen = terminal.wait_until("the marked row", |screen| screen.contains("› 1  Yes")).unwrap();
+    assert!(screen.contains("failed"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Done.").unwrap();
     let raw = raw(&terminal);
@@ -263,13 +261,12 @@ async fn foreign_text_goes_away_with_ctrl_l() {
     let before = terminal.raw_output().len();
     terminal.press(Key::Ctrl('l')).unwrap();
     terminal
-        .wait_until("a whole new frame", |_| {
+        .wait_until("a whole new frame", |screen| {
             let raw = terminal.raw_output();
             let new = String::from_utf8_lossy(&raw[before..]).into_owned();
-            new.contains("\x1b[2J") && new.contains("my") && new.contains("draft")
+            new.contains("\x1b[2J") && new.contains("my") && screen.contains("› my draft")
         })
         .unwrap();
-    assert!(terminal.screen().contains("› my draft"));
 }
 
 /// F-0358, F-0362, F-0216: chosen in the session; the next request has them, and the
@@ -351,11 +348,7 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     terminal.type_text("/status").unwrap();
     terminal.wait_for("› /status").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("This session").unwrap();
-    let screen = terminal.screen();
-    // A long path goes over several rows, in the middle of a word.
-    let joined: String = screen.split_whitespace().collect();
-    for part in [
+    let parts = [
         env!("CARGO_PKG_VERSION"),
         "test/model",
         "low",
@@ -364,9 +357,14 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
         "1allow,1deny",
         "settings.json:",
         "Thinkingsetin",
-    ] {
-        assert!(joined.contains(part), "{part} is missing\n{screen}");
-    }
+    ];
+    // It opens at once, and what has to be read from files comes a moment later.
+    let is_whole = |screen: &str| {
+        // A long path goes over several rows, in the middle of a word.
+        let joined: String = screen.split_whitespace().collect();
+        parts.iter().all(|part| joined.contains(part))
+    };
+    let screen = terminal.wait_until(&format!("all of {parts:?}"), is_whole).unwrap();
     assert!(screen.contains("esc to stop"), "the answer goes on\n{screen}");
 }
 
@@ -389,8 +387,8 @@ async fn one_yes_covers_the_edits_of_the_session() {
     {
         terminal.wait_for(part).unwrap();
     }
-    terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
-    assert!(terminal.screen().contains("2  Yes, and don't ask again for edits in this session"));
+    let screen = terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+    assert!(screen.contains("2  Yes, and don't ask again for edits in this session"), "{screen}");
     terminal.type_text("2").unwrap();
     terminal.wait_for("Both are changed.").unwrap();
     assert_eq!(stage.read("a.txt"), "one\n2\n3\nfour\n");
@@ -402,18 +400,21 @@ async fn one_yes_covers_the_edits_of_the_session() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(unix)]
 async fn a_status_line_of_ones_own() {
-    let stage = Stage::new([Reply::text("Done.")]).await;
+    // It says its price itself: the list with the prices can come later than a quick answer.
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 10, "cost": 0.002}});
+    let stage = Stage::new([Reply::chunks(vec![done])]).await;
     stage.write(".git/HEAD", "ref: refs/heads/fix/retry\n");
     let folder = stage.home.path().join("blinkcode");
     std::fs::create_dir_all(&folder).unwrap();
-    let script = "cat > \"$HOME/told.json\"; printf '\\033[32mmine %s\\033[0m \\033]8;;https://example.com/7\\033\\\\#7\\033]8;;\\033\\\\\\nsecond row' \
+    // Moved into place, so that nobody reads half of it.
+    let script = "cat > \"$HOME/told\"; mv \"$HOME/told\" \"$HOME/told.json\"; printf '\\033[32mmine %s\\033[0m \\033]8;;https://example.com/7\\033\\\\#7\\033]8;;\\033\\\\\\nsecond row' \
                   \"$(grep -o '\"turns\":[0-9]*' \"$HOME/told.json\")\"; [ -z \"$BLINK_API_KEY\" ] || printf ' key!'";
     let settings = json!({"statusLine": {"command": script}});
     std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
     let terminal = ready(&stage, &[]);
     terminal.wait_for("mine \"turns\":0 #7").unwrap();
-    terminal.wait_for("second row").unwrap();
-    let screen = terminal.screen();
+    let screen = terminal.wait_for("second row").unwrap();
     assert!(screen.find("Asks first") < screen.find("mine") && !screen.contains("key!"), "{screen}");
     let raw = raw(&terminal);
     assert!(raw.contains("38;5;2") && raw.contains("https://example.com/7"), "its color and its link");
@@ -429,4 +430,526 @@ async fn a_status_line_of_ones_own() {
     assert_eq!(told["workspace"]["branch"], "fix/retry");
     assert_eq!(told["context_window"]["used_tokens"], 110);
     assert!(told["cost"]["total_cost_usd"].as_f64().unwrap() > 0.0, "{told}");
+}
+
+/// F-0618: each view has its own changes, new files too, and none of the others'.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_changes_of_a_turn_a_commit_and_a_branch() {
+    let stage = Stage::new([]).await;
+    let git = "git -c user.name=t -c user.email=t@example.com";
+    let set_up = format!(
+        "git init -q -b main . && printf 'one\\ntwo\\n' > a.txt && echo kept > b.txt && git add a.txt b.txt \
+         && {git} commit -qm start && git switch -qc work && echo branch > on-branch.txt \
+         && git add on-branch.txt && {git} commit -qm more"
+    );
+    let done =
+        std::process::Command::new("sh").args(["-c", &set_up]).current_dir(stage.project.path()).status();
+    assert!(done.unwrap().success());
+    let path = |name: &str| stage.project.path().join(name);
+    for (id, name, old, new) in [("1", "a.txt", "one", "ONE"), ("2", "b.txt", "kept", "changed")] {
+        let arguments = json!({"file_path": path(name), "old_string": old, "new_string": new});
+        stage.model.push(Reply::tool_calls(&[(&format!("r{id}"), "Read", json!({"file_path": path(name)}))]));
+        stage.model.push(Reply::tool_calls(&[(&format!("e{id}"), "Edit", arguments)]));
+        stage.model.push(Reply::text(&format!("Turn {id} is done.")));
+    }
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    for turn in ["1", "2"] {
+        say(&terminal, &format!("change number {turn}"));
+        terminal.wait_for(&format!("Turn {turn} is done.")).unwrap();
+        wait_for_the_end(&terminal);
+    }
+    stage.write("not-known.txt", "brand new\n");
+    let view = |what: &str, title: &str| {
+        terminal.type_text(&format!("/diff {what}")).unwrap();
+        terminal.wait_for(&format!("› /diff {what}")).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for(title).unwrap();
+        terminal.wait_for("▸").unwrap();
+        let screen = terminal.screen();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("the prompt again", |screen| !screen.contains("▸")).unwrap();
+        screen[screen.find(title).unwrap()..].to_owned()
+    };
+    let turn = view("turn 1", "Changed in turn 1: 1 file, +1 −1");
+    assert!(turn.contains("+ ONE") && !turn.contains("b.txt"), "{turn}");
+    let commit = view("commit", "Changed since the last commit: 3 files, +3 −2");
+    assert!(commit.contains("+ brand new") && commit.contains("+ changed"), "{commit}");
+    assert!(!commit.contains("on-branch.txt"), "{commit}");
+    let branch = view("branch", "Changed on this branch: 4 files, +4 −2");
+    assert!(branch.contains("on-branch.txt") && branch.contains("+ ONE"), "{branch}");
+}
+
+/// F-0577: one press doesn't end it. Afterwards the terminal is as it was, and the line that is
+/// left opens the session again.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn leaving_restores_the_terminal_and_says_how_to_go_on() {
+    let stage = Stage::new([]).await;
+    // macOS sets `pendin` by itself while keys are waiting.
+    let script = "settings() { stty -a | sed 's/-*pendin//'; }; settings > before; echo earlier text; \
+                  \"$BLINKCODE\" \"$@\"; echo \"code=$?\"; settings > after; diff before after && echo same settings; \
+                  read go_on; \"$BLINKCODE\" --resume \"$go_on\"";
+    let ways: [&dyn Fn(&Terminal); 3] = [
+        &|terminal| {
+            terminal.type_text("/exit").unwrap();
+            terminal.wait_for("› /exit").unwrap();
+            terminal.press(Key::Enter).unwrap();
+        },
+        &|terminal| twice(terminal, 'd'),
+        &|terminal| twice(terminal, 'c'),
+    ];
+    for leave in ways {
+        stage.model.push(Reply::text("The answer is 42."));
+        let terminal = open_shell(&stage, script, &[]);
+        terminal.wait_for("Model    model").unwrap();
+        say(&terminal, "what is it?");
+        terminal.wait_for("The answer is 42.").unwrap();
+        wait_for_the_end(&terminal);
+        leave(&terminal);
+        terminal.wait_for("code=0").unwrap();
+        terminal.wait_for("same settings").unwrap();
+        let screen = terminal.screen();
+        assert!(screen.contains("earlier text") && !screen.contains("Ask for anything"), "{screen}");
+        let seen = raw(&terminal);
+        let end = &seen[seen.rfind("\x1b[?1049l").unwrap() - 200..];
+        for code in ["?2004l", "?1006l", "?1004l", "?25h", "<u"] {
+            assert!(end.contains(&format!("\x1b[{code}")), "{code} is missing in {end:?}");
+        }
+        let line = screen.lines().find(|line| line.contains("--resume")).unwrap();
+        terminal.type_text(&format!("{}\r", line.split_whitespace().last().unwrap())).unwrap();
+        terminal.wait_for("The answer is 42.").unwrap();
+        terminal.wait_for("› what is it?").unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn twice(terminal: &Terminal, letter: char) {
+    terminal.press(Key::Ctrl(letter)).unwrap();
+    terminal.wait_for(&format!("ctrl+{letter} again leaves")).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!terminal.screen().contains("code="), "one press doesn't end it");
+    terminal.press(Key::Ctrl(letter)).unwrap();
+}
+
+/// F-0610: by block, by prompt, to both ends, and each block is opened or copied with a key.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn every_block_is_reached_and_copied_with_the_keyboard() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "the content\n");
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::text("The first answer."));
+    stage.model.push(Reply::text("The second answer."));
+    let terminal = ready(&stage, &[("SSH_CONNECTION", "1 2 3 4"), ("SSH_TTY", "/dev/pts/1")]);
+    for (prompt, answer) in
+        [("first question", "The first answer."), ("second question", "The second answer.")]
+    {
+        say(&terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        wait_for_the_end(&terminal);
+    }
+    let copied = || {
+        let seen = raw(&terminal);
+        let codes = seen.split("\x1b]52;c;").skip(1);
+        codes.map(|code| decoded(&code[..code.find(['\x07', '\x1b']).unwrap()])).collect::<Vec<_>>()
+    };
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("▸").unwrap();
+    // To the start, then block by block to the end, each one copied.
+    terminal.type_text("g").unwrap();
+    for block in 0..8 {
+        terminal.type_text("c").unwrap();
+        terminal.wait_until("a copy", |_| copied().len() > block).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        terminal.type_text("j").unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    let all = copied();
+    for block in
+        ["first question", "the content", "The first answer.", "second question", "The second answer."]
+    {
+        assert!(all.iter().any(|text| text.contains(block)), "{block} is missing in {all:?}");
+    }
+    for (key, block) in [("{", "second question"), ("{", "first question"), ("}", "second question")] {
+        let before = copied().len();
+        terminal.type_text(key).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        terminal.type_text("c").unwrap();
+        terminal.wait_until("a copy", |_| copied().len() > before).unwrap();
+        assert_eq!(copied().last().unwrap(), block);
+    }
+    terminal.press(Key::Escape).unwrap();
+    terminal.type_text("and on").unwrap();
+    terminal.wait_for("› and on").unwrap();
+}
+
+/// F-0639: one for a question and one for the end, while the window is in the back; none while
+/// it is in front.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_notice_only_while_somebody_looks_elsewhere() {
+    for is_away in [true, false] {
+        let stage = Stage::new([]).await;
+        let path = stage.write("a.txt", "one\n");
+        let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+        stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+        stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]).with_pause(Duration::from_millis(100)));
+        stage.model.push(Reply::text("Done.").with_pause(Duration::from_millis(300)));
+        let terminal = ready(&stage, &[("TERM_PROGRAM", "iTerm.app")]);
+        say(&terminal, "go");
+        let elsewhere = || {
+            if is_away {
+                terminal.send(b"\x1b[O").unwrap();
+            }
+        };
+        elsewhere();
+        terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+        let notices = || raw(&terminal).matches("\x1b]9;").count();
+        assert_eq!(notices(), usize::from(is_away), "the question");
+        terminal.send(b"\x1b[I").unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        terminal.press(Key::Enter).unwrap();
+        elsewhere();
+        terminal.wait_for("Done.").unwrap();
+        wait_for_the_end(&terminal);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(notices(), 2 * usize::from(is_away), "the question and the end");
+    }
+}
+
+/// F-0650: into every screen and back, and the prompt is there each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_screen_opens_and_closes_with_the_keyboard() {
+    let stage = Stage::new([Reply::text("An answer.")]).await;
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "hello");
+    terminal.wait_for("An answer.").unwrap();
+    wait_for_the_end(&terminal);
+    let screens: [(&[u8], &str); 14] = [
+        (b"?", "Search earlier prompts"),
+        (b"\x10", "› /help"),
+        (b"\x12", "› hello"),
+        (b"\x14", "agents"),
+        (b"\x0f", "▸"),
+        (b"\x1b[112;3u", "context"),
+        (b"\x1b[116;3u", "For hard problems"),
+        (b"/theme ", "› auto"),
+        (b"/mode ", "› default"),
+        (b"/resume ", "/resume"),
+        (b"/usage\r", "Written by the model"),
+        (b"/status\r", "This session"),
+        (b"/trust\r", "nothing that waits"),
+        (b"/diff turn\r", "Nothing changed"),
+    ];
+    for (keys, shows) in screens {
+        // A person takes a moment before Enter, or it would be part of a paste.
+        let (typed, enter) = keys.split_at(keys.len() - usize::from(keys.ends_with(b"\r")));
+        terminal.send(typed).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        if !enter.is_empty() {
+            terminal.send(enter).unwrap();
+        }
+        terminal.wait_for(shows).unwrap();
+        terminal.press(Key::Escape).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        terminal.press(Key::Ctrl('u')).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        terminal.type_text("still here").unwrap();
+        terminal.wait_for("› still here").unwrap_or_else(|error| panic!("after {shows}: {error}"));
+        terminal.press(Key::Ctrl('u')).unwrap();
+        terminal.wait_until("an empty prompt", |screen| !screen.contains("still here")).unwrap();
+    }
+    assert_eq!(stage.asked().len(), 1);
+}
+
+/// F-0654: afterwards the whole conversation is in the terminal's own scrollback, once and in
+/// order, under what the shell printed before and above what it prints next.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn an_inline_session_stays_in_the_scrollback() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "one\n");
+    // On a Mac the folder for temporary files is a link, and the program works in the real one.
+    let path = if cfg!(unix) { path.canonicalize().unwrap() } else { path };
+    let long = |name: &str| (1..=30).map(|line| format!("- {name} line {line}\n")).collect::<String>();
+    stage.model.push(Reply::text(&long("first")));
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::text(&long("second")));
+    let script = "echo before; \"$BLINKCODE\" --inline; echo after";
+    let terminal = open_shell(&stage, script, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    for (prompt, last) in [("the first prompt", "first line 30"), ("the second prompt", "second line 30")] {
+        say(&terminal, prompt);
+        terminal.wait_for(last).unwrap();
+        wait_for_the_end(&terminal);
+    }
+    // While it runs, the prompt stands under the text, and lists open and close.
+    terminal.type_text("/").unwrap();
+    terminal.wait_for("› /help").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the list to close", |screen| !screen.contains("› /help")).unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    twice(&terminal, 'd');
+    terminal.wait_for("after").unwrap();
+
+    let seen = raw(&terminal);
+    assert!(
+        !seen.contains("\x1b[?1049h") && !seen.contains("\x1b[?1000h"),
+        "the window stays the terminal's"
+    );
+    let all = terminal.scrollback();
+    let mut from = 0;
+    let lines = |name: &str| (1..=30).map(|line| format!("{name} line {line}\n")).collect::<Vec<_>>();
+    let mut wanted = vec!["before\n".to_owned(), "› the first prompt".to_owned()];
+    wanted.extend(lines("first"));
+    wanted.extend(["› the second prompt".to_owned(), "Read     a.txt".to_owned()]);
+    wanted.extend(lines("second"));
+    wanted.push("after\n".to_owned());
+    for text in &wanted {
+        let at = all[from..]
+            .find(text.as_str())
+            .unwrap_or_else(|| panic!("{text:?} is missing or not in order in\n{all}"));
+        from += at + text.len();
+        assert_eq!(all.matches(text.as_str()).count(), 1, "{text:?} is there more than once in\n{all}");
+    }
+    assert!(!all.contains("Ask for anything"), "nothing of the prompt is left\n{all}");
+}
+
+/// F-0632: the list, a look into one, a word to it, back to the same draft; the others go on, and
+/// one is stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_are_watched_told_and_stopped() {
+    let stage = Stage::new([]).await;
+    let task = |part: &str| json!({"description": part, "prompt": format!("Work on {part}."), "run_in_background": true});
+    stage
+        .model
+        .push(Reply::tool_calls(&[("c1", "Task", task("the parser")), ("c2", "Task", task("the printer"))]));
+    // Neither ends by itself while the test looks at it.
+    let long = |part: &str| {
+        Reply::text(&format!("I look at {part}. {}", "word ".repeat(2_000)))
+            .with_pause(Duration::from_millis(50))
+    };
+    stage.model.answer_to("Work on the parser.", long("the parser"));
+    stage.model.answer_to("Work on the printer.", long("the printer"));
+    stage.model.push(Reply::text("Both are at work."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "go");
+    terminal.wait_for("Both are at work.").unwrap();
+    terminal.wait_for("2 agents").unwrap();
+    terminal.type_text("my draft").unwrap();
+    terminal.wait_for("› my draft").unwrap();
+
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("the parser").unwrap();
+    terminal.wait_for("the printer").unwrap();
+    terminal.type_text("printer").unwrap();
+    terminal.wait_until("only the one that fits", |screen| !screen.contains("the parser")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("I look at the printer.").unwrap();
+    assert!(!terminal.screen().contains("my draft"), "each has a prompt of its own");
+    say(&terminal, "be brief");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("› my draft").unwrap();
+    terminal.wait_for("Both are at work.").unwrap();
+    assert!(terminal.screen().contains("2 agents"), "looking stops nobody\n{}", terminal.screen());
+
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("the parser").unwrap();
+    terminal.type_text("parser").unwrap();
+    terminal.wait_until("only the one that fits", |screen| !screen.contains("the printer")).unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_for("ctrl+x again stops").unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    for _ in 0..2 {
+        terminal.press(Key::Escape).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    terminal.wait_for("1 agent ").unwrap();
+    terminal.wait_for("› my draft").unwrap();
+}
+
+/// F-0633: 200 agents, of which as many ask as may work at once. Tab goes to each question in
+/// turn, the list says who needs somebody, and a few letters find any of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_hundred_agents_are_grouped_filtered_and_the_ones_that_ask_come_in_turn() {
+    let stage = Stage::new([]).await;
+    let task = |n: usize| {
+        let input = json!({"description": format!("part {n}"), "prompt": format!("Work on part {n}."),
+            "run_in_background": true});
+        (format!("c{n}"), input)
+    };
+    let calls: Vec<_> = (1..=200).map(task).collect();
+    let calls: Vec<_> = calls.iter().map(|(id, input)| (id.as_str(), "Task", input.clone())).collect();
+    stage.model.push(Reply::tool_calls(&calls));
+    let path = stage.project.path().join("part.txt");
+    let write = json!({"file_path": path, "content": "x"});
+    stage.model.answer_to("Work on part", Reply::tool_calls(&[("w", "Write", write)]));
+    stage.model.push(Reply::text("All of them are at work."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "go");
+    // So many at once are asked about first.
+    terminal.wait_for("Let 200 agents work at the same time?").unwrap();
+    terminal.wait_for("› 1  Start them").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("15 more waiting").unwrap();
+
+    let asks = |screen: &str| {
+        let row = screen.lines().find(|row| row.contains("more waiting"))?;
+        Some(row.split(':').next()?.trim().to_owned())
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let first = asks(&terminal.screen()).unwrap();
+    let mut now = first.clone();
+    for _ in 0..16 {
+        seen.insert(now.clone());
+        terminal.press(Key::Tab).unwrap();
+        let is_next = |screen: &str| asks(screen).is_some_and(|name| name != now);
+        terminal.wait_until("the next one that asks", is_next).unwrap();
+        now = asks(&terminal.screen()).unwrap();
+    }
+    assert_eq!((seen.len(), now), (16, first), "each came once, and then the first again");
+    assert!(!path.exists(), "nobody said yes");
+
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("200 agents").unwrap();
+    terminal.wait_for("16 need you").unwrap();
+}
+
+/// F-0643: on a light screen every color that carries words has the contrast that reading needs,
+/// the marked theme is seen at once, and the chosen one is there at the next start.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn colors_are_readable_on_a_light_screen_and_a_theme_is_kept() {
+    use blinkcode_testkit::Answers;
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.rs", "// A note.\nfn one() -> u32 {\n    1\n}\n");
+    let edit = json!({"file_path": path, "old_string": "    1", "new_string": "    \"two\".len()"});
+    stage.model.push(Reply::tool_calls(&[
+        ("c1", "Read", json!({"file_path": path})),
+        ("c2", "Read", json!({"file_path": stage.project.path().join("missing.rs")})),
+    ]));
+    stage.model.push(Reply::tool_calls(&[("c3", "Edit", edit)]));
+    stage.model.push(Reply::text("## Done\n\n`one` is *changed*, see [the page](https://example.com).\n\n```rust\n// new\nlet a: u32 = 1;\n```"));
+    let light = || Answers::modern("rgb:20/24/2c", "rgb:ff/ff/ff");
+    let terminal = open_in(light(), &stage, ASKS, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "go");
+    terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("let a: u32 = 1;").unwrap();
+    wait_for_the_end(&terminal);
+    // The first frame may come before the terminal has said what its colors are.
+    let seen = raw(&terminal);
+    let told = seen.find("missing.rs").unwrap();
+    let checked = readable(&seen[told..], (0x20, 0x24, 0x2c), (0xff, 0xff, 0xff));
+    assert!(checked.len() >= 8, "only {checked:?} were seen");
+
+    let dark = |terminal: &Terminal| raw(terminal).contains("48;2;14;16;21");
+    assert!(!dark(&terminal));
+    terminal.type_text("/theme ").unwrap();
+    terminal.wait_for("› auto").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for("› dark").unwrap();
+    terminal.wait_until("the dark ground", |_| dark(&terminal)).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("dark, from now on").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let again = open_in(light(), &stage, &[], &[]);
+    again.wait_for("Model    model").unwrap();
+    again.wait_until("the dark ground", |_| dark(&again)).unwrap();
+}
+
+type Color = (u8, u8, u8);
+
+/// Every pair of colors that words are written in, each checked for the contrast of WCAG AA.
+#[cfg(unix)]
+fn readable(output: &str, text: Color, paper: Color) -> std::collections::BTreeSet<(Color, Color)> {
+    let light = |color: Color| {
+        let part = |value: u8| {
+            let value = f64::from(value) / 255.0;
+            if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(color.0) + 0.7152 * part(color.1) + 0.0722 * part(color.2)
+    };
+    let mut pairs = std::collections::BTreeSet::new();
+    let (mut ink, mut behind) = (text, paper);
+    for part in output.split('\x1b').skip(1) {
+        let Some((code, words)) = part.strip_prefix('[').and_then(|part| part.split_once('m')) else {
+            continue;
+        };
+        if !code.chars().all(|sign| sign.is_ascii_digit() || sign == ';') {
+            continue;
+        }
+        let numbers: Vec<u8> = code.split(';').map(|number| number.parse().unwrap_or(0)).collect();
+        (ink, behind) = (text, paper);
+        for at in 0..numbers.len() {
+            match numbers[at..] {
+                [38, 2, r, g, b, ..] => ink = (r, g, b),
+                [48, 2, r, g, b, ..] => behind = (r, g, b),
+                _ => {}
+            }
+        }
+        if words.chars().any(char::is_alphanumeric) {
+            let (a, b) = (light(ink), light(behind));
+            let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(contrast >= 4.4, "{ink:?} on {behind:?} has only {contrast:.1}: {words:?}");
+            pairs.insert((ink, behind));
+        }
+    }
+    _ = (ink, behind);
+    pairs
+}
+
+/// F-0556: the steps stand on the screen once, and each change of one is seen in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_steps_follows_each_change() {
+    let stage = Stage::new([]).await;
+    let steps = |id: &str, states: [&str; 3]| {
+        let names =
+            [("Read the parser", "Reading the parser"), ("Move it", "Moving it"), ("Test it", "Testing it")];
+        let todos: Vec<_> = names
+            .iter()
+            .zip(states)
+            .map(|((content, active), status)| json!({"content": content, "activeForm": active, "status": status}))
+            .collect();
+        Reply::tool_calls(&[(id, "TodoWrite", json!({"todos": todos}))])
+    };
+    // Each state stays until the test has seen it.
+    let path = stage.write("a.txt", "one\n");
+    let ask = |id: &str, old: &str, new: &str| {
+        Reply::tool_calls(&[(id, "Edit", json!({"file_path": path, "old_string": old, "new_string": new}))])
+    };
+    stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": path}))]));
+    stage.model.push(steps("s1", ["in_progress", "pending", "pending"]));
+    stage.model.push(ask("e1", "one", "two"));
+    stage.model.push(steps("s2", ["completed", "in_progress", "pending"]));
+    stage.model.push(ask("e2", "two", "three"));
+    stage.model.push(steps("s3", ["completed", "completed", "completed"]));
+    stage.model.push(Reply::text("Moved."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "move the parser");
+    // The row of each step, with its sign.
+    let signs = |screen: &str| {
+        let row =
+            |name: &str| screen.lines().find(|row| row.ends_with(name)).unwrap_or(name).trim().to_owned();
+        ["Read the parser", "Move it", "Test it"].map(row)
+    };
+    let yes = || {
+        let is_marked = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+        terminal.wait_until("the question to take a key", is_marked).unwrap();
+        let seen = signs(&terminal.screen());
+        terminal.press(Key::Enter).unwrap();
+        seen
+    };
+    assert_eq!(yes(), ["▸ Read the parser", "○ Move it", "○ Test it"]);
+    terminal.wait_for("three").unwrap();
+    assert_eq!(yes(), ["✓ Read the parser", "▸ Move it", "○ Test it"]);
+    terminal.wait_for("Moved.").unwrap();
+    wait_for_the_end(&terminal);
+    let screen = terminal.screen();
+    assert_eq!(signs(&screen), ["✓ Read the parser", "✓ Move it", "✓ Test it"], "{screen}");
+    assert_eq!(screen.matches("Test it").count(), 1, "one list, not three: {screen}");
 }
