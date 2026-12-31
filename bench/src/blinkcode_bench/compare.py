@@ -185,7 +185,11 @@ def main(arguments: Sequence[str] | None = None) -> None:
     ready = {
         arm.key: arm
         for arm in source.with_program(
-            arms, options.blinkcode, settings=options.blinkcode_settings, measure=options.blinkcode_measure
+            arms,
+            options.blinkcode,
+            settings=options.blinkcode_settings,
+            measure=options.blinkcode_measure,
+            max_budget_usd=options.trial_limit,
         )
     }
     settle(options.out, describe(options, model, list(ready.values()), tasks))

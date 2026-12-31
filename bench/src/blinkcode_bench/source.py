@@ -28,6 +28,7 @@ def with_program(
     *,
     settings: dict[str, object] | None = None,
     measure: str | None = None,
+    max_budget_usd: float | None = None,
 ) -> list[Arm]:
     """Gives our own arm its program and one registered benchmark ablation."""
     ready = []
@@ -40,6 +41,8 @@ def with_program(
                 extra["settings"] = settings
             if measure:
                 extra["measure"] = measure
+            if max_budget_usd is not None:
+                extra["max_budget_usd"] = max_budget_usd
             arm = dataclasses.replace(arm, kwargs={**arm.kwargs, **extra})
         ready.append(arm)
     return ready

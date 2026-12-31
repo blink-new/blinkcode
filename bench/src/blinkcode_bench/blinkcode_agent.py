@@ -61,6 +61,7 @@ class BlinkCode(BaseInstalledAgent):
         effort: str | None = None,
         context_window: int | None = None,
         max_output_tokens: int | None = None,
+        max_budget_usd: float | None = None,
         settings: dict[str, Any] | None = None,
         measure: str | None = None,
         **kwargs: Any,
@@ -70,6 +71,7 @@ class BlinkCode(BaseInstalledAgent):
         self._sha256 = sha256
         self._effort = effort
         self._sizes = {"contextWindow": context_window, "maxOutputTokens": max_output_tokens}
+        self._max_budget_usd = max_budget_usd
         self._extra_settings = settings or {}
         self._measure = measure
 
@@ -123,6 +125,8 @@ class BlinkCode(BaseInstalledAgent):
         ]  # fmt: skip
         if self._effort:
             words += ["--effort", self._effort]
+        if self._max_budget_usd is not None:
+            words += ["--max-budget-usd", str(self._max_budget_usd)]
         output = shlex.quote(str(self.environment_logs_dir / self._OUTPUT))
         # The exit code of the program counts, not that of `tee`. Errors stay out of the JSON.
         command = f"set -o pipefail; {shlex.join(words)} <{task} | tee {output}"

@@ -51,9 +51,12 @@ def test_source_records_ablation_in_blinkcode_arm(tmp_path):
     binary = tmp_path / "blinkcode"
     binary.write_bytes(b"scripted")
     arm = Arm("blinkcode", "Blink Code", "blinkcode_bench.blinkcode_agent:BlinkCode", "1", "-", "chat")
-    [ready] = with_program([arm], binary, settings={"review": {"when": "never"}}, measure="own-addresses")
+    [ready] = with_program(
+        [arm], binary, settings={"review": {"when": "never"}}, measure="own-addresses", max_budget_usd=5
+    )
     assert json.dumps(ready.kwargs["settings"], sort_keys=True) == '{"review": {"when": "never"}}'
     assert ready.kwargs["measure"] == "own-addresses"
+    assert ready.kwargs["max_budget_usd"] == 5
 
 
 def test_ablation_report_pairs_solve_time_cost_review_and_cache(tmp_path):
