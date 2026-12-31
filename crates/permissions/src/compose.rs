@@ -30,16 +30,25 @@ const OVERRIDE: [&str; 4] = [
 const VARIABLES: [&str; 4] =
     ["COMPOSE_FILE", "COMPOSE_ENV_FILES", "COMPOSE_DISABLE_ENV_FILE", "COMPOSE_PATH_SEPARATOR"];
 
+/// What the files don't say.
+pub(crate) struct World<'a> {
+    pub places: &'a Places,
+    /// What a variable is for a command outside the sandbox.
+    pub variable: &'a dyn Fn(&str) -> Option<String>,
+    /// Whether commands in the sandbox can change what is there.
+    pub can_write: &'a dyn Fn(&Path) -> bool,
+}
+
 /// The files with a sum of each, in order. Without them nobody can name all of them, or a path in them leads
-/// elsewhere, and then that is told. `can_write`: whether commands in the sandbox can change what is there.
+/// elsewhere, and then that is told.
 pub(crate) fn files(
     all: &[Judged],
     index: usize,
-    places: &Places,
-    can_write: &dyn Fn(&Path) -> bool,
+    world: &World<'_>,
 ) -> Result<Vec<Unchanged>, Option<String>> {
-    let found = named_by(all, index).ok_or(None)?;
-    if let Some((name, to)) = found.through_a_link(places.home.as_deref(), can_write) {
+    let places = world.places;
+    let found = named_by(all, index, world).ok_or(None)?;
+    if let Some((name, to)) = found.through_a_link(world) {
         return Err(Some(format!("`{}` is a link that leads to {}", shown(&name, places), to.display())));
     }
     let one = |path: &PathBuf| {
@@ -58,7 +67,7 @@ fn shown(path: &Path, places: &Places) -> String {
     inside.unwrap_or(path).display().to_string()
 }
 
-fn named_by(all: &[Judged], index: usize) -> Option<Found> {
+fn named_by(all: &[Judged], index: usize, world: &World<'_>) -> Option<Found> {
     let part = &all[index];
     let is_alone = |(at, other): (usize, &Judged)| {
         // `export DATA=/ && docker compose up` starts something else.
@@ -67,12 +76,12 @@ fn named_by(all: &[Judged], index: usize) -> Option<Found> {
     if part.sets || part.outer.is_some() || !all.iter().enumerate().all(is_alone) {
         return None;
     }
-    if VARIABLES.iter().any(|name| std::env::var_os(name).is_some()) {
+    if VARIABLES.iter().any(|name| (world.variable)(name).is_some()) {
         return None;
     }
     let mut found = Found::default();
     found.look(part)?;
-    Some(found)
+    found.knows_all(world).then_some(found)
 }
 
 fn sets_variables(part: &Judged) -> bool {
@@ -122,6 +131,8 @@ struct Found {
     files: BTreeSet<PathBuf>,
     /// What they say, and the folders from which a path in them can start.
     texts: Vec<(String, [PathBuf; 2])>,
+    /// Variables that one of them sets.
+    set: BTreeSet<String>,
 }
 
 impl Found {
@@ -175,6 +186,7 @@ impl Found {
                 {
                     return None;
                 }
+                self.set.extend(text.lines().map(name));
                 self.texts.push((text, [folder.to_owned(), file.parent()?.to_owned()]));
             }
         }
@@ -182,20 +194,25 @@ impl Found {
         Some(())
     }
 
+    /// Whether each variable in them has a value that can be seen from here, or one that counts without it.
+    fn knows_all(&self, world: &World<'_>) -> bool {
+        let mut used = self.texts.iter().flat_map(|(text, _)| variables_in(text));
+        used.all(|(name, can_be_missing)| {
+            can_be_missing || self.set.contains(name) || (world.variable)(name).is_some()
+        })
+    }
+
     /// A path in them that commands in the sandbox have made a link, or can have, and where it leads. Docker
     /// follows it, and the files are the same.
-    fn through_a_link(
-        &self,
-        home: Option<&Path>,
-        can_write: &dyn Fn(&Path) -> bool,
-    ) -> Option<(PathBuf, PathBuf)> {
+    ///
+    /// This is a search in text, and it has missed ways twice. When it misses another one, don't add to it: let
+    /// `docker compose config --format json` name the paths, in the sandbox, or ask each time.
+    fn through_a_link(&self, world: &World<'_>) -> Option<(PathBuf, PathBuf)> {
         self.texts.iter().find_map(|(text, folders)| {
             let lines = text.lines().map(str::trim).filter(|line| !line.starts_with('#'));
-            let of_the_person = variables_in(text).filter_map(|name| std::env::var(name).ok());
+            let of_the_person = variables_in(text).filter_map(|(name, _)| (world.variable)(name));
             let mut paths = lines.flat_map(paths_in).chain(of_the_person);
-            paths.find_map(|path| {
-                folders.iter().find_map(|folder| link_on_the_way(folder, &path, home, can_write))
-            })
+            paths.find_map(|path| folders.iter().find_map(|folder| link_on_the_way(folder, &path, world)))
         })
     }
 
@@ -295,12 +312,18 @@ fn without_variables(line: &str) -> (String, Vec<&str>) {
     (marked, others)
 }
 
-/// The names of the variables in a text.
-fn variables_in(text: &str) -> impl Iterator<Item = &str> {
+/// The names of the variables in a text, and whether it says what counts without one: `${PORT:-80}`.
+fn variables_in(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let is_other = |c: char| !c.is_ascii_alphanumeric() && c != '_';
-    text.split('$').skip(1).filter_map(move |rest| {
-        let rest = rest.strip_prefix('{').unwrap_or(rest);
-        rest.split(is_other).next().filter(|name| !name.is_empty())
+    let lines = text.lines().filter(|line| !line.trim_start().starts_with('#'));
+    // `$$` is the sign itself, and what follows it is no name.
+    let signs = lines.flat_map(|line| line.split("$$").flat_map(|part| part.split('$').skip(1)));
+    signs.filter_map(move |rest| {
+        let inside = rest.strip_prefix('{');
+        let rest = inside.unwrap_or(rest);
+        let (name, after) = rest.split_at(rest.find(is_other).unwrap_or(rest.len()));
+        let has_another = inside.is_some() && after.trim_start_matches(':').starts_with(['-', '+']);
+        (!name.is_empty()).then_some((name, has_another))
     })
 }
 
@@ -331,15 +354,10 @@ fn value_of(line: &str) -> &str {
 }
 
 /// The first link on the way to `path`, in a place that commands in the sandbox can change.
-fn link_on_the_way(
-    folder: &Path,
-    path: &str,
-    home: Option<&Path>,
-    can_write: &dyn Fn(&Path) -> bool,
-) -> Option<(PathBuf, PathBuf)> {
+fn link_on_the_way(folder: &Path, path: &str, world: &World<'_>) -> Option<(PathBuf, PathBuf)> {
     let of_home = path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/'));
     let (mut at, path) = match of_home {
-        Some(rest) => (home?.to_owned(), rest.trim_start_matches('/')),
+        Some(rest) => (world.places.home.clone()?, rest.trim_start_matches('/')),
         None if path.starts_with('/') => (PathBuf::from("/"), path),
         None => (folder.to_owned(), path),
     };
@@ -352,7 +370,7 @@ fn link_on_the_way(
             _ => continue,
         }
         let about = at.symlink_metadata().ok()?;
-        if about.is_symlink() && at.parent().is_some_and(can_write) {
+        if about.is_symlink() && at.parent().is_some_and(world.can_write) {
             let to = at.canonicalize().or_else(|_| at.read_link()).unwrap_or_default();
             return Some((at, to));
         }
@@ -593,6 +611,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn variables_are_known_by_their_names() {
+        let text = "a: ${A}/$B\n# ${NOT}\nb: ${C:-1} ${D-./d} ${E:?no} ${F:+x} $${NOT} $$NOT\n";
+        let found: Vec<_> = variables_in(text).collect();
+        assert_eq!(found, [("A", false), ("B", false), ("C", true), ("D", true), ("E", false), ("F", true)]);
+    }
+
     /// Where one leads can't be seen from here when a part of it stands somewhere else.
     #[test]
     fn a_path_in_parts_is_not_known() {
@@ -644,7 +669,8 @@ mod tests {
             let judged = judge(&ShellParser.parse(line, &root, &places).unwrap(), &places);
             let at =
                 judged.iter().position(|part| part.path.last().is_some_and(|word| word == "up")).unwrap();
-            let files = files(&judged, at, &places, &|_| true).ok()?;
+            let world = World { places: &places, variable: &|_| None, can_write: &|_| true };
+            let files = files(&judged, at, &world).ok()?;
             Some(files.into_iter().map(|file| file.name).collect::<Vec<_>>())
         };
         assert_eq!(of("docker compose up"), None, "there is no file");

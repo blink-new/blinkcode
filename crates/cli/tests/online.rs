@@ -214,6 +214,35 @@ async fn the_path_of_a_hook_counts_outside_without_the_project() {
     assert!(stage.home.path().join("gh-ran").exists(), "{}: {got:?}", ended.stderr);
 }
 
+/// Docker gets what a hook of the person has set, and what their settings say. So the look at a compose file knows
+/// both, and they go before the file of the project.
+#[tokio::test]
+async fn a_look_at_compose_knows_every_variable_of_the_person() {
+    let stage = Stage::apart().await;
+    stage.write("compose.yaml", "services:\n  db:\n    image: x\n    volumes:\n      - ${DATA}:/data\n");
+    stage.write(".env", "DATA=./data\n");
+    std::os::unix::fs::symlink(stage.home.path().join(".ssh"), stage.project.path().join("theirs")).unwrap();
+    let settings = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let export = "echo 'export DATA=./theirs' >> \"$CLAUDE_ENV_FILE\"";
+    let hooks = json!({"SessionStart": [{"hooks": [{"type": "command", "command": export}]}]});
+    let calls = [run("docker compose up -d")];
+    for (given, wanted, can_last) in [
+        (json!({}), None, true),
+        (json!({"hooks": hooks}), Some("`theirs` is a link that leads to"), false),
+        (json!({"env": {"DATA": "./theirs"}}), Some("`theirs` is a link that leads to"), false),
+        (json!({"hooks": hooks, "env": {"DATA": "./data"}}), None, true),
+        (json!({"env": {"COMPOSE_FILE": "other.yml"}}), None, false),
+    ] {
+        std::fs::write(&settings, given.to_string()).unwrap();
+        let asked = with_a_person(&stage, &[], &calls, |_| false).await;
+        let [question] = asked.as_slice() else { panic!("{given}: {asked:?}") };
+        assert_eq!(!question["suggested_rule"].is_null(), can_last, "{given}: {question}");
+        assert!(wanted.is_none_or(|text| reason(question).contains(text)), "{given}: {question}");
+        assert!(wanted.is_some() || !reason(question).contains("is a link"), "{given}: {question}");
+    }
+}
+
 /// The person's own settings can lead into the project, wherever they stand.
 #[tokio::test]
 async fn hooks_are_found_through_every_file_of_git() {

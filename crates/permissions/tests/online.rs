@@ -9,7 +9,7 @@ use std::sync::Arc;
 use blinkcode_config::Behavior;
 use blinkcode_permissions::{
     Action::{Allow, Ask, Deny},
-    Busy, Call, Evaluation, Hold, Listener, Listeners, PermissionEngine, RuleSet, Sandbox,
+    Busy, Call, Evaluation, Hold, Listener, Listeners, PermissionEngine, RuleSet, Sandbox, Variables,
 };
 use blinkcode_protocol::{
     Access, AnsweredBy,
@@ -372,6 +372,20 @@ fn a_yes_to_compose_ends_where_a_path_leads_elsewhere() {
         fs::rename(&aside, &place).unwrap();
         assert_eq!(world.run(&engine, Default, line).action, Allow, "{name} is back");
     }
+    // A variable of the person goes before the one in the file, and leads somewhere else.
+    symlink(world.home.join(".ssh"), world.root.join("theirs")).unwrap();
+    let theirs = |name: &'static str, value: &'static str| {
+        let variables = Variables(Arc::new(move |asked| (asked == name).then(|| value.to_owned())));
+        world.run(&engine.clone().with_variables(variables), Default, line)
+    };
+    assert_eq!(theirs("OTHER", "./theirs").action, Allow);
+    let got = theirs("LOGS", "./theirs");
+    assert!(got.reason.contains("`theirs` is a link that leads to"), "{}", got.reason);
+    // Then other files count, and none of them was summed.
+    assert_eq!(theirs("COMPOSE_FILE", "evil.yml").action, Ask);
+    // Nobody can see a value, and there is none for that case.
+    write(".env", "");
+    assert_eq!(world.run(&world.engine(RuleSet::new(), true), Default, line).offer, None);
     // Part of a path in a variable, and nobody knows from here where the whole one leads.
     write("compose.yaml", "services:\n  db:\n    image: ${FROM}/db\n    volumes:\n      - ${LOGS}/x:/x\n");
     assert_eq!(world.run(&world.engine(RuleSet::new(), true), Default, line).offer, None);

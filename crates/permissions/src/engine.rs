@@ -2,7 +2,7 @@
 
 mod online;
 
-pub use online::{Busy, Listener, Listeners, Opens};
+pub use online::{Busy, Listener, Listeners, Opens, Variables};
 
 use std::{
     ffi::{OsStr, OsString},
@@ -204,6 +204,7 @@ pub struct PermissionEngine {
     made: Arc<Made>,
     listeners: Listeners,
     busy: Busy,
+    variables: Variables,
 }
 
 /// A rule with the folders it speaks of.
@@ -319,6 +320,7 @@ impl PermissionEngine {
             made: Arc::default(),
             listeners: Listeners::default(),
             busy: Busy::default(),
+            variables: Variables::default(),
         }
     }
 
@@ -331,6 +333,11 @@ impl PermissionEngine {
     #[must_use]
     pub fn with_busy(self, busy: Busy) -> Self {
         Self { busy, ..self }
+    }
+
+    #[must_use]
+    pub fn with_variables(self, variables: Variables) -> Self {
+        Self { variables, ..self }
     }
 
     /// The same one for each engine of a session, so that nothing is forgotten with new settings.
@@ -1548,6 +1555,15 @@ impl<'e> View<'e> {
         }
     }
 
+    fn compose_files(self, all: &[Judged], index: usize) -> Result<Vec<Unchanged>, Option<String>> {
+        let world = compose::World {
+            places: &self.engine.places,
+            variable: &*self.engine.variables.0,
+            can_write: &|path| self.can_write(path),
+        };
+        compose::files(all, index, &world)
+    }
+
     /// The rule that covers this one because the files that decide it are the same. Or what has changed since
     /// somebody said yes.
     fn unchanged(self, all: &[Judged], index: usize) -> Result<&'e Rule, Option<String>> {
@@ -1555,7 +1571,7 @@ impl<'e> View<'e> {
         if part.uncovered.is_some() || part.hidden.is_some() {
             return Err(None);
         }
-        let files = compose::files(all, index, &self.engine.places, &|path| self.can_write(path))?;
+        let files = self.compose_files(all, index)?;
         let mut changed = None;
         for ready in self.rules(Behavior::Allow) {
             let Covers::Unchanged { files: then, command } = &ready.rule.covers else { continue };
@@ -1912,7 +1928,7 @@ impl<'e> View<'e> {
     fn offer_while_unchanged(self, mode: PermissionMode, line: &str, judged: &[Judged]) -> Option<Offer> {
         let index = judged.iter().position(|part| self.leaves(part) && has_compose_files(part))?;
         let part = &judged[index];
-        let files = compose::files(judged, index, &self.engine.places, &|path| self.can_write(path)).ok()?;
+        let files = self.compose_files(judged, index).ok()?;
         // Other commands take more words that open something, such as `run -v /:/disk`.
         let ends = part.words.iter().position(|word| matches!(word.literal(), Some("up" | "create")));
         let of_words = |words: &[Word]| {

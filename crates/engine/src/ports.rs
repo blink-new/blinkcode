@@ -324,6 +324,9 @@ pub trait Permissions: Send + Sync {
         Err("this version can't tell which scripts it runs".into())
     }
 
+    /// A hook of the person has set these for all commands from now on.
+    fn exported(&self, _variables: &[(String, String)]) {}
+
     /// Keep a rule the person chose with "always allow".
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String>;
 }
