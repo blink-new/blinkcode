@@ -6,11 +6,11 @@ use std::{
 };
 
 use blinkcode_config::{Config, HeldBack, RunFile};
-use blinkcode_tui::{self as tui, Trusted};
+use blinkcode_tui::{self as tui, ServerOrder, Trusted};
 use serde_json::Value;
 use similar::TextDiff;
 
-use super::status;
+use super::{servers::Desk, status};
 
 /// What waits for a yes, and the settings to write it to. Empty until the session has started.
 #[derive(Clone, Default)]
@@ -21,14 +21,31 @@ struct Held {
     things: Vec<HeldBack>,
     /// The first line of the session.
     start: Value,
+    servers: Option<Desk>,
 }
 
 impl Waiting {
     /// Remember what waits, and say it as the screen shows it.
-    pub fn hold(&self, config: Config, things: Vec<HeldBack>, start: Value) -> tui::HeldBack {
+    pub fn hold(
+        &self,
+        config: Config,
+        things: Vec<HeldBack>,
+        start: Value,
+        servers: Option<Desk>,
+    ) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things, start });
+        let held = Held { config, things, start, servers };
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
         shown
+    }
+
+    /// What the person wants with a server. A sign-in takes as long as it takes, and nothing else
+    /// waits for it.
+    pub fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
+        let waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let desk = waiting.as_ref().and_then(|held| held.servers.clone());
+        drop(waiting);
+        desk.ok_or("There are no servers in this session")?.do_this(name, order)
     }
 
     /// What `/status` says. Nothing before the session has started.
@@ -68,7 +85,7 @@ fn shown(config: &Config, held: &[HeldBack]) -> tui::HeldBack {
     }
 }
 
-fn thing(held: &HeldBack, root: &Path) -> tui::Held {
+pub fn thing(held: &HeldBack, root: &Path) -> tui::Held {
     // A plugin's or an agent's own rights have the name of who asks for them.
     let kind = match held.kind.as_str() {
         "hooks" => "Hook",

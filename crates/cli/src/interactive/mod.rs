@@ -12,6 +12,7 @@ mod folder;
 mod look;
 mod own_line;
 mod preview;
+mod servers;
 mod status;
 mod trust;
 
@@ -24,6 +25,7 @@ use blinkcode_tui::{App, CustomCommand, Ended, HeldBack, Inbox, Look, Options, S
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
+use servers::Desk;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use trust::Waiting;
@@ -138,7 +140,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, wanted: &Wanted, waits: Opti
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
     let plain = plain.then(|| wanted.forbidden.clone());
-    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
+    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting, inbox.clone()))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -165,7 +167,7 @@ struct Started {
     _scratch: Option<TempDir>,
 }
 
-async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
+async fn start(args: RunArgs, waiting: Waiting, inbox: Inbox) -> Result<Started, Failure> {
     let Assembled { session, session_id, start, notes, scratch, config, live, held, skills, handles } =
         assemble(Request { args: &args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
@@ -188,7 +190,9 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         facts.event(event);
     }
     before.extend(notes.into_iter().map(notice));
-    let held = waiting.hold(config.clone(), held, start);
+    let root = config.project().root.clone();
+    let desk = handles.servers.map(|servers| Desk::open(servers, root, inbox));
+    let held = waiting.hold(config.clone(), held, start, desk);
     let commands = commands::of(skills);
     let held_by = handles.held_by;
     Ok(Started {
