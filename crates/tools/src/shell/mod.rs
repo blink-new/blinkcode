@@ -16,8 +16,8 @@ use blinkcode_api::{CommandRequest, Confinement, Tool, ToolContext, ToolError, T
 use blinkcode_protocol::{Access, ToolSpec};
 use output::Output;
 use regex::Regex;
-pub use running::Shells;
 use running::{BY_THE_MODEL, Phase, Running, Start, Wake};
+pub use running::{Background, LeftRunning, Shells};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, sleep_until};
@@ -250,7 +250,7 @@ impl Bash {
             output: Output::new(options.output_limit, file, Arc::clone(&options.room)),
             live: Some(context.live.clone()),
             folder_mark: mark.into_bytes(),
-            log: log.map(|(_, file)| file),
+            log,
             is_confined,
             lost,
             limit: options.background_limit,
@@ -307,7 +307,8 @@ impl Bash {
         let file =
             running.file().map(|file| format!(" All output goes to {}.", file.display())).unwrap_or_default();
         let id = &running.id;
-        let note = format!("[{id} runs in the background. You are told when it ends{on}.{file}]");
+        let alone = alone(&context.confinement);
+        let note = format!("[{id} runs in the background. You are told when it ends{on}{alone}.{file}]");
         Ok(output(join(&said, &note), None, running))
     }
 
@@ -317,9 +318,11 @@ impl Bash {
             && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
         {
             running.take_fresh();
+            let after = if context.session.outlives_the_answer() { "" } else { ", also when you are done" };
             notes.push_str(&format!(
-                "[something it started goes on as {0}; KillShell stops it]\n",
-                running.id
+                "[something it started goes on as {0}{after}; KillShell stops it{1}]\n",
+                running.id,
+                alone(&context.confinement)
             ));
         }
         finished(running, code, &notes, &context.confinement)
@@ -423,6 +426,16 @@ fn output(mut text: String, code: Option<i32>, running: &Running) -> ToolOutput 
         "file": running.file(),
     });
     ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(text) }
+}
+
+/// A server is of no use to anybody there, and models don't know it.
+fn alone(confinement: &Confinement) -> &'static str {
+    match confinement {
+        Confinement::None => "",
+        Confinement::Sandbox { .. } => {
+            ". Inside the sandbox nobody outside can connect to it: a server for others needs unconfined_reason"
+        }
+    }
 }
 
 fn join(said: &str, notes: &str) -> String {

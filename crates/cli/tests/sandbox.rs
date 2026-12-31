@@ -580,15 +580,10 @@ async fn a_background_command_reports_its_end() {
 #[tokio::test]
 async fn a_run_does_not_wait_for_a_command_that_took_too_long() {
     let stage = stage().await;
-    let slow = |command: &str| ("Bash", json!({"command": command, "timeout": 1000}));
-    for call in [slow("sleep 600; echo never"), run("sleep 601 > /dev/null 2>&1 & echo left")] {
-        plan(&stage, std::slice::from_ref(&call));
-        let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(GO)).await;
-        let ended = ended.unwrap_or_else(|_| panic!("the run ends: {call:?}"));
-        assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
-        assert!(ended.stderr.contains("shell_1 took longer than its time"), "{}", ended.stderr);
-    }
-    assert!(results(&stage)[0].contains("goes on as shell_1"), "{:?}", results(&stage));
+    plan(&stage, &[("Bash", json!({"command": "echo $$ > pid; exec sleep 600", "timeout": 1000}))]);
+    let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(GO)).await.expect("the run ends");
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("shell_1 took longer than its time"), "{}", ended.stderr);
 }
 
 /// F-0526

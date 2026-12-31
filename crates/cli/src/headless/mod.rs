@@ -15,6 +15,7 @@ use blinkcode_protocol::{
     Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, Receipt, Role, Schedule, ToolCall,
     TurnOutcome, Usage, When,
 };
+use blinkcode_tools::{Background, LeftRunning};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
@@ -130,6 +131,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         verbose: args.verbose,
         max_time: args.max_time,
         keep_running: false,
+        background: handles.background,
         session_id,
         start,
         live,
@@ -154,6 +156,7 @@ struct Run {
     max_time: Option<Duration>,
     /// Background commands live on by themselves, so nothing waits for them.
     keep_running: bool,
+    background: Background,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
@@ -194,6 +197,7 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
         printer.line(run.start.to_string()).await;
     }
     let forced = drive(&session, input, &run, &mut report, &mut printer, (signals, began)).await;
+    leave(&run, &mut report, forced.is_none()).await;
     session.send(Command::Shutdown).await;
     while let Some(event) = session.next_event().await {
         show(&event, &run, &mut report, &mut printer).await;
@@ -204,6 +208,27 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
     }
     finish(&session, &run, &report, exit, began.elapsed(), &mut printer).await;
     if printer.close().await { exit } else { Exit::ReaderGone }
+}
+
+/// What a shell would leave running, we leave running, and say so. The rest ends with this run.
+async fn leave(run: &Run, report: &mut Report, is_done: bool) {
+    report.left = run.background.leave(is_done).await;
+    for left in &mut report.left {
+        // Such a session takes its files with it.
+        left.file = left.file.take().filter(|_| run._scratch.is_none());
+        report.late.remove(&left.id);
+        let command = left.command.lines().next().unwrap_or_default();
+        let end = end_of(left).map(|end| format!(" End it with `{end}`.")).unwrap_or_default();
+        let file = left.file.as_ref().map(|file| format!(" It prints to {}.", file.display()));
+        note(&format!("{} goes on after this run: {command}.{end}{}", left.id, file.unwrap_or_default()));
+    }
+    for (id, title) in &report.late {
+        note(&format!("{id} took longer than its time and ends with this run: {title}"));
+    }
+}
+
+fn end_of(left: &LeftRunning) -> Option<String> {
+    left.group.map(|group| format!("kill -- -{group}"))
 }
 
 /// Reads events until the work is done. Returns the exit code when something other than the
@@ -288,17 +313,12 @@ async fn drive(
                         send(session, order, run, printer).await;
                         None
                     }
-                    (None, None) => {
-                        for (id, title) in &report.late {
-                            note(&format!("{id} took longer than its time and ends with this run: {title}"));
-                        }
-                        return forced;
-                    }
+                    (None, None) => return forced,
                 }
             }
             () = &mut quiet, if !lines.is_open() && !report.background.is_empty() && report.agents == 0 && !report.in_turn => {
                 let count = report.background.len();
-                note(&format!("{count} background commands said nothing for 10 minutes and are ended."));
+                note(&format!("{count} background commands said nothing for 10 minutes. This run doesn't wait longer."));
                 return None;
             }
         };
@@ -428,6 +448,8 @@ struct Report {
     background: BTreeSet<String>,
     /// Those whose time was up. They end with the run.
     late: BTreeMap<String, String>,
+    /// What goes on when this run is over.
+    left: Vec<LeftRunning>,
     /// Agents at work.
     agents: usize,
     in_turn: bool,
@@ -673,6 +695,13 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
         "modelUsage": models,
         "permission_denials": report.denials,
         "receipt": report.receipt,
+        "left_running": report.left.iter().map(|left| json!({
+            "id": left.id,
+            "command": left.command,
+            "process_group": left.group,
+            "output": left.file,
+            "end_with": end_of(left),
+        })).collect::<Vec<_>>(),
     });
     if let Some(value) = &report.structured {
         result["structured_output"] = value.clone();

@@ -8,6 +8,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use blinkcode_protocol::Access;
+use blinkcode_tools::Background;
 use serde_json::json;
 use support::Bench;
 
@@ -329,6 +330,41 @@ async fn the_end_of_the_session_ends_its_commands_unless_told_otherwise() {
         assert_eq!(runs(), keep);
         let _ = std::process::Command::new("pkill").args(["-f", "date > beat"]).status();
         drop(bench);
+    }
+}
+
+/// The end of a run lets go of what a command left behind. What the model sent to the background goes on only when
+/// that is wanted, and a command in a terminal never does, because its terminal goes.
+#[tokio::test]
+async fn the_end_of_a_run_lets_go_of_what_stays() {
+    for wanted in [true, false] {
+        let background = Background::default();
+        let bench = Bench::with(|options| options.background = background.clone());
+        let beat = |name: &str| format!("while true; do echo {name}; echo x >> {name}; sleep 0.1; done");
+        let sent =
+            |name: &str, tty: bool| json!({"command": beat(name), "run_in_background": true, "tty": tty});
+        bench.ok("Bash", json!({"command": format!("({}) & echo up", beat("left"))})).await;
+        bench.ok("Bash", sent("sent", false)).await;
+        bench.ok("Bash", sent("terminal", true)).await;
+        let left = background.leave(wanted).await;
+        let names: Vec<&str> = left.iter().map(|left| left.id.as_str()).collect();
+        assert_eq!(names, if wanted { vec!["shell_1", "shell_2"] } else { vec!["shell_1"] });
+        let bench = support::without_tools(bench);
+        let size = |name: &str| bench.root().join(name).metadata().map_or(0, |about| about.len());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let before = ["left", "sent", "terminal"].map(size);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let grew = ["left", "sent", "terminal"]
+            .map(size)
+            .iter()
+            .zip(before)
+            .map(|(now, then)| *now > then)
+            .collect::<Vec<_>>();
+        for left in &left {
+            let group = format!("-{}", left.group.unwrap());
+            std::process::Command::new("kill").args(["--", &group]).status().unwrap();
+        }
+        assert_eq!(grew, [true, wanted, false]);
     }
 }
 

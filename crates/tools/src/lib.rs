@@ -29,6 +29,7 @@ pub use options::{
     EditForm, Helper, HoldHelpers, RoomFor, SearchHit, SearchProvider, SearchQuery, ToolOptions, Variables,
     disk_has_room,
 };
+pub use shell::{Background, LeftRunning};
 pub use web::{BlinkSearch, searches_of_this_person};
 
 /// Every built-in tool, for one session.
