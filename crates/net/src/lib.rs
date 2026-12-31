@@ -19,6 +19,7 @@ mod settings;
 
 use std::{
     fs,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
@@ -220,15 +221,52 @@ fn builder(settings: &Settings, route: Route) -> Result<ClientBuilder, NetError>
     roots.extend(mozilla::roots_when_missing(&openssl_probe::probe()));
     builder = builder.tls_certs_merge(roots);
     if let Some(path) = &settings.client_certificate {
-        let pem = fs::read(path).map_err(|e| NetError::file("client certificate", path, &e))?;
-        builder = builder.identity(Identity::from_pem(&pem).map_err(|_| {
-            NetError::settings(format!(
-                "{} must hold a certificate and its private key, both as PEM.",
-                path.display()
-            ))
-        })?);
+        builder = builder.identity(identity(path)?);
     }
     Ok(builder)
+}
+
+/// What a person set for the network and whether it can be used, in words. A proxy is shown without
+/// its password. Nothing is sent.
+pub fn settings_in_words(settings: &Settings) -> Vec<(&'static str, String)> {
+    let mut said = Vec::new();
+    let addresses = [&settings.https_proxy, &settings.http_proxy].into_iter().flatten();
+    let mut addresses: Vec<String> = addresses.map(|address| failure::shown(address)).collect();
+    addresses.dedup();
+    if !addresses.is_empty() {
+        said.push((
+            "Proxy",
+            match (proxies(settings), &settings.no_proxy) {
+                (Err(error), _) => format!("can't be used. {}", error.message),
+                (Ok(_), Some(hosts)) => format!("{}, but not for {hosts}", addresses.join(" and ")),
+                (Ok(_), None) => addresses.join(" and "),
+            },
+        ));
+    }
+    for path in &settings.extra_certificates {
+        said.push((
+            "Certificates",
+            match roots_in(path) {
+                Err(error) => format!("can't be used. {}", error.message),
+                Ok(roots) => format!("{}, {} in it", path.display(), roots.len()),
+            },
+        ));
+    }
+    if let Some(path) = &settings.client_certificate {
+        let shown = |error: NetError| format!("can't be used. {}", error.message);
+        said.push(("Own certificate", identity(path).map_or_else(shown, |_| path.display().to_string())));
+    }
+    said
+}
+
+fn identity(path: &Path) -> Result<Identity, NetError> {
+    let pem = fs::read(path).map_err(|e| NetError::file("client certificate", path, &e))?;
+    Identity::from_pem(&pem).map_err(|_| {
+        NetError::settings(format!(
+            "{} must hold a certificate and its private key, both as PEM.",
+            path.display()
+        ))
+    })
 }
 
 /// None at all leaves the choice to the system's own proxy settings.
@@ -254,19 +292,19 @@ fn not_a_proxy(name: &str, address: &str) -> NetError {
 fn extra_roots(settings: &Settings) -> Result<Vec<Certificate>, NetError> {
     let mut roots = Vec::new();
     for path in &settings.extra_certificates {
-        let pem = fs::read(path).map_err(|e| NetError::file("certificate file", path, &e))?;
-        let before = roots.len();
-        for der in CertificateDer::pem_slice_iter(&pem).filter_map(Result::ok) {
-            // One odd certificate in a big bundle must not lock out the good ones.
-            if RootCertStore::empty().add(der.clone()).is_ok()
-                && let Ok(root) = Certificate::from_der(&der)
-            {
-                roots.push(root);
-            }
-        }
-        if roots.len() == before {
-            return Err(NetError::settings(format!("{} holds no certificate we can read.", path.display())));
-        }
+        roots.extend(roots_in(path)?);
+    }
+    Ok(roots)
+}
+
+fn roots_in(path: &Path) -> Result<Vec<Certificate>, NetError> {
+    let pem = fs::read(path).map_err(|e| NetError::file("certificate file", path, &e))?;
+    let all = CertificateDer::pem_slice_iter(&pem).filter_map(Result::ok);
+    // One odd certificate in a big bundle must not lock out the good ones.
+    let good = all.filter(|der| RootCertStore::empty().add(der.clone()).is_ok());
+    let roots: Vec<Certificate> = good.filter_map(|der| Certificate::from_der(&der).ok()).collect();
+    if roots.is_empty() {
+        return Err(NetError::settings(format!("{} holds no certificate we can read.", path.display())));
     }
     Ok(roots)
 }

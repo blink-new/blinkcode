@@ -7,9 +7,13 @@
 mod support;
 
 use blinkcode_judge::{NAMED, Own, questions};
-use blinkcode_testkit::{Key, Reply};
+use blinkcode_testkit::{FakeModel, Key, Reply};
 use serde_json::{Value, json};
-use support::{calls::*, person::open, *};
+use support::{
+    calls::*,
+    person::{open, say},
+    *,
+};
 
 const DECISIONS: &str = "/api/v1/ai/decisions";
 /// How the last message of a second look begins, and of nothing else.
@@ -413,4 +417,78 @@ async fn a_long_prompt_is_a_yes_when_it_was_typed_and_none_when_it_was_pasted() 
             assert!(heard.contains("ask the person for exactly this"), "{heard}");
         }
     }
+}
+
+/// F-0378, F-0407: a company that wants nothing kept has no judge that keeps what it is sent. Nothing of
+/// the case goes out, and why is said once and is what the agent hears.
+#[tokio::test]
+async fn a_judge_that_keeps_what_it_is_sent_is_never_asked_where_nothing_may_be_kept() {
+    let stage = Stage::apart().await;
+    let row = |id: &str, kept: &str| json!({"id": id, "zdr": kept, "supported_parameters": ["tools"]});
+    let listed = [
+        row("test/model", "some"),
+        row("typesafe-ai/jev-1.16.0", "none"),
+        row("anthropic/claude-haiku-5.5", "none"),
+    ];
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": listed})));
+    stage.model.route(DECISIONS, scores(&[]));
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    let rule =
+        json!({"providers": {"blink": {"keepsNothing": true}}, "policy": {"zeroDataRetentionOnly": true}});
+    std::fs::write(company.join("managed.json"), rule.to_string()).unwrap();
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
+        stage.end(command, None).await
+    };
+    // The list is what says who keeps nothing.
+    let models = run(&["models"]).await;
+    assert!(models.stdout.contains("test/model"), "{} {}", models.stdout, models.stderr);
+
+    plan(&stage, &[tool(&stage), tool(&stage)]);
+    let args = ["-p", "use the tool", "--model", "test/model", "--permission-mode", "auto"];
+    let ended = run(&[&args[..], &["--settings", NO_SANDBOX]].concat()).await;
+    let why = "No provider of typesafe-ai/jev-1.16.0 keeps nothing, and your company allows only providers that \
+               keep nothing.";
+    assert!(!has_run(&stage) && cases(&stage).is_empty(), "{}", ended.stderr);
+    let told = format!("so you are asked. `autoMode` in the settings names one. {why}");
+    assert_eq!(ended.stderr.matches(&told).count(), 1, "{}", ended.stderr);
+    let results = results(&stage);
+    assert!(results.len() == 2 && results.iter().all(|result| result.contains(why)), "{results:?}");
+}
+
+/// F-0358, F-0407: the judge is where the session is. After a change to another provider nothing the
+/// person wrote goes to the one before.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_judge_goes_along_to_another_provider() {
+    let stage = Stage::apart().await;
+    let letter = letter(&stage);
+    stage.model.route(DECISIONS, scores(&[]));
+    plan(&stage, &[tool(&stage)]);
+    let acme = FakeModel::start([]).await.unwrap();
+    acme.route("/v1/models", Reply::json(json!({"data": [{"id": "org/coder"}]})));
+    acme.answer_to(SECOND_LOOK, opinion("destroys", "none", ""));
+    let (name, input) = delete(&letter);
+    acme.push(Reply::tool_calls(&[("call_a", name, input)]));
+    acme.push(Reply::text("Not without you."));
+    let address = json!({"baseUrl": format!("{}/v1", acme.url())});
+    let settings = json!({"sandbox": {"enabled": false}, "providers": {"acme": address}}).to_string();
+    let terminal = open(&stage, &["--permission-mode", "auto", "--settings", &settings], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "use the tool");
+    terminal.wait_for("Done.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert!(has_run(&stage));
+
+    let change = "/model acme:org/coder";
+    say(&terminal, change);
+    terminal.wait_until("the change", |screen| !screen.contains(&format!("› {change}"))).unwrap();
+    say(&terminal, "now tidy up");
+    let screen = terminal.wait_for("Not without you.").unwrap();
+    assert!(letter.exists() && screen.contains("not allowed"), "{screen}");
+    assert_eq!(cases(&stage).len(), 1, "only of the turn before");
+    let judged = acme.requests().into_iter().filter(|request| request.body.to_string().contains(SECOND_LOOK));
+    let judged: Vec<String> = judged.map(|request| request.body.to_string()).collect();
+    assert!(judged.len() == 1 && judged[0].contains("now tidy up"), "{judged:?}");
 }

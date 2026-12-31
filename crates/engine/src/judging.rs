@@ -149,7 +149,8 @@ impl AgentHost {
     /// The task of an agent is judged before it starts, though it needs no permission.
     pub(crate) fn judged_too(&self, call: &ToolCall, verdict: Verdict) -> Verdict {
         let is_task = call.name == TASK && self.mode() == PermissionMode::Auto;
-        let can_judge = || self.shared.parts.judge.as_ref().is_some_and(|judge| !judge.models().is_empty());
+        let can_judge =
+            || self.shared.parts.judge.as_ref().is_some_and(|judge| !judge.models(&self.chosen()).is_empty());
         match verdict {
             Verdict::Allow { confinement, .. } if is_task && can_judge() => Verdict::Ask {
                 reason: "It gives this task to another agent.".into(),
@@ -177,7 +178,7 @@ impl AgentHost {
             Ok(case) => case,
             Err(why) => return Some(self.unsure(question.call, why)),
         };
-        let models = judge.models();
+        let models = judge.models(&case.model);
         let input = RULES + case.tokens();
         let infos: Vec<ModelInfo> =
             models.iter().map(|model| self.shared.parts.catalog.info(model)).collect();
@@ -226,6 +227,11 @@ impl AgentHost {
         Some(self.follows(question.call, answer?.ruling))
     }
 
+    /// The model the person chose, also when an agent has another one.
+    fn chosen(&self) -> String {
+        lock(&self.main().wanted).model.clone()
+    }
+
     /// Everything the judge may know. The words of the agent and what tools returned aren't in it.
     fn case(
         &self,
@@ -245,6 +251,7 @@ impl AgentHost {
         }
         let ran = lock(&self.ran);
         Ok(CallToJudge {
+            model: self.chosen(),
             tool: question.call.name.clone(),
             input: question.input.clone(),
             access: question.access.clone(),

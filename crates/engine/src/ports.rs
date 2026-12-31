@@ -107,6 +107,11 @@ pub trait ModelCatalog: Send + Sync {
         Ok(name.to_owned())
     }
 
+    /// Whether this model works with a tool. Some have two for one job, each made for other models.
+    fn fits(&self, _model: &str, _tool: &str) -> bool {
+        true
+    }
+
     /// The effort this model really works at when somebody chose this one, or none.
     fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
         chosen
@@ -441,8 +446,9 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
 /// Answers permission questions in place of the person, in the mode `auto`.
 #[async_trait::async_trait]
 pub trait Judge: Send + Sync {
-    /// The models that one answer may ask, each once. Money is set aside for all of them.
-    fn models(&self) -> Vec<String>;
+    /// The models that one answer may ask while the session works with this one, each once. Money is
+    /// set aside for all of them.
+    fn models(&self, model: &str) -> Vec<String>;
 
     /// Dropping the future hangs up.
     async fn judge(&self, call: &CallToJudge) -> Judgement;
@@ -451,6 +457,8 @@ pub trait Judge: Send + Sync {
 /// A call that the rules leave open, with all a judge may know about it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallToJudge {
+    /// The model the person chose for this session. Its provider reads their words anyway.
+    pub model: String,
     pub tool: String,
     pub input: Value,
     pub access: Access,

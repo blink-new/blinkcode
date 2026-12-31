@@ -32,7 +32,7 @@ struct Scripted {
 
 #[async_trait::async_trait]
 impl Judge for Scripted {
-    fn models(&self) -> Vec<String> {
+    fn models(&self, _: &str) -> Vec<String> {
         vec!["first".into(), "second".into()]
     }
 

@@ -50,7 +50,8 @@ pub struct ModelInfo {
     /// It answers yes-or-no questions with probabilities, see `Client::decide`. It can't talk.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub decides: bool,
-    /// Whether it can be asked for in a way that nobody keeps what it is sent.
+    /// Whether a provider behind the gateway keeps nothing when asked for that. It says nothing about
+    /// the gateway itself, so nobody may be told that this model keeps nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keeps_nothing: Option<bool>,
     /// The smallest Blink plan that has it.

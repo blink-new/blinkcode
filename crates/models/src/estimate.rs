@@ -93,6 +93,8 @@ pub fn estimate_part(part: &Part) -> u64 {
                 ToolContent::Image { data, .. } => estimate_picture(data),
             })
             .sum::<u64>(),
+        // The result beside it says the same in words, and only one of the two is sent.
+        Part::LateTools { .. } => 0,
     }
 }
 

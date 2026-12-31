@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     exit::Exit,
     out::{error, note},
-    session::{self, Assembled, Failure, Held, Live, Request},
+    session::{self, Assembled, Failure, Held, Live, Request, Switch},
 };
 
 pub mod args;
@@ -141,6 +141,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         background: handles.background,
         session_id,
         start,
+        switch: handles.switch,
         live,
     };
     Ok((session, input, run))
@@ -167,6 +168,7 @@ struct Run {
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
+    switch: Switch,
     live: Arc<Live>,
 }
 
@@ -365,7 +367,12 @@ async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer)
         line["isReplay"] = json!(true);
         printer.line(line.to_string()).await;
     }
-    session.send(order.command).await;
+    match run.switch.ready(order.command).await {
+        Ok(command) => {
+            session.send(command).await;
+        }
+        Err(problem) => note(&problem),
+    }
 }
 
 /// `-f` and `-i` name files as `@` does in a prompt, and one that isn't there ends the run.

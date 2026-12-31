@@ -8,7 +8,7 @@ use blinkcode_api::{ModelClient, ModelError, ModelStream};
 use blinkcode_protocol::{ModelEvent, ModelRequest, Part, Role, ToolContent};
 use futures_util::StreamExt;
 
-use crate::{Client, client::Refused, estimate_request};
+use crate::{Client, Providers, client::Refused, estimate_request};
 
 /// How often in a row a model fails before the next one is asked. The caller waits between two
 /// tries, so a short hiccup is over by then.
@@ -25,7 +25,7 @@ const LONG_WAIT: Duration = Duration::from_secs(60);
 ///
 /// It says nothing itself: the `Start` event names the model that answers.
 pub struct Fallback {
-    main: Client,
+    main: Providers,
     /// Each with the name its provider knows it by.
     others: Vec<(Client, String)>,
     conversations: Conversations,
@@ -45,7 +45,7 @@ struct Place {
 }
 
 impl Fallback {
-    pub fn new(main: Client, others: Vec<(Client, String)>) -> Self {
+    pub fn new(main: Providers, others: Vec<(Client, String)>) -> Self {
         Self { main, others, conversations: Conversations::default() }
     }
 

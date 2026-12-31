@@ -12,7 +12,7 @@ use blinkcode_engine::{CallToJudge, Files, Judge, Judgement, Ruling};
 use blinkcode_judge::{
     self as judge, Call, Case, Cutoffs, First, Is, Look, Own, PATIENCE, SECOND_PATIENCE, Said, Second, Server,
 };
-use blinkcode_models::{Client, Format};
+use blinkcode_models::{Client, Format, Providers};
 use blinkcode_permissions::{self as rules, Deed};
 use blinkcode_protocol::{
     Access, Effort, PermissionMode,
@@ -61,9 +61,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     draft.parts.judge = Some(Arc::new(Judges {
         live: Arc::clone(&ground.live),
         found: Arc::clone(&ground.found),
-        provider: ground.provider.name.clone(),
-        model: ground.provider.model.clone(),
-        client: ground.provider.client.clone(),
+        providers: draft.handles.providers.clone(),
         files: Arc::clone(&draft.parts.files),
         looked,
         mixes_pastes: ground.attended && !ground.marks_pastes,
@@ -84,10 +82,7 @@ fn can_be_auto(ground: &Ground<'_>, draft: &Draft) -> bool {
 struct Judges {
     live: Arc<Live>,
     found: Arc<Extensions>,
-    provider: String,
-    /// The model of the session, at the start.
-    model: String,
-    client: Client,
+    providers: Providers,
     files: Arc<dyn Files>,
     looked: Arc<Mutex<Option<Arc<Look>>>>,
     /// A person writes the prompts, and what they paste comes without a mark.
@@ -96,23 +91,44 @@ struct Judges {
     told: Mutex<String>,
 }
 
+/// Who judges in this moment.
+struct Now {
+    provider: String,
+    client: Client,
+    judge: judge::Judge,
+    /// Why one that would judge may not be sent anything.
+    refused: Option<String>,
+}
+
 impl Judges {
-    /// Who judges by the settings of now. The company's list of models counts for them too.
-    fn now(&self, config: &Config) -> judge::Judge {
+    /// Who judges by the settings of now, while the session works with this model. Always somebody at
+    /// its provider, so that what the person wrote goes to nobody who doesn't have it anyway. What the
+    /// company allows, and that nothing may be kept, counts for them too.
+    fn now(&self, config: &Config, model: &str) -> Now {
         let own = &config.settings().auto_mode;
-        let may = |model: &String| *model != OFF && config.policy().model(&self.provider, model).is_ok();
-        let usual = if self.provider == "openai" { FIRST_AT_OPENAI } else { FIRST };
+        let (provider, client, model) = self.providers.of(model);
+        let mut refused = None;
+        let mut may = |model: &String| {
+            let allowed = config.policy().model(&provider, client.name_there(model));
+            let problem = allowed.err().map(|refused| format!("{refused}."));
+            let problem = problem.or_else(|| client.retention_problem(model));
+            let may = problem.is_none();
+            refused = refused.take().or(problem);
+            may
+        };
+        let usual = if provider == "openai" { FIRST_AT_OPENAI } else { FIRST };
         let first = own.model.clone().unwrap_or_else(|| usual.to_owned());
-        let first = Some(first).filter(may).filter(|_| self.client.endpoint().decisions);
-        let usual = SECOND.iter().find(|(provider, ..)| *provider == self.provider);
+        let first = Some(first).filter(|model| model != OFF && client.endpoint().decisions).filter(&mut may);
+        let usual = SECOND.iter().find(|(name, ..)| *name == provider);
         let second = own.second_look.clone().or(usual.map(|(_, model, _)| (*model).to_owned()));
-        let second = Some(second.unwrap_or_else(|| self.model.clone())).filter(may);
-        judge::Judge {
+        let second = second.unwrap_or_else(|| model.to_owned());
+        let second = Some(second).filter(|model| model != OFF).filter(&mut may);
+        let judge = judge::Judge {
             first: first.map(|model| First {
                 cutoffs: Cutoffs::of(&model).cloned().unwrap_or_default(),
                 // Asked for wherever it can be had. One the person chose may have nobody who does it.
-                keep_nothing: self.client.model(&model).keeps_nothing != Some(false),
-                client: self.client.clone(),
+                keep_nothing: client.model(&model).keeps_nothing != Some(false),
+                client: client.clone(),
                 model,
                 patience: PATIENCE,
             }),
@@ -121,24 +137,25 @@ impl Judges {
                     usual.filter(|(_, name, _)| *name == model).map_or(Effort::Low, |usual| usual.2),
                 ),
                 // In the form it was measured in: some gateways don't switch thinking off in others.
-                client: Arc::new(self.client.speaking(Format::Chat)),
+                client: Arc::new(client.speaking(Format::Chat)),
                 model,
                 patience: SECOND_PATIENCE,
             }),
-        }
+        };
+        Now { provider, client, judge, refused }
     }
 
     /// Says who judges and what they get to see, before the first case goes out and whenever it
     /// becomes somebody else.
-    fn introduce(&self, judge: &judge::Judge) {
+    fn introduce(&self, Now { provider, client, judge, refused }: &Now) {
         let named = |model: &str, is_asked_for: bool| {
-            let keeps =
-                keeps(self.client.model(model).keeps_nothing, is_asked_for && self.provider != "blink");
+            let keeps = keeps(client.model(model).keeps_nothing, is_asked_for && provider != "blink");
             format!("{model}{keeps}")
         };
         let first = judge.first.as_ref().map(|first| named(&first.model, first.keep_nothing));
         // Nobody asks for it with the second look, so nothing is said about it either.
         let second = judge.second.as_ref().map(|second| named(&second.model, false));
+        let refused = refused.as_ref().map(|why| format!(" {why}")).unwrap_or_default();
         let who = match (first, second) {
             (Some(first), Some(second)) => {
                 format!(
@@ -149,13 +166,15 @@ impl Judges {
                 format!("{one} answers permission questions in your place")
             }
             (None, None) => {
-                self.say("No model can judge here, so you are asked. `autoMode` in the settings names one.");
+                self.say(&format!(
+                    "No model can judge here, so you are asked. `autoMode` in the settings names one.{refused}"
+                ));
                 return;
             }
         };
         self.say(&format!(
             "Auto mode: {who}. They get what you wrote, the commands so far, and what the command would touch. \
-             `autoMode` in the settings changes that."
+             `autoMode` in the settings changes that.{refused}"
         ));
     }
 
@@ -174,19 +193,24 @@ impl Judges {
 
 #[async_trait::async_trait]
 impl Judge for Judges {
-    fn models(&self) -> Vec<String> {
-        let judge = self.now(&self.live.now());
+    fn models(&self, model: &str) -> Vec<String> {
+        let Now { provider, judge, .. } = self.now(&self.live.now(), model);
         let names = [judge.first.map(|first| first.model), judge.second.map(|second| second.model)];
-        let mut names: Vec<String> = names.into_iter().flatten().collect();
+        let names = names.into_iter().flatten().map(|model| self.providers.name(&provider, &model));
+        let mut names: Vec<String> = names.collect();
         names.dedup();
         names
     }
 
     async fn judge(&self, call: &CallToJudge) -> Judgement {
         let config = self.live.now();
-        let judge = self.now(&config);
-        self.introduce(&judge);
+        let now = self.now(&config, &call.model);
+        self.introduce(&now);
         let ask = |why: &str| Judgement { ruling: Ruling::Ask { why: why.into() }, paid: Vec::new() };
+        let Now { provider, judge, refused, .. } = now;
+        if let (None, None, Some(why)) = (&judge.first, &judge.second, &refused) {
+            return ask(why);
+        }
         if self.mixes_pastes && call.person.iter().any(|text| may_hold_a_paste(text)) {
             return ask("One of your prompts is long, and nobody can tell what in it was pasted.");
         }
@@ -210,7 +234,11 @@ impl Judge for Judges {
                     Ruling::Ask { why: format!("The judge left it to you: {why}.") }
                 }
             },
-            paid: judged.spent.into_iter().map(|spent| (spent.model, spent.usage, spent.cost)).collect(),
+            paid: judged
+                .spent
+                .into_iter()
+                .map(|spent| (self.providers.name(&provider, &spent.model), spent.usage, spent.cost))
+                .collect(),
         }
     }
 }

@@ -22,6 +22,7 @@ mod outputs;
 mod own_models;
 mod own_providers;
 mod parts;
+mod plan_model;
 mod prompt;
 mod provider;
 mod rules;
@@ -32,6 +33,7 @@ mod setup;
 mod stand_ins;
 mod start;
 mod swarm;
+mod switch;
 mod tools;
 mod trial;
 mod walls;
@@ -40,6 +42,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
+use blinkcode_protocol::Masker;
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -50,9 +53,14 @@ use draft::{Draft, Handles};
 pub use facts::{needs_trust, run_git};
 use ground::Ground;
 pub use live::Live;
+pub use own_models::{may_be_shown, zero_retention};
 use own_providers::other_provider;
 use provider::connect;
+pub use switch::Switch;
 pub use walls::Held;
+
+/// The name of the Blink gateway among the providers.
+pub const BLINK: &str = "blink";
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -72,11 +80,13 @@ impl Failure {
 struct Notes {
     has_screen: bool,
     kept: Mutex<Vec<String>>,
+    /// Every client that is made tells it the keys it uses.
+    masker: Masker,
 }
 
 impl Notes {
     fn new(has_screen: bool) -> Self {
-        Self { has_screen, kept: Mutex::default() }
+        Self { has_screen, kept: Mutex::default(), masker: Masker::default() }
     }
 
     fn add(&self, text: impl Into<String>) {

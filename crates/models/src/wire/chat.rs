@@ -1,6 +1,6 @@
 //! OpenAI Chat Completions, as spoken by nearly everybody, each a little differently.
 
-use blinkcode_protocol::Usage;
+use blinkcode_protocol::{ToolSpec, Usage};
 use serde_json::{Map, Value, json};
 
 use super::{Call, Decoder, Emitter, Trouble, data_url, is_closed, object, string, tool_schema};
@@ -35,26 +35,19 @@ pub(super) fn body(call: &Call) -> Map<String, Value> {
         body.insert("response_format".into(), json!({"type": "json_schema", "json_schema": format}));
     }
     if !call.request.tools.is_empty() {
-        let tools: Vec<Value> = call
-            .request
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({"type": "function", "function": {
-                    "name": call.names.send(&tool.name),
-                    "description": tool.description,
-                    "parameters": tool_schema(&tool.input_schema),
-                }})
-            })
-            .collect();
-        body.insert("tools".into(), json!(tools));
+        body.insert("tools".into(), tools(call, &call.request.tools));
         if call.parallel_calls() {
             body.insert("parallel_tool_calls".into(), json!(true));
         }
     }
     let mut messages = messages(call);
-    if dialect.chat_cache_marks != Marks::None {
-        if dialect.chat_cache_marks == Marks::Everywhere
+    let marks = match dialect.chat_cache_marks {
+        Marks::ByModel if call.profile.chat_cache_marks => Marks::Messages,
+        Marks::ByModel => Marks::None,
+        others => others,
+    };
+    if marks != Marks::None && call.may_send("cache_control") {
+        if marks == Marks::Everywhere
             && let Some(last) =
                 body.get_mut("tools").and_then(Value::as_array_mut).and_then(|all| all.last_mut())
         {
@@ -67,6 +60,17 @@ pub(super) fn body(call: &Call) -> Map<String, Value> {
         body.insert(dialect.max_tokens_field.clone(), json!(limit));
     }
     body
+}
+
+fn tools(call: &Call, tools: &[ToolSpec]) -> Value {
+    let tool = |tool: &ToolSpec| {
+        json!({"type": "function", "function": {
+            "name": call.names.send(&tool.name),
+            "description": tool.description,
+            "parameters": tool_schema(&tool.input_schema),
+        }})
+    };
+    tools.iter().map(tool).collect()
 }
 
 fn add_effort(call: &Call, body: &mut Map<String, Value>) {
@@ -116,7 +120,14 @@ fn messages(call: &Call) -> Vec<Value> {
                 messages.push(object([("role", string("user")), ("content", content(&shown))]))
             }
             Turn::Assistant(pieces) => messages.push(assistant(call, &pieces)),
-            Turn::Results(outcomes) => add_results(&mut messages, &outcomes),
+            Turn::Results(outcomes) => {
+                add_results(call, &mut messages, &outcomes);
+                // Kimi's way. Such a message may have no content.
+                let loaded = outcomes.iter().filter(|outcome| !outcome.loaded.is_empty());
+                messages.extend(
+                    loaded.map(|outcome| json!({"role": "system", "tools": tools(call, outcome.loaded)})),
+                );
+            }
         }
     }
     messages
@@ -170,11 +181,14 @@ fn joined(shown: &[Shown]) -> String {
 
 /// A tool message holds text only, so pictures follow in a user message once all results are
 /// there.
-fn add_results(messages: &mut Vec<Value>, outcomes: &[Outcome]) {
+fn add_results(call: &Call, messages: &mut Vec<Value>, outcomes: &[Outcome]) {
     let mut pictures: Vec<Shown> = Vec::new();
     let mut titles: Vec<String> = Vec::new();
     for outcome in outcomes {
-        let mut text = joined(&outcome.content);
+        let mut text = match outcome.loaded {
+            [] => joined(&outcome.content),
+            loaded => call.names_of(loaded),
+        };
         if outcome.content.iter().any(|part| matches!(part, Shown::Image { .. })) {
             if !text.is_empty() {
                 text.push_str("\n\n");

@@ -103,7 +103,8 @@ impl Story {
                             }
                         }
                     }
-                    Part::Image { .. } => {}
+                    // Late tools are ours, and no other agent's file has any.
+                    Part::Image { .. } | Part::LateTools { .. } => {}
                 }
             }
         }
@@ -274,7 +275,7 @@ impl Story {
                     .iter()
                     .map(|part| match part {
                         Part::Text { text } => of_text(text),
-                        Part::Reasoning { .. } => 0,
+                        Part::Reasoning { .. } | Part::LateTools { .. } => 0,
                         Part::Image { .. } => PICTURE,
                         Part::ToolCall(call) => of_text(&call.arguments) + 10,
                         Part::ToolResult(result) => result

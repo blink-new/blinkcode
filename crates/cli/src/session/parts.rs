@@ -6,28 +6,24 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use blinkcode_config::{Config, ModelSettings};
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
-use blinkcode_models::{Client, Endpoint};
+use blinkcode_models::{Client, EditForm, Providers};
 use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
-use super::{company, other_provider};
-
+use super::{BLINK, Live, other_provider, own_models};
 use crate::debug_log;
 
-/// What the provider, the model's profile and the person say about each model.
+/// What the providers, the model's profile and the person say about each model. Its name is the one
+/// of [`Providers`].
 pub struct Models {
-    pub client: Client,
-    pub settings: BTreeMap<String, ModelSettings>,
+    pub providers: Providers,
     /// Windows that turned out to be smaller than the provider or the person says.
     pub learned: Mutex<BTreeMap<String, u64>>,
     /// Somebody said for all models how full the context gets, which counts more than a profile.
     pub has_own_share: bool,
     /// What the company allows.
-    pub config: Arc<Config>,
-    /// The provider of this session. It stays the same until the end.
-    pub provider: String,
+    pub live: Arc<Live>,
 }
 
 impl ModelCatalog for Models {
@@ -37,36 +33,42 @@ impl ModelCatalog for Models {
     }
 
     fn find(&self, name: &str) -> Result<String, String> {
-        let (provider, model) = match name.split_once(':') {
-            Some((provider, model)) if other_provider(&self.config, provider).is_some() => (provider, model),
-            _ => (self.provider.as_str(), name),
-        };
-        let model = self.client.full_name(model);
-        let there = if provider == self.provider { self.client.name_there(&model) } else { &model };
-        self.config.policy().model(provider, there).map_err(|refused| format!("{refused}."))?;
-        if provider != self.provider {
-            return Err(format!(
-                "This session is with {}. For {provider}, start another one with --model {name}.",
-                self.provider
-            ));
+        let config = self.live.now();
+        if let Some((provider, _)) = name.split_once(':')
+            && self.providers.get(provider).is_none()
+            && (provider == BLINK || other_provider(&config, provider).is_some())
+        {
+            return Err(format!("{provider} was not used in this session yet. /model {name} gets it ready."));
         }
-        let endpoint = other_provider(&self.config, provider).unwrap_or_else(Endpoint::blink);
-        company::keeps_nothing(&self.config, &endpoint, there)?;
-        Ok(model)
+        let (provider, client, model) = self.providers.of(name);
+        let model = client.full_name(model);
+        config
+            .policy()
+            .model(&provider, client.name_there(&model))
+            .map_err(|refused| format!("{refused}."))?;
+        if let Some(problem) = client.retention_problem(&model) {
+            return Err(problem);
+        }
+        Ok(self.providers.name(&provider, &model))
+    }
+
+    fn fits(&self, model: &str, tool: &str) -> bool {
+        let (_, client, model) = self.providers.of(model);
+        fits(&client, model, tool)
     }
 
     fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
-        self.client.effort(model, chosen).level()
+        let (_, client, model) = self.providers.of(model);
+        client.effort(model, chosen).level()
     }
 
     fn info(&self, model: &str) -> ModelInfo {
-        let known = self.client.model(model);
-        let own = self.settings.get(model);
-        let wanted = own.and_then(|own| own.max_output_tokens).or(self
-            .client
-            .profile(model)
-            .output_tokens
-            .map(u64::from));
+        let (provider, client, model) = self.providers.of(model);
+        let known = client.model(model);
+        let settings = own_models::settings(&self.live.now(), &provider);
+        let own = settings.get(model);
+        let profile = client.profile(model);
+        let wanted = own.and_then(|own| own.max_output_tokens).or(profile.output_tokens.map(u64::from));
         let most = match (wanted, known.max_output) {
             (Some(wanted), Some(most)) => Some(wanted.min(most)),
             (wanted, most) => wanted.or(most),
@@ -81,16 +83,22 @@ impl ModelCatalog for Models {
                 cached_input: prices.base.cache_read.unwrap_or(prices.base.input),
                 output: prices.base.output,
             }),
-            compact_at: own.and_then(|own| own.compact_at).or(self
-                .client
-                .profile(model)
-                .compact_at
-                .filter(|_| !self.has_own_share)),
-            remind_to_check: own
-                .and_then(|own| own.remind_to_check)
-                .unwrap_or(self.client.profile(model).remind_to_check),
+            compact_at: own
+                .and_then(|own| own.compact_at)
+                .or(profile.compact_at.filter(|_| !self.has_own_share)),
+            remind_to_check: own.and_then(|own| own.remind_to_check).unwrap_or(profile.remind_to_check),
         }
     }
+}
+
+/// GPT models are trained on patches, the others replace a piece of text. Both ways at once only
+/// invite mistakes.
+pub fn fits(client: &Client, model: &str, tool: &str) -> bool {
+    let is_for_others = match client.profile(model).edit {
+        EditForm::Patch => ["Edit", "Write"].contains(&tool),
+        EditForm::Replace => tool == "apply_patch",
+    };
+    !is_for_others
 }
 
 /// The session file.

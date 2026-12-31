@@ -10,10 +10,9 @@ use blinkcode_api::ModelError;
 use blinkcode_config::Config;
 use blinkcode_models::{Endpoint, ModelInfo};
 
-use super::{Notes, connect};
+use super::{BLINK, Notes, connect, other_provider};
 use crate::{exit::Exit, headless::args::RunArgs};
 
-const BLINK: &str = "blink";
 /// A server on this computer answers at once.
 const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
 
@@ -23,6 +22,8 @@ pub struct Offered {
     pub models: Vec<(String, ModelInfo)>,
     /// They run on this computer, where nothing has a price.
     pub is_local: bool,
+    /// While `zeroRetention` is on: a gateway that asks the providers behind it.
+    pub asks_behind: bool,
     /// Why the list is empty or may be old.
     pub problem: Option<String>,
 }
@@ -49,6 +50,16 @@ pub async fn offered(cli: &RunArgs, config: &Config) -> Vec<Offered> {
     all
 }
 
+/// What this provider calls the model somebody named, if it is one of its own.
+fn at<'a>(config: &Config, provider: &str, name: &'a str) -> Option<&'a str> {
+    match name.split_once(':') {
+        Some((named, id)) if named == BLINK || other_provider(config, named).is_some() => {
+            (named == provider).then_some(id)
+        }
+        _ => (provider == BLINK).then_some(name),
+    }
+}
+
 async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered> {
     let own = config.settings().providers.get(&provider);
     let prefix = if provider == BLINK { String::new() } else { format!("{provider}:") };
@@ -62,6 +73,7 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
                 provider,
                 models: Vec::new(),
                 is_local: false,
+                asks_behind: false,
                 problem: Some(failure.message),
             });
         }
@@ -90,11 +102,19 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         model.name.clone_from(own.name.as_ref().unwrap_or(name));
         known.push(model);
     }
+    // Those the person names count as well, whether the provider lists them or not.
+    let picked = config.settings().model_picker.iter().filter_map(|name| at(config, &provider, name));
+    for id in picked.map(|id| client.full_name(id)) {
+        if !refused && !known.iter().any(|model| model.id == id) {
+            known.push((*client.model(&id)).clone());
+        }
+    }
     let now = SystemTime::now();
     known.retain(|model| {
         model.tools != Some(false)
             && model.unavailable.is_none()
             && !model.is_retired(now)
+            && client.retention_problem(&model.id).is_none()
             && config.policy().model(&provider, client.name_there(&model.id)).is_ok()
     });
     let problem = problem.map(|error| error.to_string());
@@ -103,5 +123,6 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         return None;
     }
     let models = known.into_iter().map(|model| (format!("{prefix}{}", model.id), model)).collect();
-    Some(Offered { provider, models, is_local, problem })
+    let asks_behind = client.wants_zero_retention();
+    Some(Offered { provider, models, is_local, asks_behind, problem })
 }

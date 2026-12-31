@@ -191,7 +191,7 @@ struct SaysYes;
 
 #[async_trait::async_trait]
 impl Judge for SaysYes {
-    fn models(&self) -> Vec<String> {
+    fn models(&self, _: &str) -> Vec<String> {
         vec!["judge".into()]
     }
 
