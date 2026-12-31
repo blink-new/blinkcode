@@ -304,11 +304,41 @@ impl App {
             (true, false) => {}
             (true, true) => {
                 self.unsent = Some(std::mem::take(&mut self.draft));
-                self.said = None;
-                self.menu = Some(Menu::new(Kind::Turn, 0));
-                self.search(String::new());
+                self.list_prompts();
             }
         }
+    }
+
+    /// The prompts are there at once; what going back to each would change comes when it is known.
+    fn list_prompts(&mut self) {
+        self.said = None;
+        self.menu = Some(Menu::new(Kind::Turn, 0));
+        self.commands.push(Command::ListPrompts);
+        self.search(String::new());
+    }
+
+    pub(super) fn prompts_listed(&mut self, prompts: Vec<EarlierPrompt>) {
+        self.earlier = prompts;
+        if self.menu.as_ref().is_none_or(|menu| menu.kind != Kind::Turn) {
+            return;
+        }
+        let all = self.prompts_to_go_back_to();
+        if let Some(menu) = &mut self.menu {
+            let items =
+                menu.items.iter().map(|old| all.iter().find(|new| new.id() == old.id()).unwrap_or(old));
+            menu.show(items.cloned().collect(), false);
+        }
+    }
+
+    fn prompts_to_go_back_to(&self) -> Vec<Item> {
+        let prompt = |(seq, text): (u64, &str)| {
+            let known = self.earlier.iter().find(|prompt| prompt.seq == seq);
+            Item {
+                value: Some(seq.to_string()),
+                ..Item::new(text::prose(text).replace('\n', " "), known.map(what_goes).unwrap_or_default())
+            }
+        };
+        self.transcript.prompts().map(prompt).collect()
     }
 
     /// The modes in the order of what may happen without a question. The one without any
@@ -427,6 +457,10 @@ impl App {
                 }),
                 None => self.say("Nothing was undone, so there is nothing to return to"),
             },
+            Asked::Rewind if self.transcript.prompts().next().is_none() => {
+                self.say("There is no prompt to go back to yet");
+            }
+            Asked::Rewind => self.list_prompts(),
             Asked::Agents => self.open_agents(),
             Asked::Trust if self.held.things.is_empty() => {
                 self.say("This project brings nothing that waits for a yes")
@@ -613,13 +647,7 @@ impl App {
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(),
             Kind::Argument => self.arguments(),
-            Kind::Turn => {
-                let prompt = |(seq, text): (u64, &str)| Item {
-                    value: Some(seq.to_string()),
-                    ..Item::new(text::prose(text).replace('\n', " "), "")
-                };
-                self.transcript.prompts().map(prompt).collect()
-            }
+            Kind::Turn => self.prompts_to_go_back_to(),
             _ => {
                 self.history.iter().rev().map(|prompt| Item::new(prompt, "").that_wants_more(true)).collect()
             }
@@ -629,7 +657,8 @@ impl App {
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
             Some(found) if !query.is_empty() => found,
-            _ => (0..all.len().min(if is_choice { usize::MAX } else { RESULTS })).collect(),
+            _ => (0..all.len().min(if is_choice || kind == Kind::Turn { usize::MAX } else { RESULTS }))
+                .collect(),
         };
         // Enter right away changes nothing.
         let name = self.command_name();
@@ -867,7 +896,10 @@ impl App {
         }
         let (count, leaves, trusts) = match &panel.what {
             What::Takeover(..) => (3, 2, false),
-            What::Undo(plan) => (undo::choices(plan).len(), undo::choices(plan).len() - 1, false),
+            What::Undo(plan) => {
+                let count = undo::choices(plan).len();
+                (count, count - 1, false)
+            }
             // What runs something never stands where Esc goes.
             What::Trust(question) => (question.choices().len(), 0, true),
         };
@@ -914,19 +946,26 @@ impl App {
                 trust::Outcome::LeaveOff => {}
             },
             (What::Undo(plan), choice) => {
-                let has_conflicts = !plan.conflicts.is_empty();
-                let overwrite = if has_conflicts && choice == 2 { plan.conflicts } else { Vec::new() };
-                if choice < 2 || !overwrite.is_empty() {
+                if let Some((_, Some(way))) = undo::choices(&plan).into_iter().nth(choice) {
                     self.commands.push(Command::Rewind {
                         to_event: plan.to_event,
-                        files: true,
-                        conversation: choice != 1,
-                        overwrite,
+                        files: way.files,
+                        conversation: way.conversation,
+                        overwrite: if way.also_yours { plan.conflicts } else { Vec::new() },
                     });
                 }
             }
         }
     }
+}
+
+/// Such as `3 files, 2 prompts`: what goes with it when one goes back there.
+fn what_goes(prompt: &EarlierPrompt) -> String {
+    let files = match prompt.files {
+        0 => "no files".to_owned(),
+        files => format::plural(files as usize, "file", "files"),
+    };
+    format!("{files}, {}", format::plural(prompt.prompts as usize, "prompt", "prompts"))
 }
 
 fn keys_page() -> String {

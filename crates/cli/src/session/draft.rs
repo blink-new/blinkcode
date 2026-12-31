@@ -11,7 +11,7 @@ use blinkcode_tools::ToolOptions;
 use serde_json::{Value, json};
 
 use super::{
-    Failure, Ground, around, extensions, facts, failed,
+    Failure, Ground, around, before, extensions, facts, failed,
     files::{ProjectFiles, change_limits, clean_in_background},
     parts::{Log, Models},
     prompt, rules, servers, stand_ins, start, tools,
@@ -47,7 +47,8 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     extensions::add(ground, draft)?;
     prompt::add(ground, draft)?;
     around::add(ground, draft);
-    // Last, because it tells what all others brought.
+    // Last, because they tell what all others brought.
+    before::add(ground, draft);
     start::add(ground, draft);
     Ok(())
 }
@@ -72,6 +73,7 @@ impl Draft {
         let mut options =
             SessionOptions::new(ground.session_id(), ground.cwd.clone(), provider.model.clone());
         options.effort = effort(ground);
+        options.provider = (provider.name != "blink").then(|| provider.name.clone());
         options.limits = Limits {
             turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
             usd: settings.budget.session_usd,
@@ -101,6 +103,11 @@ impl Draft {
 
 fn effort(ground: &Ground<'_>) -> Option<blinkcode_protocol::Effort> {
     let settings = ground.config.settings();
+    let before = ground.saved.before.as_ref().filter(|_| ground.cli.effort.is_none());
+    let before = before.filter(|_| ground.cli.model.is_none()).and_then(|had| had.effort(&ground.config));
+    if before.is_some() {
+        return before;
+    }
     let of_model = settings.models.get(&ground.provider.model).and_then(|own| own.effort);
     of_model.filter(|_| ground.cli.effort.is_none()).or(settings.effort).or(ground.profile().effort.default)
 }

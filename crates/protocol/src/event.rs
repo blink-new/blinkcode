@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Access, Cost, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep,
-    Takeover, TakeoverText, ToolCall, ToolResult, Usage,
+    Access, Cost, EarlierPrompt, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule,
+    SwarmStep, Takeover, TakeoverText, ToolCall, ToolResult, Usage,
     model::Effort,
     report::{CarriedPart, ContextReport, UsageReport},
 };
@@ -32,6 +32,15 @@ pub enum EventBody {
         cwd: String,
         model: String,
         permission_mode: PermissionMode,
+        /// The person named this mode; it isn't just the usual one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mode_was_chosen: bool,
+        /// How long the model thinks, when that was chosen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
+        /// Whose model it is, when it isn't one of the Blink gateway.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
         version: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         forked_from: Option<String>,
@@ -242,6 +251,10 @@ pub enum EventBody {
     TakeoverShown {
         shown: TakeoverText,
     },
+    /// The answer to `ListPrompts`, the newest first. Never written to the session file.
+    PromptsListed {
+        prompts: Vec<EarlierPrompt>,
+    },
     /// The answer to `PlanRewind`. Never written to the session file.
     RewindPlanned {
         plan: RewindPlan,
@@ -326,6 +339,7 @@ impl EventBody {
                 | Self::ToolOutputDelta { .. }
                 | Self::TakeoverFound { .. }
                 | Self::TakeoverShown { .. }
+                | Self::PromptsListed { .. }
                 | Self::RewindPlanned { .. }
         )
     }

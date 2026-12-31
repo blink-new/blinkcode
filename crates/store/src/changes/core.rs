@@ -1472,6 +1472,33 @@ impl Core {
         Ok(out)
     }
 
+    /// For each of these events, how many files this session has left different since then.
+    pub fn files_since_each(&self, events: &[u64]) -> Result<Vec<usize>> {
+        let Some(&first) = events.iter().min() else { return Ok(Vec::new()) };
+        let rows = locked(&self.db).rows_since(self.session.id().as_str(), first)?;
+        let contents = self.contents()?;
+        let mut order: Vec<usize> = (0..events.len()).collect();
+        order.sort_by_key(|&at| std::cmp::Reverse(events[at]));
+        let mut out = vec![0; events.len()];
+        // From the newest to the oldest: what a file holds now, and whether it differs from then.
+        let mut files: HashMap<&str, (&Kept, bool)> = HashMap::new();
+        let mut differ = 0;
+        let mut rows = rows.iter().rev().filter(|row| row.ours).peekable();
+        for at in order {
+            while let Some(row) = rows.next_if(|row| row.event >= events[at]) {
+                let (now, was_different) = files.entry(&row.path).or_insert((&row.after, false));
+                // A folder comes and goes with its files. One whose rights changed stands for itself.
+                let is_folder = |kept: &Kept| matches!(kept.state, FileState::Folder { .. });
+                let is_different =
+                    is_folder(&row.before) == is_folder(now) && !same_state(&row.before, now, &contents)?;
+                differ = differ + usize::from(is_different) - usize::from(*was_different);
+                *was_different = is_different;
+            }
+            out[at] = differ;
+        }
+        Ok(out)
+    }
+
     pub fn start_watch(&self, origin: &Origin, command: &str) -> Result<i64> {
         let db = locked(&self.db);
         let began = fsio::now_ms() as i64;

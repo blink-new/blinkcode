@@ -189,6 +189,12 @@ impl ChangeJournal {
         self.core.contents()?.bytes(id)
     }
 
+    /// For each of these events, how many files this session has left different since then. Reads
+    /// no file of the project, so it is quick for a list of all prompts.
+    pub fn files_since_each(&self, events: &[u64]) -> Result<Vec<usize>> {
+        self.core.files_since_each(events)
+    }
+
     /// What going back to just before an event would do. Changes nothing.
     ///
     /// Going back to a prompt is undo. Going back to a `Rewound` event is redo.
@@ -217,14 +223,13 @@ impl ChangeJournal {
             _ => None,
         };
         let shown = |path: &Path| self.core.name(path);
+        let is_folder = |state: &FileState| matches!(state, FileState::Folder { .. });
         let files = plan
             .files
             .iter()
-            // A folder comes back with its files. One whose rights changed stands for itself.
-            .filter(|file| {
-                !matches!(file.after, FileState::Folder { .. })
-                    || matches!(file.before, FileState::Folder { .. })
-            })
+            // A folder comes back with its files, and goes with them. One whose rights changed
+            // stands for itself.
+            .filter(|file| is_folder(&file.before) == is_folder(&file.after))
             .filter(|file| !plan.conflicts.iter().any(|conflict| conflict.path == file.path))
             .collect::<Vec<_>>();
         let repository = plan.repository.iter().map(|path| report::FileRewind {
@@ -236,6 +241,7 @@ impl ChangeJournal {
         report::RewindPlan {
             to_event: plan.to_event,
             prompt,
+            prompts: None,
             file_count: (files.len() + repository.len()) as u64,
             files: repository
                 .chain(files.iter().map(|file| {

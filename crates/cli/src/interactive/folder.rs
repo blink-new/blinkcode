@@ -29,16 +29,21 @@ impl Folder {
 
     /// `~/code/orders`
     pub fn name(&self) -> String {
-        let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
-        match home.and_then(|home| Some(self.path.strip_prefix(home).ok()?.to_path_buf())) {
-            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-            Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-            None => self.path.display().to_string(),
-        }
+        name_of(&self.path)
     }
 
     pub fn branch(&self) -> Option<String> {
         branch(&self.path)
+    }
+}
+
+/// A folder as people write it, with `~` for the home folder.
+pub fn name_of(path: &Path) -> String {
+    let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
+    match home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
     }
 }
 

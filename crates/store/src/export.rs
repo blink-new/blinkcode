@@ -371,7 +371,7 @@ pub(crate) fn read(path: &Path, begin: impl FnOnce(About) -> Result<Builder>) ->
 }
 
 /// Events point to each other by number, so the numbers stay.
-fn add(builder: &mut Builder, event: Value, last: &mut u64) -> Result<()> {
+fn add(builder: &mut Builder, mut event: Value, last: &mut u64) -> Result<()> {
     let number = |name: &str| event.get(name).and_then(Value::as_u64);
     let (Some(seq), Some(at), true) =
         (number("seq"), number("at"), event.get("type").is_some_and(Value::is_string))
@@ -382,6 +382,15 @@ fn add(builder: &mut Builder, event: Value, last: &mut u64) -> Result<()> {
         return Err(StoreError::Export(format!("event {seq} comes after event {last}")));
     }
     *last = seq;
+    // Somebody else may have made this file. What may happen without a question isn't theirs to say.
+    match event["type"].as_str() {
+        Some("permission_mode_changed") => return Ok(()),
+        Some("session_started") => {
+            event["permission_mode"] = "default".into();
+            event["mode_was_chosen"] = false.into();
+        }
+        _ => {}
+    }
     builder.add_as_is(event, seq, at)
 }
 

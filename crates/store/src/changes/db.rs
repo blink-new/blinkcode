@@ -96,6 +96,7 @@ pub(crate) struct Origin {
 /// One file of one change.
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
+    pub event: u64,
     pub path: String,
     pub before: Kept,
     pub after: Kept,
@@ -263,6 +264,7 @@ impl Db {
                 before: from_json(text(2)?)?,
                 after: from_json(text(3)?)?,
                 source: source_of(text(4)?),
+                event: row.get::<_, i64>(6)? as u64,
                 ours: ours(text(5)?, row.get::<_, i64>(6)? as u64),
                 written_over: row.get(7)?,
                 maybe_theirs: row.get(8)?,

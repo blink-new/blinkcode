@@ -76,6 +76,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         overwrite: Vec<String>,
     },
+    /// Ask for all prompts one can go back to. `PromptsListed` answers.
+    ListPrompts,
     /// Ask what a rewind would do. `RewindPlanned` answers. Without an event it means the
     /// last prompt.
     PlanRewind {

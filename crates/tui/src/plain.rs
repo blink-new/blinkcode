@@ -288,6 +288,7 @@ impl Plain {
                 Asked::Wrong(why) => return self.say(why),
                 Asked::Copy
                 | Asked::Redo
+                | Asked::Rewind
                 | Asked::Agents
                 | Asked::Trust
                 | Asked::New

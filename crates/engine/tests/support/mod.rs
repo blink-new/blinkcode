@@ -647,6 +647,8 @@ impl Stage {
                 conversation: Some("c1".into()),
                 cwd: self.cwd.clone(),
                 model: "main".into(),
+                provider: None,
+                mode_was_chosen: false,
                 effort: None,
                 permission_mode: self.mode,
                 system_prompt: "You are a test.".into(),

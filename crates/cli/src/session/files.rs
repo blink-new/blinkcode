@@ -11,7 +11,7 @@ use blinkcode_config::Sessions;
 use blinkcode_engine::{Files, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
-    report::{self, FileCount, RewindAction},
+    report::{self, EarlierPrompt, FileCount, RewindAction},
 };
 use blinkcode_store::{
     ChangeJournal, ChangeLimits, CleanRules, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter,
@@ -131,14 +131,32 @@ impl Files for ProjectFiles {
         ours.map(|file| file.path.display().to_string()).collect()
     }
 
+    fn prompts(&self) -> Result<Vec<EarlierPrompt>, String> {
+        let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
+        let events: Vec<u64> = prompts.iter().map(|prompt| prompt.seq).collect();
+        let files = self.journal.files_since_each(&events).map_err(words)?;
+        let all = prompts.into_iter().zip(files).rev().zip(1..);
+        Ok(all
+            .map(|((prompt, files), prompts)| EarlierPrompt {
+                seq: prompt.seq,
+                at: prompt.at,
+                text: prompt.text,
+                files: files as u64,
+                prompts,
+            })
+            .collect())
+    }
+
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
         let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
         let to_event = to_event.ok_or("There is nothing to take back.")?;
         // Redo goes to an event that is no prompt.
-        let prompt = prompts.into_iter().find(|prompt| prompt.seq == to_event);
+        let at = prompts.iter().position(|prompt| prompt.seq == to_event);
+        let text = at.map(|at| prompts[at].text.clone()).unwrap_or_default();
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
-        Ok(self.journal.describe(&plan, prompt.map(|prompt| prompt.text).unwrap_or_default(), SHOWN))
+        let plan = self.journal.describe(&plan, text, SHOWN);
+        Ok(report::RewindPlan { prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {

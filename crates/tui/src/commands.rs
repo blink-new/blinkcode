@@ -33,7 +33,8 @@ const fn builtin(
 
 pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
-    builtin("undo", &["rewind", "checkpoint"], "", "Take back the last turn, files and conversation"),
+    builtin("undo", &[], "", "Take back the last turn, files and conversation"),
+    builtin("rewind", &["checkpoint"], "", "Go back to any earlier prompt, and see first what that changes"),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
@@ -131,6 +132,8 @@ pub enum Asked {
     Copy,
     Exit,
     Redo,
+    /// The list of prompts to go back to.
+    Rewind,
     Agents,
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
@@ -156,6 +159,7 @@ pub fn read(line: &str) -> Asked {
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
+        "rewind" => Asked::Rewind,
         "agents" => Asked::Agents,
         "trust" => Asked::Trust,
         "theme" if theme::Wish::named(rest).is_some() && !rest.is_empty() => Asked::Theme(rest.to_owned()),

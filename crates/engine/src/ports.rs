@@ -12,7 +12,7 @@ use std::{
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
     Access, Command, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
-    report::{FileCount, RewindPlan},
+    report::{EarlierPrompt, FileCount, RewindPlan},
 };
 use serde_json::Value;
 
@@ -117,6 +117,11 @@ pub trait Files: Send + Sync {
     /// the names of what is left out.
     fn diff_since(&self, _event: u64) -> String {
         String::new()
+    }
+
+    /// Everything one can go back to, the newest first.
+    fn prompts(&self) -> Result<Vec<EarlierPrompt>, String> {
+        Err("There is no undo in this session.".into())
     }
 
     /// What going back to just before an event would do. Without one it is the last prompt.

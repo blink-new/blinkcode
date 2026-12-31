@@ -5,7 +5,7 @@ use std::sync::Arc;
 use blinkcode_config::{Behavior, Config};
 
 use super::{
-    Draft, Ground, Notes,
+    Before, Draft, Ground, Notes,
     careful::CarefulPermissions,
     walls::{self, Walls},
 };
@@ -19,7 +19,14 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     }
     let walls = Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
         .trusting(config, ground.waits.is_empty());
-    let (mode, second_look) = ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
+    let before = ground.saved.before.as_ref().filter(|_| ground.cli.mode().is_none());
+    if let Some(text) = before.and_then(Before::lost_mode) {
+        ground.notes.add(text);
+    }
+    let chosen = ground.cli.mode().or_else(|| before?.mode(config, &ground.cwd));
+    draft.options.mode_was_chosen =
+        ground.cli.mode().is_some() || chosen.is_some() && before.is_some_and(Before::mode_was_chosen);
+    let (mode, second_look) = chosen.map_or_else(|| walls.start_mode(config), |mode| (mode, None));
     (draft.options.permission_mode, draft.options.second_look) = (mode, second_look);
 
     draft.tools.output_folder = walls.outputs().to_owned();

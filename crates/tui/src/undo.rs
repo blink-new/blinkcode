@@ -29,9 +29,16 @@ pub fn rows(
     if let Some(line) = out.last_mut() {
         line.push("”", SOFT);
     }
+    if let Some(prompts) = plan.prompts.filter(|_| height >= ROOMY) {
+        let what = match prompts {
+            1 => "that prompt and its answer".to_owned(),
+            all => format!("{all} prompts and their answers"),
+        };
+        out.push(Line::new(&format!("The conversation loses {what}"), SOFT));
+    }
     out.push(Line::default());
 
-    let choices = choices(plan);
+    let choices: Vec<Choice> = choices(plan).into_iter().map(|(choice, _)| choice).collect();
     // What stays and what is lost is always shown; the files that go back share the rest.
     let exceptions = exceptions(plan, width);
     let fixed = out.len() + exceptions.len() + usize::from(!exceptions.is_empty()) + 1 + choices.len();
@@ -64,6 +71,9 @@ struct Row<'a> {
     file: &'a FileRewind,
     count: usize,
 }
+
+/// A lower screen is for the files and the choices alone.
+const ROOMY: usize = 12;
 
 /// Files of one folder become one row from this many on.
 const FOLD_FROM: usize = 3;
@@ -111,7 +121,10 @@ impl Row<'_> {
 }
 
 fn title(plan: &RewindPlan) -> String {
-    let files = format::plural(plan.file_count as usize, "file goes back", "files go back");
+    let files = match plan.file_count {
+        0 => "No file goes back".to_owned(),
+        files => format::plural(files as usize, "file goes back", "files go back"),
+    };
     match (plan.conflicts.len(), plan.uncovered.len()) {
         (0, 0) => format!("{files}, nothing is lost"),
         (kept, 0) => format!("{files}, {kept} {} yours", if kept == 1 { "stays" } else { "stay" }),
@@ -144,15 +157,33 @@ fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
     out
 }
 
-pub fn choices(plan: &RewindPlan) -> Vec<Choice> {
-    let mut out =
-        vec![Choice::new("Undo files and conversation", "enter"), Choice::new("Undo only the files", "")];
+/// What goes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Way {
+    pub files: bool,
+    pub conversation: bool,
+    /// The files that somebody else changed since, too.
+    pub also_yours: bool,
+}
+
+/// The choices, and what each does. The one that does nothing is the last.
+pub fn choices(plan: &RewindPlan) -> Vec<(Choice, Option<Way>)> {
+    let way = |files, conversation| Some(Way { files, conversation, also_yours: false });
+    let mut out = Vec::new();
+    let has_files = plan.file_count > 0;
+    if has_files {
+        out.push((Choice::new("Undo files and conversation", "enter"), way(true, true)));
+        out.push((Choice::new("Undo only the files", ""), way(true, false)));
+    }
+    let hint = if has_files { "" } else { "enter" };
+    out.push((Choice::new("Undo only the conversation", hint), way(false, true)));
     if !plan.conflicts.is_empty() {
         let what = if plan.conflicts.len() == 1 { "the one" } else { "those" };
         let whose = if plan.maybe_yours.is_empty() { "you changed" } else { "that may be yours" };
-        out.push(Choice::new(format!("Undo all, also {what} {whose} (a copy is kept)"), ""));
+        let all = Way { files: true, conversation: true, also_yours: true };
+        out.push((Choice::new(format!("Undo all, also {what} {whose} (a copy is kept)"), ""), Some(all)));
     }
-    out.push(Choice::new("Leave everything as it is", "esc"));
+    out.push((Choice::new("Leave everything as it is", "esc"), None));
     out
 }
 
@@ -170,6 +201,7 @@ mod tests {
         RewindPlan {
             files: (0..count).map(file).collect(),
             file_count: count as u64,
+            prompts: Some(3),
             ..RewindPlan::default()
         }
     }

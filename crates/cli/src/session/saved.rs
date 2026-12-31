@@ -6,7 +6,7 @@ use blinkcode_engine::{Opening, Resume, Spent};
 use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
 use tempfile::TempDir;
 
-use super::{Failure, failed, usage};
+use super::{Before, Failure, failed, usage};
 use crate::{headless::args::RunArgs, sessions};
 
 pub struct Saved {
@@ -15,6 +15,8 @@ pub struct Saved {
     /// Holds the whole store when the person wants no session file.
     pub scratch: Option<TempDir>,
     pub resume: Option<Resume>,
+    /// What the session had that goes on.
+    pub before: Option<Before>,
 }
 
 pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, Failure> {
@@ -25,7 +27,7 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
             .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
         let store = Store::open(scratch.path()).map_err(failed)?;
         let writer = store.create(new).map_err(failed)?;
-        return Ok(Saved { store, writer, scratch: Some(scratch), resume: None });
+        return Ok(Saved { store, writer, scratch: Some(scratch), resume: None, before: None });
     }
     let store = Store::open(data).map_err(failed)?;
     let project = store.project(&cwd).map_err(failed)?;
@@ -43,12 +45,16 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
         Some(earlier) => store.resume(earlier),
     }
     .map_err(failed)?;
-    let resume = earlier.map(|_| replay(&writer)).transpose().map_err(failed)?;
-    Ok(Saved { store, writer, scratch: None, resume })
+    let replay = earlier.map(|_| writer.reader()?.replay(None)).transpose().map_err(failed)?;
+    let before = replay.as_ref().map(Before::of);
+    Ok(Saved { store, writer, scratch: None, resume: replay.map(resume), before })
 }
 
 pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
-    let replay: Replay = writer.reader()?.replay(None)?;
+    Ok(resume(writer.reader()?.replay(None)?))
+}
+
+fn resume(replay: Replay) -> Resume {
     let mut messages = replay.messages;
     if let Some(start) = replay.summary {
         messages.insert(0, blinkcode_protocol::Message::user(start));
@@ -59,7 +65,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usd += of_model.usd;
     }
     let needs_opening = !Opening::is_in(&messages);
-    Ok(Resume {
+    Resume {
         messages,
         todos: replay.todos,
         plan: replay.plan,
@@ -70,5 +76,6 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         schedules: replay.schedules,
         goal: replay.goal,
         needs_opening,
-    })
+        is_changed: false,
+    }
 }

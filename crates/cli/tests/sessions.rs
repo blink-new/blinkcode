@@ -90,7 +90,7 @@ async fn the_last_session_goes_on_and_a_copy_leaves_it_alone() {
     assert_eq!(fs::read(file_of(&stage, &second)).unwrap(), before);
 }
 
-/// F-0076: listed, exported, brought in on another machine with the same messages, archived,
+/// F-0076, F-0504: listed, exported, brought in on another machine with the same messages, archived,
 /// deleted and brought back, all from the shell.
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_are_managed_from_the_shell() {
@@ -354,5 +354,79 @@ async fn a_word_finds_an_old_session_and_shows_where_it_was_said() {
     terminal.press(Key::Enter).unwrap();
     let is_open = |screen: &str| screen.contains("The cookie was marzipan.") && !screen.contains("/resume");
     terminal.wait_until("the old session", is_open).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0515, F-0601: the list says what going back to each prompt takes with it. Only the
+/// conversation, only the files, or both go back, and a file the person changed since is named and
+/// kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_goes_back_to_any_prompt() {
+    let stage = Stage::new([]).await;
+    let [first, second, third] =
+        ["first.txt", "second.txt", "third.txt"].map(|name| stage.project.path().join(name));
+    let write = |id: &str, path: &PathBuf, text: &str| {
+        Reply::tool_calls(&[(id, "Write", json!({"file_path": path, "content": text}))])
+    };
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    for (prompt, calls) in [
+        ("make one", vec![write("c1", &first, "one\n")]),
+        ("make two", vec![write("c2", &first, "one, changed\n"), write("c3", &second, "two\n")]),
+        ("make three", vec![write("c4", &third, "three\n")]),
+    ] {
+        calls.into_iter().for_each(|call| stage.model.push(call));
+        stage.model.push(Reply::text(&format!("Answer to {prompt}.")));
+        say(&terminal, prompt);
+        terminal.wait_for(&format!("Answer to {prompt}.")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    }
+    fs::write(&second, "two, by hand\n").unwrap();
+    let go_back = |to: &str| {
+        say(&terminal, "/rewind");
+        terminal
+            .wait_until("what each prompt changed", |screen| {
+                let has = |prompt: &str, what: &str| {
+                    screen.lines().any(|line| line.contains(prompt) && line.contains(what))
+                };
+                has("make three", "1 file, 1 prompt")
+                    && has("make two", "3 files, 2 prompts")
+                    && has("make one", "3 files, 3 prompts")
+            })
+            .unwrap();
+        terminal.type_text(to).unwrap();
+        terminal.wait_until("one prompt", |screen| screen.matches("prompts").count() == 1).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for(&format!("Back to before “{to}”")).unwrap();
+        // Before that, a key is too early to be an answer.
+        let counts = |line: &str| line.contains("1  Undo") && line.contains("enter");
+        terminal.wait_until("the choices to count", |screen| screen.lines().any(counts)).unwrap();
+        let screen = terminal.screen();
+        assert!(screen.contains("you changed it since") && screen.contains("second.txt"), "{screen}");
+    };
+    let asks = |words: &'static str| {
+        stage.model.push(Reply::text(&format!("Heard {words}.")));
+        say(&terminal, words);
+        terminal.wait_for(&format!("Heard {words}.")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        all_of(stage.asked().last().unwrap())
+    };
+    let files = || [&first, &second, &third].map(|path| fs::read_to_string(path).unwrap_or_default());
+    let now = files();
+
+    go_back("make two");
+    terminal.wait_for("The conversation loses 2 prompts and their answers").unwrap();
+    terminal.type_text("3").unwrap();
+    terminal.wait_until("the prompt to go", |screen| !screen.contains("Answer to make two.")).unwrap();
+    assert_eq!(files(), now, "only the conversation");
+    say(&terminal, "/redo");
+    terminal.wait_for("Answer to make three.").unwrap();
+
+    go_back("make two");
+    terminal.type_text("2").unwrap();
+    terminal.wait_until("the plan to close", |screen| !screen.contains("Back to before")).unwrap();
+    let said = asks("what now");
+    assert!(said.contains("make one") && said.contains("make three"), "only the files: {said}");
+    assert_eq!(files(), ["one\n", "two, by hand\n", ""]);
     assert_eq!(leave(terminal), 0);
 }

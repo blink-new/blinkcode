@@ -8,6 +8,7 @@ mod first_start;
 mod folder;
 mod look;
 mod own_line;
+mod place;
 mod preview;
 mod status;
 mod takeover;
@@ -72,6 +73,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
+        place::settle(&args);
         match one_session(&args, screen, &look, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {

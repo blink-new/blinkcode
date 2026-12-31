@@ -225,6 +225,33 @@ fn files_and_conversation_go_back_alone_or_together() {
     assert_eq!(work.get("a.txt"), b"one");
 }
 
+/// The list of prompts says for each how many files going back there changes. What a later prompt
+/// put back as it was isn't counted, and neither is a file the person changed.
+#[test]
+fn every_prompt_knows_how_many_files_changed_since() {
+    let work = Work::new();
+    work.put("a.txt", "one");
+    work.put("theirs.txt", "one");
+    let first = work.prompt();
+    work.edit("a.txt", "two").unwrap();
+    let second = work.prompt();
+    work.command(|| work.put("folder/b.txt", "new"));
+    work.put("theirs.txt", "two");
+    let third = work.prompt();
+    work.edit("a.txt", "one").unwrap();
+    let last = work.prompt();
+    let counts = || work.journal.files_since_each(&[first, second, third, last]).unwrap();
+    assert_eq!(counts(), [1, 2, 1, 0]);
+    let planned = |event| work.journal.plan_rewind(event, RewindScope::Files).unwrap();
+    for (event, count) in [first, second, third, last].into_iter().zip(counts()) {
+        let plan = work.journal.describe(&planned(event), String::new(), 9);
+        assert_eq!(plan.file_count as usize, count, "{:?}", plan.files);
+    }
+    work.back(second);
+    assert_eq!(counts()[..2], [1, 0]);
+    assert!(work.journal.files_since_each(&[]).unwrap().is_empty());
+}
+
 /// STATE-004, STATE-069: never over what somebody else did since.
 #[test]
 fn a_file_somebody_else_changed_is_only_replaced_when_the_person_says_so() {

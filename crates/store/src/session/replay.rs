@@ -38,6 +38,10 @@ pub struct Replay {
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub permission_mode: Option<PermissionMode>,
+    /// The person named the mode; it wasn't just the usual one.
+    pub mode_was_chosen: bool,
+    /// Whose model it is, when it isn't one of the Blink gateway.
+    pub provider: Option<String>,
     pub cwd: Option<PathBuf>,
     /// The highest turn number so far.
     pub turn: u64,
@@ -302,7 +306,17 @@ impl Replay {
                 spent.usage += *usage;
                 spent.usd += cost.map_or(0.0, |c: Cost| c.usd);
             }
-            Some(EventBody::SessionStarted { cwd, model, permission_mode, .. }) if ours => {
+            Some(EventBody::SessionStarted {
+                cwd,
+                model,
+                permission_mode,
+                mode_was_chosen,
+                effort,
+                provider,
+                ..
+            }) if ours => {
+                (self.effort, self.provider) = (*effort, provider.clone());
+                self.mode_was_chosen = *mode_was_chosen;
                 self.cwd = Some(cwd.into());
                 self.model = Some(model.clone());
                 self.permission_mode = Some(*permission_mode);
@@ -321,7 +335,9 @@ impl Replay {
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),
-            Some(EventBody::PermissionModeChanged { mode }) if ours => self.permission_mode = Some(*mode),
+            Some(EventBody::PermissionModeChanged { mode }) if ours => {
+                (self.permission_mode, self.mode_was_chosen) = (Some(*mode), true);
+            }
             _ => {}
         }
     }
