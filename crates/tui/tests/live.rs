@@ -85,6 +85,69 @@ fn a_prompt_goes_to_the_engine() {
     assert_eq!(commands[0]["parts"][0]["text"], "fix the bug");
 }
 
+/// Every file below the folder the program ran in, and all it ever wrote to the terminal.
+fn holds(played: &Played, words: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![played.home.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if String::from_utf8_lossy(&fs::read(&path).unwrap()).contains(words) {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    found.extend(raw(&played.terminal).contains(words).then(|| "the terminal".to_owned()));
+    found
+}
+
+/// A secret that is typed on its card is in no byte the terminal gets, no command and no file: neither when it is
+/// given, nor when the session refuses it.
+#[test]
+fn a_typed_secret_is_written_nowhere() {
+    let played = play("secret", &["--history", "history"], light());
+    let terminal = &played.terminal;
+    terminal.wait_until("the card takes a key", |screen| screen.contains("enter choose")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Nobody sees it").unwrap();
+    terminal.type_text("refused_4eC39HqLyjW").unwrap();
+    terminal.wait_for("•••••••••••••••••••").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    // The card stays, because the agent still waits.
+    terminal.wait_for("The session is full").unwrap();
+    assert!(!terminal.screen().contains('•'), "{}", terminal.screen());
+    terminal.type_text("sk_live_4eC39HqLyjW").unwrap();
+    terminal.wait_for("•••••••••••••••••••").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the card is gone", |screen| !screen.contains("A secret is needed")).unwrap();
+    // Something that is written down, so the search looks at the right places.
+    terminal.type_text("thank you").unwrap();
+    terminal.wait_for_marked("thank you").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    played.commands(1);
+    terminal.wait_until("the file of prompts", |_| holds(&played, "thank you").len() >= 3).unwrap();
+    assert_eq!(holds(&played, "4eC39"), [""; 0]);
+}
+
+/// Not even when the program breaks while the secret stands in the field.
+#[test]
+#[cfg(unix)]
+fn a_typed_secret_is_in_no_crash_report() {
+    let played = play("secret", &["--history", "history", "--panic", "drawing"], light());
+    let terminal = &played.terminal;
+    terminal.wait_until("the card takes a key", |screen| screen.contains("enter choose")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Nobody sees it").unwrap();
+    terminal.type_text("sk_live_4eC39HqLyjW").unwrap();
+    terminal.wait_for("•••••••••••••••••••").unwrap();
+    // It stops the turn, and with that order the program breaks. The card is still there.
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("broken on purpose").unwrap();
+    assert_eq!(holds(&played, "4eC39"), [""; 0]);
+}
+
 /// TUI-157, TUI-162, TUI-087
 #[test]
 #[cfg(unix)]

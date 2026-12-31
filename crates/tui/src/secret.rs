@@ -4,7 +4,7 @@
 //! What the agent says is marked as its words. The value stands only in the hidden field, and leaves
 //! it once: as a [`Secret`] for the session, never in a command, a draft or a log.
 
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
 
 use blinkcode_protocol::{Keep, Reach, Secret};
 
@@ -57,7 +57,7 @@ pub struct SecretCard {
     marked: Option<usize>,
     whole: Whole,
     /// What is wrong with what was typed.
-    problem: Option<&'static str>,
+    problem: Option<Cow<'static, str>>,
 }
 
 /// A value on its way to the session. Nothing that writes down what the screen does shows it.
@@ -171,7 +171,13 @@ impl SecretCard {
     pub fn paste(&mut self, pasted: &str) {
         self.begin_typing();
         let fits = self.field.as_mut().is_some_and(|field| field.paste(pasted));
-        self.problem = (!fits).then_some(TOO_LONG);
+        self.problem = (!fits).then_some(TOO_LONG.into());
+    }
+
+    /// The session didn't take it, so the card stays, with an empty field.
+    pub fn was_refused(&mut self, why: String) {
+        self.begin_typing();
+        self.problem = Some(why.into());
     }
 
     /// A key that counts. The value is in the answer and nowhere else afterwards.
@@ -223,9 +229,9 @@ impl SecretCard {
             };
         };
         self.problem = match self.marked {
-            _ if field.is_empty() => Some(EMPTY),
-            _ if field.has_nul() => Some(NOT_TEXT),
-            None => Some(CHOOSE_FIRST),
+            _ if field.is_empty() => Some(EMPTY.into()),
+            _ if field.has_nul() => Some(NOT_TEXT.into()),
+            None => Some(CHOOSE_FIRST.into()),
             Some(_) => None,
         };
         let keep = *self.wanted.keep.get(self.marked.filter(|_| self.problem.is_none())?)?;
@@ -263,8 +269,8 @@ impl SecretCard {
             let (line, col) = field.row(width, HINT);
             cursor = Some((col, out.len()));
             out.push(line.with_fill(TEXT.on(Paper::Field)).with_sign(signs::PROMPT));
-            out.push(match self.problem {
-                Some(problem) => Line::new(&text::shorten(problem, width), BAD),
+            out.push(match &self.problem {
+                Some(problem) => Line::new(&text::shorten(&text::prose(problem), width), BAD),
                 None if field.is_short() => Line::new(&text::shorten(SHORT, width), WARN),
                 None => Line::default(),
             });

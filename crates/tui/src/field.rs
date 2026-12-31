@@ -128,7 +128,7 @@ impl Field {
                 self.remove(0, self.cursor);
             }
             (Code::Char('w'), true, false) | (Code::Backspace, ..) => {
-                let before = self.text[..self.cursor].trim_end();
+                let before = self.written().trim_end();
                 let from = before.rfind([' ', '/', '\n']).map_or(0, |at| at + 1);
                 self.remove(from, self.cursor);
             }
@@ -137,12 +137,19 @@ impl Field {
         true
     }
 
+    /// What stands before the cursor. A wrong place in a text ends the program with a message that has the text in it,
+    /// and that must never happen to a key.
+    fn written(&self) -> &str {
+        self.text.get(..self.cursor).unwrap_or_default()
+    }
+
     fn before(&self) -> usize {
-        self.text[..self.cursor].grapheme_indices(true).next_back().map_or(0, |(at, _)| at)
+        self.written().grapheme_indices(true).next_back().map_or(0, |(at, _)| at)
     }
 
     fn after(&self) -> usize {
-        self.cursor + self.text[self.cursor..].graphemes(true).next().map_or(0, str::len)
+        let rest = self.text.get(self.cursor..).unwrap_or_default();
+        self.cursor + rest.graphemes(true).next().map_or(0, str::len)
     }
 
     fn remove(&mut self, from: usize, to: usize) {
@@ -179,7 +186,7 @@ impl Field {
         }
         // The part around the cursor, which is what somebody looks at.
         let shown = text::exact(&self.text).into_owned();
-        let at = text::width(&text::exact(&self.text[..self.cursor]));
+        let at = text::width(&text::exact(self.written()));
         let room = width.saturating_sub(1).max(1);
         let from = text::byte_at(
             &shown,

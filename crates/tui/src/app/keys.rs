@@ -1662,8 +1662,19 @@ impl App {
             Some(secret::Said::Give(value, keep)) => Some((value, keep)),
             Some(secret::Said::No) => None,
         };
-        self.questions.done();
         self.effects.push(Effect::GiveSecret { request_id, given });
+    }
+
+    /// The session has the answer, so the card can go. When it refused it, the card stays and says why: the agent
+    /// still waits.
+    pub fn secret_given(&mut self, request_id: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.withdraw(request_id),
+            Err(why) => match self.questions.secret().filter(|card| card.request_id == request_id) {
+                Some(card) => card.was_refused(why),
+                None => self.say(&why),
+            },
+        }
     }
 
     pub(super) fn question_key(&mut self, key: Key) {

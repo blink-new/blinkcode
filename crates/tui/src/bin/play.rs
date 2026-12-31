@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_protocol::{Command, Effort, Event};
+use blinkcode_protocol::{Command, Effort, Event, Keep, Secret};
 use blinkcode_tui::{
     App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Model, Options,
     Price, Screen, ServerOrder, SessionReply, SessionWish, Setup, Since, Theme, Trusted, end_by, picture,
@@ -270,6 +270,13 @@ impl Host for ThisFolder {
 
     fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
         Ok(format!("{name}: {order:?}"))
+    }
+
+    fn give_secret(&self, _: &str, given: Option<(Secret, Keep)>) -> Result<(), String> {
+        match given {
+            Some((value, _)) if value.expose().starts_with("refused") => Err("The session is full".into()),
+            _ => Ok(()),
+        }
     }
 
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {

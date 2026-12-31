@@ -510,9 +510,8 @@ impl Window<'_> {
                     }
                     Effect::GiveSecret { request_id, given } => {
                         let given = given.map(|(Given(value), keep)| (value, keep));
-                        if let Err(why) = self.host.give_secret(&request_id, given) {
-                            app.say(&why);
-                        }
+                        app.secret_given(&request_id, self.host.give_secret(&request_id, given));
+                        self.is_dirty = true;
                     }
                     Effect::Server { name, order } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());

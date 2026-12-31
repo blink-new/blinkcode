@@ -74,7 +74,7 @@ pub use changes::{Since, count as count_changes};
 pub use commands::{Choice, CustomCommand, Model, Price, REVIEW, SessionReply, SessionWish};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};
 pub use format::{count, dollars, elapsed};
-pub use held_secrets::HeldSecret;
+pub use held_secrets::{AllowedCommand, HeldSecret};
 pub use history::{Earlier, count as count_prompts, forget as forget_prompts};
 pub use hooks::HookRow;
 pub use input::{Code, Input, Key, Mouse, MouseKind};

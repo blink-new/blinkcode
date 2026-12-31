@@ -1,12 +1,12 @@
 //! The page behind `/secrets`: which keys and passwords there are, for how long, and which commands get them
 //! without another question. Never what they are.
 
-use blinkcode_protocol::Keep;
+use blinkcode_protocol::{Keep, Reach};
 
 use crate::{
     look::signs::GAP,
     page::Sheet,
-    style::{SOFT, TEXT},
+    style::{SOFT, TEXT, WARN},
     text::{self, Line, wrap},
 };
 
@@ -16,8 +16,16 @@ pub struct HeldSecret {
     /// Of its variable.
     pub name: String,
     pub keep: Keep,
-    /// The commands that get it without another question, each with its folder.
-    pub allowed: Vec<(String, String)>,
+    /// The commands that get it without another question.
+    pub allowed: Vec<AllowedCommand>,
+}
+
+/// A command the person said yes to: these words, in this folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedCommand {
+    pub command: String,
+    pub folder: String,
+    pub reach: Reach,
 }
 
 /// `None` until they are known.
@@ -47,10 +55,19 @@ impl HeldSecrets {
             line.push(GAP, SOFT);
             line.push(kept_in_words(secret.keep), SOFT);
             wrap(&line, width, &none, &none, &mut sheet.rows);
-            for (command, folder) in &secret.allowed {
-                let mut line = Line::new(&text::exact(command).replace('\n', " "), TEXT);
+            for allowed in &secret.allowed {
+                let command = text::exact(&allowed.command).replace('\n', " ");
+                wrap(&Line::new(&command, TEXT), width, &none, &none, &mut sheet.rows);
+                let mut line = Line::new(&format!("in {}", text::exact(&allowed.folder)), SOFT);
                 line.push(GAP, SOFT);
-                line.push(&format!("in {}", text::exact(folder)), SOFT);
+                let (words, style) = match &allowed.reach {
+                    Reach::Hosts { list } if !list.is_empty() => {
+                        (format!("can send it to {}", text::exact(&list.join(", "))), SOFT)
+                    }
+                    Reach::Nowhere | Reach::Hosts { .. } => ("can't send it".to_owned(), SOFT),
+                    Reach::Anywhere => ("can send it anywhere".to_owned(), WARN),
+                };
+                line.push(&words, style);
                 wrap(&line, width, &none, &none, &mut sheet.rows);
             }
             if secret.allowed.is_empty() {

@@ -4,8 +4,8 @@
 
 mod support;
 
-use blinkcode_protocol::{Command, Keep};
-use blinkcode_tui::{Code, Effect, HeldSecret, Input, Key, Mouse, MouseKind};
+use blinkcode_protocol::{Command, Keep, Reach};
+use blinkcode_tui::{AllowedCommand, Code, Effect, HeldSecret, Input, Key, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
 
@@ -33,17 +33,17 @@ fn asked() -> Person {
     person
 }
 
+/// What the session got. It takes every answer.
 fn given(person: &mut Person) -> Vec<Option<(String, Keep)>> {
-    let effects = person.app.take_effects().into_iter();
-    effects
-        .filter_map(|effect| match effect {
-            Effect::GiveSecret { request_id, given } => {
-                assert_eq!(request_id, "s1");
-                Some(given.map(|(value, keep)| (value.0.expose().to_owned(), keep)))
-            }
-            _ => None,
-        })
-        .collect()
+    let mut out = Vec::new();
+    for effect in person.app.take_effects() {
+        if let Effect::GiveSecret { request_id, given } = effect {
+            assert_eq!(request_id, "s1");
+            out.push(given.map(|(value, keep)| (value.0.expose().to_owned(), keep)));
+            person.app.secret_given(&request_id, Ok(()));
+        }
+    }
+    out
 }
 
 /// What was typed is in no prompt, no command, nothing that is written down, and on no screen.
@@ -173,6 +173,27 @@ fn esc_goes_back_and_then_says_no() {
     person.press(Code::Escape);
     assert_eq!(given(&mut person), [None]);
     assert!(person.sent().is_empty(), "a no is a call too, and no command");
+}
+
+/// The agent waits until the session has an answer. So a card whose answer wasn't taken can't just be gone.
+#[test]
+fn an_answer_that_was_refused_keeps_the_card() {
+    let mut person = asked();
+    person.types(VALUE);
+    person.press(Code::Enter);
+    let effects = person.app.take_effects();
+    assert!(effects.iter().any(|effect| matches!(effect, Effect::GiveSecret { given: Some(_), .. })));
+    // The same key again before the session has said something gives nothing a second time.
+    person.press(Code::Enter);
+    assert!(person.app.take_effects().is_empty());
+    person.app.secret_given("s1", Err("This is longer than a variable can be.".into()));
+    let screen = person.screen();
+    assert!(screen.contains("A secret is needed") && screen.contains("longer than a variable"), "{screen}");
+    assert!(!screen.contains("•"), "what was refused is gone\n{screen}");
+    person.types("another_key_123");
+    person.press(Code::Enter);
+    assert_eq!(given(&mut person), [Some(("another_key_123".to_owned(), Keep::Command))]);
+    assert!(!person.screen().contains("A secret is needed"));
 }
 
 /// The walls opened more than the card had shown, so the same question comes again with other words. What was typed
@@ -399,9 +420,14 @@ fn the_page_of_secrets_lists_them_and_removes_one() {
     person.press(Code::Enter);
     assert!(person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Secrets)));
     let secret = |name: &str, keep, allowed| HeldSecret { name: name.into(), keep, allowed };
-    let command = ("stripe payments list".to_owned(), "~/code/shop".to_owned());
+    let command = |reach| AllowedCommand {
+        command: "stripe payments list".into(),
+        folder: "~/code/shop".into(),
+        reach,
+    };
+    let host = Reach::Hosts { list: vec!["api.stripe.com".into()] };
     person.app.show_secrets(vec![
-        secret("STRIPE_KEY", Keep::Session, vec![command]),
+        secret("STRIPE_KEY", Keep::Session, vec![command(host), command(Reach::Anywhere)]),
         secret("DEPLOY_TOKEN", Keep::Project, Vec::new()),
     ]);
     let screen = person.screen();
@@ -409,6 +435,9 @@ fn the_page_of_secrets_lists_them_and_removes_one() {
         "$STRIPE_KEY",
         "until this session ends",
         "stripe payments list",
+        "in ~/code/shop",
+        "can send it to api.stripe.com",
+        "can send it anywhere",
         "$DEPLOY_TOKEN",
         "in the keychain, for this project",
         "x remove",
