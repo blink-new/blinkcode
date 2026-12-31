@@ -29,6 +29,7 @@ use crate::{
     meter::Meter,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
+    quiet::Quiet,
     screen::Screen,
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
@@ -253,8 +254,7 @@ struct Places {
 struct Panel {
     what: What,
     selected: usize,
-    /// When it was drawn, or the last key that belonged to something else.
-    quiet_since: Option<u64>,
+    quiet: Quiet,
 }
 
 enum What {
@@ -324,10 +324,31 @@ impl App {
         self.custom = commands;
     }
 
-    /// Milliseconds since 1970, like the time of an event.
+    /// Milliseconds since 1970, like the time of an event. Only for a moment in which no key is on its
+    /// way to us: from then on a question can take an answer.
     pub fn set_time(&mut self, now: u64) {
+        self.set_time_before_keys(now);
+        self.questions.settle(self.now);
+        if let Some(panel) = &mut self.panel {
+            panel.quiet.settle(self.now);
+        }
+    }
+
+    /// The same when keys are waiting. Nobody knows how long ago they were pressed, so they never
+    /// answer a question that only the time that has passed would have opened.
+    pub fn set_time_before_keys(&mut self, now: u64) {
         self.has_clock = true;
         self.now = self.now.max(now);
+    }
+
+    /// Only the time is missing for a question to take an answer.
+    pub fn is_about_to_settle(&self, now: u64) -> bool {
+        self.arms_at().is_some_and(|at| at <= now)
+    }
+
+    fn arms_at(&self) -> Option<u64> {
+        let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_at());
+        [self.questions.arms_at(), panel].into_iter().flatten().min()
     }
 
     pub fn event(&mut self, event: Event) {
@@ -625,9 +646,13 @@ impl App {
 
     /// The last frame is on the terminal: from now on a question can be answered.
     pub fn shown(&mut self) {
-        self.questions.drawn(self.now);
+        self.shown_at(self.now);
+    }
+
+    fn shown_at(&mut self, now: u64) {
+        self.questions.drawn(now);
         if let Some(panel) = &mut self.panel {
-            panel.quiet_since.get_or_insert(self.now);
+            panel.quiet.shown(now);
         }
     }
 
@@ -745,14 +770,9 @@ impl App {
     /// When the screen changes although nothing arrives. `None` lets the program sleep.
     pub fn wakes_at(&self) -> Option<u64> {
         let after = |at: u64| Some(at).filter(|at| *at > self.now);
-        let mut times = vec![self.questions.arms_at().and_then(after)];
+        // Also when that time is over: then a key was on its way, and it is asked again soon.
+        let mut times = vec![self.arms_at().map(|at| at.max(self.now + 1))];
         times.push(self.said.as_ref().and_then(|(_, until)| after(*until)));
-        times.push(
-            self.panel
-                .as_ref()
-                .and_then(|panel| panel.quiet_since)
-                .and_then(|since| after(since + question::QUIET_MS)),
-        );
         if let Some(turn) = &self.turn {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.

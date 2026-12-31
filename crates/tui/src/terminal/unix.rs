@@ -10,7 +10,7 @@ use std::{
     path::Path,
     ptr,
     sync::{
-        OnceLock,
+        Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicI32, Ordering},
     },
     thread,
@@ -28,6 +28,8 @@ static BEFORE: OnceLock<libc::termios> = OnceLock::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static MODERN: AtomicBool = AtomicBool::new(false);
 static INPUT: AtomicI32 = AtomicI32::new(-1);
+/// Held by the reader from the terminal to the inbox, so that a key is always in one of the two.
+static IN_HAND: Mutex<()> = Mutex::new(());
 static OUTPUT: AtomicI32 = AtomicI32::new(-1);
 /// The person's standard error, while ours goes to the log.
 static ERRORS: AtomicI32 = AtomicI32::new(-1);
@@ -145,6 +147,14 @@ impl System {
         // SAFETY: a plain call on our own descriptor.
         unsafe { libc::tcflush(INPUT.load(Ordering::SeqCst), libc::TCIFLUSH) };
         set_before();
+    }
+
+    /// Something was pressed that the screen hasn't taken yet.
+    pub fn has_input(&self, inbox: &Inbox) -> bool {
+        let _in_hand = IN_HAND.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ready = libc::pollfd { fd: INPUT.load(Ordering::SeqCst), events: libc::POLLIN, revents: 0 };
+        // SAFETY: a pointer to one live structure, and no waiting.
+        unsafe { libc::poll(&raw mut ready, 1, 0) == 1 || inbox.has_bytes() }
     }
 
     /// Stop reading keys, so that another program can.
@@ -340,6 +350,7 @@ impl Reader {
                 continue;
             }
             if ready[1].revents != 0 {
+                let _in_hand = IN_HAND.lock().unwrap_or_else(PoisonError::into_inner);
                 match self.read(self.input, &mut buffer) {
                     Some([]) | None => return self.inbox.system(Message::Gone),
                     Some(bytes) => self.inbox.bytes(bytes),

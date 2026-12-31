@@ -26,6 +26,7 @@ pub mod picture;
 mod plain;
 mod plan;
 mod question;
+mod quiet;
 mod receipt;
 mod screen;
 mod search;

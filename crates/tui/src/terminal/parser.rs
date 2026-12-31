@@ -110,6 +110,11 @@ impl Parser {
         out
     }
 
+    /// Something came in that isn't handed over yet.
+    pub fn is_waiting(&self) -> bool {
+        self.held_enter || self.paste.is_some() || !self.bytes.is_empty()
+    }
+
     /// When to call [`Self::tick`], if nothing arrives before.
     pub fn deadline(&self) -> Option<u64> {
         let wait = if self.held_enter || (self.paste.is_some() && self.paste_ended) {

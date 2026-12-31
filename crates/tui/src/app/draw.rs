@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{
+    quiet::QUIET_MS,
     search,
     style::{GOOD, Paper},
     transcript::{MOMENT_MS, Moment, counted},
@@ -11,10 +12,8 @@ impl App {
     /// Draw the state a moment later, when an open question takes answers.
     pub fn settle_for_picture(&mut self, screen: &mut Screen) {
         self.draw(screen);
-        self.questions.drawn(self.now.saturating_sub(question::QUIET_MS));
-        if let Some(panel) = &mut self.panel {
-            panel.quiet_since = Some(self.now.saturating_sub(question::QUIET_MS));
-        }
+        self.shown_at(self.now.saturating_sub(QUIET_MS));
+        self.set_time(self.now);
         self.draw(screen);
     }
 
@@ -187,7 +186,7 @@ impl App {
         self.questions.draw();
         // The rule, the line above it and at least a little of the conversation stay.
         let height = bottom.saturating_sub(if screen.rows() > 24 { 6 } else { 3 });
-        let mut panel = self.questions.rows(place.width, height.saturating_sub(2), self.now);
+        let mut panel = self.questions.rows(place.width, height.saturating_sub(2));
         if !self.draft.is_empty() {
             // What was typed meanwhile isn't lost, and isn't an answer.
             let draft = text::prose(&self.draft.full_text()).replace('\n', " ");
