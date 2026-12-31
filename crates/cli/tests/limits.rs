@@ -5,7 +5,10 @@ mod support;
 
 use std::path::PathBuf;
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{
+    Answers, Reply, Terminal, TerminalOptions,
+    look::{has_begun, is_idle},
+};
 use serde_json::{Value, json};
 use support::*;
 use tempfile::TempDir;
@@ -201,14 +204,12 @@ async fn the_screen_says_who_forbids_it() {
         cols: 120,
     };
     let terminal = Terminal::start_with(options, Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     for (line, why) in
         [("/mode accept-edits", "This mode isn't allowed here"), ("/model secret/plan", "The model stays")]
     {
-        terminal.type_text(line).unwrap();
-        terminal.wait_for(line).unwrap();
-        terminal.press(Key::Enter).unwrap();
+        person::say(&terminal, line);
         terminal.wait_for(why).unwrap();
     }
     assert!(terminal.screen().contains("refused by your company"), "{}", terminal.screen());

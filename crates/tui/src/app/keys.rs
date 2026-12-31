@@ -1,5 +1,7 @@
 //! What each key does. The topmost thing on the screen gets it first.
 
+use std::collections::HashSet;
+
 use super::*;
 use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
@@ -29,6 +31,7 @@ impl App {
         match input {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),
+            Input::Burst(text) => self.burst(&text),
             Input::Mouse(mouse) => self.mouse(mouse),
             // Told again, it is no news, and nobody did anything.
             Input::Focus(is_front) if self.is_in_front == Some(is_front) => {}
@@ -42,6 +45,8 @@ impl App {
     }
 
     fn key(&mut self, key: Key) {
+        self.may_move = false;
+        self.has_alt |= key.alt && matches!(key.code, Code::Char(_));
         (self.pointer, self.clicked) = (None, None);
         if let Some(action) = self.rekeying.take() {
             return self.new_key(action, key);
@@ -102,6 +107,8 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
+        } else if self.page.is_some() {
+            self.page_key(key);
         } else if self.agent_list.is_some() {
             self.agents_key(key);
         } else if self.reading.is_some() {
@@ -114,8 +121,27 @@ impl App {
         }
     }
 
+    /// In the prompt they are a paste. A list to look something up in has one line, so there they were typed:
+    /// Enter ends the first of them, and the rest belongs to whatever has the keyboard then. Nothing of it is
+    /// lost, and nothing of it answers a question.
+    fn burst(&mut self, text: &str) {
+        let has_one_line = self.agent_list.is_some() && self.questions.is_empty();
+        let (line, rest) = match text.split_once('\n') {
+            Some(_) if !has_one_line => return self.paste(text),
+            Some((line, rest)) => (line, Some(rest)),
+            None => (text, None),
+        };
+        let press = |code| Key { burst: true, ..Key::new(code) };
+        line.chars().for_each(|letter| self.key(press(Code::Char(letter))));
+        if let Some(rest) = rest {
+            self.key(press(Code::Enter));
+            self.burst(rest);
+        }
+    }
+
     /// A paste is always text. It opens no list, runs no command and answers nothing.
     fn paste(&mut self, text: &str) {
+        self.may_move = false;
         if self.questions.is_armed()
             && let Some(ask) = self.questions.asked()
         {
@@ -126,7 +152,13 @@ impl App {
         {
             return plan.paste(text);
         }
-        self.reading = None;
+        if let Some(words) = self.questions.words() {
+            return words.paste(text);
+        }
+        if self.agent_list.is_some() && self.questions.is_empty() {
+            return self.look_for_agents(text);
+        }
+        (self.reading, self.page) = (None, None);
         self.shortcuts.forget_waiting();
         self.uncover_prompt();
         self.questions.key_pressed(self.now);
@@ -175,6 +207,10 @@ impl App {
     /// One thing at a time: stop the turn, then clear the draft, then leave.
     fn control_c(&mut self) {
         self.menu = None;
+        if self.has_page() {
+            self.page = None;
+            return;
+        }
         if self.panel_covers_prompt() {
             self.uncover_prompt();
         } else if self.covered.is_some() {
@@ -225,7 +261,12 @@ impl App {
 
     /// Paging through the conversation never touches the prompt.
     fn scroll_key(&mut self, key: Key) -> bool {
-        let page = self.places.transcript.1.saturating_sub(2).max(1) as isize;
+        if self.has_page() {
+            return false;
+        }
+        // A row or two of the page before stay, to go on from.
+        let shown = self.places.transcript.1;
+        let page = shown.saturating_sub(if shown > 6 { 2 } else { 1 }).max(1) as isize;
         let scroll = self.panel.as_mut().and_then(|panel| match &mut panel.what {
             What::Trust(question) => Some(&mut question.scroll),
             What::Server(_, scroll) => Some(scroll),
@@ -255,6 +296,9 @@ impl App {
     }
 
     fn scroll_with_wheel(&mut self, by: isize) {
+        if let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty()) {
+            return page.scroll(by);
+        }
         match &mut self.panel {
             Some(Panel { what: What::Takeover(_, Some(shown)), .. }) => shown.scroll(by),
             _ => self.transcript.scroll(by),
@@ -323,7 +367,8 @@ impl App {
             }
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
-                self.transcript.page(&keys_page(&self.shortcuts))
+                let keys = keys_page(&self.shortcuts, self.has_alt);
+                self.open_words("Keys", keys.trim_start_matches("**Keys**"));
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
@@ -539,7 +584,7 @@ impl App {
     }
 
     fn model_name(&self) -> String {
-        text::exact(self.model.rsplit('/').next().unwrap_or(&self.model)).into_owned()
+        self.model_title(&self.model)
     }
 
     fn is_model_blind(&self) -> bool {
@@ -587,7 +632,7 @@ impl App {
     }
 
     /// Returns false when it isn't a command, so it is a message.
-    fn run_command(&mut self, text: &str) -> bool {
+    pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
         if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
@@ -666,7 +711,7 @@ impl App {
             },
             Asked::Copy => self.copy_answer(),
             Asked::Plan => match self.plan.clone() {
-                Some(plan) => self.transcript.page(&plan),
+                Some(plan) => self.open_words("The plan you approved", &plan),
                 None => self.say("No plan was approved yet. shift+tab goes to plan mode"),
             },
             Asked::Redo => match self.redo.take() {
@@ -695,6 +740,7 @@ impl App {
                 self.effects.push(Effect::SignOut);
             }
             Asked::Status => self.effects.push(Effect::Status),
+            Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
@@ -712,17 +758,17 @@ impl App {
     }
 
     fn show_help(&mut self) {
-        let mut help = keys_page(&self.shortcuts);
+        let mut help = keys_page(&self.shortcuts, self.has_alt);
         help.push_str("\n**Commands**\n\n| | |\n|---|---|\n");
         for builtin in BUILTINS {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
         }
-        self.transcript.page(&help);
+        self.open_words("Help", &help);
     }
 
     fn show_usage(&mut self) {
         let page = self.meter.page();
-        self.transcript.page(&page);
+        self.open_words("Usage", &page);
     }
 
     /// The steps of the work stand above the prompt, or go again.
@@ -846,6 +892,7 @@ impl App {
                 return;
             }
             self.menu = Some(Menu::new(kind, from));
+            self.level = None;
             if self.is_choosing_theme() {
                 self.effects.push(Effect::FindThemes);
             }
@@ -891,7 +938,7 @@ impl App {
         if is("statusline", name) {
             let shown = |part: &str| self.look.line_parts.iter().any(|shown| shown == part);
             let row = |(part, what): &(&str, &str)| {
-                Item::new(*part, format!("{} {what}", if shown(part) { "✓" } else { " " }))
+                Item::new(*part, format!("{} {what}", if shown(part) { signs::DONE.0 } else { " " }))
             };
             return commands::LINE_PARTS.iter().map(row).collect();
         }
@@ -904,25 +951,48 @@ impl App {
             return builtin.chain(own).collect();
         }
         if is("model", name) {
-            return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
+            // One that has a short name stands there once, with that.
+            let mut seen = HashSet::new();
+            let row = |choice: &commands::Choice| {
+                let id = choice.model.as_ref().map_or("", |model| &model.id);
+                item(&choice.value, &choice.detail).that_is(id)
+            };
+            let all = self.models.iter();
+            let once = all.filter(|choice| choice.model.as_ref().is_none_or(|model| seen.insert(&model.id)));
+            return once.map(row).collect();
         }
+        let mode = |value: &str| match commands::read(&format!("/{name} {value}")) {
+            Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
+            _ => None,
+        };
         let forbidden = &self.options.forbidden_modes;
         let is_allowed = |value: &str| match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetPermissionMode { mode }) => !forbidden.contains(&mode),
             _ => true,
         };
         let choices = commands::choices(name).iter().filter(|(value, _)| is_allowed(value));
-        choices.map(|(value, detail)| item(value, detail)).collect()
+        choices
+            .map(|(value, detail)| match mode(value) {
+                // By the name that stands in the last line, and found by what is typed as well.
+                Some(name) => {
+                    Item { value: Some((*value).to_owned()), label: name.to_owned(), ..item(value, detail) }
+                        .that_is(value)
+                }
+                None => item(value, detail),
+            })
+            .collect()
     }
 
-    fn command_name(&self) -> &str {
+    pub(super) fn command_name(&self) -> &str {
         self.draft.text().trim_start_matches('/').split(' ').next().unwrap_or("")
     }
 
     /// Choosing it would change nothing.
-    fn is_in_use(&self, name: &str, value: &str) -> bool {
+    pub(super) fn is_in_use(&self, name: &str, value: &str) -> bool {
         match commands::read(&format!("/{name} {value}")) {
-            Asked::Engine(Command::SetModel { model }) => model == self.model,
+            Asked::Engine(Command::SetModel { model }) => {
+                model == self.model || self.model_known_as(&model).is_some_and(|known| known.id == self.model)
+            }
             Asked::Engine(Command::SetEffort { effort }) => Some(effort) == self.effort,
             Asked::Engine(Command::SetPermissionMode { mode }) => mode == self.mode,
             Asked::View(view) => view == self.look.view,
@@ -1046,8 +1116,7 @@ impl App {
                 self.earlier().iter().rev().map(item).collect()
             }
         };
-        let found =
-            fuzzy::best(&query, all.iter().map(|item| item.label.trim_start_matches('/')), RESULTS, || false);
+        let found = fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false);
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
             Some(found) if !query.is_empty() => found,
@@ -1055,36 +1124,30 @@ impl App {
         };
         // Enter right away changes nothing.
         let name = self.command_name();
-        let in_use = is_choice.then(|| all.iter().position(|item| self.is_in_use(name, &item.label)));
+        let in_use = is_choice.then(|| {
+            all.iter().position(|item| self.is_in_use(name, item.value.as_ref().unwrap_or(&item.label)))
+        });
         let more_come = is("model", name) && self.more_models_come;
         if let Some(menu) = &mut self.menu {
             menu.holds(all.len());
             menu.grows(more_come);
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), is_new);
             if !menu.has_moved() {
-                menu.selected = in_use.flatten().unwrap_or(0);
+                // A name that stands there whole is the one that is meant, also when a longer one begins like it.
+                let whole = || {
+                    menu.items.iter().position(|item| kind == Kind::Command && item.sought_name() == query)
+                };
+                menu.selected = in_use.flatten().or_else(whole).unwrap_or(0);
             }
         }
     }
 
     fn all_commands(&self) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
-            let is_mcp = builtin.name == "mcp" && !self.servers.is_empty();
-            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(
-                is_mcp
-                    || matches!(
-                        builtin.name,
-                        "model"
-                            | "effort"
-                            | "mode"
-                            | "resume"
-                            | "theme"
-                            | "view"
-                            | "diff"
-                            | "keys"
-                            | "statusline"
-                    ),
-            )
+            // Without servers there is none to name.
+            let takes_words =
+                !builtin.argument.is_empty() && (builtin.name != "mcp" || !self.servers.is_empty());
+            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(takes_words)
         });
         builtin.chain(self.custom_commands()).collect()
     }
@@ -1096,7 +1159,7 @@ impl App {
             } else {
                 "  "
             });
-            Item::new(format!("/{}", custom.name), what).that_wants_more(!custom.argument.is_empty())
+            Item::new(format!("/{}", custom.name), what).that_wants_more(true)
         })
     }
 
@@ -1123,6 +1186,11 @@ impl App {
 
     /// Returns false for keys that go on to the prompt.
     fn menu_key(&mut self, key: Key) -> bool {
+        if matches!(key.code, Code::Left | Code::Right) && self.places.has_models && self.is_choosing_model()
+        {
+            self.next_level(key.code == Code::Right);
+            return true;
+        }
         let Some(menu) = &mut self.menu else { return false };
         let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
         match key.code {
@@ -1199,8 +1267,12 @@ impl App {
                 self.draft.complete(menu.from, &format!("{} ", item.label.trim_start_matches('/')));
             }
             Kind::Command => {
-                self.draft.complete(menu.from, item.label.trim_start_matches('/'));
-                if may_run && !item.wants_more {
+                // Whatever can take words after it waits for them, unless its whole name was typed by hand
+                // and says enough.
+                let is_whole = menu.query == item.sought_name()
+                    && !matches!(commands::read(&item.label), Asked::Wrong(_));
+                self.draft.complete(menu.from, item.sought_name());
+                if may_run && (!item.wants_more || is_whole) {
                     self.send();
                 } else {
                     // The list of what may follow opens at once.
@@ -1208,9 +1280,11 @@ impl App {
                 }
             }
             Kind::Argument => {
+                let level = self.chosen_level(&item.label);
                 self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
                     self.send();
+                    self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
                 }
             }
         }
@@ -1286,6 +1360,17 @@ impl App {
         }
         let is_first = self.draft.is_empty();
         let answer = match key.code {
+            _ if !matches!(key.code, Code::Enter | Code::Escape) && self.questions.words().is_some() => {
+                if let Some(words) = self.questions.words() {
+                    match key.code {
+                        Code::Up if !words.go_row(false) => self.questions.leave_words(),
+                        Code::Up => {}
+                        Code::Down => drop(words.go_row(true)),
+                        _ => drop(words.key(key)),
+                    }
+                }
+                None
+            }
             Code::Up | Code::Down if counts || key.repeat => {
                 self.questions.select(if key.code == Code::Up { -1 } else { 1 });
                 None
@@ -1294,6 +1379,7 @@ impl App {
                 self.questions.scroll(key.code == Code::PageDown);
                 None
             }
+            Code::Enter if counts && self.questions.words().is_some() => self.questions.send_words(),
             Code::Enter if counts => self.questions.choose(),
             Code::Escape if counts => self.questions.step_back(),
             Code::Char(digit @ '1'..='9') if counts && is_first => {
@@ -1323,6 +1409,7 @@ impl App {
     }
 
     pub(super) fn open(&mut self, what: What) {
+        self.page = None;
         self.panels += 1;
         let (number, in_frame) = (self.panels, false);
         self.panel = Some(Panel { what, selected: 0, quiet: Quiet::default(), number, in_frame });
@@ -1455,11 +1542,16 @@ impl App {
     }
 }
 
-fn keys_page(own: &Shortcuts) -> String {
+fn keys_page(own: &Shortcuts, has_alt: bool) -> String {
     let mine: String = own.own().map(|(keys, does)| format!("| {keys} | {does} |\n")).collect();
     let mine = if mine.is_empty() { mine } else { format!("**Your keys**\n\n| | |\n|---|---|\n{mine}\n") };
-    let rows = KEYS.iter().map(|(keys, what)| format!("| {keys} | {what} |\n"));
-    format!("{mine}**Keys**\n\n| | |\n|---|---|\n{}", rows.collect::<String>())
+    let works = |(keys, _): &&(&str, &str)| has_alt || !keys.contains("alt+");
+    let rows = KEYS.iter().filter(works).map(|(keys, what)| format!("| {keys} | {what} |\n"));
+    let more = "\nMore keys work when your terminal sends Option as Alt (in its settings: Esc+ or Meta): alt+p for \
+                the model, alt+t for how long it thinks, alt+s for the steps, alt+o for the view, and alt+x twice \
+                to stop all agents.\n";
+    let more = if has_alt { "" } else { more };
+    format!("{mine}**Keys**\n\n| | |\n|---|---|\n{}{more}", rows.collect::<String>())
 }
 
 /// It may be the beginning of a command's name, and is no path.
@@ -1469,7 +1561,7 @@ fn is_name_after_slash(word: &str) -> bool {
 }
 
 /// Is `name` this command, or another word for it?
-fn is(command: &str, name: &str) -> bool {
+pub(super) fn is(command: &str, name: &str) -> bool {
     commands::find(name).is_some_and(|builtin| builtin.name == command)
 }
 

@@ -22,6 +22,8 @@ pub enum Hit {
     Address(String),
     /// Take back the last turn, after a look at what that would do.
     Undo,
+    /// Run this command.
+    Run(&'static str),
     /// What this key does. Every hint that names a key can be clicked instead.
     Key(Key),
     /// The list of what may follow this command.

@@ -6,7 +6,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::*;
 
@@ -413,7 +413,7 @@ async fn the_rules_of_the_company_are_named() {
     let more = [("BLINKCODE_TEST_SYSTEM_FOLDER", company.to_str().unwrap()), ("BLINKCODE_MODEL", "")];
     let terminal = person::open(&office.stage, &[], &more);
     terminal.resize(60, 160).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     person::say(&terminal, "/status");
     // A long path goes over several rows, in the middle of a word. The view may be there before the
     // session is, and fills up then.

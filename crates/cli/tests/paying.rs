@@ -5,6 +5,7 @@
 
 mod support;
 
+use blinkcode_testkit::look::is_idle;
 use blinkcode_testkit::{Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -97,7 +98,7 @@ async fn renew(more: &[&str]) {
     terminal.wait_for(ENDED).unwrap();
     // Somebody writes on first, and signs in after that.
     terminal.type_text("half a thought").unwrap();
-    terminal.wait_for("› half a thought").unwrap();
+    terminal.wait_for_marked("half a thought").unwrap();
     terminal.press(Key::Ctrl('p')).unwrap();
     terminal.type_text("login").unwrap();
     terminal.wait_for("/login").unwrap();
@@ -105,14 +106,16 @@ async fn renew(more: &[&str]) {
     terminal.press(Key::Enter).unwrap();
     finish_in_browser(&terminal);
     terminal.wait_for("Counted.").unwrap();
-    terminal.wait_for("› half a thought").unwrap();
-    assert!(terminal.screen().contains("count.txt"), "the conversation is there");
+    terminal.wait_for_marked("half a thought").unwrap();
+    // With --inline it may stand above the window.
+    let all = terminal.scrollback();
+    assert!(all.contains("count.txt"), "the conversation is there\n{all}");
     assert_eq!(stage.read("count.txt"), "0\n1\n");
     assert_eq!(keys_of(&stage), [KEY, KEY, KEY, NEW]);
     let asked = stage.asked();
     assert_eq!(asked[2]["messages"], asked[3]["messages"], "the same request, and nothing was typed again");
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").ok();
+    terminal.wait_until("an empty prompt", is_idle).ok();
     assert_eq!(leave(terminal), 0);
     for file in files(stage.home.path()) {
         let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
@@ -184,6 +187,14 @@ async fn when_the_money_is_there_the_turn_goes_on() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// The plan stands on the first screen beside the model, as soon as the account has said it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_screen_names_the_plan() {
+    let stage = signed_in().await;
+    let terminal = open(&stage, ASKS, &[("BLINK_API_KEY", "")]);
+    terminal.wait_for("Blink Pro").unwrap();
+}
+
 /// There is money, and one call wants more: nobody is told that all of it is gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn too_little_for_one_call_is_not_called_used_up() {
@@ -213,7 +224,7 @@ async fn the_free_plan_is_said_at_the_start_and_a_new_plan_ends_it() {
     terminal.wait_for("the Free plan has no models yet").unwrap();
     let screen = terminal.wait_for("enter").unwrap();
     assert!(screen.contains("/pricing") && !screen.contains("/ai/balance"), "{screen}");
-    assert!(screen.contains("Use my own key") && screen.contains("on this computer"), "{screen}");
+    assert!(screen.contains("Use my own API key") && screen.contains("on this computer"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Waiting for what you do on the page").unwrap();
     account(&stage, 5.0, "wsp_1");
@@ -354,7 +365,7 @@ async fn each_of_the_three_ways_signs_in() {
             assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
         } else {
             // The same session goes on with the new key.
-            terminal.wait_for("Ask for anything").unwrap();
+            terminal.wait_until("an empty prompt", is_idle).unwrap();
             stage.model.push(Reply::text("Hello."));
             say(&terminal, "hi");
             terminal.wait_for("Hello.").unwrap();

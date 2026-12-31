@@ -22,6 +22,7 @@ impl App {
         let area = self.places.areas.iter().rev().find(|area| area.covers(mouse.col, mouse.row));
         let Some(hit) = area.map(|area| area.hit.clone()) else { return false };
         match hit {
+            Hit::Choice(choice) if self.has_page() => self.click_on_page(choice),
             Hit::Choice(choice) => self.click_choice(choice),
             Hit::Tab(at) => {
                 if let Some(ask) = self.questions.asked() {
@@ -43,7 +44,8 @@ impl App {
             Hit::Address(address) => self.effects.push(Effect::Open(address)),
             Hit::Undo => self.commands.push(Command::PlanRewind { to_event: None }),
             Hit::List(command) if self.questions.is_empty() => self.type_command(command),
-            Hit::List(_) => {}
+            Hit::Run(command) if self.questions.is_empty() => drop(self.run_command(command)),
+            Hit::Run(_) | Hit::List(_) => {}
         }
         true
     }

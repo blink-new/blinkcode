@@ -6,7 +6,7 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply};
+use blinkcode_testkit::{Key, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -277,7 +277,7 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     write(&stage, "12");
     bash(&stage, "sleep 600 & echo $! > child; wait");
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "set the price");
     let child = stage.project.path().join("child");
     let runs = async {

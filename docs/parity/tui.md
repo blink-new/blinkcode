@@ -75,7 +75,7 @@ How to read this list: [parity.md](../parity.md).
 |---|---|---|---|---|
 | F-0626 | See what it is doing, for how long, and how many tokens came | The line changes with the text that arrives, and names the command that runs | common | CC-523 CC-524 CC-823 |
 | F-0627 | See how long a turn took | It is on the receipt, and gone when switched off | niche | CC-516 CC-824 |
-| F-0628 | The receipt of a turn is one short line you can open, with `u` to undo | `3 changed, 1 deleted · u undo` is there after a turn that did that, and opening it shows each check | core | ours |
+| F-0628 | The receipt of a turn is a few short lines you can open, with `u` to undo | `3 files changed` and `/undo` are there after a turn that did that, and opening it shows each check | core | ours |
 | F-0629 | Show and hide the list of steps with a key | The steps are there with their state, and the list folds on a small screen | common | CC-148 |
 | F-0630 | Send a running command or agent to the background with Ctrl+B | The turn goes on, and it is in the list | core | CC-145 OC-046 |
 | F-0631 | See with `/tasks` everything that runs, and stop it | A server the agent started is listed, and gone after stopping it | core | CC-197 CC-850 CX-111 |

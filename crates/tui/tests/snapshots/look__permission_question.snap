@@ -3,45 +3,45 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"permission\", 110, 44)"
 ---
 
+      B   Blink Code   ~/code/orders   on main
+
+
+      ›   Add a browser test for the checkout page.
+
+          The project has no browser tests yet. I'd use Playwright, because package.json already
+          has its config from an earlier try:
+
+          File                   State
+          ─────────────────────────────────────────────────
+          playwright.config.ts   there, points at port 5173
+          tests/browser/         empty
+          Chromium               not installed
+
+          The browser has to be downloaded once. After that the test runs without the network.
+
+          Read        package.json                                                                48 lines
+          Run         curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 && …
 
 
 
 
 
 
+      ?   Run this outside the sandbox?                                               1 more waiting   tab
 
+          curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 &&
+            playwright install chromium --with-deps
 
+          Risk        It downloads a script and runs it, outside the sandbox.
+          Agent       The installer and the browser come from the internet, which the sandbox blocks.
+          Folder      ~/code/orders
 
-   › Add a browser test for the checkout page.
+      1   Yes, run it once
 
-     The project has no browser tests yet. I'd use Playwright, because package.json already has its
-     config from an earlier try:
+      2   No
 
-     File                   State
-     ─────────────────────────────────────────────────
-     playwright.config.ts   there, points at port 5173
-     tests/browser/         empty
-     Chromium               not installed
+      3   No, and say what to do instead
 
-     The browser has to be downloaded once. After that the test runs without the network.
+          ↑↓ move    enter choose    esc no
 
-     Read     package.json                                                                       48 lines
-     Run      curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 && …
-
-   ▍ Waiting for you
-
-   ━━────────────────────────────────────────────────────────────────────────────────────────────────────
-
-     Run this outside the sandbox?                                                   1 more waiting   tab
-
-       curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 &&
-         playwright install chromium --with-deps
-
-     Why      It downloads a script and runs it, outside the sandbox.
-     It says  The installer and the browser come from the internet, which the sandbox blocks.
-     Folder   ~/code/orders
-
-     1  Yes, this once                                                                                  y
-   › 2  No                                                                                          enter
-
-     Asks first   deepseek-v4.1-flash high   1 agent             19k of 1M   87% cached   $0.001 of $2.00
+          deepseek-v4.1-flash  high    ▸▸ Ask first on    1 agent                               2% context

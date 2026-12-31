@@ -8,7 +8,10 @@ mod support;
 
 use std::{process::Command, time::Duration};
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal,
+    look::{Marks as _, has_begun, is_chosen, is_idle},
+};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -57,7 +60,7 @@ async fn colors_of_a_tool_stay_in_its_output() {
     stage.write("one", "printf '\\033[41mred and never reset'; exit 1");
     stage.write("many", "for n in $(seq 4000); do printf '\\033[38;2;105;120;200mword%s ' $n; done; exit 1");
     let terminal = open(&stage, BASH, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
     terminal.wait_for("Both have failed.").unwrap();
     wait_for_the_end(&terminal);
@@ -67,7 +70,7 @@ async fn colors_of_a_tool_stay_in_its_output() {
         assert!(!screen.contains(piece), "{piece} is visible in\n{screen}");
     }
     // One word each: between two the terminal moves its cursor.
-    for words in ["Both", "Ask", "Asks"] {
+    for words in ["Both", "failed", "Ask first"] {
         assert!(!is_painted(&terminal, words), "{words} has a color of the tool behind it");
     }
 }
@@ -81,7 +84,7 @@ async fn a_long_answer_never_wipes_the_screen() {
         let stage = Stage::new([Reply::text(&answer)]).await;
         let args: &[&str] = if inline { &["--inline"] } else { &[] };
         let terminal = open(&stage, args, &[]);
-        terminal.wait_for("Model    model").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
         say(&terminal, "go");
         let before = terminal.raw_output().len();
         terminal.wait_for("line 500 of a long answer").unwrap();
@@ -117,18 +120,18 @@ async fn every_row_once(delay: Duration, pause: Duration) {
     let stage = Stage::new([Reply::tool_calls(&calls), long, Reply::text("The end.")]).await;
     let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15").after(delay);
     let terminal = open_in(answers, &stage, &[BASH, &["--inline"]].concat(), &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
     terminal.wait_for("row 60 of it").unwrap();
     wait_for_the_end(&terminal);
     for cols in [99, 100] {
         terminal.resize(40, cols).unwrap();
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         std::thread::sleep(pause);
     }
     for _ in 0..20 {
         terminal.type_text("/").unwrap();
-        terminal.wait_for("› /help").unwrap();
+        terminal.wait_for_marked("/help").unwrap();
         terminal.press(Key::Backspace).unwrap();
         terminal.wait_until("the list to close", |screen| !screen.contains("/help")).unwrap();
     }
@@ -156,7 +159,7 @@ async fn a_prompt_that_is_higher_than_the_window() {
     for args in [&[][..], &["--inline"]] {
         let stage = Stage::new([]).await;
         let terminal = open(&stage, args, &[]);
-        terminal.wait_for("Model    model").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
         terminal.resize(10, 60).unwrap();
         for line in 1..=15 {
             terminal.type_text(&format!("line {line}")).unwrap();
@@ -175,7 +178,7 @@ async fn a_prompt_that_is_higher_than_the_window() {
 async fn the_last_words_are_there_while_the_line_is_open() {
     let stage = Stage::new([Reply::text("These are the very last words of it").hangs_after(8)]).await;
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
     let screen = terminal.wait_for("the very last words of it").unwrap();
     assert!(screen.contains("esc to stop"), "it still waits\n{screen}");
@@ -194,7 +197,7 @@ async fn the_cursor_is_where_somebody_writes() {
     ])
     .await;
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     let writes = |place: &str, words: &str| {
         terminal.type_text(words).unwrap();
         let end: String = words.chars().skip(words.chars().count().saturating_sub(4)).collect();
@@ -218,9 +221,9 @@ async fn the_cursor_is_where_somebody_writes() {
     writes("the search", "/First");
     terminal.press(Key::Escape).unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "ask me");
-    terminal.wait_for("› 1").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 ")).unwrap();
     writes("an answer in own words", "neither");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Thank you.").unwrap();
@@ -234,7 +237,7 @@ async fn a_change_can_be_read_without_colors() {
     let edit = json!({"file_path": path, "old_string": "two", "new_string": "three"});
     stage.model.push(Reply::tool_calls(&[("e", "Edit", edit)]));
     let terminal = open(&stage, ASKS, &[("NO_COLOR", "1")]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     say(&terminal, "go");
     let screen = terminal.wait_for("Yes, this once").unwrap();
     let row = |words: &str| {
@@ -251,7 +254,7 @@ async fn a_window_that_is_closed_loses_nothing() {
     let stage =
         Stage::new([Reply::text("The first answer."), run("a", wait), Reply::text("On again.")]).await;
     let mut terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "one");
     terminal.wait_for("The first answer.").unwrap();
     wait_for_the_end(&terminal);
@@ -268,7 +271,7 @@ async fn a_window_that_is_closed_loses_nothing() {
     let terminal = open(&stage, &["--permission-mode", "bypass", "--continue"], &[]);
     // The conversation comes back piece by piece.
     let is_back = |screen: &str| {
-        ["The first answer.", "› two", "echo begun"].iter().all(|words| screen.contains(words))
+        screen.marks("two") && ["The first answer.", "echo begun"].iter().all(|words| screen.contains(words))
     };
     terminal.wait_until("the whole conversation", is_back).unwrap();
     say(&terminal, "go on");
@@ -284,7 +287,7 @@ async fn the_shell_goes_on_below_the_last_row() {
     let stage = Stage::new([Reply::text("It is done.")]).await;
     let script = "for n in $(seq 50); do echo before $n; done; \"$BLINKCODE\" --inline; echo after";
     let terminal = open_shell(&stage, script, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
     terminal.wait_for("It is done.").unwrap();
     wait_for_the_end(&terminal);
@@ -306,7 +309,7 @@ async fn the_shell_goes_on_below_the_last_row() {
     let rows: Vec<&str> = all.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
     assert_eq!(rows.last(), Some(&"after"), "{all}");
     assert!(all.contains("--resume"), "how to come back\n{all}");
-    assert!(!all.contains("draft 3") && !all.contains("Ask for anything"), "{all}");
+    assert!(!all.contains("draft 3") && !is_idle(&all), "{all}");
     for n in [1, 25, 50] {
         assert_eq!(all.matches(&format!("before {n}\n")).count(), 1, "{all}");
     }
@@ -322,7 +325,7 @@ async fn the_shell_has_the_terminal_in_between() {
     // The `sh` of a Mac doesn't go on with a script after a program in it was stopped.
     let shell = if cfg!(target_os = "macos") { "/bin/dash" } else { "/bin/sh" };
     let terminal = open_shell(&stage, &format!("exec {shell} -c '{script}'"), &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
     terminal.wait_for("It is done.").unwrap();
     wait_for_the_end(&terminal);
@@ -337,7 +340,7 @@ async fn the_shell_has_the_terminal_in_between() {
     terminal.wait_for("On again.").unwrap();
     wait_for_the_end(&terminal);
     let all = terminal.scrollback();
-    for words in ["It is done.", "said by the shell", "half a prompt", "On again.", "Ask for anything"] {
+    for words in ["It is done.", "said by the shell", "half a prompt", "On again.", "Ask a follow-up"] {
         assert_eq!(all.matches(words).count(), 1, "{words:?} in\n{all}");
     }
 }

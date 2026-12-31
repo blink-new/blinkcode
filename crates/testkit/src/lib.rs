@@ -6,6 +6,7 @@
 
 mod destructive;
 mod fake_model;
+pub mod look;
 mod pdf;
 mod terminal;
 

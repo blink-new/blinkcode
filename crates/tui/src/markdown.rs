@@ -10,7 +10,8 @@ use pulldown_cmark::{Alignment, CodeBlockKind, CowStr, Event, LinkType, Options,
 
 use crate::{
     code::{self, Language, Open},
-    style::{FAINT, GOOD, Ink, Paper, SOFT, Style, TEXT},
+    look::{frame, signs},
+    style::{FAINT, Ink, Paper, SOFT, Style, TEXT},
     text::{self, Line, wrap},
 };
 
@@ -346,8 +347,7 @@ fn code_row(
     let line = text::prose(line.strip_suffix('\r').unwrap_or(line));
     let mut out = Line::default().with_fill(paper);
     code::color(language, open, &line, Paper::Panel, &mut out);
-    let prefix = Line::new("  ", paper);
-    wrap(&out, width.saturating_sub(1), &prefix, &prefix, rows);
+    wrap(&out, width, &Line::default(), &Line::default(), rows);
 }
 
 /// The nearest place at or before `at` where a character begins.
@@ -485,7 +485,7 @@ impl Renderer<'_> {
             Event::End(tag) => self.end(tag),
             Event::Text(text) => self.text(&text),
             Event::Code(code) => {
-                let style = Style { paper: Paper::Panel, ..self.style };
+                let style = Style { ink: Ink::Type, ..self.style };
                 self.line.push(&code, style);
             }
             Event::Html(html) | Event::InlineHtml(html) => self.html(&html),
@@ -493,12 +493,12 @@ impl Renderer<'_> {
             Event::HardBreak => self.end_text(),
             Event::Rule => {
                 self.begin_block(&range);
-                let line = Line::new(&"─".repeat(self.room()), FAINT);
+                let line = frame::line(self.room(), FAINT);
                 self.put(&line);
             }
             Event::TaskListMarker(done) => {
-                let (mark, style) = if done { ("✓ ", GOOD) } else { ("○ ", SOFT) };
-                self.line.push(mark, style);
+                let (mark, style) = if done { signs::DONE } else { signs::TO_DO };
+                self.line.push(&format!("{mark} "), style);
             }
             Event::FootnoteReference(name) => self.line.push(&format!("[{name}]"), SOFT),
             Event::InlineMath(math) | Event::DisplayMath(math) => self.line.push(&math, self.style),
@@ -678,14 +678,16 @@ impl Renderer<'_> {
     fn prefix(&mut self, take: bool) -> Line {
         let mut line = Line::default();
         for prefix in &mut self.prefixes {
-            line.push_line(if prefix.used { &prefix.rest } else { &prefix.first });
+            let part = if prefix.used { &prefix.rest } else { &prefix.first };
+            line.push_line(part);
             prefix.used |= take;
         }
         line
     }
 
     fn room(&mut self) -> usize {
-        self.width.saturating_sub(self.prefix(false).width()).max(1)
+        let prefix = self.prefix(false);
+        self.width.saturating_sub(prefix.width()).max(1)
     }
 
     fn end_text(&mut self) {
@@ -698,7 +700,7 @@ impl Renderer<'_> {
     fn put(&mut self, line: &Line) {
         let first = self.prefix(true);
         let rest = self.prefix(true);
-        wrap(line, self.width, &first, &rest, self.out);
+        wrap(line, prose(self.width), &first, &rest, self.out);
     }
 
     fn end_code(&mut self) {
@@ -707,9 +709,8 @@ impl Renderer<'_> {
         for source in code.strip_suffix('\n').unwrap_or(&code).split('\n') {
             let mut line = Line::default().with_fill(TEXT.on(Paper::Panel));
             code::color(language, &mut open, source, Paper::Panel, &mut line);
-            let mut prefix = self.prefix(true);
-            prefix.push("  ", TEXT.on(Paper::Panel));
-            wrap(&line, self.width.saturating_sub(1), &prefix, &prefix, self.out);
+            let (first, rest) = (self.prefix(true), self.prefix(true));
+            wrap(&line, self.width, &first, &rest, self.out);
         }
     }
 
@@ -728,7 +729,9 @@ impl Renderer<'_> {
     }
 
     fn put_grid(&mut self, table: &Table, widths: &[usize]) {
-        for (index, row) in table.rows.iter().enumerate() {
+        // Columns without names need no row for them, and no rule below it.
+        let has_no_names = table.rows.first().is_some_and(|head| head.iter().all(Line::is_empty));
+        for (index, row) in table.rows.iter().enumerate().skip(usize::from(has_no_names)) {
             let cells: Vec<Vec<Line>> = widths
                 .iter()
                 .enumerate()
@@ -760,7 +763,7 @@ impl Renderer<'_> {
                 }
                 if index == 0 {
                     let (from, to) = (line.skip, line.text.len());
-                    line.restyle(from, to, |style| style.bold());
+                    line.restyle(from, to, |style| if style == TEXT { SOFT } else { style });
                 }
                 self.out.push(line);
             }
@@ -768,7 +771,7 @@ impl Renderer<'_> {
                 let mut line = self.prefix(true);
                 line.skip = line.text.len();
                 let total = widths.iter().sum::<usize>() + COLUMN_GAP * (widths.len() - 1);
-                line.push(&"─".repeat(total), FAINT);
+                line.push(&signs::LINE.repeat(total), FAINT);
                 self.out.push(line);
             }
         }
@@ -795,10 +798,16 @@ impl Renderer<'_> {
     }
 }
 
+/// Longer lines than this are tiring to read. Code and tables take all there is, and so does somebody who has
+/// asked for wider lines in the settings.
+fn prose(width: usize) -> usize {
+    if width > signs::MAX_TEXT { width } else { width.min(signs::PROSE) }
+}
+
 /// The bullet as we draw it, or the number as it was written.
 fn marker(item: &str) -> String {
     let digits = item.trim_start().chars().take_while(char::is_ascii_digit).collect::<String>();
-    if digits.is_empty() { "• ".to_owned() } else { format!("{digits}. ") }
+    if digits.is_empty() { format!("{} ", signs::POINT) } else { format!("{digits}. ") }
 }
 
 /// Widths that fit into `room`: narrow columns get what they need, wide ones share the rest.
@@ -949,8 +958,8 @@ mod tests {
     /// TUI-055, TUI-056
     #[test]
     fn fences_inside_fences() {
-        assert_eq!(draw("````md\n```sh\nls\n```\n````", 40), "  ```sh\n  ls\n  ```\n");
-        assert_eq!(draw("~~~\n```\n~~~", 40), "  ```\n");
+        assert_eq!(draw("````md\n```sh\nls\n```\n````", 40), "```sh\nls\n```\n");
+        assert_eq!(draw("~~~\n```\n~~~", 40), "```\n");
     }
 
     /// TUI-058, TUI-059, TUI-060, TUI-070

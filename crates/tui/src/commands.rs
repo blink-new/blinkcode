@@ -49,6 +49,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
     builtin("context", &[], "", "What fills the window of the model, and what your own set-up adds"),
+    builtin("changelog", &["release-notes", "news"], "", "What is new in this version and those before"),
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
     builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
     builtin("model", &["models"], "name", "Go on with another model"),
@@ -89,7 +90,7 @@ pub const BUILTINS: &[Builtin] = &[
 ];
 
 /// A choice that may follow a command.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Choice {
     pub value: String,
     /// What the person reads, when that isn't the value itself.
@@ -97,6 +98,36 @@ pub struct Choice {
     pub detail: String,
     /// A model that can't be shown pictures. False also when nobody says.
     pub is_blind: bool,
+    /// What it is, when it is a model.
+    pub model: Option<Model>,
+}
+
+/// What is known about a model, for the page to choose one on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Model {
+    /// `Kimi K3.2 Flash`
+    pub name: String,
+    /// What requests call it. A short name may stand for it.
+    pub id: String,
+    pub window: Option<u64>,
+    pub price: Option<Price>,
+    /// The levels it knows, the lowest first.
+    pub efforts: Vec<Effort>,
+    /// In a few words, such as what it can look at.
+    pub about: String,
+    /// The computer that gets what is sent to it.
+    pub host: String,
+    /// Why it can't be used right now.
+    pub unavailable: Option<String>,
+}
+
+/// Dollars for a million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Price {
+    pub read: f64,
+    /// For what it has read before.
+    pub cached: f64,
+    pub written: f64,
 }
 
 /// The ready parts of the line under the prompt.
@@ -144,7 +175,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
             ("accept-edits", "Edits inside the project go through, the rest asks"),
             ("plan", "Reads and thinks, and ends with a plan"),
             ("auto", "Works in the sandbox by itself, asks to leave it"),
-            ("dont-ask", "Never asks, and refuses what no rule allows"),
+            ("dont-ask", "Runs what your rules allow, and refuses the rest"),
         ],
         _ => &[],
     }
@@ -155,6 +186,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
 pub enum Asked {
     Help,
     Status,
+    Changelog,
     Usage,
     Login,
     Logout,
@@ -206,6 +238,7 @@ pub fn read(line: &str) -> Asked {
         "logout" => Asked::Logout,
         "plan" => Asked::Plan,
         "status" => Asked::Status,
+        "changelog" => Asked::Changelog,
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,

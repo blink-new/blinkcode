@@ -1,7 +1,7 @@
 //! Reading: the keyboard moves through the conversation instead of the prompt.
 
-use super::{draw::Place, *};
-use crate::{composer::Composer, search, transcript::Direction};
+use super::*;
+use crate::{composer::Composer, look::frame, search, transcript::Direction};
 
 /// Time a search may take from one frame.
 const SLICE_MS: u128 = 4;
@@ -28,11 +28,6 @@ impl App {
             return self.say("There is nothing to read yet");
         };
         self.reading = Some(Reading { item, ..Reading::default() });
-    }
-
-    pub(super) fn read_from(&mut self, item: usize) {
-        self.reading = Some(Reading { item, ..Reading::default() });
-        self.transcript.show_top(item);
     }
 
     pub(super) fn is_searching(&self) -> bool {
@@ -161,11 +156,13 @@ impl App {
 
     pub(super) fn draw_reading(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(reading) = &mut self.reading else { return bottom };
-        let top = bottom.saturating_sub(2);
+        let pad = usize::from(screen.rows() >= super::draw::HIGH);
+        let first = frame::field(screen, place, bottom, (1, pad), signs::PROMPT);
+        let top = first + pad;
         if !reading.is_typing && reading.wanted.is_empty() {
             let keys = "↑↓ move   enter open   { } prompts   / search   c copy   x code   o link   esc back";
-            screen.put(place.left, top, place.right, &text::shorten(keys, place.width), SOFT);
-            return top;
+            frame::put_in_field(screen, place, top, &Line::new(&text::shorten(keys, place.width), SOFT));
+            return first;
         }
         let end = screen.put(place.left, top, place.right, "/", SOFT);
         let rows = reading.query.rows(place.width.saturating_sub(24).max(1));
@@ -181,7 +178,8 @@ impl App {
             (count, 0) => format!("{} of {count}   n next   N back", reading.hit + 1),
             (count, _) => format!("{} of {count} so far", reading.hit + 1),
         };
-        screen.put(place.right.saturating_sub(text::width(&found)), top, place.right, &found, SOFT);
-        top
+        screen.put(place.right.saturating_sub(text::width(&found) + 2), top, place.right, &found, SOFT);
+        screen.highlight(place.left, top, place.right, Paper::Field);
+        first
     }
 }

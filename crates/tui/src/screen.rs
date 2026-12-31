@@ -177,8 +177,8 @@ impl Screen {
     }
 
     /// Write a hint that names a key, at a place where a click does what the key does.
-    pub fn put_hint(&mut self, col: usize, row: usize, right: usize, text: &str, key: Key) {
-        let end = self.put(col, row, right, text, crate::style::SOFT);
+    pub fn put_hint(&mut self, col: usize, row: usize, right: usize, text: &str, style: Style, key: Key) {
+        let end = self.put(col, row, right, text, style);
         self.areas.push(Area::new(row, col..end, Hit::Key(key)));
     }
 
@@ -258,6 +258,18 @@ impl Screen {
                     cell.style.ink = Ink::Text;
                 }
             }
+        }
+    }
+
+    /// Everything above `end` in one grey, without grounds and without bold letters. Badges stay badges.
+    pub fn fade(&mut self, end: usize) {
+        for cell in &mut self.next[..end.min(self.rows) * self.cols] {
+            cell.style = match cell.style.paper {
+                Paper::Brand | Paper::Proved | Paper::Asks | Paper::Failed | Paper::Slate => {
+                    Style::ink(Ink::Tag).on(Paper::Slate)
+                }
+                _ => Style::ink(Ink::Past),
+            };
         }
     }
 

@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, native_pty_system};
 
-use crate::HANGS;
+use crate::{HANGS, look::Marks as _};
 
 pub struct TerminalOptions {
     pub program: PathBuf,
@@ -457,6 +457,11 @@ impl Terminal {
     /// one. The error shows the screen instead.
     pub fn wait_for(&self, text: &str) -> Result<String> {
         self.wait_until(&format!("the screen to show {text:?}"), |screen| screen.contains(text))
+    }
+
+    /// The same for a row with the sign `›`: the prompt, the row that Enter takes, or what was said.
+    pub fn wait_for_marked(&self, words: &str) -> Result<String> {
+        self.wait_until(&format!("the screen to mark {words:?}"), |screen| screen.marks(words))
     }
 
     /// The screen that passed the check.

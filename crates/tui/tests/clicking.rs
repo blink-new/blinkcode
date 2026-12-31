@@ -37,9 +37,9 @@ fn a_click_into_the_window_only_brings_it_to_the_front() {
     person.waits(5_000);
     person.app.input(Input::Focus(false));
     person.app.input(Input::Focus(true));
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     person.waits(50);
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     person.waits(5_000);
     assert_eq!(person.sent(), []);
 }
@@ -49,21 +49,21 @@ fn a_click_into_the_window_only_brings_it_to_the_front() {
 fn a_yes_needs_a_second_thought() {
     let mut person = Person::with_agents(0);
     person.asks(None, "p", "make");
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     assert_eq!(person.sent(), [], "nobody has read it yet");
     person.waits(2_000);
     for _ in 0..5 {
-        click(&mut person, "Yes, this once");
+        click(&mut person, "Yes, run it once");
         person.waits(60);
     }
     assert_eq!(person.sent(), [], "one gesture");
     person.waits(2_000);
     click(&mut person, "No");
     person.waits(2_000);
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     assert_eq!(person.sent(), [], "a click on something else in between");
     person.waits(2_000);
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     assert_eq!(person.sent(), allowed("p"));
 }
 
@@ -130,10 +130,10 @@ fn hints_can_be_clicked() {
     person.sees(None, json!({"type": "plan_proposed", "request_id": "p", "plan": plan}));
     person.screen();
     person.waits(1_000);
-    assert!(!person.screen().contains("Step 20"));
+    assert!(!person.screen().contains("Step 12"));
     click(&mut person, "enter reads on");
     click(&mut person, "enter reads on");
-    assert!(person.screen().contains("Step 20"), "{}", person.screen());
+    assert!(person.screen().contains("Step 12"), "{}", person.screen());
     click(&mut person, "ctrl+g opens it");
     assert!(person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Edit(_))));
 }

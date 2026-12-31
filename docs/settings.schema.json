@@ -1109,6 +1109,10 @@
           "type": "boolean",
           "description": "Show the model's thinking. Ignored in a project's file."
         },
+        "cost": {
+          "type": "boolean",
+          "description": "Show all the time what each answer and the session cost. `/usage` always says it. Ignored in a project's file."
+        },
         "syntaxColors": {
           "type": "boolean",
           "description": "Color code. Ignored in a project's file."
@@ -1298,7 +1302,7 @@
         },
         "companyRulesOnly": {
           "type": "boolean",
-          "description": "Only the company's permission rules may allow something. Only for the company's managed.json."
+          "description": "Only the company's permission rules may allow something. Other people's rules, \"don't ask again\" and the yes of a hook that isn't the company's don't count. What a mode or the sandbox lets run without a question still does: `deniedModes` and `sandboxRequired` are for those. Only for the company's managed.json."
         },
         "companyHooksOnly": {
           "type": "boolean",

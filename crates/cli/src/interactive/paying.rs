@@ -7,7 +7,7 @@ use std::{
 
 use blinkcode_account::AccountError;
 use blinkcode_protocol::ErrorKind;
-use blinkcode_tui::{Answer, Help, SignedIn};
+use blinkcode_tui::{Answer, Entrance, Help, SignedIn};
 use tokio::{runtime::Handle, sync::watch};
 use tokio_util::sync::CancellationToken;
 
@@ -24,11 +24,11 @@ const START: Duration = Duration::from_secs(20);
 /// A balance doesn't run out within this time without anybody noticing.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Paying(Arc<Shared>);
 
-#[derive(Default)]
 struct Shared {
+    entrance: Entrance,
     now: Mutex<State>,
     /// The model that the person chose in place of the one of this session.
     chosen: Mutex<Option<String>>,
@@ -53,6 +53,12 @@ struct Held {
 }
 
 impl Paying {
+    /// `entrance` is for the pages that ask for another model.
+    pub fn new(entrance: Entrance) -> Self {
+        let (now, chosen, has_started) = Default::default();
+        Self(Arc::new(Shared { entrance, now, chosen, has_started }))
+    }
+
     /// Call it on the runtime of the session.
     pub fn hold(&self, payer: Option<Payer>) {
         *self.lock() = payer.map_or(State::NotBlink, |payer| {
@@ -114,7 +120,7 @@ impl Paying {
     }
 
     pub fn other_model(&self, is_local: bool) -> Result<bool, String> {
-        let model = first::other_model(is_local)?;
+        let model = first::other_model(is_local, &self.0.entrance)?;
         let has_one = model.is_some();
         model.into_iter().for_each(|model| self.choose(model));
         Ok(has_one)
@@ -127,6 +133,14 @@ impl Paying {
             _ => return None,
         };
         payer.trouble().await
+    }
+
+    /// `Blink Max`, once the account has said so.
+    pub fn plan(&self) -> Option<String> {
+        match &*self.lock() {
+            State::Blink(held) => held.payer.plan(),
+            _ => None,
+        }
     }
 
     /// The session could not start for want of a sign-in or a key.
