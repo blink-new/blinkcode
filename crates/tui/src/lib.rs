@@ -21,6 +21,7 @@ mod diff;
 mod drafts;
 #[allow(dead_code, reason = "the view for providers uses the rest of it")]
 mod field;
+mod find;
 mod foreign_keys;
 pub mod format;
 mod fuzzy;

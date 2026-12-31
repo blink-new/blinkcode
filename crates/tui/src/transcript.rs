@@ -16,8 +16,11 @@ use serde_json::Value;
 use crate::{
     changes::Changed,
     diff::Diff,
-    format,
-    look::rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
+    find, format,
+    look::{
+        rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
+        signs::VERBS,
+    },
     markdown::Document,
     receipt, search,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
@@ -87,6 +90,16 @@ pub struct Transcript {
     undone: Option<Undone>,
     /// What the model was told before the first prompt, which it will stand with.
     told_before: Vec<String>,
+    /// What a search has opened to show a place in it.
+    peeked: Option<Peeked>,
+}
+
+/// How an item was before a search opened it.
+#[derive(Debug)]
+struct Peeked {
+    item: usize,
+    open: Option<bool>,
+    is_hidden: bool,
 }
 
 /// What the last step back took away, for the step that returns to it.
@@ -584,8 +597,7 @@ impl Transcript {
                     let item = take(&|body| matches!(body, Body::Thinking { .. }));
                     settled.push(item.unwrap_or_else(|| {
                         let (text, took) = (text.clone(), Some(0));
-                        let mut item =
-                            Item::new(seq, Body::Thinking { text, since: now, took, open: None });
+                        let mut item = Item::new(seq, Body::Thinking { text, since: now, took, open: None });
                         item.hide_thought(self.view);
                         item
                     }));
@@ -965,6 +977,31 @@ impl Transcript {
         next.or(from.filter(shown))
     }
 
+    /// A call that printed or changed something.
+    pub fn call(&self, item: usize) -> Option<&Tool> {
+        match &self.items.get(item)?.body {
+            Body::Tool(tool) if !matches!(tool.detail, Detail::None) => Some(tool),
+            _ => None,
+        }
+    }
+
+    pub fn call_beside(&self, from: usize, to: Direction) -> Option<usize> {
+        let is_one = |index: &usize| self.call(*index).is_some();
+        match to {
+            Direction::Up => (0..from.min(self.items.len())).rev().find(is_one),
+            Direction::Down => (from + 1..self.items.len()).find(is_one),
+        }
+    }
+
+    /// The call to show when somebody wants to read more: of those before their eyes (`seen`) the last that
+    /// says there is more, or else the newest that doesn't show all it has.
+    pub fn call_to_read(&self, seen: &[usize]) -> Option<usize> {
+        let all = self.view == View::Verbose;
+        let is_cut = |item: &&usize| self.call(**item).is_some_and(|tool| tool.is_cut(all));
+        let has_more = |item: &usize| self.call(*item).is_some_and(|tool| tool.has_more(all, self.size.0));
+        seen.iter().filter(is_cut).max().copied().or_else(|| (0..self.items.len()).rev().find(has_more))
+    }
+
     pub fn prompt(&self, from: usize, to: Direction) -> Option<usize> {
         let is_prompt = |index: &usize| self.items[*index].body.is_prompt();
         match to {
@@ -1121,6 +1158,8 @@ impl Transcript {
     /// Open or close an item. False when it has nothing more to show.
     pub fn toggle(&mut self, item: usize) -> bool {
         let all = self.view == View::Verbose;
+        // From here on it is as the person wants it.
+        self.peeked.take_if(|peeked| peeked.item == item);
         let Some(Item { body, rows, calls, is_unfolded, .. }) = self.items.get_mut(item) else {
             return false;
         };
@@ -1152,53 +1191,90 @@ impl Transcript {
         true
     }
 
-    /// Show the row of an item that holds a word, opening the item when it hides there.
-    pub fn show_word(&mut self, item: usize, wanted: &str) {
-        let (width, _) = self.size;
-        let is_folded = self.view == View::Focus;
-        match self.items.get_mut(item).filter(|item| item.is_hidden) {
-            Some(Item { body: Body::Thinking { open, .. }, rows, is_hidden, .. }) if !is_folded => {
-                (*open, *rows, *is_hidden) = (Some(true), None, false);
+    /// Open an item for as long as a search shows a place in it. False when there is no more of it.
+    fn peek(&mut self, item: usize) -> bool {
+        let Some(Item { body, rows, is_hidden, .. }) = self.items.get_mut(item) else { return false };
+        let open = match body {
+            Body::Tool(tool) if !matches!(tool.detail, Detail::None) && tool.open != Some(true) => {
+                tool.open.replace(true)
             }
-            Some(_) => {
-                if let Some(prompt) = self.prompt(item, Direction::Up) {
-                    self.toggle(prompt);
-                }
+            Body::Thinking { open, .. } if *open != Some(true) => open.replace(true),
+            Body::Prompt { told, open, .. } if !told.is_empty() && !*open => {
+                *open = true;
+                Some(false)
             }
-            None => {}
-        }
-        for is_second_try in [false, true] {
-            self.height(item);
-            let row =
-                self.items[item].rows().position(|line| !search::fold(&line.text).find(wanted).is_empty());
-            if let Some(row) = row {
-                return self.show_row(item, row);
-            }
-            if is_second_try || !self.toggle(item) {
-                break;
-            }
-            self.items[item].layout(width, self.view == View::Verbose);
-        }
-        self.show(item);
+            _ => return false,
+        };
+        *rows = None;
+        self.peeked = Some(Peeked { item, open, is_hidden: std::mem::take(is_hidden) });
+        true
     }
 
-    pub fn holds(&self, item: usize, wanted: &str) -> bool {
-        self.items.get(item).is_some_and(|item| match &item.body {
+    /// The search goes on or is over, so what it has opened is as it was before.
+    pub fn close_peeked(&mut self) {
+        let Some(peeked) = self.peeked.take() else { return };
+        let Some(Item { body, rows, is_hidden, .. }) = self.items.get_mut(peeked.item) else { return };
+        match body {
+            Body::Tool(tool) => tool.open = peeked.open,
+            Body::Thinking { open, .. } => *open = peeked.open,
+            Body::Prompt { open, .. } => *open = false,
+            _ => return,
+        }
+        (*rows, *is_hidden) = (None, peeked.is_hidden);
+    }
+
+    /// Show the place number `nth` of a word in an item, opening the item when it hides there. Gives its row.
+    pub fn show_word(&mut self, item: usize, wanted: &str, nth: usize) -> Option<usize> {
+        if self.peeked.as_ref().is_some_and(|peeked| peeked.item != item) {
+            self.close_peeked();
+        }
+        let is_folded = self.view == View::Focus && self.items.get(item).is_some_and(|item| item.is_hidden);
+        if let Some(prompt) = self.prompt(item, Direction::Up).filter(|_| is_folded) {
+            self.toggle(prompt);
+        }
+        let place = |transcript: &mut Self| {
+            transcript.height(item);
+            let rows: Vec<Line> = transcript.items.get(item)?.rows().cloned().collect();
+            Some(find::places(&rows, wanted)).filter(|places| !places.is_empty())
+        };
+        let mut places = place(self);
+        // Some of it may be left out of its rows.
+        if places.as_ref().is_none_or(|places| places.len() < self.places(item, wanted)) && self.peek(item) {
+            places = place(self);
+        }
+        let Some(places) = places else {
+            self.show(item);
+            return None;
+        };
+        let row = places[nth.min(places.len() - 1)][0].0;
+        self.show_row(item, row);
+        Some(self.gap_before(item) + row)
+    }
+
+    #[cfg(test)]
+    fn holds(&self, item: usize, wanted: &str) -> bool {
+        self.places(item, wanted) > 0
+    }
+
+    /// How often this stands in an item, also where the item doesn't show it.
+    pub fn places(&self, item: usize, wanted: &str) -> usize {
+        let count = |text: &str| search::count(text, wanted);
+        self.items.get(item).map_or(0, |item| match &item.body {
             Body::Prompt { text, told, .. } => {
-                search::contains(text, wanted) || told.iter().any(|told| search::contains(told, wanted))
+                count(text) + told.iter().map(|told| count(told)).sum::<usize>()
             }
-            Body::Thinking { text, .. } | Body::Note { text, .. } => search::contains(text, wanted),
-            Body::Answer(document) => search::contains(document.source(), wanted),
+            Body::Thinking { text, .. } | Body::Note { text, .. } => count(text),
+            Body::Answer(document) => count(document.source()),
             Body::Tool(tool) => {
-                search::contains(&tool.object, wanted)
-                    || match &tool.detail {
-                        Detail::None => false,
-                        Detail::Output { text, .. } => search::contains(text, wanted),
-                        Detail::Diff(diff) => diff.holds(wanted),
+                count(&tool.object)
+                    + match &tool.detail {
+                        Detail::None => 0,
+                        Detail::Output { text, .. } => count(text),
+                        Detail::Diff(diff) => diff.places(wanted),
                     }
             }
-            Body::Receipt { .. } | Body::Counted { .. } => false,
-            Body::Todos(todos) => todos.iter().any(|todo| search::contains(&todo.text, wanted)),
+            Body::Receipt { .. } | Body::Counted { .. } => 0,
+            Body::Todos(todos) => todos.iter().map(|todo| count(&todo.text)).sum(),
         })
     }
 
@@ -1547,6 +1623,31 @@ impl Tool {
         self.open.unwrap_or(all || is_usually)
     }
 
+    /// Not all that it printed or changed is in the conversation, or not all of each line.
+    fn has_more(&self, all: bool, width: usize) -> bool {
+        let is_wide = |text: &str| {
+            text.trim_end().rsplit('\n').take(OWN_PREVIEW).any(|line| text::width(line) + VERBS > width)
+        };
+        !self.is_open(all)
+            || self.is_cut(all)
+            || self.is_running()
+            || matches!(&self.detail, Detail::Output { text, .. } if is_wide(text))
+    }
+
+    /// `Run cargo test`, or only the command when the person ran it.
+    pub fn title(&self) -> String {
+        if self.is_own { self.object.clone() } else { format!("{} {}", self.verb, self.object) }
+    }
+
+    /// Lines and bytes of what was printed or changed.
+    pub fn size(&self) -> (usize, usize) {
+        match &self.detail {
+            Detail::None => (0, 0),
+            Detail::Output { text, lines } => (*lines, text.len()),
+            Detail::Diff(diff) => (diff.len(), 0),
+        }
+    }
+
     fn finish(&mut self, result: &ToolResult, ms: u64, display: Option<&Value>) {
         self.state = if result.is_error { State::Failed } else { State::Done };
         let output: String = result
@@ -1767,7 +1868,7 @@ mod tests {
         }
         transcript.view(40, 10);
         assert!(transcript.holds(60, "line 250") && !transcript.holds(61, "line 250"));
-        transcript.show_word(60, "line 250");
+        transcript.show_word(60, "line 250", 0);
         assert!(text(&mut transcript).contains("line 250"));
         transcript.view(40, 10);
         assert_eq!(transcript.source(60).unwrap().1, output);

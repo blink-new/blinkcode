@@ -51,7 +51,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0606 | Answers are easy to read while they are written: headings, lists, tables, code with colors | A table with wide characters lines up at 40 and 200 columns, and no line jumps while text arrives | core | CC-540 CC-877 CC-1167 |
 | F-0607 | Diagrams and formulas are drawn, with their source one key away | A flow chart and a formula are drawn, and one with a mistake shows its source | common | CX-083 OC-049 AG-047 |
 | F-0608 | Open links and files from the text, at the right line of your editor | `src/a.rs:12` opens there; an address shows where it really leads | common | CC-163 CC-172 CC-409 CC-1353 CX-084 |
-| F-0609 | Read everything that happened with Ctrl+O: each call with its whole output, time and model | A folded result opens, and is complete | core | CC-080 CC-143 CC-550 CX-073 OC-057 |
+| F-0609 | Read everything that happened with Ctrl+O: each call with its whole output, time and model | One key opens the result that is cut short on a page, complete, and the arrows lead to the other calls | core | CC-080 CC-143 CC-550 CX-073 OC-057 |
 | F-0610 | Move through the conversation with the keyboard: by prompt, by block, to the ends | Every block can be reached, opened and copied without the mouse | core | CC-144 OC-040 |
 | F-0611 | Search the conversation, folded output and all | A word from the first turn is found and marked, in a session of 100,000 events within the limit | core | ours |
 | F-0612 | Copy an answer, one block of code, or a quote with `/copy` or a key, over SSH too | The clipboard has the Markdown, without signs at the edge or breaks at the end of a line | core | CC-212 CC-360 CC-747 CX-071 |

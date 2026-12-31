@@ -84,6 +84,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("plan", &[], "", "The plan of the agent, as you approved it"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
+    builtin("search", &["find"], "words", "Search this conversation, and copy from it"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
     builtin("new", &["clear"], "", "Begin a new session. This one is kept"),
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
@@ -203,6 +204,8 @@ pub enum Asked {
     /// Leave this session for that one, or for a new one.
     Switch(Option<String>),
     Copy,
+    /// Look for these words in the conversation.
+    Search(String),
     Exit,
     Redo,
     Plan,
@@ -240,6 +243,7 @@ pub fn read(line: &str) -> Asked {
         "status" => Asked::Status,
         "changelog" => Asked::Changelog,
         "copy" => Asked::Copy,
+        "search" => Asked::Search(rest.to_owned()),
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
         "statusline" => Asked::Line(rest.to_owned()),

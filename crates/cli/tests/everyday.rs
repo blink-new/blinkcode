@@ -197,7 +197,10 @@ async fn one_chooses_how_much_one_sees() {
 
     click(&terminal, "30 calls");
     terminal.wait_for("file28").unwrap();
-    terminal.press(Key::Ctrl('o')).unwrap();
+    say(&terminal, "/search");
+    terminal.wait_for("▸").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("{ } prompts").unwrap();
     go_up_to(&terminal, "go");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_until("the calls to go", |screen| !screen.contains("file28")).unwrap();

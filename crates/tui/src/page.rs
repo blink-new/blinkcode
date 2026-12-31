@@ -4,7 +4,13 @@
 //! Whoever brings a new page adds what it is about to [`About`], its content to `App::sheet`, and, when there
 //! is something to do on it, that to `App::page_does`. The title, the keys, scrolling and choosing are here.
 
-use crate::{markdown::Document, quiet::Quiet, text::Line, transcript::Tool};
+use crate::{
+    app::Call,
+    markdown::Document,
+    quiet::Quiet,
+    text::Line,
+    transcript::{Direction, Tool},
+};
 
 #[derive(Debug)]
 pub enum About {
@@ -12,6 +18,8 @@ pub enum About {
     Words(Box<Document>),
     /// Changed files. One that is open shows its lines.
     Changes(Vec<Tool>),
+    /// All of one call of the conversation.
+    Call(Box<Call>),
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.
@@ -25,6 +33,8 @@ pub struct Sheet {
     pub choices: Vec<usize>,
     /// What Enter does to the chosen one.
     pub enter: &'static str,
+    /// What the arrows to the left and the right lead to, when there is anything.
+    pub beside: &'static str,
     /// More keys with what they do. Each is one letter.
     pub keys: Vec<(char, &'static str)>,
     /// A time or an amount on it moves, so it is drawn again every second.
@@ -38,6 +48,8 @@ pub enum Did {
     Choice(usize),
     /// One of the keys of the sheet, and the choice that is marked.
     Key(char, usize),
+    /// The arrow to the left goes up in the conversation, and the one to the right down.
+    Beside(Direction),
 }
 
 #[derive(Debug)]
@@ -54,6 +66,7 @@ pub struct Page {
     pub height: usize,
     pub choices: usize,
     pub letters: Vec<char>,
+    pub has_beside: bool,
     pub moves: bool,
 }
 
@@ -69,6 +82,7 @@ impl Page {
             height: 0,
             choices: 0,
             letters: Vec::new(),
+            has_beside: false,
             moves: false,
         }
     }
@@ -82,6 +96,7 @@ impl Page {
         (self.room, self.height) = (room, sheet.rows.len());
         (self.choices, self.moves) = (sheet.choices.len(), sheet.moves);
         self.letters = sheet.keys.iter().map(|(letter, _)| *letter).collect();
+        self.has_beside = !sheet.beside.is_empty();
         self.selected = self.selected.min(self.choices.saturating_sub(1));
         if let Some(first) = sheet.choices.get(self.selected) {
             let end = sheet.choices.get(self.selected + 1).copied().unwrap_or(self.height);
@@ -93,6 +108,13 @@ impl Page {
 
     pub fn scroll(&mut self, by: isize) {
         self.scroll = self.scroll.saturating_add_signed(by).min(self.height.saturating_sub(self.room));
+    }
+
+    /// Scroll to a row, unless it can be read already. A little of what stands before it is there too.
+    pub fn show(&mut self, row: usize) {
+        if !(self.scroll..self.scroll + self.room).contains(&row) {
+            self.scroll = row.saturating_sub(self.room / 3).min(self.height.saturating_sub(self.room));
+        }
     }
 
     /// Up or down by one: the next choice, or the next row where there is none.
