@@ -302,6 +302,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "toml",
  "tracing",
  "url",
 ]
@@ -429,6 +430,7 @@ dependencies = [
  "blinkcode-config",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-testkit",
  "http",
  "process-wrap",
  "rmcp",

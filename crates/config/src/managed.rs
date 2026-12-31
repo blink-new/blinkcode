@@ -77,6 +77,7 @@ fn preferences(file: &std::path::Path) -> Result<Option<String>, String> {
     let content = match files::read(file, 4 << 20) {
         Ok(content) if content.is_cut() => return Err("it is larger than 4 MB".into()),
         Ok(content) => content,
+        Err(Unread::Missing) if file.is_dir() => return Err("it is a folder, not a file".into()),
         Err(Unread::Missing) => return Ok(None),
         Err(Unread::Unusable(why)) => return Err(why),
     };

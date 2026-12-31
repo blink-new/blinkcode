@@ -48,6 +48,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
+    builtin("context", &[], "", "What fills the window of the model, and what your own set-up adds"),
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
     builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
     builtin("model", &["models"], "name", "Go on with another model"),
@@ -63,7 +64,8 @@ pub const BUILTINS: &[Builtin] = &[
         "mode",
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
-    builtin("trust", &["hooks"], "", "What this project would run by itself, and whether it may"),
+    builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
+    builtin("trust", &[], "", "What this project would run by itself, and whether it may"),
     builtin(
         "mcp",
         &["servers"],
@@ -190,6 +192,7 @@ pub enum Asked {
     Login,
     Logout,
     Trust,
+    Hooks,
     Theme(String),
     Changes(Since),
     /// Look at this server.
@@ -253,6 +256,8 @@ pub fn read(line: &str) -> Asked {
             View::named(if rest.is_empty() { name } else { rest }).map_or_else(|| wrong(builtin), Asked::View)
         }
         "trust" => Asked::Trust,
+        "hooks" => Asked::Hooks,
+        "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
             Some((name, ..)) => Asked::Keys(name),
@@ -273,7 +278,7 @@ pub fn read(line: &str) -> Asked {
         "resume" => Asked::Switch(Some(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
         "goal" if rest.is_empty() => Asked::Goal,
-        "goal" => Asked::Engine(Command::Goal { words: goal_words(rest).to_owned() }),
+        "goal" => Asked::Engine(Command::Goal { words: rest.to_owned() }),
         "loop" | "schedule" if rest.is_empty() => Asked::Planned { only_loops: builtin.name == "loop" },
         "loop" => Asked::Engine(Command::Loop { words: rest.to_owned() }),
         "schedule" => Asked::Engine(Command::Schedule { words: rest.to_owned() }),
@@ -292,15 +297,6 @@ pub fn read(line: &str) -> Asked {
             Some(mode) => Asked::Engine(Command::SetPermissionMode { mode }),
         },
         _ => Asked::Unknown,
-    }
-}
-
-/// Words that end a goal or go on with it in other agents. As a goal such a word would begin paid work.
-fn goal_words(words: &str) -> &str {
-    match words {
-        "clear" | "off" | "cancel" | "none" | "reset" | "pause" | "end" => "stop",
-        "resume" | "continue" | "go" => "go on",
-        words => words,
     }
 }
 
@@ -339,8 +335,6 @@ mod tests {
         let goal = |words: &str| Asked::Engine(Command::Goal { words: words.into() });
         assert_eq!(read("/goal for 2h max $3 all  tests pass"), goal("for 2h max $3 all  tests pass"));
         assert_eq!((read("/goal"), read("/goal stop")), (Asked::Goal, goal("stop")));
-        assert_eq!((read("/goal clear"), read("/goal resume")), (goal("stop"), goal("go on")));
-        assert_eq!(read("/goal clear the queue"), goal("clear the queue"));
         assert_eq!(read("/loop 5m look"), Asked::Engine(Command::Loop { words: "5m look".into() }));
         assert_eq!(read("/schedule"), Asked::Planned { only_loops: false });
         assert_eq!(read("/loop"), Asked::Planned { only_loops: true });

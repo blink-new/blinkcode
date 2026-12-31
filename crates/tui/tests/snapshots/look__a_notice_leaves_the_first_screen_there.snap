@@ -6,22 +6,22 @@ expression: of_any_version(&screen.text())
 
 
 
-
                     Blink Code   v0.1.2
 
-                    ~/code
 
+
+                    ~/code
 
 
 
       ›    What should we work on?
 
 
-          @ files    / commands    ? help    alt+p model
+          @ files    / commands    ? help    alt+p model    esc esc go back
 
           settings.json:3: `colour` isn't a setting
 
 
 
 
-          Ask first
+          ▸▸ Ask first on (shift+tab to change)                   0% context

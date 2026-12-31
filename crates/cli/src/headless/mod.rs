@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     exit::Exit,
-    out::{error, note},
+    out::{self, error, note},
     plan_credits,
     session::{self, Assembled, Failure, Held, Live, Request, payer::Payer},
 };
@@ -541,7 +541,7 @@ impl Report {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
-            EventBody::Context { report } => self.answer = context::table(report),
+            EventBody::Context { report } => self.answer = out::short(&context::table(report)),
             EventBody::Usage { report } => self.answer = context::costs(report),
             EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
             EventBody::Beside { answer, .. } => {
@@ -616,7 +616,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
     }
     match &event.body {
         EventBody::Notice { text } => {
-            plan_credits::once(text, "blinkcode usage").iter().for_each(|text| note(text));
+            plan_credits::once(text, "blinkcode usage").iter().for_each(|text| note(&out::short(text)));
         }
         EventBody::Goal { goal } if goal.rounds == 0 => {
             note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));

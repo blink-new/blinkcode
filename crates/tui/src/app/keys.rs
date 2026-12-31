@@ -747,10 +747,7 @@ impl App {
                 let name = self.show_view(view);
                 self.effects.push(Effect::Save { key: "screen.view", value: name.to_owned() });
             }
-            Asked::Trust if self.held.things.is_empty() => {
-                self.say("This project brings nothing that waits for a yes")
-            }
-            Asked::Trust => self.open(What::Trust(trust::Question::new(self.held.clone()))),
+            Asked::Trust => self.effects.push(Effect::Held),
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
             Asked::Login => self.effects.push(Effect::SignIn),
@@ -761,6 +758,7 @@ impl App {
                 self.effects.push(Effect::SignOut);
             }
             Asked::Status => self.effects.push(Effect::Status),
+            Asked::Hooks => self.effects.push(Effect::Hooks),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
         true

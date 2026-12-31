@@ -41,7 +41,7 @@ impl Body {
     /// An answer draws itself, because it grows while one looks.
     pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
         match self {
-            Self::Prompt { text, images, .. } => {
+            Self::Prompt { text, images, told, open, .. } => {
                 let text = text::prose(text);
                 let (first, none) = (out.len(), Line::default());
                 for line in text.trim_end().split('\n') {
@@ -52,6 +52,13 @@ impl Body {
                     out.push(Line::new(&images, SOFT).with_fill(BAND));
                 }
                 out[first].sign = Some(signs::SAID);
+                for told in told.iter().filter(|_| *open) {
+                    out.push(Line::new("Told the model:", SOFT));
+                    let indent = Line::new("  ", TEXT);
+                    for line in text::prose(told).split('\n') {
+                        wrap(&Line::new(line, SOFT), width, &indent, &indent, out);
+                    }
+                }
             }
             Self::Answer(_) => {}
             Self::Thinking { text, took, open, .. } => {

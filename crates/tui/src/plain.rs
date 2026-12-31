@@ -21,10 +21,10 @@ use crate::{
     commands::{self, Asked, BUILTINS},
     format::{self, Spent},
     goals::{self, Goals},
-    plan,
+    pages, plan,
     question::{Asker, Permission},
     takeover,
-    terminal::{Arrived, Ended, Inbox},
+    terminal::{Arrived, Ended, Host, Inbox},
     text,
     transcript::{describe, one_line},
     trust,
@@ -63,6 +63,8 @@ pub struct Plain {
     spent: Spent,
     last_answer: String,
     is_done: bool,
+    /// A list that only the program around it has.
+    wants: Option<Asked>,
     /// How many commands the person ran.
     own_count: u64,
     forbidden_modes: Vec<PermissionMode>,
@@ -183,6 +185,7 @@ impl Plain {
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
             EventBody::Notice { text } => self.say(text::prose(text)),
+            EventBody::Context { report } => self.out.extend(pages::context_lines(report)),
             EventBody::Error { message, url, .. } => {
                 let more = url.as_ref().map(|url| format!(" {url}")).unwrap_or_default();
                 self.say(format!("Error: {}{more}", text::prose(message)));
@@ -428,6 +431,10 @@ impl Plain {
                 }
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
+                asked @ (Asked::Status | Asked::Hooks) => {
+                    self.wants = Some(asked);
+                    return;
+                }
                 Asked::Usage => return self.say(format!("{} so far.", self.spent.text())),
                 Asked::Wrong(why) => return self.say(why),
                 Asked::Login | Asked::Logout => {
@@ -442,7 +449,6 @@ impl Plain {
                 | Asked::Trust
                 | Asked::Switch(_)
                 | Asked::Theme(_)
-                | Asked::Status
                 | Asked::Changes(_)
                 | Asked::Keys(_)
                 | Asked::Line(_)
@@ -524,6 +530,7 @@ impl Permission {
 /// Runs until the person leaves or the input ends.
 pub fn run_plain(
     inbox: &Inbox,
+    host: &dyn Host,
     forbidden_modes: Vec<PermissionMode>,
     mut send: impl FnMut(Command),
 ) -> io::Result<Ended> {
@@ -548,6 +555,12 @@ pub fn run_plain(
     let begun = Instant::now();
     let mut out = io::stdout();
     loop {
+        let rows = match plain.wants.take() {
+            Some(Asked::Status) => host.status(),
+            Some(Asked::Hooks) => host.hooks(),
+            _ => Vec::new(),
+        };
+        rows.into_iter().for_each(|(name, value)| plain.say(text::prose(&format!("{name}: {value}"))));
         for text in plain.out.drain(..) {
             writeln!(out, "{text}")?;
         }

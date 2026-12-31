@@ -73,7 +73,7 @@ async fn until(what: &str, is_so: impl Fn() -> bool) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), wait).await.unwrap_or_else(|_| panic!("{what}"));
+    tokio::time::timeout(HANGS, wait).await.unwrap_or_else(|_| panic!("{what}"));
 }
 
 /// A server that the task asks for has to be there when the agent is done: whoever checks the work
@@ -121,6 +121,25 @@ async fn a_daemon_goes_on_too() {
     let before = beats();
     until("it to go on", || beats() > before + 6).await;
     assert!(Command::new("kill").arg(stage.read("pid").trim()).status().unwrap().success());
+}
+
+/// Nobody is there any more who could end them, and nobody let them go. They would use the processor for
+/// good.
+#[tokio::test]
+async fn a_killed_run_takes_its_commands_along() {
+    let stage = Stage::apart().await;
+    let beat = |name: &str| format!("while true; do echo x >> {name}; sleep 0.05; done");
+    let held = format!("({}) & echo started", beat("held"));
+    plan(&stage, &[("Bash", json!({"command": held})), outside(&beat("plain"))]);
+    let mut run = stage.command(JSON).spawn().unwrap();
+    let count =
+        || ["held", "plain"].map(|name| stage.project.path().join(name).metadata().map_or(0, |a| a.len()));
+    until("both to run", || count().iter().all(|count| *count > 6)).await;
+    run.kill().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let after = count();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(count(), after);
 }
 
 /// In the sandbox it goes on behind the same walls, and nothing opens because we are gone.

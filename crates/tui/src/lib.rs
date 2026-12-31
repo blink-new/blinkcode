@@ -34,6 +34,7 @@ mod meter;
 mod own;
 mod own_theme;
 mod page;
+mod pages;
 mod payer;
 #[allow(dead_code, reason = "the view for providers is its first user")]
 mod pick;

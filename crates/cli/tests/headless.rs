@@ -420,7 +420,7 @@ async fn signals_end_a_run_with_one_result() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), asked).await.unwrap();
+        tokio::time::timeout(HANGS, asked).await.unwrap();
         std::process::Command::new("kill").args([&format!("-{signal}"), &id]).status().unwrap();
         let ended = ended(child).await;
         assert_eq!((ended.code, ended.result()["reason"].as_str()), (Some(code), Some(reason)));

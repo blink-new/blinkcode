@@ -27,8 +27,8 @@ use blinkcode_engine::{
 };
 use blinkcode_protocol::{
     Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent,
-    ModelRequest, Part, PermissionMode, RuleScope, Secret, ToolContent, ToolResult, ToolSpec, TurnOutcome,
-    Usage, report::FileCount,
+    ModelRequest, Part, PermissionMode, RuleScope, Secret, SwarmStep, ToolContent, ToolResult, ToolSpec,
+    TurnOutcome, Usage, report::FileCount,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -493,12 +493,18 @@ pub struct Disk {
     numbers: Unrecorded,
     pub events: Mutex<Vec<Event>>,
     pub full: Mutex<bool>,
+    /// That a part has landed can be read some time before whoever saved it goes on.
+    pub is_slow: AtomicBool,
 }
 
 impl SessionLog for Disk {
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event {
         let event = self.numbers.append(agent_id, body);
         self.events.lock().unwrap().push(event.clone());
+        let has_landed = matches!(event.body, EventBody::Swarm(SwarmStep::TaskLanded { .. }));
+        if has_landed && self.is_slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         event
     }
 
@@ -799,8 +805,7 @@ pub fn prompt_of(text: &str) -> Command {
     Command::Prompt { parts: vec![Part::Text { text: text.into() }] }
 }
 
-/// Only ends a broken test. How fast something is, the speed tests say.
-pub const HANGS: Duration = Duration::from_secs(60);
+pub use blinkcode_testkit::HANGS;
 
 /// The next event that fits.
 pub async fn wait_for(session: &Session, what: &str, fits: impl Fn(&EventBody) -> bool) -> Event {

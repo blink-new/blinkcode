@@ -24,4 +24,4 @@ expression: "press(&mut app, Code::Char('t'), true)"
       ›    Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back
 
 
-          Ask first    2 agents
+          ▸▸ Ask first on    2 agents                                       0% context
