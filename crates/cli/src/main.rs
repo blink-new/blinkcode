@@ -13,6 +13,7 @@ mod exit;
 mod first;
 mod headless;
 mod host;
+mod import;
 mod interactive;
 mod login;
 mod logout;
@@ -94,6 +95,8 @@ enum Command {
     /// Install, switch, update and remove plugins, and add places to get them from
     #[command(alias = "plugins")]
     Plugin(plugin::Arguments),
+    /// Bring over the settings of OpenCode and Codex; it shows them first
+    Import(import::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -152,6 +155,7 @@ fn main() -> Exit {
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
         Some(Command::Dare(arguments)) => dare::run(&arguments),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
+        Some(Command::Import(arguments)) => import::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Purge(arguments)) => purge::run(&arguments),
         Some(Command::Report(arguments)) => report::run(&arguments),

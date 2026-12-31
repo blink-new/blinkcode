@@ -77,10 +77,10 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     if let Some(why) = build(false).needs_questions().filter(|_| mode == PermissionMode::Bypass) {
         return Err(usage(why));
     }
-    let live = Live::new(config.clone());
+    let live = Live::new(config.clone(), false);
     let net = Net::new(blinkcode_net::Settings::from_env());
     let own = extensions::variables(&config, &notes).own;
-    let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &own, &notes);
+    let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &own, (&notes, &live));
     let (permissions, passes_over) = rules::for_others(&live, found, &outputs, build);
     let mut options = ToolOptions::new(&outputs);
     options.passes_over = passes_over;

@@ -59,6 +59,8 @@ pub(crate) struct StartText<'a> {
     pub plan: Option<String>,
     pub todos: &'a [Todo],
     pub background: Vec<String>,
+    /// Agents that are done, and can be asked more.
+    pub agents: Vec<String>,
     /// The agent was at work, and nobody will tell it to go on.
     pub in_the_middle: bool,
 }
@@ -106,6 +108,15 @@ impl StartText<'_> {
             text.push_str("\n\nStill running in the background:\n");
             for command in &self.background {
                 text.push_str(&format!("- {command}\n"));
+            }
+        }
+        if !self.agents.is_empty() {
+            text.push_str(
+                "\n\nAgents that are done and remember their work. To ask one more, call Task with `resume` set to its \
+                 id, and start no new one for that:\n",
+            );
+            for agent in &self.agents {
+                text.push_str(&format!("- {agent}\n"));
             }
         }
         if self.in_the_middle {
@@ -315,6 +326,7 @@ mod tests {
             todos: &todos,
             plan: Some("1. Test first.".into()),
             background: vec!["b1: make serve".into()],
+            agents: vec!["a1 (explore): Find the port".into()],
             files: (0..102).map(|n| format!("src/{n}.rs")).collect(),
             skills: vec!["<skill name=\"tdd\" folder=\"/s\">\nRed first.\n</skill>".into()],
             in_the_middle: false,
@@ -325,6 +337,7 @@ mod tests {
             "Half done.",
             "- [in progress] tests",
             "- b1: make serve",
+            "`resume` set to its id, and start no new one for that:\n- a1 (explore): Find the port",
             "not a new order",
             "- src/99.rs\n- and 2 more",
         ] {
@@ -377,6 +390,7 @@ mod tests {
             plan: None,
             todos: &[],
             background: Vec::new(),
+            agents: Vec::new(),
             in_the_middle: true,
         };
         let messages = [

@@ -78,10 +78,8 @@ impl Draft {
     pub fn new(ground: &Ground<'_>) -> Result<Self, Failure> {
         let (settings, provider, saved) = (ground.config.settings(), &ground.provider, &ground.saved);
         let client = provider.client.clone();
-        let journal = saved
-            .store
-            .journal(&saved.writer, ground.roots.clone(), ChangeLimits::default())
-            .map_err(failed)?;
+        let limits = ChangeLimits { stands_in: blinkcode_sandbox::is_placeholder, ..ChangeLimits::default() };
+        let journal = saved.store.journal(&saved.writer, ground.roots.clone(), limits).map_err(failed)?;
         let parts = Parts::new(
             Arc::new(client.clone()),
             Arc::new(Models {
@@ -91,6 +89,7 @@ impl Draft {
                 live: Arc::clone(&ground.live),
                 provider: provider.name.clone(),
                 learned: std::sync::Mutex::default(),
+                looked: tokio::sync::OnceCell::new(),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {

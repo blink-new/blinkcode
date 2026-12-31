@@ -3,14 +3,15 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use blinkcode_api::holds_a_home;
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_protocol::ErrorKind;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Help, Host, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
+use blinkcode_tui::{Choice, HeldBack, Help, Host, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
 use ignore::WalkBuilder;
 
 use super::{changes, look, paying::Paying, trust::Waiting};
@@ -18,6 +19,8 @@ use crate::{models, presence};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
+/// A list that takes longer than this has enough to choose from.
+const LONGEST_WALK: Duration = Duration::from_secs(10);
 
 pub struct Folder {
     path: PathBuf,
@@ -66,13 +69,16 @@ impl Host for Folder {
     /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut piece = Vec::new();
+        let began = Instant::now();
         let walk = WalkBuilder::new(&self.path)
             .hidden(false)
             .require_git(false)
+            // What lies deeper in a home is found by its path.
+            .max_depth(holds_a_home(&self.path).then_some(1))
             .filter_entry(|entry| entry.file_name() != ".git")
             .build();
         // A folder that can't be read has no files to offer.
-        for entry in walk.flatten() {
+        for entry in walk.flatten().take_while(|_| began.elapsed() < LONGEST_WALK) {
             let Ok(path) = entry.path().strip_prefix(&self.path) else { continue };
             if path.as_os_str().is_empty() {
                 continue;
@@ -130,6 +136,10 @@ impl Host for Folder {
         self.waiting.status()
     }
 
+    fn hooks(&self) -> Vec<(String, String)> {
+        self.waiting.hooks()
+    }
+
     fn save_line(&self, parts: &[String]) -> Result<(), String> {
         look::save_line(&self.path, parts)?;
         self.waiting.saved();
@@ -178,6 +188,10 @@ impl Host for Folder {
 
     fn other_model(&self, is_local: bool) -> Result<bool, String> {
         self.paying.other_model(is_local)
+    }
+
+    fn held(&self) -> Option<HeldBack> {
+        self.waiting.now()
     }
 
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {

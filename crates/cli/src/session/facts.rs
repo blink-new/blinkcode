@@ -5,12 +5,13 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_api::holds_a_home;
 use blinkcode_config::{Attribution, Config, Instructions, git};
 use blinkcode_engine::Opening;
 use blinkcode_protocol::cut::cut;
 use tokio::task::spawn_blocking;
 
-use super::{Draft, Ground, used_skills};
+use super::{Draft, Ground, Note, used_skills};
 
 const GIT_LINES: usize = 20;
 /// In tokens.
@@ -23,7 +24,12 @@ const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blin
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     // A bare run reads none on purpose, so there is nothing to say about them.
     if !ground.cli.bare {
-        ground.instructions.problems().into_iter().for_each(|text| ground.notes.add(text));
+        // The person counts on what they wrote, so they hear when the model doesn't get all of it.
+        let too_large = ground.instructions.too_large();
+        for text in ground.instructions.problems() {
+            let speaks_up = too_large.contains(&text);
+            ground.notes.take(Note { text, speaks_up });
+        }
     }
     let model = &ground.provider.model;
     let own = ground.config.settings().models.get(model).and_then(|own| own.context_window);
@@ -31,7 +37,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (opening, shortened) = Beginning::of(ground).text(&ground.instructions, &ground.config, window);
     for file in shortened {
         let file = file.display();
-        ground.notes.add(format!(
+        ground.notes.speak_up(format!(
             "{file} is too long for {model}. It gets the start and the end, and can open the file."
         ));
     }
@@ -152,8 +158,8 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    if needs_trust(cwd, git_time()).await {
-        // `git status` would run what came with the folder, or name files that didn't.
+    if holds_a_home(cwd) || needs_trust(cwd, git_time()).await {
+        // `git status` would go through a whole home, run what came with the folder, or name files that didn't.
         let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
     }

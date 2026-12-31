@@ -23,6 +23,7 @@ tokio-util.workspace = true
 breaks-for-tests = []
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 
 [lints]

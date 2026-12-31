@@ -61,7 +61,8 @@ impl Installation {
             let _lock = files::lock(&self.folder)?;
             files::clear_leftovers(&self.program);
         }
-        fs::remove_dir_all(&self.folder).map_err(|error| file_error(&self.folder, error))?;
+        files::once_free(|| fs::remove_dir_all(&self.folder))
+            .map_err(|error| file_error(&self.folder, error))?;
         for link in &self.links {
             fs::remove_file(link).map_err(|error| file_error(link, error))?;
         }
@@ -85,7 +86,7 @@ fn remove_program(program: &Path) -> io::Result<()> {
         return Ok(());
     }
     let gone = program.with_file_name(format!(".blinkcode-old-{}.exe", std::process::id()));
-    fs::rename(program, &gone)?;
+    files::once_free(|| fs::rename(program, &gone))?;
     // The path comes in as a variable: written into the command it could be read as one.
     let command = "/D /C \"for /l %i in (1,1,60) do @if exist \"%BLINKCODE_GONE%\" \
                    (del /f /q \"%BLINKCODE_GONE%\" 2>nul & ping -n 2 127.0.0.1 >nul)\"";

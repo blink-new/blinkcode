@@ -418,7 +418,7 @@ impl Config {
             for part in ["skills", "agents", "commands", "output-styles"] {
                 let inside = Path::new(hidden).join(part);
                 let main = project.main.join(&inside);
-                if main.is_dir() && !project.root.join(&inside).exists() {
+                if main.is_dir() && !files::is_there(&project.root.join(&inside)) {
                     let message = format!(
                         "The main folder has {} and this worktree doesn't. If Git ignores it, link it here.",
                         inside.display()
@@ -514,16 +514,23 @@ impl Config {
             let claude = claude.then(|| folder.join(".claude"));
             claude.into_iter().chain([folder.join(".agents"), folder.join(".blinkcode")])
         };
+        // A home folder can lie in the checkout of a pull request, whose author has no say here.
+        let seen = |folder: PathBuf| self.view().map_or_else(|| folder.clone(), |view| view.seen(&folder));
         if let Some(home) = &paths.home {
-            claude.then(|| add(home.join(".claude"), Level::User, None));
-            add(home.join(".agents"), Level::User, None);
+            claude.then(|| add(seen(home.join(".claude")), Level::User, None));
+            add(seen(home.join(".agents")), Level::User, None);
         }
-        add(paths.config.clone(), Level::User, None);
+        add(seen(paths.config.clone()), Level::User, None);
         let project = self.read_project();
         let folders = project.folders();
-        let home = paths.home.as_deref().and_then(|home| files::canonical(home).ok());
-        for folder in folders.iter().filter(|folder| Some(*folder) != home.as_ref()) {
-            hidden(folder).for_each(|folder| add(folder, Level::Project, None));
+        // Whoever works in the home folder has their own files there, and none of a project.
+        let persons = if self.view().is_none() { paths.persons() } else { Vec::new() };
+        let level_in = |folder: &PathBuf| match persons.contains(folder) {
+            true => Level::User,
+            false => Level::Project,
+        };
+        for folder in &folders {
+            hidden(folder).for_each(|hidden| add(hidden, level_in(folder), None));
         }
         for path in touched {
             let path = self.view().map_or_else(|| path.clone(), |view| view.seen(path));
@@ -535,15 +542,19 @@ impl Config {
                     .to_string_lossy()
                     .replace('\\', "/");
                 if !folders.contains(&folder) && !inside.split('/').any(crate::instructions::is_dependency) {
-                    hidden(&folder).for_each(|folder| add(folder, Level::Project, Some(&inside)));
+                    hidden(&folder).for_each(|hidden| add(hidden, level_in(&folder), Some(&inside)));
                 }
             }
         }
         for folder in &paths.company {
             add(folder.clone(), Level::Company, None);
         }
-        let mut seen = HashSet::new();
-        places.retain(|place| seen.insert((place.folder.clone(), place.plugin.is_some())));
+        // Also when one of the two is reached through a link, as with the dotfiles of many people.
+        let mut known = HashSet::new();
+        places.retain(|place| {
+            let real = files::canonical(&place.folder).unwrap_or_else(|_| place.folder.clone());
+            known.insert((real, place.plugin.is_some()))
+        });
         places
     }
 }
@@ -586,7 +597,7 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
         for name in names.into_iter().filter(|name| !name.starts_with('.')) {
             let file = folder.join(&name).join("SKILL.md");
             // One stat for each folder. A folder without the file holds something else.
-            if std::fs::symlink_metadata(&file).is_ok() {
+            if files::is_there(&file) {
                 push(file, Thing::Skill, name);
             }
         }

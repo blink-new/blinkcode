@@ -9,7 +9,7 @@ use blinkcode_protocol::{
     report::{ContextKind, ContextPart, ContextReport},
 };
 
-use crate::{agent::Agent, contained::blocking, fit::fit_specs, record::server_of};
+use crate::{agent::Agent, fit::fit_specs, record::server_of};
 
 /// Our own marks around texts of a kind, and where the name of the text stands.
 const MARKS: [(&str, &str, ContextKind); 7] = [
@@ -117,30 +117,6 @@ impl Agent {
         self.host.emit(EventBody::Context { report });
     }
 
-    /// Tells what the person's own set-up adds to every request, when it is worth a line.
-    pub async fn tell_setup(&self) {
-        let mut filling = self.filling();
-        // Tools that have no room come as a list of names.
-        let names = self.notes.iter().flat_map(|note| note.split([',', ' ', '\n']));
-        for name in names {
-            if let Some(server) = server_of(name) {
-                filling.add(ContextKind::Server, server, estimate_tokens(name));
-            }
-        }
-        let mut parts: Vec<(ContextKind, String, u64)> =
-            filling.0.into_iter().map(|((kind, name), tokens)| (kind, name, tokens)).collect();
-        parts.retain(|(kind, ..)| OWN.contains(kind));
-        parts.sort_by_key(|part| std::cmp::Reverse(part.2));
-        let tokens = parts.iter().map(|part| part.2).sum();
-        if tokens < WORTH_A_LINE {
-            return;
-        }
-        let around = std::sync::Arc::clone(&self.host.shared.parts.surroundings);
-        if blocking(move || around.tells_setup(tokens)).await {
-            self.host.emit(EventBody::Notice { text: setup_line(tokens, &parts) });
-        }
-    }
-
     fn filling(&self) -> Filling {
         let mut filling = Filling::default();
         filling.add(ContextKind::Program, "", estimate_tokens(&self.system));
@@ -197,18 +173,24 @@ impl Agent {
     }
 }
 
-fn setup_line(tokens: u64, parts: &[(ContextKind, String, u64)]) -> String {
-    let shown = parts.iter().take(NAMED).map(|(kind, name, tokens)| match kind {
+/// What the person's own files and servers add to every request.
+fn own_set_up(parts: &[ContextPart]) -> Option<String> {
+    let own: Vec<_> = parts.iter().filter(|part| OWN.contains(&part.kind)).collect();
+    let tokens: u64 = own.iter().map(|part| part.tokens).sum();
+    if tokens < WORTH_A_LINE {
+        return None;
+    }
+    let shown = own.iter().take(NAMED).map(|ContextPart { kind, name, tokens }| match kind {
         ContextKind::Server => format!("the MCP server {name} {tokens}"),
         ContextKind::Skills => format!("the list of skills {tokens}"),
         ContextKind::Notes => format!("notes {tokens}"),
         _ => format!("{name} {tokens}"),
     });
     let mut shown = shown.collect::<Vec<_>>().join(", ");
-    if parts.len() > NAMED {
-        shown.push_str(&format!(", and {} smaller parts", parts.len() - NAMED));
+    if own.len() > NAMED {
+        shown.push_str(&format!(", and {} smaller parts", own.len() - NAMED));
     }
-    format!("Your own set-up adds about {tokens} tokens to every request: {shown}. /context shows all of it.")
+    Some(format!("Your own set-up adds about {tokens} tokens to every request: {shown}."))
 }
 
 /// What the person can do about the largest parts.
@@ -235,6 +217,9 @@ fn advice(parts: &[ContextPart], window: u64) -> Vec<String> {
             }
         })
         .collect();
+    if let Some(text) = own_set_up(parts) {
+        advice.insert(0, text);
+    }
     let of_kind = |kind| parts.iter().filter(|part| part.kind == kind).map(|part| part.tokens).sum::<u64>();
     let results = of_kind(ContextKind::Result);
     if results >= large * 5 {

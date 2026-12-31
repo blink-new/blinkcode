@@ -79,6 +79,8 @@ fn trust_shows_what_would_run() {
         for code in "/trust".chars().map(Code::Char).chain([Code::Enter]) {
             app.input(Input::Key(Key::new(code)));
         }
+        assert!(app.take_effects().contains(&Effect::Held), "what waits may have changed since the start");
+        app.ask_for_trust(None);
         let mut screen = Screen::new(80, 30);
         app.settle_for_picture(&mut screen);
         (app, screen.text())
@@ -120,11 +122,31 @@ fn trust_shows_what_would_run() {
 #[test]
 fn a_notice_leaves_the_first_screen_there() {
     let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
-    let notice = r#"{"seq":1,"at":1,"type":"notice","text":"settings.json:3: `colour` isn't a setting"}"#;
+    let notice = r#"{"seq":1,"at":1,"type":"notice","text":"3 notes about your set-up · /doctor"}"#;
     app.event(serde_json::from_str::<Event>(notice).unwrap());
     let mut screen = Screen::new(80, 24);
     app.settle_for_picture(&mut screen);
     insta::assert_snapshot!(of_any_version(&screen.text()));
+}
+
+/// F-0225, F-0208: what can be done stands above the parts, and names from outside are shown letter by
+/// letter.
+#[test]
+fn the_context_is_a_page_with_what_can_be_done_first() {
+    let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
+    let context = r#"{"seq":1,"at":1,"type":"context","report":{"model":"m","window":100000,"used":21000,
+        "parts":[{"kind":"instructions","name":"CLAUDE.md","tokens":12000},{"kind":"server","name":"a|b","tokens":9000}],
+        "advice":["Your own set-up adds about 21000 tokens to every request: CLAUDE.md 12000, the MCP server a|b 9000."]}}"#;
+    app.event(serde_json::from_str::<Event>(context).unwrap());
+    app.show_hooks(&[("Stop".into(), "say done, from ~/.claude/settings.json".into())]);
+    let mut screen = Screen::new(80, 40);
+    app.settle_for_picture(&mut screen);
+    let text = screen.text();
+    let at = |words: &str| text.find(words).unwrap_or_else(|| panic!("{words}: {text}"));
+    assert!(at("21k of 100k tokens are in use (21%)") < at("Your own set-up adds"), "{text}");
+    assert!(at("Your own set-up adds") < at("instructions CLAUDE.md"), "{text}");
+    assert!(at("tools of the MCP server a|b") < at("say done, from ~/.claude/settings.json"), "{text}");
+    assert!(!text.contains("What the model was told"), "{text}");
 }
 
 /// The receipt says `u undo`: the key does it, and a word that begins with u is only a word.

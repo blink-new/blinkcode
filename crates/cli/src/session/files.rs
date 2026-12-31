@@ -8,21 +8,30 @@ use std::{
 };
 
 use blinkcode_api::FileJournal;
-use blinkcode_engine::{Files, NOT_SHOWN, RewindWish, Watch, WentBack};
+use blinkcode_engine::{Does, Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    ChangeJournal, ChangedFile, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
+    BaselineState, ChangeJournal, ChangedFile, CommandWatch, FileState, OnConflict, RewindScope,
+    SessionWriter, StoreError,
 };
 use similar::TextDiff;
 
 use crate::presence;
 
-/// How long the first command waits for the project to be saved. What isn't by then can't be
-/// taken back for that command.
+/// How long a command that destroys a lot waits for the project to be saved once. Without it nothing could
+/// bring back what it deletes.
 const FIRST_LOOK: Duration = Duration::from_secs(10);
+
+/// How long anybody else waits for undo: before a command, after it, and at the end of a turn. What isn't saved
+/// by then can't be taken back for that command, and undo says so.
+fn patience() -> Duration {
+    // A test may not depend on how busy the machine is that runs it. No released program asks.
+    let waits = cfg!(debug_assertions) && std::env::var_os("BLINKCODE_TEST_WAITS_FOR_UNDO").is_some();
+    if waits { Duration::from_secs(60) } else { Duration::from_millis(150) }
+}
 
 /// What a reviewer gets to read, in bytes.
 const LONGEST_DIFF: usize = 120_000;
@@ -85,15 +94,28 @@ impl Files for ProjectFiles {
         self.journal.for_agent(agent_id).allow(call_id, places.to_vec());
     }
 
-    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>> {
-        let watch = self.journal.for_agent(agent_id).watch_command(call_id, command, FIRST_LOOK).ok()?;
+    fn prepare(&self) {
+        // Without it the first command isn't covered, and undo says so.
+        let _ = self.journal.prepare_aside();
+    }
+
+    fn watch(
+        &self,
+        agent_id: Option<&str>,
+        call_id: &str,
+        command: &str,
+        does: Does,
+    ) -> Option<Box<dyn Watch>> {
+        let is_saved = self.journal.baseline() == BaselineState::Ready;
+        let wait = if does == Does::Destroys && !is_saved { FIRST_LOOK.max(patience()) } else { patience() };
+        let watch = self.journal.for_agent(agent_id).watch_command(call_id, command, wait).ok()?;
         Some(Box::new(Watched { watch, began: Instant::now(), work: self.work.clone() }))
     }
 
     fn changed_since(&self, event: u64) -> FileCount {
         let mut count = FileCount::default();
         // Going back would do the opposite of what was done.
-        let Ok(mut plan) = self.journal.plan_rewind(event, RewindScope::Files) else { return count };
+        let Ok(mut plan) = self.journal.plan_known(event, patience()) else { return count };
         // It changed, whoever did it.
         plan.conflicts.clear();
         for file in self.journal.describe(&plan, String::new(), usize::MAX).files {
@@ -228,13 +250,13 @@ struct Watched {
 }
 
 impl Watch for Watched {
-    fn finish(self: Box<Self>) -> usize {
+    fn finish(self: Box<Self>) -> Option<usize> {
         if presence::TERMINAL.was_in_front_since(self.began) {
             // Without this, undo asks about more files than it has to.
             let _ = self.watch.nobody_else();
         }
-        let changes = self.watch.finish().unwrap_or_default();
-        changes.files.iter().filter(|file| !self.work.is_by_the_way(&file.path)).count()
+        let changes = self.watch.finish_within(patience()).ok().flatten()?;
+        Some(changes.files.iter().filter(|file| !self.work.is_by_the_way(&file.path)).count())
     }
 }
 

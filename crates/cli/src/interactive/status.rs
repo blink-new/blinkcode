@@ -1,13 +1,30 @@
 //! What `/status` says about a session, beside what the screen knows itself. Nothing here
 //! waits for the network.
 
-use blinkcode_config::{Behavior, Config, Level, Severity};
+use std::sync::Arc;
+
+use blinkcode_config::{Behavior, Config, Level};
 use serde_json::Value;
 
-use crate::session::spent_in_words;
+use crate::{
+    out,
+    session::{Live, problems, spent_in_words},
+};
+
+/// What a session knows about itself.
+pub struct About {
+    /// Its first line.
+    pub start: Value,
+    pub live: Arc<Live>,
+    /// The moment, and what runs then.
+    pub hooks: Vec<(String, String)>,
+    /// With `--bare` nothing of the project is read, so nothing waits.
+    pub is_bare: bool,
+}
 
 /// Names and values, from the first line of the session and from the settings.
-pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
+pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
+    let About { start, live, .. } = about;
     let text = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
     let mut out = vec![
         ("Session".to_owned(), text("session_id")),
@@ -22,7 +39,7 @@ pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
         .into_iter()
         .filter_map(|level| config.file_of(level))
         .filter(|file| file.exists())
-        .map(|file| file.display().to_string());
+        .map(|file| out::short(&file.display().to_string()));
     out.push(("Settings".to_owned(), files.collect::<Vec<_>>().join(", ")));
     out.push(("Rules".to_owned(), rules(config)));
     out.push(("Spent here".to_owned(), spent_in_words(config)));
@@ -37,9 +54,9 @@ pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
         (held, _) => format!("{held} off, see /trust"),
     };
     out.push(("Trust".to_owned(), trust));
-    for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
-        out.push(("Problem".to_owned(), format!("{}: {}", problem.origin, problem.message)));
-    }
+    let speak_up = problems(&live.now()).into_iter().filter(|note| note.speaks_up);
+    out.extend(speak_up.map(|note| ("Problem".to_owned(), out::short(&note.text))));
+    out.extend(live.set_up().into_iter().map(|text| ("Note".to_owned(), text)));
     out
 }
 

@@ -64,14 +64,14 @@ pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, St
 pub use meter::{Limits, Spent};
 pub use own::PersonShell;
 pub use ports::{
-    Files, FromTill, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price,
-    RewindWish, Room, Servers, SessionLog, SkillText, Surroundings, Till, ToolSource, Unrecorded, Verdict,
-    Watch, WentBack,
+    Does, Files, FromTill, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions,
+    Price, RewindWish, Room, Servers, SessionLog, SkillText, Surroundings, Till, ToolSource, Unrecorded,
+    Verdict, Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
 pub use review::{ReviewOptions, ReviewWhen};
-pub use session::{Agents, EarlierAgent, Resume, Session, SessionOptions};
+pub use session::{Agents, EarlierAgent, EarlierCommand, Resume, Session, SessionOptions};
 pub use swarm::SwarmSetup;
 
 /// Locks without caring whether another thread panicked: the data is still whole, because

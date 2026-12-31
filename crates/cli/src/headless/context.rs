@@ -21,7 +21,7 @@ pub fn table(report: &ContextReport) -> String {
     }
     text.push_str("\n\n");
     for part in report.parts.iter().take(SHOWN) {
-        let line = format!("{:>9}  {}  {}", grouped(part.tokens), kind(part.kind), part.name);
+        let line = format!("{:>9}  {}  {}", grouped(part.tokens), part.kind.words(), part.name);
         text.push_str(line.trim_end());
         text.push('\n');
     }
@@ -73,26 +73,6 @@ pub fn costs(report: &UsageReport) -> String {
         }
     }
     text.trim_end().to_owned()
-}
-
-fn kind(kind: ContextKind) -> &'static str {
-    match kind {
-        ContextKind::Program => "our instructions",
-        ContextKind::Tool => "tool",
-        ContextKind::Server => "tools of the MCP server",
-        ContextKind::Instructions => "instructions",
-        ContextKind::Skill => "skill",
-        ContextKind::Skills => "names of your skills",
-        ContextKind::Notes => "notes from earlier sessions",
-        ContextKind::Facts => "facts, lists and notices",
-        ContextKind::Attachment => "attached",
-        ContextKind::Prompts => "your words",
-        ContextKind::Answers => "answers",
-        ContextKind::Thinking => "thinking",
-        ContextKind::Result => "result of",
-        ContextKind::Pictures => "pictures",
-        ContextKind::Summary => "summary of earlier work",
-    }
 }
 
 fn grouped(number: u64) -> String {
