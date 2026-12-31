@@ -106,7 +106,7 @@ async fn the_settings_of_opencode_come_over() {
     assert_eq!(std::fs::read(&theirs).unwrap(), before, "their files stay as they are");
 
     let again = stage.run(&["import", "--yes"]).await;
-    assert_says(&again, &["There is nothing new to bring over.", "(there already)"]);
+    assert_says(&again, &["Nothing new to import", "(there already)"]);
     assert_eq!(std::fs::read_to_string(&own).unwrap(), text, "nothing twice");
 
     let secret = stage.write("a.env", "the heron\n");
@@ -152,7 +152,7 @@ async fn a_project_brings_only_what_a_project_may() {
             "`blinkcode mcp import local`",
             "- MCP server far of OpenCode: a project can't bring",
             "+ permission, deny shell git push *: permissions.deny Bash(git push *)",
-            "you haven't trusted this folder: 2. `blinkcode import` without --yes shows them.",
+            "Skipped 2 project settings that grant permissions because you haven't trusted this folder. Run `blinkcode import` without --yes to review them.",
         ],
     );
     assert!(!done.stdout.contains("Edit(./**)"), "{}", done.stdout);
@@ -201,12 +201,20 @@ async fn yes_to_everything_is_no_trust_in_a_project() {
     assert_eq!(done.code, Some(0), "{}{}", done.stdout, done.stderr);
     assert_says(
         &done,
-        &["and you haven't trusted this folder: 3. `blinkcode import` without --yes shows them."],
+        &[
+            "Skipped 3 project settings that grant permissions because you haven't trusted this folder. Run `blinkcode import` without --yes to review them.",
+        ],
     );
     assert_eq!(private(&stage), private_with(json!({"permissions": {"deny": ["WebSearch"]}})));
     // The same again has nothing else to do, and still says what it left out.
     let again = stage.run(&["import", "--yes"]).await;
-    assert_says(&again, &["haven't trusted this folder: 3.", "There is nothing else to bring over."]);
+    assert_says(
+        &again,
+        &[
+            "Skipped 3 project settings that grant permissions because you haven't trusted this folder.",
+            "Nothing else to import",
+        ],
+    );
 }
 
 /// The settings, with the line for editors that a new file gets.
@@ -379,7 +387,7 @@ async fn half_a_file_is_never_brought_over() {
     stage.write("opencode.jsonc", "{\"compaction\": {\"auto\": false},}");
     let done = stage.run(&["import", "--yes"]).await;
     assert_eq!(done.code, Some(1), "{}{}", done.stdout, done.stderr);
-    assert_says(&done, &[&file.display().to_string(), "can't be read, so nothing of it is brought over"]);
+    assert_says(&done, &[&file.display().to_string(), "Skipped this file because it couldn't be read"]);
     assert!(!stage.home.path().join("blinkcode/settings.json").exists());
     assert!(stage.read(".blinkcode/settings.local.json").contains("\"auto\": false"));
 }

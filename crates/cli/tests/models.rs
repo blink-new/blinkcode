@@ -204,7 +204,7 @@ async fn a_provider_describes_its_models() {
     for said in [
         "`compatibility` of the provider `corp`: `flavour`",
         "`corp` can't set messages",
-        "`nowhere` in the settings has no `baseUrl`",
+        "Missing provider URL for `nowhere`",
     ] {
         assert!(ended.stderr.contains(said), "{said} in {}", ended.stderr);
     }
@@ -234,7 +234,11 @@ async fn a_provider_describes_its_models() {
         list.stdout
     );
     let ended = run(&["-p", "go", "--model", "nowhere:a"]).await;
-    assert!(ended.code == Some(2) && ended.stderr.contains("has no `baseUrl`"), "{}", ended.stderr);
+    assert!(
+        ended.code == Some(2) && ended.stderr.contains("Set `baseUrl` in your provider settings"),
+        "{}",
+        ended.stderr
+    );
 }
 
 /// F-0011: `blinkcode login corp` was a sign-in that nothing used.
@@ -278,7 +282,7 @@ async fn saved_keys_move_to_the_data_folder_at_the_next_start() {
     stage.model.push(Reply::text("Hi."));
     let ended = stage.run(&["-p", "hi"]).await;
     assert_eq!((ended.code, old.exists()), (Some(0), true));
-    assert!(ended.stderr.contains("could not be moved"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("Couldn't move saved keys"), "{}", ended.stderr);
 }
 
 /// F-0382, MODEL-138: DeepSeek refuses a request in which one answer lacks its thinking.

@@ -12,7 +12,7 @@ pub async fn run(files: &ServerFiles, keys: &Keys, names: &[String], yes: bool) 
     if let Some(name) = names.iter().find(|name| !found.iter().any(|found| found.server.name == **name)) {
         let is_here = !files.places(name).is_empty();
         let words = if is_here {
-            format!("{name} is here already.")
+            format!("{name} is already configured")
         } else {
             format!("No other program has a server named {name:?}.")
         };
@@ -49,8 +49,8 @@ pub async fn run(files: &ServerFiles, keys: &Keys, names: &[String], yes: bool) 
                     None => added.push((server.tool, vec![&server.name])),
                 }
             }
-            Imported::AlreadyThere => out::line(&format!("{} is here already.", server.name)),
-            Imported::Skipped { reason } => out::line(&format!("{} was skipped: {reason}.", server.name)),
+            Imported::AlreadyThere => out::line(&format!("{} is already configured", server.name)),
+            Imported::Skipped { reason } => out::line(&format!("Skipped {}: {reason}", server.name)),
         }
     }
     for (tool, names) in added {
@@ -76,10 +76,13 @@ fn show(found: &Elsewhere) {
 
 fn agreed(count: usize) -> Result<bool, Failure> {
     if !io::stdin().is_terminal() {
-        return Err(Failure::new("Nobody is here to ask. Add --yes to take them over.", Exit::Usage));
+        return Err(Failure::new(
+            "Import requires confirmation. Use --yes to import without asking.",
+            Exit::Usage,
+        ));
     }
     let what = if count == 1 { "it".to_owned() } else { format!("these {count}") };
-    write!(io::stderr(), "Add {what}? They can run programs on this computer. [y/N] ")?;
+    write!(io::stderr(), "Add {what}? MCP servers run programs on this computer. [y/N] ")?;
     let mut answer = String::new();
     io::stdin().lock().read_line(&mut answer)?;
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))

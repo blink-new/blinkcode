@@ -51,11 +51,11 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
         out.push(("Company".to_owned(), format!("{}: {}", rules.source, rules.says.join("; "))));
     }
     let folders = &config.settings().permissions.additional_directories;
-    out.push(("More folders".to_owned(), folders.join(", ")));
+    out.push(("Additional folders".to_owned(), folders.join(", ")));
     let trust = match (config.held_back().len(), config.trust().trusted) {
-        (0, true) => "this project is trusted".to_owned(),
-        (0, false) => "this project brings nothing that would run".to_owned(),
-        (held, _) => format!("{held} off, see /trust"),
+        (0, true) => "This project is trusted".to_owned(),
+        (0, false) => "Nothing in this project runs on its own".to_owned(),
+        (held, _) => format!("{held} off until trusted · /trust"),
     };
     out.push(("Trust".to_owned(), trust));
     let speak_up = problems(&live.now()).into_iter().filter(|note| note.speaks_up);
@@ -73,5 +73,5 @@ fn rules(config: &Config) -> String {
     };
     let parts = [(Behavior::Allow, "allow"), (Behavior::Ask, "ask"), (Behavior::Deny, "deny")];
     let said: Vec<_> = parts.into_iter().filter_map(|(behavior, name)| count(behavior, name)).collect();
-    if said.is_empty() { "none of your own".to_owned() } else { said.join(", ") }
+    if said.is_empty() { "No custom rules".to_owned() } else { said.join(", ") }
 }

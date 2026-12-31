@@ -660,7 +660,7 @@ async fn finish(
     if let Some(path) = run.output_file.as_ref().filter(|_| exit.is_done())
         && let Err(error) = std::fs::write(path, &answer)
     {
-        note(&format!("The answer could not be written to {}: {error}", path.display()));
+        note(&format!("Couldn't save the answer to {}: {error}", path.display()));
     }
     if report.is_told && exit == report.exit() {
         return;

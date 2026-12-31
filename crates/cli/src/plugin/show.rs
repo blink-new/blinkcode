@@ -33,7 +33,7 @@ pub fn before_install(fetched: &Fetched, before: Option<&str>, as_json: bool) {
         if one.runs.is_empty() {
             out::note("  It runs nothing by itself.");
         } else {
-            out::note("  Once it is on, it runs this with all your rights:");
+            out::note("  When enabled, this plugin runs the following with all your permissions:");
             one.runs.iter().for_each(|line| out::note(&format!("  - {line}")));
         }
     }
@@ -78,7 +78,7 @@ pub fn state(state: &State) -> String {
     match state {
         State::Off(origin) => format!("off in {origin}"),
         State::Refused(why) => format!("off: {why}"),
-        State::Held => "waits for your yes. Open `blinkcode` here and type /trust".into(),
+        State::Held => "off until you trust it. Open `blinkcode` here and run /trust.".into(),
         _ => "on".into(),
     }
 }

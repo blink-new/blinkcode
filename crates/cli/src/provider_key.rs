@@ -17,7 +17,7 @@ use crate::{
     secret_field::{Input, SecretField},
 };
 
-pub const NOT_A_KEY: &str = "A key is one word without spaces. Copy it again.";
+pub const NOT_A_KEY: &str = "Keys can't contain spaces. Copy the key again.";
 
 /// The name of the file for people without a keychain.
 pub const FILE: &str = "provider-keys.json";
@@ -27,7 +27,7 @@ pub const FILE: &str = "provider-keys.json";
 pub fn saved(environment: &Environment, paths: &Paths) -> (ProviderKeys, Option<String>) {
     let keys = ProviderKeys::new(environment.clone(), paths.data.join(FILE));
     let trouble = keys.take_over(&paths.config.join(FILE)).err();
-    (keys, trouble.map(|error| format!("Saved keys could not be moved to {}: {error}", paths.data.display())))
+    (keys, trouble.map(|error| format!("Couldn't move saved keys to {}: {error}", paths.data.display())))
 }
 
 /// Keys that were pasted where no keychain keeps them. They are gone with the program.
@@ -56,16 +56,16 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
     ProviderKeys::check_name(provider)?;
     let key = if from_pipe { Some(from_input()?) } else { typed(provider).await? };
     let Some(key) = key else {
-        out::error("Cancelled. Nothing was changed.");
+        out::error("Canceled. Nothing changed.");
         return Ok(Exit::Failed);
     };
     let keys = keys(here);
     if in_file {
         keys.save_in_file(provider, &key)?;
-        out::line(&format!("Saved the key for {provider} in a file only you can read."));
+        out::line(&format!("Saved your {provider} key in a file only you can read"));
     } else {
         match keys.save_in_keychain(provider, &key).await {
-            Ok(()) => out::line(&format!("Saved the key for {provider} in the system keychain.")),
+            Ok(()) => out::line(&format!("Saved your {provider} key in the system keychain")),
             Err(error @ (ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept)) => {
                 let words =
                     format!("{error}\nTo keep it in a private file: blinkcode login {provider} --in-file");
@@ -76,17 +76,19 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
     }
     let variable = usual_variable(provider);
     if here.environment.get(&variable).is_some() {
-        out::note(&format!("{variable} is set and wins over the saved key."));
+        out::note(&format!("{variable} overrides the saved key"));
     }
     Ok(Exit::Done)
 }
 
 pub async fn forget(here: &Here, provider: &str) -> Result<Exit, Failure> {
     keys(here).forget(provider).await?;
-    out::line(&format!("Forgot the key for {provider}. It still works until you delete it at {provider}."));
+    out::line(&format!(
+        "Removed your saved {provider} key. It still works until you delete it at {provider}."
+    ));
     let variable = usual_variable(provider);
     if here.environment.get(&variable).is_some() {
-        out::note(&format!("{variable} is still set, and its key is used."));
+        out::note(&format!("Blink Code still uses the key in {variable}"));
     }
     Ok(Exit::Done)
 }
@@ -103,7 +105,7 @@ async fn typed(provider: &str) -> Result<Option<Secret>, Failure> {
             format!("Give the key through a pipe: printenv KEY | blinkcode login {provider} --with-key");
         return Err(Failure::new(words, Exit::Usage));
     }
-    let mut field = SecretField::open(&format!("Paste your {provider} key. It is not shown."))?;
+    let mut field = SecretField::open(&format!("Paste your {provider} key. It stays hidden."))?;
     loop {
         match field.next().await {
             Input::Cancel => return Ok(None),

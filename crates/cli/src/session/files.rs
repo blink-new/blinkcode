@@ -177,7 +177,7 @@ impl Files for ProjectFiles {
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
         let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
-        let to_event = to_event.ok_or("There is nothing to take back.")?;
+        let to_event = to_event.ok_or("Nothing to undo")?;
         // Redo goes to an event that is no prompt.
         let prompt = prompts.into_iter().find(|prompt| prompt.seq == to_event);
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
@@ -203,13 +203,13 @@ impl Files for ProjectFiles {
         let report = self.journal.rewind(&plan, on_conflict).map_err(words)?;
         let number = report.event.ok_or("Nothing was changed.")?;
         let reader = self.session.reader().map_err(words)?;
-        let at = reader.position(number).ok_or("The session file does not have the step back.")?;
+        let at = reader.position(number).ok_or("The session file is missing the undo record")?;
         let record = reader.records(at..at + 1).map_err(words)?.into_iter().next();
         let event = record.and_then(|record| {
             let body = record.known()?.clone();
             Some(Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body })
         });
-        let event = event.ok_or("The session file does not have the step back.")?;
+        let event = event.ok_or("The session file is missing the undo record")?;
         Ok(WentBack { event, now: super::saved::replay(&self.session).map_err(words)? })
     }
 }
