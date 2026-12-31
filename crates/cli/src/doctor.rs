@@ -15,7 +15,7 @@ use blinkcode_config::{Config, Options, Paths, Severity};
 use blinkcode_net::{Net, Settings};
 use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::Masker;
-use blinkcode_update::{How, install_method, this_version};
+use blinkcode_update::{How, Name, Reach, install_method, this_version};
 use serde_json::json;
 
 use crate::{
@@ -157,19 +157,40 @@ fn program(found: &mut Findings) {
             format!("Typing `blinkcode` starts another copy: {}. It comes first in PATH.", plain(&first));
         found.add("program", State::Note, says);
     }
+    if let How::Package(manager, reach, _) = install_method(&program)
+        && reach != Reach::Once
+        && has_both_packages(&program)
+    {
+        let command = How::Package(manager, reach, Name::Scoped).removal();
+        let says = format!(
+            "Two packages bring the command `blinkcode`, and hold the same. Remove the longer one: {}",
+            command.map(|(_, command)| command).unwrap_or_default()
+        );
+        found.add("program", State::Note, says);
+    }
+}
+
+/// Side by side in one `node_modules`, where they take the command from each other.
+fn has_both_packages(program: &Path) -> bool {
+    let parts: Vec<_> = program.iter().collect();
+    let Some(at) = parts.iter().position(|part| *part == "node_modules") else { return false };
+    let modules: PathBuf = parts[..=at].iter().collect();
+    [Name::Plain, Name::Scoped].iter().all(|name| modules.join(name.on_npm()).join("package.json").exists())
 }
 
 /// With the package from npm, a small file starts the program: ours, or one that the package manager
 /// has written, which names ours. Bun's on Windows is a program that names nobody, in `bin` beside the
 /// `install/global` that holds us.
 fn is_our_starter(file: &Path, program: &Path) -> bool {
-    const PACKAGE: &str = "@blinkdotnew/blinkcode/";
-    let named = |text: &str| text.replace('\\', "/").contains(PACKAGE);
+    let named = |text: &str, ours: &str| text.replace('\\', "/").contains(ours);
     let of_bun = |bun: &Path| program.starts_with(bun.join("install").join("global"));
-    named(&file.to_string_lossy())
+    let place = file.to_string_lossy();
+    // Both packages have the starter in the same place, `@blinkdotnew/blinkcode` in a folder more.
+    named(&place, "node_modules/blinkcode/")
+        || named(&place, "@blinkdotnew/blinkcode/")
         || file.ancestors().nth(2).is_some_and(of_bun)
         || (file.metadata().is_ok_and(|about| about.len() < 16 * 1024)
-            && std::fs::read_to_string(file).is_ok_and(|text| named(&text)))
+            && std::fs::read_to_string(file).is_ok_and(|text| named(&text, "blinkcode/bin/blinkcode")))
 }
 
 /// A path as people know it: Windows gives the real one as `\\?\C:\…`.

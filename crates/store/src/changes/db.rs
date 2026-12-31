@@ -13,7 +13,7 @@ use super::{
     ChangeSource, ContentId, FileState, Uncovered, UncoveredReason,
     place::{Kept, Stat},
 };
-use crate::{Result, StoreError, fsio};
+use crate::{Result, StoreError, database, fsio};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS contents(
@@ -32,6 +32,7 @@ CREATE INDEX IF NOT EXISTS changes_session ON changes(session, event);
 CREATE TABLE IF NOT EXISTS files(
   change INTEGER NOT NULL, path TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL,
   before_content TEXT, after_content TEXT, written_over INTEGER NOT NULL DEFAULT 0,
+  maybe_theirs INTEGER NOT NULL DEFAULT 0, -- a command left it so, or the person did meanwhile
   PRIMARY KEY(change, path)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_path ON files(path, change);
@@ -46,10 +47,26 @@ CREATE TABLE IF NOT EXISTS left_out(
 CREATE TABLE IF NOT EXISTS forgotten(session TEXT PRIMARY KEY, event INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS watches(
   id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, event INTEGER NOT NULL,
-  call TEXT NOT NULL, agent TEXT
+  call TEXT NOT NULL, agent TEXT, command TEXT NOT NULL DEFAULT '', began INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
 ";
+
+/// Columns that came later, for a history that was begun without them.
+fn add_missing_columns(db: &Connection) -> rusqlite::Result<()> {
+    let columns = [
+        ("files", "maybe_theirs", "INTEGER NOT NULL DEFAULT 0"),
+        ("watches", "command", "TEXT NOT NULL DEFAULT ''"),
+        ("watches", "began", "INTEGER NOT NULL DEFAULT 0"),
+    ];
+    for (table, column, kind) in columns {
+        let query = "SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2";
+        if !db.prepare(query)?.exists([table, column])? {
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+        }
+    }
+    Ok(())
+}
 
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
@@ -85,6 +102,8 @@ pub(crate) struct Row {
     pub source: ChangeSource,
     pub ours: bool,
     pub written_over: bool,
+    /// Nothing speaks for the command, so it may be the work of the person.
+    pub maybe_theirs: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -136,9 +155,8 @@ impl Db {
         fsio::private_dir(&dir.join("clones")).map_err(StoreError::io(dir))?;
         fsio::private_dir(dir).map_err(StoreError::io(dir))?;
         let path = dir.join(FILE);
-        // Made by us first, so that it is private before anything is in it.
-        fsio::open_ours(&path, fsio::private_file().read(true).write(true).create(true))
-            .map_err(StoreError::io(&path))?;
+        let _alone = database::alone(&path);
+        database::make(&path).map_err(StoreError::io(&path))?;
         let db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(20))?;
         db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
@@ -147,6 +165,7 @@ impl Db {
         db.pragma_update(None, "synchronous", "FULL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
         db.execute_batch(SCHEMA)?;
+        add_missing_columns(&db)?;
         Ok(Self { db, dir: dir.into() })
     }
 
@@ -231,7 +250,7 @@ impl Db {
         ours: impl Fn(&str, u64) -> bool,
     ) -> Result<Vec<Row>> {
         let mut query = self.db.prepare(&format!(
-            "SELECT c.id, f.path, f.before, f.after, c.source, c.session, c.event, f.written_over
+            "SELECT c.id, f.path, f.before, f.after, c.source, c.session, c.event, f.written_over, f.maybe_theirs
              FROM changes c JOIN files f ON f.change = c.id WHERE {which} ORDER BY c.id, f.path"
         ))?;
         let mut rows = query.query(with)?;
@@ -245,6 +264,7 @@ impl Db {
                 source: source_of(text(4)?),
                 ours: ours(text(5)?, row.get::<_, i64>(6)? as u64),
                 written_over: row.get(7)?,
+                maybe_theirs: row.get(8)?,
             });
         }
         Ok(all)

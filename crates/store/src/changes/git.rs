@@ -2,9 +2,10 @@
 
 use std::{
     collections::HashSet,
-    fs,
     path::{Path, PathBuf},
 };
+
+use super::place;
 
 /// The files Git tracks around a folder, by real path. `None` when there is no repository or
 /// its index can't be read, and then nothing is claimed.
@@ -13,14 +14,11 @@ pub(crate) fn tracked(folder: &Path) -> Option<HashSet<PathBuf>> {
     let mut git = top.join(".git");
     if git.is_file() {
         // A worktree or submodule: a line that says where the folder is.
-        let text = fs::read_to_string(&git).ok()?;
+        let text = String::from_utf8(place::read_some(&git, 1 << 16).ok()?).ok()?;
         git = top.join(text.strip_prefix("gitdir:")?.trim());
     }
     let index = git.join("index");
-    if !fs::metadata(&index).ok()?.is_file() {
-        return None;
-    }
-    let names = names(&fs::read(index).ok()?)?;
+    let names = names(&place::read_some(&index, u64::MAX).ok()?)?;
     Some(names.into_iter().map(|name| top.join(name)).collect())
 }
 
@@ -106,6 +104,8 @@ fn distance(a: &[&str], b: &[&str]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

@@ -47,7 +47,7 @@ pub struct Handles {
     #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub servers: Option<crate::servers::Servers>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
-    pub held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
+    pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// What still runs when the session is over.
     pub background: Background,
 }
