@@ -229,7 +229,9 @@ async fn a_hook_that_can_answer_is_named_once_for_each_version() {
     };
     let guard = skill(&stage, ".claude/skills", "guard", &head("PreToolUse"), "Look twice.");
     let quiet = skill(&stage, ".claude/skills", "quiet", &head("PostToolUse"), "Look back.");
-    [&guard, &quiet].map(|folder| std::fs::write(folder.join("look.sh"), "exit 0\n").unwrap());
+    for folder in [&guard, &quiet] {
+        std::fs::write(folder.join("look.sh"), "exit 0\n").unwrap();
+    }
     let said = "The skill guard brings a hook that can answer permission questions · /hooks";
     let run = async |prompts: &[&str]| {
         prompts.iter().for_each(|_| stage.model.push(Reply::text("ok")));
