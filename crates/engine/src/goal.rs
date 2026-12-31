@@ -100,7 +100,8 @@ impl Pursuit {
         format!("{lead}\n<goal>\n{}\n</goal>{more}", text.replace("</goal", "<\\/goal"))
     }
 
-    pub fn after(&mut self, outcome: TurnOutcome, answer: &str, now_known: &Standing) -> After {
+    /// `why` says what ended a turn that failed or met a limit.
+    pub fn after(&mut self, outcome: TurnOutcome, answer: &str, now_known: &Standing, why: &str) -> After {
         let end = |end, reason: &str| After::End { end, reason: reason.to_owned(), proved: false };
         self.is_running = false;
         self.goal.rounds += 1;
@@ -109,11 +110,13 @@ impl Pursuit {
             TurnOutcome::Done => {}
             TurnOutcome::Interrupted => return end(GoalEnd::Stopped, "you stopped it"),
             TurnOutcome::BudgetLimit => {
-                let limit = format!("its budget of {} is used up", dollars(self.goal.budget_usd));
+                let budget = dollars(self.goal.budget_usd);
+                let limit = format!("its budget of {budget} doesn't allow the next call. {why}");
                 return end(GoalEnd::Limit, &limit);
             }
             TurnOutcome::TurnLimit => return end(GoalEnd::Limit, "a round reached its limit of steps"),
-            TurnOutcome::Failed => return end(GoalEnd::Failed, "its last round failed"),
+            // Such as that the provider is closed for five hours, so that the person knows when to go on.
+            TurnOutcome::Failed => return end(GoalEnd::Failed, &format!("its last round failed: {why}")),
         }
         let (said, words) = split(answer);
         self.still = if now_known.got_on { 0 } else { self.still + 1 };
@@ -223,13 +226,18 @@ mod tests {
         assert_eq!((goal.goal.budget_usd, goal.goal.text.as_str()), (3.0, "all tests pass, also on Windows"));
         assert!(goal.round("").contains("GOAL: impossible"));
         let done = TurnOutcome::Done;
-        let next = words(goal.after(done, "I fixed one.\nGOAL: open", &standing(&[], &["cargo test"], true)));
-        assert!(next.starts_with("Round 2 of the goal.\n<goal>\nall tests pass, also on Windows\n</goal>"));
         let next =
-            words(goal.after(done, "All pass.\n**GOAL: reached**", &standing(&[], &["cargo test"], true)));
+            words(goal.after(done, "I fixed one.\nGOAL: open", &standing(&[], &["cargo test"], true), ""));
+        assert!(next.starts_with("Round 2 of the goal.\n<goal>\nall tests pass, also on Windows\n</goal>"));
+        let next = words(goal.after(
+            done,
+            "All pass.\n**GOAL: reached**",
+            &standing(&[], &["cargo test"], true),
+            "",
+        ));
         assert!(next.contains("`cargo test` failed when it ran last"), "{next}");
         let (how, why, proved) =
-            end(goal.after(done, "Now.\nGOAL: reached", &standing(&["cargo test"], &[], true)));
+            end(goal.after(done, "Now.\nGOAL: reached", &standing(&["cargo test"], &[], true), ""));
         assert_eq!((how, proved), (GoalEnd::Reached, true));
         assert_eq!(why, "`cargo test` passed after the last change");
         assert_eq!(goal.goal.rounds, 3);
@@ -238,10 +246,10 @@ mod tests {
     #[test]
     fn what_no_command_shows_is_said_so() {
         let mut goal = Pursuit::read("the text is friendly", 0).unwrap();
-        let next = words(goal.after(TurnOutcome::Done, "GOAL: reached", &standing(&[], &[], true)));
+        let next = words(goal.after(TurnOutcome::Done, "GOAL: reached", &standing(&[], &[], true), ""));
         assert!(next.contains("no command has shown it"), "{next}");
         let (how, why, proved) =
-            end(goal.after(TurnOutcome::Done, "Read it.\nGOAL: reached", &standing(&[], &[], true)));
+            end(goal.after(TurnOutcome::Done, "Read it.\nGOAL: reached", &standing(&[], &[], true), ""));
         assert_eq!((how, proved), (GoalEnd::Reached, false));
         assert!(why.contains("no command proves it"));
     }
@@ -249,22 +257,32 @@ mod tests {
     #[test]
     fn it_ends_when_nobody_could_or_nothing_moves() {
         let mut goal = Pursuit::read("square the circle", 0).unwrap();
-        let (how, why, _) =
-            end(goal.after(TurnOutcome::Done, "Nobody can.\nGOAL: impossible", &standing(&[], &[], true)));
+        let (how, why, _) = end(goal.after(
+            TurnOutcome::Done,
+            "Nobody can.\nGOAL: impossible",
+            &standing(&[], &[], true),
+            "",
+        ));
         assert_eq!((how, why.as_str()), (GoalEnd::Impossible, "Nobody can."));
         let mut still = Pursuit::read("wait", 0).unwrap();
         for _ in 0..2 {
-            words(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], false)));
+            words(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], false), ""));
         }
-        assert_eq!(end(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], false))).0, GoalEnd::Stuck);
+        assert_eq!(
+            end(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], false), "")).0,
+            GoalEnd::Stuck
+        );
         still.goal.until = 1;
         still.go_on(0);
-        words(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], false)));
+        words(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], false), ""));
         assert_eq!(
-            end(still.after(TurnOutcome::Interrupted, "", &standing(&[], &[], true))).0,
+            end(still.after(TurnOutcome::Interrupted, "", &standing(&[], &[], true), "")).0,
             GoalEnd::Stopped
         );
-        assert_eq!(end(still.after(TurnOutcome::Failed, "", &standing(&[], &[], true))).0, GoalEnd::Failed);
+        assert_eq!(
+            end(still.after(TurnOutcome::Failed, "", &standing(&[], &[], true), "")).0,
+            GoalEnd::Failed
+        );
     }
 
     /// AGENT-270

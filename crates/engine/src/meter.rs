@@ -103,6 +103,12 @@ impl Purses {
         *lock(&self.round) = purse;
     }
 
+    /// Whether one of them has a limit in dollars, which nobody can keep without a price.
+    pub fn need_a_price(&self) -> bool {
+        let round = lock(&self.round).clone();
+        self.list.iter().chain(&round).any(|meter| lock(&meter.state).limits.usd.is_some())
+    }
+
     /// What this agent and those it started have cost.
     pub fn spent(&self) -> Spent {
         self.list[0].spent()
@@ -197,8 +203,8 @@ impl Meter {
         match (info.price, lock(&self.state).limits.usd) {
             (Some(price), _) => Ok(least_cost(&price, info, input, cached)),
             (None, None) => Ok(0),
-            (None, Some(_)) => Err("This model has no known price, so a limit in dollars can't be kept. \
-                                    Remove the limit, or set one in tokens."
+            (None, Some(_)) => Err("This model has no known price, so a limit in dollars can't be kept. Write its \
+                                    `price` in the settings, under `models`, or set a limit in tokens instead."
                 .into()),
         }
     }
@@ -216,7 +222,8 @@ impl Meter {
             let limit_nano = nano(limit);
             if state.spent_nano + nano_usd > limit_nano {
                 return Err(format!(
-                    "The limit of ${limit:.2} is reached: {} is spent, and the next call costs at least {}.",
+                    "The limit of {} is reached: {} is spent, and the next call costs at least {}.",
+                    in_words(limit_nano),
                     in_words(state.spent_nano),
                     in_words(nano_usd)
                 ));
