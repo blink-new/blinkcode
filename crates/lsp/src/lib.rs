@@ -69,8 +69,9 @@ impl Servers {
     }
 
     /// These and no others. The first one for an ending that is installed and works is used.
-    pub fn with(self, known: Vec<Server>) -> Self {
-        Self { known, ..self }
+    pub fn with(mut self, known: Vec<Server>) -> Self {
+        self.known = known;
+        self
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Self {
