@@ -54,6 +54,9 @@ pub struct Profile {
     pub prompt: Option<String>,
     /// Whether a fresh reviewer with the same model should check changed files once.
     pub review: bool,
+    /// Whether to tell the model after a change that nothing has checked it yet.
+    #[serde(default = "yes")]
+    pub remind_to_check: bool,
     /// Marks this family writes when it puts a tool call into its text by mistake.
     #[serde(default)]
     pub tool_call_marks: Vec<String>,
@@ -71,6 +74,10 @@ pub struct Profile {
     /// With more pictures than this in a request, none may be larger than 3,000 pixels.
     #[serde(default)]
     pub large_pictures: Option<usize>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The words this family knows for how hard to think, weakest first.
@@ -273,6 +280,7 @@ impl Profile {
             compact_at: None,
             prompt: None,
             review: false,
+            remind_to_check: true,
             tool_call_marks: Vec::new(),
             think_tags: true,
             chat_cache_marks: false,

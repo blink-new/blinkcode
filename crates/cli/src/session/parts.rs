@@ -71,6 +71,7 @@ impl ModelCatalog for Models {
             compact_at: own
                 .and_then(|own| own.compact_at)
                 .or(profile.compact_at.filter(|_| !self.has_own_share)),
+            remind_to_check: own.and_then(|own| own.remind_to_check).unwrap_or(profile.remind_to_check),
         }
     }
 }
