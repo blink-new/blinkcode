@@ -40,7 +40,7 @@ use windows as system;
 
 use crate::{
     Abilities, App, Depth, Ground, Rgb, Screen, Sight, Theme, app::Effect, attach, history, input::Input,
-    own, shortcuts, theme::Wish, words::Words,
+    own, shortcuts, small, theme::Wish, words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -59,6 +59,10 @@ pub struct Setup {
     pub depth: Depth,
     /// Can show OSC 8 links.
     pub links: bool,
+    /// Can draw pictures where characters stand for them.
+    pub pictures: bool,
+    /// Can draw pictures where characters stand for them.
+    pub pictures: bool,
     /// Where text goes that something prints to standard error meanwhile.
     pub log: Option<PathBuf>,
     /// The file of earlier prompts.
@@ -106,6 +110,7 @@ impl Setup {
             term,
             depth,
             links,
+            pictures: small::can_draw(variable),
             log: None,
             history: None,
             inline: false,
@@ -165,6 +170,8 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         is_dirty: true,
         wakes_at: None,
         is_first_read: true,
+        draws_pictures: setup.pictures && matches!(setup.depth, Depth::Many | Depth::True),
+        has_pictures: false,
         finder: Finder::new(Arc::clone(&setup.host), inbox),
         host: Arc::clone(&setup.host),
         shortcuts: String::new(),
@@ -190,6 +197,10 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         window.writer.wait_until_free(Duration::from_millis(500));
         let end = inline.end(&mut app, &window.screen, &window.theme, window.abilities);
         let _ = system::write_all(&end);
+    }
+    if window.has_pictures {
+        window.writer.wait_until_free(Duration::from_millis(500));
+        let _ = system::write_all(small::FORGET_ALL);
     }
     window.writer.stop();
     system.close(inbox);
@@ -234,6 +245,9 @@ struct Window<'a> {
     wakes_at: Option<u64>,
     /// Nothing has been read yet.
     is_first_read: bool,
+    /// The terminal draws pictures, and it has got some.
+    draws_pictures: bool,
+    has_pictures: bool,
     finder: Finder,
     host: Arc<dyn Host>,
     history: Option<PathBuf>,
@@ -373,12 +387,18 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::ShowPicture(small) => {
+                        self.has_pictures = true;
+                        self.codes.extend(small.codes());
+                        self.is_dirty = true;
+                    }
                     Effect::TakeClipboard => {
-                        let inbox = self.inbox.clone();
+                        let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
                         thread::spawn(move || {
                             inbox.system(match clipboard::take() {
                                 clipboard::Taken::Picture(bytes) => {
-                                    let files = Some(vec![attach::picture("from the clipboard", &bytes)]);
+                                    let files =
+                                        Some(vec![attach::picture("from the clipboard", &bytes, draws)]);
                                     Message::Dropped { text: String::new(), files }
                                 }
                                 clipboard::Taken::Text(text) => Message::Pasted(text),
@@ -706,9 +726,9 @@ impl Window<'_> {
     }
 
     fn read_dropped(&self, text: String, paths: Vec<String>) {
-        let inbox = self.inbox.clone();
+        let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
         thread::spawn(move || {
-            let files = attach::read(&paths);
+            let files = attach::read(&paths, draws);
             inbox.system(Message::Dropped { text, files });
         });
     }

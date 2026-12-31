@@ -682,3 +682,84 @@ async fn pasted_lines_are_one_prompt_in_the_plain_screen() {
     assert_asked(&stage, &terminal, "A strange mail.", &marked);
     assert!(!stage.project.path().join("by-plain").exists());
 }
+
+/// F-0628: after a turn that changed and deleted files the receipt says how many, with the key that
+/// takes it back. Checks that passed are one row, and a click shows each of them.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_receipt_is_short_and_opens() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([]).await;
+    for name in ["a.txt", "b.txt", "c.txt", "old.txt"] {
+        stage.write(name, "one\n");
+    }
+    for check in ["pytest", "ruff", "mypy"] {
+        let path = stage.write(check, "#!/bin/sh\necho fine\n");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let run = |id: &str, command: &str| Reply::tool_calls(&[(id, "Bash", json!({"command": command}))]);
+    stage.model.push(run("a", "for f in a b c; do echo two > $f.txt; done; rm old.txt"));
+    stage.model.push(run("b", "./ruff check ."));
+    stage.model.push(run("c", "./mypy ."));
+    stage.model.push(run("d", "./pytest -q"));
+    stage.model.push(Reply::text("All three are changed."));
+    let args = ["--permission-mode", "default", "--allowed-tools", "Bash"];
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("3 changed, 1 deleted").unwrap();
+    let row = |screen: &str, words: &str| {
+        screen.lines().rev().find(|row| row.contains(words)).unwrap_or_default().to_owned()
+    };
+    let screen = terminal.screen();
+    assert!(row(&screen, "3 changed, 1 deleted").contains("u undo"), "{screen}");
+    let proved = row(&screen, "Proved");
+    assert!(proved.contains("./pytest -q") && proved.contains("and 2 more"), "{screen}");
+    assert_eq!(screen.matches("Proved").count(), 1, "{screen}");
+    click(&terminal, "and 2 more");
+    terminal.wait_until("each check", |screen| screen.matches("Proved").count() == 3).unwrap();
+    let screen = terminal.screen();
+    for check in ["./ruff check .", "./mypy .", "./pytest -q"] {
+        let is_there = |row: &str| row.contains("Proved") && row.contains(check) && row.contains("exit 0");
+        assert!(screen.lines().any(is_there), "{check}\n{screen}");
+    }
+}
+
+/// F-0583: in a terminal that can draw, what is attached is seen as a picture. One that is taken
+/// away is gone from the screen and isn't in the request, and the terminal keeps none of them.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn attached_pictures_are_seen_and_taken_away() {
+    let stage = Stage::new([Reply::text("One point.")]).await;
+    stage.has_models(&[("test/model", 200_000)]);
+    let folder = stage.home.path().join("pictures");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["first.png", "second.png"] {
+        std::fs::write(folder.join(name), POINT).unwrap();
+    }
+    let mut terminal = open(&stage, &[], &[("TERM", "xterm-kitty")]);
+    terminal.wait_for("Model    model").unwrap();
+    let raw = |terminal: &Terminal| String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+    for name in ["first.png", "second.png"] {
+        terminal.paste(&folder.join(name).display().to_string()).unwrap();
+        terminal.wait_for(&format!("[image {name}]")).unwrap();
+    }
+    let piece = "\u{10eeee}\u{305}\u{305}";
+    terminal.wait_until("both pictures", |_| raw(&terminal).matches("a=T,U=1").count() == 2).unwrap();
+    terminal.wait_until("their places", |_| raw(&terminal).matches(piece).count() >= 2).unwrap();
+    // The space behind the second one, and then it.
+    for _ in 0..2 {
+        terminal.press(Key::Backspace).unwrap();
+    }
+    terminal.wait_until("it to go", |screen| !screen.contains("[image second.png]")).unwrap();
+    terminal.type_text("what is it?").unwrap();
+    terminal.wait_for("what is it?").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("One point.").unwrap();
+    assert_eq!(stage.asked()[0].to_string().matches("data:image/png").count(), 1);
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for_exit().unwrap();
+    assert!(raw(&terminal).contains("a=d,d=A"), "nothing stays behind in the terminal");
+}

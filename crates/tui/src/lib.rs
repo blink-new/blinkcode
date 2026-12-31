@@ -40,6 +40,7 @@ mod screen;
 mod search;
 mod servers;
 mod shortcuts;
+mod small;
 mod style;
 mod takeover;
 mod terminal;
