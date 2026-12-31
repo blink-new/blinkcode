@@ -465,3 +465,7 @@ auto | uv run pytest -q
 auto | uv run pytest -p no:cacheprovider --python x
 auto | uv run --no-sync mypy src && uv run ruff check src
 auto | go mod tidy
+
+# ---- Names of files anywhere, which the sandbox shows to any command
+auto | find OUT -name x
+auto | find / -name id_rsa

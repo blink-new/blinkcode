@@ -206,6 +206,11 @@ impl Places {
         deepest(&self.private) > deepest(&self.open)
     }
 
+    /// All folders for temporary files, resolved.
+    pub(crate) fn temps(&self) -> &[PathBuf] {
+        &self.temp
+    }
+
     pub(crate) fn temp(&self) -> &Path {
         self.temp.first().map_or(Path::new("/tmp"), PathBuf::as_path)
     }

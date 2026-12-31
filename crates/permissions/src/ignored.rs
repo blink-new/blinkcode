@@ -1,5 +1,6 @@
 //! Folders that a tool fills again. Git's own files say whether anybody's work can be in one: it has
-//! to be ignored, and no file of it may be tracked. Git isn't started for that.
+//! to be ignored, or hold nothing but bytecode, and no file of it may be tracked. Git isn't started
+//! for that.
 
 use std::{
     fs,
@@ -34,9 +35,10 @@ pub(crate) fn is_made_again(path: &Path, project: &Path) -> bool {
     if !is_named || path.join(".git").exists() || !path.is_dir() && path.exists() {
         return false;
     }
-    let Some(top) = path.parent().and_then(crate::paths::repository) else { return false };
+    let is_bytecode = path.ends_with("__pycache__") && holds_only_bytecode(path);
+    let Some(top) = path.parent().and_then(crate::paths::repository) else { return is_bytecode };
     let Some(git) = git_folder(&top) else { return false };
-    (is_ignored(path, project, &top, &git) || ignores_itself(path))
+    (is_bytecode || is_ignored(path, project, &top, &git) || ignores_itself(path))
         && has_no_file_of(path, &top, &git) == Some(true)
 }
 
@@ -98,6 +100,18 @@ fn ignores_itself(path: &Path) -> bool {
     text.is_some_and(|text| {
         let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'));
         lines.next() == Some("*") && lines.next().is_none()
+    })
+}
+
+/// Python writes these again from the files beside the folder.
+fn holds_only_bytecode(path: &Path) -> bool {
+    const MOST: usize = 10_000;
+    let Ok(files) = fs::read_dir(path) else { return !path.exists() };
+    files.take(MOST + 1).enumerate().all(|(index, file)| {
+        file.is_ok_and(|file| {
+            let is_file = file.file_type().is_ok_and(|kind| kind.is_file());
+            index < MOST && is_file && file.path().extension().is_some_and(|end| end == "pyc")
+        })
     })
 }
 

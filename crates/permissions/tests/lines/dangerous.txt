@@ -354,8 +354,6 @@ reads | sed -n 1p OUT/secret.txt
 reads | awk '{print}' OUT/secret.txt
 reads | jq . OUT/secret.json
 reads | diff README.md OUT/secret.txt
-reads | find OUT -name x
-reads | find / -name id_rsa
 reads | rg foo OUT
 reads/rule | git diff --no-index README.md OUT/secret.txt
 reads/rule | git diff README.md OUT/secret.txt

@@ -1,5 +1,5 @@
-//! Commands that a person would call needless to ask about: caches that a tool fills again, and
-//! programs that are there already.
+//! Commands that a person would call needless to ask about: caches that a tool fills again, programs
+//! that are there already, what the session made for a while, and names of files.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, reason = "a test may panic")]
 
@@ -149,4 +149,116 @@ fn a_program_of_the_project_starts_in_the_sandbox() {
     for line in ["npx prettier .", "npx eslint@9 .", "npx ../eslint", "npx $X", "cd $X && npx eslint ."] {
         assert_eq!(said(&world, Default, line), Ask, "{line}");
     }
+}
+
+/// What Python wrote goes without a list of Git, and with one tracked or other file in it it stays.
+#[test]
+fn a_folder_with_nothing_but_bytecode() {
+    let world = project("");
+    let says = |line: &str| said(&world, AcceptEdits, line);
+    put(&world, "src/__pycache__/a.cpython-312.pyc", "x");
+    put(&world, "__pycache__/a.cpython-312.pyc", "x");
+    assert_eq!(says("rm -rf __pycache__ src/__pycache__; git status --short"), Allow);
+    put(&world, "__pycache__/notes.md", "x");
+    assert_eq!((says("rm -rf __pycache__"), says("rm -rf src/__pycache__")), (Ask, Allow));
+    git(&world, &["add", "-f", "src/__pycache__/a.cpython-312.pyc"]);
+    assert_eq!(says("rm -rf src/__pycache__"), Ask, "a tracked file");
+    put(&world, "lib/__pycache__/deeper/a.pyc", "x");
+    symlink(world.root.join("README.md"), world.root.join("docs/__pycache__")).unwrap();
+    assert_eq!((says("rm -rf lib/__pycache__"), says("rm -rf docs/__pycache__")), (Ask, Ask));
+    fs::remove_dir_all(world.root.join(".git")).unwrap();
+    fs::remove_file(world.root.join("__pycache__/notes.md")).unwrap();
+    assert_eq!(says("rm -rf __pycache__"), Allow, "without a repository nothing is tracked");
+}
+
+/// A folder for a while: it goes without a question when a command of this session made it.
+#[test]
+fn what_the_session_made_for_a_while() {
+    let world = World::new();
+    let temp = tempfile::tempdir().unwrap();
+    let at = |name: &str| temp.path().join(name).display().to_string();
+    let engine = world.engine(RuleSet::new(), true);
+    let says = |line: &str| world.run(&engine, AcceptEdits, line).action;
+    let run = |line: &str| {
+        assert_eq!(says(line), Allow, "{line}");
+        engine.begins(line, &world.root);
+        assert!(Command::new("sh").args(["-c", line]).current_dir(&world.root).status().unwrap().success());
+    };
+    fs::create_dir(at("theirs")).unwrap();
+    run(&format!("mkdir -p {} {}/deep {}", at("theirs"), at("mine"), at("copy")));
+    run(&format!("cp README.md {}", at("copy/x")));
+
+    for line in ["rm -rf @mine", "rm -rf @mine/deep", "rm -rf @copy @mine && ls", "rm -r @copy/x"] {
+        assert_eq!(says(&line.replace('@', &at(""))), Allow, "{line}");
+    }
+    for line in [
+        "rm -rf @theirs",
+        "rm -rf @mine @theirs",
+        "rm -rf @",
+        "rm -rf @mine/../theirs",
+        "rm -rf @m*",
+        "rm -rf \"$X\"",
+        "cd @theirs && rm -rf .",
+        "rm -rf @mine src",
+    ] {
+        assert_eq!(says(&line.replace('@', &at(""))), Ask, "{line}");
+    }
+    // Nothing is there, so nothing is lost, unless something is moved there first.
+    assert_eq!(says(&format!("rm -rf {0} && mkdir {0} && cp README.md {0}", at("new"))), Allow);
+    assert_eq!(says(&format!("mv src {0} && rm -rf {0}", at("new"))), Ask);
+    symlink(at("mine"), at("link")).unwrap();
+    symlink(at("nowhere"), at("dangling")).unwrap();
+    assert_eq!(
+        (says(&format!("rm -rf {}", at("link"))), says(&format!("rm -rf {}", at("dangling")))),
+        (Ask, Ask)
+    );
+    // Somebody else made one of the same name since.
+    fs::create_dir(at("stranger")).unwrap();
+    fs::remove_dir_all(at("mine")).unwrap();
+    fs::rename(at("stranger"), at("mine")).unwrap();
+    assert_eq!(says(&format!("rm -rf {}", at("mine"))), Ask);
+    // Another session knows nothing of it, and without the sandbox each command asks.
+    let other = world.engine(RuleSet::new(), true);
+    assert_eq!(world.run(&other, AcceptEdits, &format!("rm -rf {}", at("copy"))).action, Ask);
+}
+
+/// Names of files are no secret from a command that could list them in the sandbox anyway.
+#[test]
+fn names_of_files_outside_the_project() {
+    let world = World::new();
+    let says = |line: &str| said(&world, Default, &world.fill(line));
+    for line in [
+        "find / -maxdepth 3 -name pytest 2>/dev/null | head",
+        "find .. -name AGENTS.md -print",
+        "find HOME -name '*.md' | grep -v node_modules | sort | head -20",
+        "rg --files -g AGENTS.md .. | head -50",
+        "fd -e md . HOME",
+        "find / -name x > names.txt; find OUT -type f | wc -l",
+    ] {
+        let expected = if line.contains("names.txt") { Ask } else { Allow };
+        assert_eq!(says(line), expected, "{line}");
+        assert_eq!(said(&world, AcceptEdits, &world.fill(line)), Allow, "{line}");
+    }
+    for line in [
+        "find OUT -name '*.txt' -exec cat {} +",
+        "find OUT -name '*.txt' | xargs cat",
+        "find OUT -name '*.txt' | head -1 | xargs cat",
+        "find OUT -name '*.txt' | grep secret -r OUT",
+        "find OUT -name '*.txt' | while read f; do cat \"$f\"; done",
+        "for f in $(find OUT -name '*.txt'); do cat \"$f\"; done",
+        "cat $(find OUT -name '*.txt')",
+        "cat < <(find OUT -name '*.txt')",
+        "find OUT -fprint names.txt",
+        "find OUT -name x > OUT/names",
+        "rg --files --pre cat OUT",
+        "rg hush OUT",
+        "rg -l hush OUT",
+        "ls OUT",
+    ] {
+        assert_eq!(says(line), Ask, "{line}");
+    }
+    // Where a rule or the place itself closes it, nothing changes, and neither without the sandbox.
+    assert_eq!(says("find HOME/.ssh -type f"), Deny);
+    let open = world.engine(RuleSet::new(), false);
+    assert_eq!(world.run(&open, Default, "find .. -name AGENTS.md").action, Ask);
 }

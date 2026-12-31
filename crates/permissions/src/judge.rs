@@ -76,6 +76,8 @@ pub(crate) struct FileUse {
     pub veiled: bool,
     /// A folder that a tool fills again when it is deleted.
     pub is_renewed: bool,
+    /// Names are all that comes out, and no other command gets them.
+    pub only_names: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -708,8 +710,43 @@ impl Judge<'_> {
                     judged.files.iter_mut().for_each(|file| file.finds_keys = true);
                 }
                 self.settle(judged, entry, &path);
+                let lists_files = match path.first().map(String::as_str) {
+                    Some("fd" | "fdfind") => true,
+                    Some("rg") => given.has(&["--files"]),
+                    _ => false,
+                };
+                if lists_files {
+                    self.only_names(judged, command);
+                }
             }
         }
+    }
+
+    /// It looks for files by name. Where the names go only to a person or through a filter, that is all
+    /// anybody learns. A command that gets them could open the files.
+    fn only_names(&self, judged: &mut Judged, command: &CommandFacts) {
+        const FILTERS: [&str; 9] = ["head", "tail", "wc", "sort", "uniq", "grep", "egrep", "cut", "nl"];
+        if judged.effect != Effect::Harmless || command.place.substitution || judged.outer.is_some() {
+            return;
+        }
+        let mut last = command;
+        while last.place.feeds_pipe {
+            let next =
+                self.facts.iter().find(|fact| fact.pipe == command.pipe && fact.stage == last.stage + 1);
+            let Some(next) = next.filter(|next| {
+                let name = next.words.first().and_then(Word::literal);
+                name.is_some_and(|name| FILTERS.contains(&name)) && !next.place.repeated
+            }) else {
+                return;
+            };
+            let mut filter = Vec::new();
+            self.whole(next, &mut filter);
+            if !filter.iter().all(|part| part.effect == Effect::Harmless && part.files.is_empty()) {
+                return;
+            }
+            last = next;
+        }
+        judged.files.iter_mut().for_each(|file| file.only_names = !file.writes);
     }
 
     /// What options mean for every command.
@@ -891,6 +928,7 @@ impl Judge<'_> {
                         finds_keys: false,
                         veiled: false,
                         is_renewed: false,
+                        only_names: false,
                     });
                 }
                 if judged.effect == Effect::Harmless && judged.files.iter().any(|file| file.writes) {
@@ -1145,6 +1183,7 @@ impl Judge<'_> {
                         finds_keys: false,
                         veiled: false,
                         is_renewed: false,
+                        only_names: false,
                     });
                 }
                 judged.files.iter_mut().for_each(|file| file.names = true);
@@ -1593,6 +1632,9 @@ impl Judge<'_> {
             }
         }
         self.settle(judged, table().command("find").unwrap_or_else(|| unreachable!()), &["find".to_owned()]);
+        if started.is_empty() {
+            self.only_names(judged, command);
+        }
         let found = Part::Unknown(Unknown {
             shown: "{}".into(),
             splits: !in_project,
@@ -1708,6 +1750,7 @@ impl Judge<'_> {
             finds_keys: false,
             veiled,
             is_renewed: false,
+            only_names: false,
         }]
     }
 

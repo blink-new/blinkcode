@@ -10,7 +10,7 @@ use std::{
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
-use blinkcode_permissions::{Action, Call, Evaluation, Hold, PermissionEngine, Places, RuleSet};
+use blinkcode_permissions::{Action, Call, Evaluation, Hold, Made, PermissionEngine, Places, RuleSet};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
@@ -82,6 +82,8 @@ struct Now {
     places: Places,
     /// What the person allowed for this session.
     given: Vec<String>,
+    /// What its commands made for a while.
+    made: Arc<Made>,
 }
 
 impl Rules {
@@ -137,7 +139,8 @@ impl Rules {
             ));
         }
         let can_confine = walls.why_unconfined().is_none();
-        let mut engine = PermissionEngine::from_config(&config, places.clone(), can_confine);
+        let engine = PermissionEngine::from_config(&config, places.clone(), can_confine);
+        let mut engine = engine.with_made(Arc::clone(&now.made));
         now.places = places;
         if is_careful {
             engine = engine.asking_about_all();
@@ -208,7 +211,11 @@ impl Permissions for Rules {
         let config = self.live.now();
         let request = &PermissionCheck { mode: self.mode(request.mode, &config), ..*request };
         let (engine, walls) = self.engine_for(config);
-        verdict(request, engine.decide(&call(request)), &engine, walls)
+        let verdict = verdict(request, engine.decide(&call(request)), &engine, walls);
+        if let (Verdict::Allow { .. }, Access::Execute { command, cwd, .. }) = (&verdict, request.access) {
+            engine.begins(command, cwd);
+        }
+        verdict
     }
 
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {

@@ -773,3 +773,25 @@ async fn a_cache_is_deleted_without_a_question() {
     assert_eq!(try_all(&stage, "default", &[], &calls).await, [Ran, Asked, Asked]);
     assert_eq!(["dist", "build", "target"].map(|folder| root.join(folder).exists()), [false, true, true]);
 }
+
+/// In the folder that all programs share, a session takes back what it made there, and nothing else.
+#[tokio::test]
+async fn a_session_takes_back_its_temporary_folders() {
+    let stage = Stage::apart().await;
+    let theirs = tempfile::Builder::new().prefix("blinkcode-theirs-").tempdir_in("/tmp").unwrap();
+    let ours = theirs.path().display().to_string().replace("theirs", "ours");
+    std::fs::write(theirs.path().join("kept"), "").unwrap();
+    let calls = [
+        run(&format!("mkdir -p {ours}/a {}", theirs.path().display())),
+        run(&format!("echo x > {ours}/a/x && ls {ours}/a")),
+        run(&format!("rm -rf {}", theirs.path().display())),
+        run(&format!("rm -rf {ours}")),
+    ];
+    assert_eq!(try_all(&stage, "default", &[], &calls).await, [Ran, Ran, Asked, Ran]);
+    assert!(theirs.path().join("kept").exists() && !Path::new(&ours).exists());
+    // Another session knows nothing about it.
+    std::fs::create_dir(&ours).unwrap();
+    let came = try_all(&stage, "default", &[], &calls[3..]).await;
+    std::fs::remove_dir(&ours).unwrap();
+    assert_eq!(came, [Asked]);
+}
