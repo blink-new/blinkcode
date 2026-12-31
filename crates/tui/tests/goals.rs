@@ -20,7 +20,7 @@ fn close(screen: &str) -> String {
 }
 
 fn goal(rounds: u32) -> Value {
-    json!({"text": "all tests pass\n\nalso on Windows", "rounds": rounds, "spent_usd": 0.5, "budget_usd": 3.0, "until": 2 * HOUR})
+    json!({"text": "all tests pass\n\nalso on Windows", "rounds": rounds, "spent_usd": 0.5, "budget_usd": 3.0, "own_budget": true, "until": 2 * HOUR})
 }
 
 fn planned(id: &str, next: u64, when: &Value) -> Value {
@@ -32,7 +32,8 @@ fn stops(id: &str) -> Vec<Command> {
     vec![Command::Schedule { words: format!("stop {id}") }]
 }
 
-/// F-0269: `/goal` alone shows all of it, its time moves on, and Esc closes the page and not the work.
+/// F-0269: `/goal` alone shows all of it, its time moves on, and Esc closes the page and not the work. One key
+/// stops the goal, and one lets it go on.
 #[test]
 fn the_page_of_a_goal() {
     let mut person = Person::with_agents(0);
@@ -53,6 +54,16 @@ fn the_page_of_a_goal() {
     person.press(Code::Escape);
     assert_eq!(person.sent(), []);
 
+    let does = |person: &mut Person, key: char, words: &str| {
+        run(person, "/goal");
+        person.press(Code::Char(key));
+        assert_eq!(person.sent(), [], "nobody can have read it");
+        person.waits(2_000);
+        person.press(Code::Char(key));
+        assert_eq!(person.sent(), [Command::Goal { words: words.to_owned() }]);
+        person.press(Code::Escape);
+    };
+    does(&mut person, 's', "stop");
     let why = "you stopped it";
     person.sees(
         None,
@@ -60,11 +71,13 @@ fn the_page_of_a_goal() {
     );
     let page = close(&run(&mut person, "/goal"));
     assert!(page.contains("Goal 1 round") && page.contains("Rests you stopped it"), "{page}");
-    assert!(page.contains("/goal go on continues it") && !page.contains("Time "), "{page}");
+    assert!(page.contains("g go on") && !page.contains("Time ") && !page.contains("s stop"), "{page}");
+    person.press(Code::Escape);
+    does(&mut person, 'g', "go on");
 }
 
-/// F-0271: Enter takes away the marked one, but never one that has just come under the mark because another went
-/// away by itself.
+/// F-0271: `x` takes away the marked one, but never one that has just come under the mark because another went
+/// away by itself. Enter shows the whole prompt when it is cut, and does nothing else.
 #[test]
 fn only_what_could_be_read_is_taken_away() {
     let mut person = Person::with_agents(0);
@@ -76,25 +89,42 @@ fn only_what_could_be_read_is_taken_away() {
     }
     let gone = |id: &str| json!({"type": "unscheduled", "id": id, "reason": "its time has come"});
     let page = run(&mut person, "/schedule");
-    assert!(page.contains("Planned prompts") && page.marks("s1") && page.contains("prompt of s4"), "{page}");
-    person.press(Code::Enter);
+    assert!(
+        page.contains("Planned prompts") && page.marks("prompt of s1") && page.contains("prompt of s4"),
+        "{page}"
+    );
+    person.press(Code::Char('x'));
     assert_eq!(person.sent(), [], "nobody can have read it");
 
     person.press(Code::Down);
     person.waits(2_000);
     person.sees(None, gone("s1"));
-    assert!(person.screen().marks("s2"), "the mark stays with its plan: {}", person.screen());
-    person.press(Code::Enter);
+    assert!(person.screen().marks("prompt of s2"), "the mark stays with its plan: {}", person.screen());
+    person.press(Code::Char('x'));
     assert_eq!(person.sent(), [], "the list has just changed");
     person.waits(2_000);
     person.press(Code::Enter);
+    assert_eq!(person.sent(), []);
+    person.waits(2_000);
+    person.press(Code::Char('x'));
     assert_eq!(person.sent(), stops("s2"));
     person
         .sees(None, json!({"type": "unscheduled", "id": "s2", "reason": "you ended it", "by_person": true}));
-    assert!(person.screen().marks("s3"));
-    person.press(Code::Enter);
+    assert!(person.screen().marks("prompt of s3"));
+    person.press(Code::Char('x'));
     assert_eq!(person.sent(), [], "s3 has only just come under the mark");
     person.press(Code::Escape);
+
+    let long = format!("{} and the very last word", "tell me more ".repeat(20));
+    let mut plan = planned("s5", HOUR, &once);
+    plan["schedule"]["prompt"] = long.into();
+    person.sees(None, plan);
+    let page = run(&mut person, "/schedule");
+    assert!(page.marks("tell me more") && page.contains("enter all of it"), "{page}");
+    assert!(!page.contains("very last word"), "{page}");
+    person.waits(2_000);
+    let page = person.press(Code::Enter);
+    assert!(page.contains("very last word") && person.sent().is_empty(), "{page}");
 }
 
 /// F-0270: `/loop` alone shows the loops and nothing else.

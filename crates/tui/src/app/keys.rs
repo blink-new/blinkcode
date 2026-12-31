@@ -679,7 +679,7 @@ impl App {
             }
             Asked::Planned { only_loops } => {
                 let title = if only_loops { "Loops" } else { "Planned prompts" };
-                self.open_page(Page::new(title, About::Planned { only_loops }));
+                self.open_page(Page::new(title, About::Planned { only_loops, open: None }));
             }
             // Asks once more only when something would be lost.
             Asked::Exit
