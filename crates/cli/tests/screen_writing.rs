@@ -240,10 +240,9 @@ async fn a_question_mark_shows_the_keys() {
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("?").unwrap();
-    terminal.wait_for("Write the prompt in your own editor").unwrap();
-    // They are more than one screen of 40 rows.
-    terminal.press(Key::PageDown).unwrap();
-    terminal.wait_for("Draw the screen again").unwrap();
+    // In columns, so that all of them are there at once.
+    let keys = ["open your editor", "stop all agents", "more in /help"];
+    terminal.wait_until("the keys", |screen| keys.iter().all(|words| screen.contains(words))).unwrap();
     terminal.type_text("?").unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("a").unwrap();
