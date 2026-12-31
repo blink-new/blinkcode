@@ -162,6 +162,32 @@ async fn a_goal_is_proved_only_by_checks_of_its_own() {
     assert!(last_text(&stage.asked()[3]).contains("no command has shown it"), "it is asked once for a check");
 }
 
+/// The same for what was tested while the goal rested, here after a new start of the program.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_was_checked_while_a_goal_rested_proves_nothing_about_it() {
+    let stage = Stage::new([]).await;
+    stage.write("run_tests.sh", "echo '3 passed in 0.01s'\n");
+    let ended_first =
+        stage.run(&["-p", "/goal max $0.001 the text is friendly", "--output-format", "json"]).await;
+    let id = ended_first.result()["session_id"].as_str().unwrap().to_owned();
+    assert!(stage.asked().is_empty(), "its budget ends it before the first request");
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({"command": "sh ./run_tests.sh"}))]));
+    stage.model.push(Reply::text("They pass."));
+    stage.model.push(Reply::text("It is friendly.\nGOAL: reached"));
+    stage.model.push(Reply::text("I read it. Nothing can check that.\nGOAL: reached"));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--resume", &id];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("Run the tests")).await;
+    talk.until("result").await;
+    talk.say(&goal_words("go on")).await;
+    let over = talk.until("goal_ended").await;
+    assert_eq!((&over["end"], &over["proved"]), (&json!("reached"), &json!(false)), "{over}");
+    talk.finish().await;
+    ended(child).await;
+}
+
 /// A goal that waits for a turn at work rests when that turn is stopped or fails, and can go on.
 #[tokio::test]
 async fn a_goal_that_waits_rests_when_the_turn_before_it_does_not_end_well() {
