@@ -135,7 +135,7 @@ pub(crate) fn of_access(access: &Access) -> Deed {
     }
 }
 
-pub(crate) fn shown(path: &Path) -> String {
+fn shown(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
@@ -335,56 +335,35 @@ fn hosts(part: &Judged, folder: Option<&Path>, places: &Places) -> Vec<Name> {
 
 // ---- Code in files
 
-/// They run the first file they are given.
-const RUN_A_FILE: [&str; 25] = [
-    "sh",
-    "bash",
-    "zsh",
-    "dash",
-    "ksh",
-    "ash",
-    "fish",
-    "source",
-    ".",
-    "python",
-    "python2",
-    "python3",
-    "node",
-    "nodejs",
-    "bun",
-    "deno",
-    "ruby",
-    "perl",
-    "php",
-    "lua",
-    "Rscript",
-    "tsx",
-    "ts-node",
-    "osascript",
-    "pwsh",
-];
-
-/// Whether it runs the first file it is given.
-pub(crate) fn runs_a_file(program: &str) -> bool {
-    RUN_A_FILE.contains(&program) || program.starts_with("python3.")
-}
-
-/// Whether it runs what a file of the project lists by name.
-pub(crate) fn runs_a_list(program: &str) -> bool {
-    matches!(program, "npm" | "pnpm" | "yarn" | "make" | "gmake" | "just")
-}
-
-pub(crate) fn list_of(program: &str, folder: &Path) -> Option<PathBuf> {
-    let names: &[&str] = match program {
-        "npm" | "pnpm" | "yarn" => &["package.json"],
-        "make" | "gmake" => &["GNUmakefile", "makefile", "Makefile"],
-        "just" => &["justfile", "Justfile", ".justfile"],
-        _ => return None,
-    };
-    names.iter().map(|name| folder.join(name)).find(|path| path.is_file())
-}
-
 fn scripts(part: &Judged, folder: &Path) -> Vec<Script> {
+    /// They run the first file they are given.
+    const RUN_A_FILE: [&str; 25] = [
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ksh",
+        "ash",
+        "fish",
+        "source",
+        ".",
+        "python",
+        "python2",
+        "python3",
+        "node",
+        "nodejs",
+        "bun",
+        "deno",
+        "ruby",
+        "perl",
+        "php",
+        "lua",
+        "Rscript",
+        "tsx",
+        "ts-node",
+        "osascript",
+        "pwsh",
+    ];
     let Some(program) = part.words.first().and_then(Word::literal) else { return Vec::new() };
     let script = |path: PathBuf| {
         let path = paths::real(&path);
@@ -392,15 +371,21 @@ fn scripts(part: &Judged, folder: &Path) -> Vec<Script> {
     };
     let there = |text: &str| paths::join(folder, text).filter(|path| path.is_file());
     let base = program.rsplit('/').next().unwrap_or(program);
+    let first_there = |names: &[&str]| names.iter().find_map(|name| there(name));
     let mut found = Vec::new();
-    if runs_a_file(base) {
+    if RUN_A_FILE.contains(&base) || base.starts_with("python3.") {
         // Code after `-c` stands in the words. A value of an option that is a file is told too.
         let words = part.words[1..].iter().filter_map(Word::literal);
         found.extend(words.filter(|word| !word.starts_with('-')).find_map(there));
     } else if program.contains('/') && !is_of_the_system(program) {
         found.extend(there(program));
     } else {
-        found.extend(list_of(base, folder));
+        found.extend(match (base, part.path.get(1).map(String::as_str)) {
+            ("npm" | "pnpm" | "yarn", _) => first_there(&["package.json"]),
+            ("make" | "gmake", _) => first_there(&["GNUmakefile", "makefile", "Makefile"]),
+            ("just", _) => first_there(&["justfile", "Justfile", ".justfile"]),
+            _ => None,
+        });
     }
     if base == "bun" && part.path.get(1).is_some_and(|first| first == "run") {
         found.extend(there("package.json"));
@@ -408,20 +393,14 @@ fn scripts(part: &Judged, folder: &Path) -> Vec<Script> {
     found.into_iter().map(script).collect()
 }
 
-pub(crate) fn is_of_the_system(program: &str) -> bool {
+fn is_of_the_system(program: &str) -> bool {
     ["/bin/", "/usr/", "/sbin/", "/opt/"].iter().any(|folder| program.starts_with(folder))
 }
 
 fn hash(path: &Path) -> Option<String> {
-    content(path).map(|content| sum(&content))
-}
-
-/// What is in a script, unless it is too large or can't be read.
-pub(crate) fn content(path: &Path) -> Option<Vec<u8>> {
-    let is_small = path.metadata().is_ok_and(|about| about.is_file() && about.len() <= LARGEST_SCRIPT);
-    is_small.then(|| std::fs::read(path).ok()).flatten()
-}
-
-pub(crate) fn sum(content: &[u8]) -> String {
-    Sha256::digest(content).iter().map(|byte| format!("{byte:02x}")).collect()
+    if !path.metadata().is_ok_and(|about| about.is_file() && about.len() <= LARGEST_SCRIPT) {
+        return None;
+    }
+    let content = std::fs::read(path).ok()?;
+    Some(Sha256::digest(content).iter().map(|byte| format!("{byte:02x}")).collect())
 }

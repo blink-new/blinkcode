@@ -69,14 +69,6 @@ pub(crate) enum What {
     Revision,
     /// The folder it works in.
     Folder,
-    /// A text, or behind `@` a file.
-    Data,
-    /// `name=text`, and behind `name=@` or `name=<` files.
-    Form,
-    /// A file here to read, or one on another computer.
-    From,
-    /// The same, to write.
-    To,
     /// The command to start.
     Command,
 }
@@ -310,10 +302,6 @@ fn read_what(word: &str) -> Result<What, String> {
         "write" => What::Write,
         "rev" => What::Revision,
         "cwd" => What::Folder,
-        "data" => What::Data,
-        "form" => What::Form,
-        "from" => What::From,
-        "to" => What::To,
         "cmd" => What::Command,
         _ => return Err(format!("an unknown word `{word}`")),
     })

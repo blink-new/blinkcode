@@ -3,7 +3,6 @@
 mod clean;
 mod output;
 mod running;
-mod wanted;
 
 use std::{
     fs::File,
@@ -402,16 +401,10 @@ fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement
     }
     let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
     if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
-        let hosts = wanted::hosts(&said);
-        let wanted = if hosts.is_empty() {
-            String::new()
-        } else {
-            format!(" It wanted to reach {}; name that in the reason.", hosts.join(", "))
-        };
-        notes.push_str(&format!(
-            "\n[This may be the sandbox: it allows writing only in the project and no network.{wanted} If \
-             the command needs more, run it again with unconfined_reason.]",
-        ));
+        notes.push_str(
+            "\n[This may be the sandbox: it allows writing only in the project and no network. If the \
+             command needs more, run it again with unconfined_reason.]",
+        );
     }
     let is_no = code == 1 && says_no_with_one(&running.command);
     ToolOutput { is_error: !is_no, ..output(join(&said, &notes), Some(code), running) }
@@ -461,7 +454,6 @@ fn looks_confined(said: &str) -> bool {
         "getaddrinfo",
         "ENOTFOUND",
         "EAI_AGAIN",
-        "no such host",
         "EROFS",
         "EPERM",
     ];
