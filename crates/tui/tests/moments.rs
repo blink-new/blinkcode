@@ -711,6 +711,32 @@ fn an_open_list_follows_what_it_lists() {
     assert!(screen.marks("dark") && screen.contains("night"), "{screen}");
 }
 
+/// Whoever types faster than the files are read gets their theme all the same. When there is none, Enter says so,
+/// and a second one doesn't wait.
+#[test]
+fn a_theme_named_before_the_files_were_read_is_found() {
+    let chosen = |person: &mut Person| {
+        let saves = |effect: &Effect| matches!(effect, Effect::Save { value, .. } if value == "sea");
+        person.app.take_effects().iter().any(saves)
+    };
+    let asks = || {
+        let mut person = Person::new();
+        person.types("/theme sea");
+        let screen = person.press(Code::Enter);
+        assert!(!chosen(&mut person) && !screen.contains("There is no theme"), "{screen}");
+        person
+    };
+    let mut person = asks();
+    let text = r##"{"theme": {"background": "#101a2a", "text": "#e0e8f0", "textMuted": "#8890a8"}}"##;
+    let sea = blinkcode_tui::ThemeFile { name: "sea".into(), place: "yours".into(), text: text.into() };
+    person.app.set_themes(&[sea]);
+    assert!(chosen(&mut person), "{}", person.screen());
+    let mut person = asks();
+    person.app.set_themes(&[]);
+    assert!(!chosen(&mut person) && person.screen().contains("There is no theme sea"), "{}", person.screen());
+    assert!(asks().press(Code::Enter).contains("There is no theme sea"));
+}
+
 /// The models come a moment after the start. The page is there for whoever is quicker, and says so; they come
 /// into it without another key.
 #[test]
