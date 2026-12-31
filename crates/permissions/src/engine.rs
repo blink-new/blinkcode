@@ -1350,7 +1350,8 @@ impl<'e> View<'e> {
         let veiled = part.files.iter().find(|file| file.veiled);
         let veiled = veiled.filter(|_| self.rules(Behavior::Deny).any(|ready| ready.path.is_some()));
         let veiled = veiled.map(|file| {
-            let why = format!("this command alone can resolve the path {}. A rule may block it.", file.shown);
+            let why =
+                format!("only the command itself can tell where {} leads. A rule may block it.", file.shown);
             Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook)
         });
         let by_rule = applying(Behavior::Ask, Applies::Perhaps)

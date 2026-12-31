@@ -360,7 +360,7 @@ async fn without_a_sandbox_a_person_decides() {
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
         let said = results(&stage).remove(0);
         assert_eq!(stage.project.path().join("made").exists(), runs, "{args:?}: {said}");
-        assert!(runs || said.contains("can't be confined on this computer"), "{said}");
+        assert!(runs || said.contains("sandbox is unavailable on this computer"), "{said}");
         let _ = std::fs::remove_file(stage.project.path().join("made"));
     }
 }
@@ -375,10 +375,14 @@ async fn a_run_says_what_holds_its_commands() {
     let asks = ["-p", "go", "--output-format", "stream-json"];
     let cases = [
         (stage.command(&json), "sandbox", ""),
-        (where_nothing_is_confined(&stage, &json), "outside", "can't be confined on this computer"),
-        (where_nothing_is_confined(&stage, &required), "none", "none run without the sandbox"),
+        (where_nothing_is_confined(&stage, &json), "outside", "sandbox is unavailable on this computer"),
+        (
+            where_nothing_is_confined(&stage, &required),
+            "none",
+            "Settings block all commands without a sandbox",
+        ),
         // Nobody is there to say yes to a change, and what only reads still runs.
-        (where_nothing_is_confined(&stage, &asks), "outside", "can't be confined on this computer"),
+        (where_nothing_is_confined(&stage, &asks), "outside", "sandbox is unavailable on this computer"),
     ];
     for (index, (command, held, because)) in cases.into_iter().enumerate() {
         let is_asked = index == 3;
@@ -480,7 +484,7 @@ async fn a_remembered_sandbox_that_is_gone_is_noticed() {
             .map(|line| &line["mode"])
             .collect();
         let says_why = lines.iter().any(|line| {
-            line["type"] == "notice" && line["text"].as_str().unwrap().contains("asked about edits too")
+            line["type"] == "notice" && line["text"].as_str().unwrap().contains("Edits now need approval too")
         });
         seen.push((lines[0]["permission_mode"].as_str().unwrap().to_owned(), json!(changed), says_why));
         let made = stage.project.path().join("made");
