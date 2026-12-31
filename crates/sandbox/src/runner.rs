@@ -311,9 +311,8 @@ mod unix {
             variables.push(("TMPPREFIX".into(), temporary.short.join("zsh").into_os_string()));
             // Whoever listens at a socket outside can send things on, and Docker anything.
             let none = std::collections::BTreeSet::new();
-            let is_for_one = *alone || *network && only_hosts.is_some();
-            let grants = if is_for_one { &none } else { &self.session.options.grants };
-            let unix_sockets = if is_for_one { &[][..] } else { unix_sockets };
+            let grants = if *alone { &none } else { &self.session.options.grants };
+            let unix_sockets = if *alone { &[][..] } else { unix_sockets };
             let mut sockets = Vec::new();
             if grants.contains(&Grant::Docker) {
                 sockets.push(real(Path::new("/var/run/docker.sock")));

@@ -810,9 +810,10 @@ async fn nobody_shares_the_way_out_of_such_a_command() {
     assert!(code != 0 && !got.contains("TAKEN"), "{got}");
 }
 
-/// Docker would start a container for it that reaches everything.
+/// What the person opened counts for every command, also for one with hosts of its own. Not for one that holds a
+/// secret: Docker would start a container for it that reaches everything.
 #[tokio::test]
-async fn such_a_command_gets_no_socket_of_a_program_outside() {
+async fn only_a_command_that_is_alone_gets_no_socket_of_a_program_outside() {
     let session = Session::new(&["allowed.test"]);
     let socket = session.project.join("outside");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -823,15 +824,15 @@ async fn such_a_command_gets_no_socket_of_a_program_outside() {
         "python3 -c \"import socket; s = socket.socket(socket.AF_UNIX); s.connect('{}'); print(s.recv(9))\"",
         socket.display()
     );
-    for only in [None, Some(vec!["allowed.test".to_owned()])] {
-        let is_open = only.is_none();
+    let one = || Some(vec!["allowed.test".to_owned()]);
+    for (own, only) in [(false, None), (false, one()), (true, None), (true, one())] {
         let mut request = session.request(&ask, Some(true));
-        let Confinement::Sandbox { unix_sockets, only_hosts, .. } = &mut request.confinement else {
+        let Confinement::Sandbox { unix_sockets, only_hosts, alone, .. } = &mut request.confinement else {
             unreachable!()
         };
-        (*unix_sockets, *only_hosts) = (vec![socket.clone()], only);
+        (*unix_sockets, *only_hosts, *alone) = (vec![socket.clone()], only.clone(), own);
         let (_, got, _) = ended(session.runner.start(request).await.unwrap()).await;
-        assert_eq!(got.contains("TAKEN"), is_open, "{got}");
+        assert_eq!(got.contains("TAKEN"), !own, "{only:?}: {got}");
     }
 }
 

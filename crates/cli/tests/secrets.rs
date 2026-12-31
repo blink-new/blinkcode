@@ -457,3 +457,32 @@ async fn a_command_with_a_secret_reaches_no_server_of_another_one() {
     let why = if cfg!(target_os = "linux") { "runs alone" } else { "could read the secret" };
     assert!(got[2].contains(why), "{}", got[2]);
 }
+
+/// The person can open the socket of a program outside for commands, such as Docker's. That program could send on a
+/// secret, so a command that has one doesn't reach it.
+#[tokio::test]
+async fn a_command_with_a_secret_gets_no_socket_that_the_person_opened() {
+    let stage = stage().await;
+    // Short, because the name of a socket has room for 104 bytes.
+    let folder = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+    let at = folder.path().join("s");
+    let listener = std::os::unix::net::UnixListener::bind(&at).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = std::io::Write::write_all(&mut { stream }, b"hello from outside");
+        }
+    });
+    let place = at.display();
+    stage.write(
+        "ask.py",
+        &format!(
+            "import socket\ns = socket.socket(socket.AF_UNIX)\ns.connect('{place}')\nprint(s.recv(99))\n"
+        ),
+    );
+    let own = json!({"sandbox": {"network": {"unixSockets": [place.to_string()]}}});
+    std::fs::create_dir_all(stage.home.path().join("blinkcode")).unwrap();
+    std::fs::write(stage.home.path().join("blinkcode/settings.json"), own.to_string()).unwrap();
+    let calls = [run("python3 ask.py"), with_secret("python3 ask.py")];
+    let (_, got) = play(&stage, &[], &calls).await;
+    assert!(got[0].contains("hello from outside") && !got[1].contains("hello from outside"), "{got:#?}");
+}
