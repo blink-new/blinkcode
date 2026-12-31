@@ -98,9 +98,9 @@ async fn a_skill_from_claude_code_works_with_its_references() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_skill_reads_the_files_it_brings_and_nothing_else() {
-    let stage = Stage::new([]).await;
+    let stage = Stage::apart().await;
     let home = stage.home.path();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = folder_apart();
     let elsewhere = elsewhere.path().canonicalize().unwrap();
     let skill = |folder: &std::path::Path| {
         std::fs::create_dir_all(folder.join("references")).unwrap();
@@ -173,8 +173,8 @@ async fn a_skill_reads_the_files_it_brings_and_nothing_else() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_folder_that_became_a_link_opens_nothing() {
-    let stage = Stage::new([]).await;
-    let elsewhere = tempfile::tempdir().unwrap();
+    let stage = Stage::apart().await;
+    let elsewhere = folder_apart();
     let elsewhere = elsewhere.path().canonicalize().unwrap();
     let put = |name: &str, text: &str| {
         let path = elsewhere.join(name);
