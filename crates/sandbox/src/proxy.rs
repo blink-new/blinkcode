@@ -1,0 +1,480 @@
+//! The only way out of the sandbox: a proxy in our own process that asks the policy about each
+//! host.
+
+use std::{
+    collections::BTreeSet,
+    io::{self, Error},
+    net::SocketAddr,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+    time::Duration,
+};
+
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
+    net::{TcpListener, TcpStream, lookup_host},
+    sync::{Semaphore, watch},
+    task::JoinHandle,
+    time::timeout,
+};
+
+use blinkcode_net::{Settings, is_public};
+
+use crate::{
+    NetworkPolicy,
+    hello::{self, Hello},
+    neighbours,
+    upstream::Upstream,
+};
+
+/// A request line and its headers. Browsers and servers stop earlier.
+const LONGEST_HEAD: usize = 64 * 1024;
+const MOST_CONNECTIONS: usize = 512;
+const LONGEST_GREETING: Duration = Duration::from_secs(30);
+const LONGEST_CONNECT: Duration = Duration::from_secs(30);
+
+/// Behind a company's proxy names of the internet are often unknown, and some systems take long
+/// to say so.
+const LONGEST_LOOK: Duration = Duration::from_secs(5);
+
+/// More different hosts than anyone would be asked about.
+const MOST_REFUSED: usize = 100;
+
+/// Shared, so that a yes of the person counts at once for commands that already run, and a no
+/// for connections that are open.
+#[derive(Debug, Clone, Default)]
+pub struct Policy(Arc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    rules: watch::Sender<NetworkPolicy>,
+    refused: Mutex<BTreeSet<String>>,
+    /// How the rest of the program reaches the internet. Read when it is first needed.
+    outside: OnceLock<Settings>,
+    /// Hosts of a test, which are on this computer and pass for others.
+    #[cfg(test)]
+    stand_ins: Mutex<std::collections::BTreeMap<String, SocketAddr>>,
+    /// What a name leads to in a test, one answer after the other.
+    #[cfg(test)]
+    answers: Mutex<Vec<(String, Vec<SocketAddr>)>>,
+    #[cfg(test)]
+    looked_up: Mutex<Vec<String>>,
+    /// Networks that this computer is part of in a test, beside its own.
+    #[cfg(test)]
+    near: Mutex<Vec<neighbours::Network>>,
+}
+
+impl Policy {
+    pub fn set(&self, rules: NetworkPolicy) {
+        self.0.rules.send_replace(rules);
+    }
+
+    #[cfg(test)]
+    pub fn reach_through(&self, outside: Settings) {
+        let _ = self.0.outside.set(outside);
+    }
+
+    fn upstream(&self, request: &Request) -> Result<Option<Upstream>, String> {
+        let settings = self.0.outside.get_or_init(Settings::from_env);
+        Upstream::find(settings, &request.host, request.page.is_some())
+    }
+
+    /// Comes back when one of these hosts isn't allowed any more.
+    async fn ends(&self, hosts: &[String]) {
+        let mut rules = self.0.rules.subscribe();
+        // It fails when nobody can change them any more, which is no reason to end anything.
+        if rules.wait_for(|rules| !hosts.iter().all(|host| rules.allows_domain(host))).await.is_err() {
+            std::future::pending().await
+        }
+    }
+
+    /// Hosts that commands asked for and didn't get since the last call.
+    pub fn take_refused(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.refused.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_iter()
+            .collect()
+    }
+
+    fn allows(&self, host: &str) -> bool {
+        let allowed = self.0.rules.borrow().allows_domain(host);
+        if !allowed {
+            self.refuse(host);
+        }
+        allowed
+    }
+
+    /// The person is asked about it.
+    fn refuse(&self, host: &str) {
+        let mut refused = self.0.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        if refused.len() < MOST_REFUSED {
+            refused.insert(host.to_ascii_lowercase());
+        }
+    }
+
+    #[cfg(test)]
+    pub fn stand_in(&self, host: &str, address: SocketAddr) {
+        self.0.stand_ins.lock().unwrap().insert(host.into(), address);
+    }
+
+    #[cfg(test)]
+    fn stand_in_of(&self, host: &str) -> Option<SocketAddr> {
+        self.0.stand_ins.lock().unwrap().get(host).copied()
+    }
+
+    #[cfg(test)]
+    pub fn answer(&self, host: &str, addresses: &[SocketAddr]) {
+        self.0.answers.lock().unwrap().push((host.into(), addresses.into()));
+    }
+
+    #[cfg(test)]
+    pub fn live_in(&self, own: &str, shared: u32) {
+        self.0.near.lock().unwrap().push((own.parse().unwrap(), shared));
+    }
+
+    #[cfg(test)]
+    pub fn looked_up(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.looked_up.lock().unwrap())
+    }
+
+    /// The networks of this computer. Without them nobody can tell what is private.
+    fn near(&self) -> io::Result<Vec<neighbours::Network>> {
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut near = neighbours::networks()?;
+        #[cfg(test)]
+        {
+            let mine = self.0.near.lock().unwrap();
+            // A test takes them away with one that shares all of nothing.
+            if mine.iter().any(|(_, shared)| *shared == u32::MAX) {
+                return Err(Error::other("the networks are not known"));
+            }
+            near.extend(mine.iter());
+        }
+        Ok(near)
+    }
+
+    /// Every address of a host that belongs to the internet, and to nobody nearby. The second is
+    /// how many there are in all.
+    pub async fn find(
+        &self,
+        host: &str,
+        port: u16,
+        near: &[neighbours::Network],
+    ) -> io::Result<(Vec<SocketAddr>, usize)> {
+        let mut all = self.look_up(host, port).await?;
+        let count = all.len();
+        all.retain(|address| is_public(address.ip()) && !neighbours::is_near(address.ip(), near));
+        Ok((all, count))
+    }
+
+    async fn look_up(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        #[cfg(test)]
+        {
+            self.0.looked_up.lock().unwrap().push(host.into());
+            let mut answers = self.0.answers.lock().unwrap();
+            if let Some(at) = answers.iter().position(|(name, _)| name == host) {
+                return Ok(answers.remove(at).1);
+            }
+        }
+        Ok(timeout(LONGEST_CONNECT, lookup_host((host, port))).await??.collect())
+    }
+}
+
+/// Ends when it is dropped, and with it every connection through it.
+#[derive(Debug)]
+pub struct Proxy(JoinHandle<()>);
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Proxy {
+    pub fn start(listener: TcpListener, policy: Policy) -> Self {
+        Self(tokio::spawn(async move {
+            // Dropped with this task, which ends them all.
+            let mut open = tokio::task::JoinSet::new();
+            let room = Arc::new(Semaphore::new(MOST_CONNECTIONS));
+            loop {
+                while open.try_join_next().is_some() {}
+                let Ok(place) = Arc::clone(&room).acquire_owned().await else { return };
+                match listener.accept().await {
+                    Ok((client, _)) => {
+                        let policy = policy.clone();
+                        open.spawn(async move {
+                            let _place = place;
+                            // What went wrong was told to the program that asked.
+                            let _ = http(client, &policy).await;
+                        });
+                    }
+                    // Out of files, most likely. Some will be closed soon.
+                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                }
+            }
+        }))
+    }
+}
+
+/// Finds the address itself and connects to exactly that one, so a name can't lead somewhere
+/// else the second time it is looked up. Behind a company's proxy only that one can connect. The
+/// second is what to send to whoever answers there, for a page.
+pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, Option<Vec<u8>>), String> {
+    let Request { host, port, page } = request;
+    if !policy.allows(host) {
+        return Err(format!("the sandbox doesn't allow {host}. Ask the person to allow this domain"));
+    }
+    let head = page.as_ref().map(|page| page.head(None));
+    #[cfg(test)]
+    if let Some(address) = policy.stand_in_of(host) {
+        return Ok((TcpStream::connect(address).await.map_err(|error| error.to_string())?, head));
+    }
+    let failed = |error: Error| format!("{host} can't be reached: {error}");
+    let near = policy.near().map_err(failed)?;
+    let private =
+        || format!("{host} leads to this computer or a private network, which the sandbox never allows");
+    if let Some(upstream) = policy.upstream(request)? {
+        // A name that nobody here knows is for the proxy to find. One that is known and leads to
+        // a private address stays closed.
+        match timeout(LONGEST_LOOK, policy.find(host, *port, &near)).await {
+            Ok(Ok((public, count))) if public.len() < count => return Err(private()),
+            Ok(Ok((_, 1..))) => {}
+            // The proxy may know it inside the company.
+            _ if !policy.0.rules.borrow().means(host) => {
+                policy.refuse(host);
+                return Err(format!(
+                    "{host} is not a name of the internet, which is all that `*` allows. Ask the person to \
+                     allow this domain"
+                ));
+            }
+            _ => {}
+        }
+        return match page {
+            Some(page) if upstream.takes_requests() => {
+                Ok((upstream.reach().await?, Some(page.head(Some(&upstream)))))
+            }
+            _ => Ok((upstream.connect(host, *port).await?, head)),
+        };
+    }
+    let (addresses, _) = policy.find(host, *port, &near).await.map_err(failed)?;
+    if addresses.is_empty() {
+        return Err(private());
+    }
+    let connected = timeout(LONGEST_CONNECT, TcpStream::connect(&*addresses)).await;
+    Ok((connected.unwrap_or_else(|late| Err(late.into())).map_err(failed)?, head))
+}
+
+pub async fn http(mut client: TcpStream, policy: &Policy) -> io::Result<()> {
+    client.set_nodelay(true)?;
+    let mut head = Vec::new();
+    let end = loop {
+        if let Some(at) = head.windows(4).position(|four| four == b"\r\n\r\n") {
+            break at;
+        }
+        if head.len() > LONGEST_HEAD || timeout(LONGEST_GREETING, client.read_buf(&mut head)).await?? == 0 {
+            return refuse(&mut client, "400 Bad Request", "this is not a request to a proxy").await;
+        }
+    };
+    let mut first = head.split_off(end + 4);
+    let Some(request) = Request::parse(&head) else {
+        return refuse(&mut client, "400 Bad Request", "this is not a request to a proxy").await;
+    };
+    let (mut server, head) = match connect(&request, policy).await {
+        Ok(found) => found,
+        Err(why) => return refuse(&mut client, "403 Forbidden", &why).await,
+    };
+    server.set_nodelay(true)?;
+    let mut hosts = vec![request.host];
+    match head {
+        None => client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await?,
+        Some(head) => server.write_all(&head).await?,
+    }
+    if request.page.is_none() {
+        // One address can serve many names, and goes by the one in here.
+        let hello = tokio::select! {
+            hello = first_message(&mut client, &mut server, &mut first) => hello?,
+            () = policy.ends(&hosts) => return Ok(()),
+        };
+        let goes = match &hello {
+            Hello::For(name) => policy.allows(name),
+            // Whoever allows this one allows all of that network, so nobody is asked about it.
+            Hello::Hides(name) => policy.0.rules.borrow().allows_domain(name),
+            Hello::Silent => true,
+            Hello::Unfinished | Hello::Odd => false,
+        };
+        if !goes {
+            client.write_all(hello::REFUSED).await?;
+            return client.shutdown().await;
+        }
+        if let Hello::For(name) | Hello::Hides(name) = hello {
+            hosts.push(name);
+        }
+    }
+    server.write_all(&first).await?;
+    tokio::select! {
+        done = copy_bidirectional(&mut client, &mut server) => done.map(|_| ()),
+        () = policy.ends(&hosts) => Ok(()),
+    }
+}
+
+/// Reads on until it is clear which server the client means, or that it doesn't say, however long
+/// that takes. Where the server speaks first, the client hears it.
+async fn first_message(
+    client: &mut TcpStream,
+    server: &mut TcpStream,
+    first: &mut Vec<u8>,
+) -> io::Result<Hello> {
+    let mut said = vec![0; 16 * 1024];
+    loop {
+        match hello::read(first) {
+            Hello::Unfinished if first.len() < hello::LONGEST => {}
+            clear => return Ok(clear),
+        }
+        tokio::select! {
+            count = client.read_buf(first) => match count? {
+                0 if first.is_empty() => return Ok(Hello::Silent),
+                0 => return Ok(Hello::Unfinished),
+                _ => {}
+            },
+            count = server.read(&mut said) => match count? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                count => client.write_all(&said[..count]).await?,
+            },
+        }
+    }
+}
+
+async fn refuse(client: &mut TcpStream, status: &str, why: &str) -> io::Result<()> {
+    let length = why.len() + 1;
+    let answer = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {length}\r\n\
+         X-Blinkcode-Sandbox: {why}\r\nConnection: close\r\n\r\n{why}\n"
+    );
+    client.write_all(answer.as_bytes()).await?;
+    client.shutdown().await
+}
+
+pub struct Request {
+    pub host: String,
+    pub port: u16,
+    /// `None` when it only wants a connection.
+    pub page: Option<Page>,
+}
+
+/// A request without encryption, for one page.
+pub struct Page {
+    method: String,
+    /// With the port, as it stands in the address.
+    name: String,
+    path: String,
+    version: String,
+    headers: String,
+}
+
+impl Page {
+    /// One request for each connection, and the header names the host we asked about.
+    fn head(&self, through: Option<&Upstream>) -> Vec<u8> {
+        let Self { method, name, path, version, headers } = self;
+        let whole = if through.is_some() { format!("http://{name}") } else { String::new() };
+        let login = through.map(Upstream::login).unwrap_or_default();
+        format!(
+            "{method} {whole}{path} {version}\r\nHost: {name}\r\nConnection: close\r\n{login}{headers}\r\n"
+        )
+        .into_bytes()
+    }
+}
+
+impl Request {
+    fn parse(head: &[u8]) -> Option<Self> {
+        let head = std::str::from_utf8(head).ok()?;
+        let (first, headers) = head.split_once("\r\n")?;
+        // Some servers take one of these alone for the end of a line, and would find a header there
+        // that we have not seen.
+        if head.split("\r\n").any(|line| line.contains(['\r', '\n', '\0'])) {
+            return None;
+        }
+        let mut words = first.split(' ');
+        let (method, target, version) = (words.next()?, words.next()?, words.next()?);
+        if words.next().is_some() || !version.starts_with("HTTP/1.") {
+            return None;
+        }
+        if method == "CONNECT" {
+            let (host, port) = authority(target, None)?;
+            return Some(Self { host, port, page: None });
+        }
+        let rest =
+            target.get(..7).filter(|start| start.eq_ignore_ascii_case("http://")).map(|_| &target[7..])?;
+        let path_at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (name, path) = rest.split_at(path_at);
+        let (host, port) = authority(name, Some(80))?;
+        let slash = if path.starts_with('/') { "" } else { "/" };
+        let mut kept = String::new();
+        for line in headers.split("\r\n").filter(|line| !line.is_empty()) {
+            let name = line.split(':').next()?.trim().to_ascii_lowercase();
+            if !matches!(&*name, "host" | "connection" | "keep-alive") && !name.starts_with("proxy-") {
+                kept.push_str(line);
+                kept.push_str("\r\n");
+            }
+        }
+        let page = Page {
+            method: method.to_owned(),
+            name: name.to_owned(),
+            path: format!("{slash}{path}"),
+            version: version.to_owned(),
+            headers: kept,
+        };
+        Some(Self { host, port, page: Some(page) })
+    }
+}
+
+/// `host:port` or `[address]:port`. A name with a login in front of it is not one.
+fn authority(text: &str, usual: Option<u16>) -> Option<(String, u16)> {
+    let (host, port) = if let Some(rest) = text.strip_prefix('[') {
+        let (host, port) = rest.split_once(']')?;
+        (host, port.strip_prefix(':'))
+    } else {
+        text.split_once(':').map_or((text, None), |(host, port)| (host, Some(port)))
+    };
+    let port = match port {
+        Some(port) => port.parse().ok()?,
+        None => usual?,
+    };
+    hello::is_name(host).then(|| (host.to_owned(), port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_goes_to_the_host_it_names() {
+        let parse = |head: &str| Request::parse(head.as_bytes());
+        let asked = parse(
+            "GET http://a.test:81/x?y HTTP/1.1\r\nHost: evil.test\r\nProxy-Connection: x\r\nA: b\r\n\r\n",
+        );
+        let asked = asked.unwrap();
+        assert_eq!((&*asked.host, asked.port), ("a.test", 81));
+        let page = asked.page.unwrap();
+        let forward = String::from_utf8(page.head(None)).unwrap();
+        assert_eq!(forward, "GET /x?y HTTP/1.1\r\nHost: a.test:81\r\nConnection: close\r\nA: b\r\n\r\n");
+        let asked = parse("CONNECT [2606:4700::1111]:443 HTTP/1.1\r\n\r\n").unwrap();
+        assert_eq!((&*asked.host, asked.port, asked.page.is_none()), ("2606:4700::1111", 443, true));
+        for bad in [
+            "GET / HTTP/1.1\r\nHost: a.test\r\n\r\n",
+            "CONNECT a.test HTTP/1.1\r\n\r\n",
+            "GET http://a.test@evil.test/ HTTP/1.1\r\n\r\n",
+            "GET http://a.test%2eevil.test/ HTTP/1.1\r\n\r\n",
+            "GET https://a.test/ HTTP/1.1\r\n\r\n",
+            "GET http:// HTTP/1.1\r\n\r\n",
+            "GET http://a.test/ x HTTP/1.1\r\n\r\n",
+            "GET http://a.test/ HTTP/1.1\r\nA: b\nHost: evil.test\r\n\r\n",
+            "GET http://a.test/ HTTP/1.1\r\nA: b\rHost: evil.test\r\n\r\n",
+            "GET http://a.test/\n HTTP/1.1\r\n\r\n",
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+        let long = format!("CONNECT {}:443 HTTP/1.1\r\n\r\n", "a.".repeat(127));
+        assert!(parse(&long).is_none());
+        let folded = "GET http://a.test/ HTTP/1.1\r\nHost : evil.test\r\n Host: evil.test\r\n\r\n";
+        let forward = String::from_utf8(parse(folded).unwrap().page.unwrap().head(None)).unwrap();
+        assert!(!forward.contains("evil"), "{forward}");
+    }
+}

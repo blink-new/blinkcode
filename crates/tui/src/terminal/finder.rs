@@ -21,8 +21,9 @@ pub trait Host: Send + Sync {
     }
 
     /// The models to choose from, and what to say about each. Asked once, after the first frame.
-    fn models(&self) -> Vec<Choice> {
-        Vec::new()
+    /// `show` takes what is known at once, with true when better ones are on their way, and then those.
+    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
+        show(Vec::new(), false);
     }
 
     /// Earlier sessions with these words in them, the last used first. Its value names a session.

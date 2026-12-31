@@ -326,9 +326,11 @@ impl Questions {
         }
         if let Some(plan) = self.planned() {
             let was_read = plan.is_read();
-            let panel = plan.rows(width, height, armed);
+            let mut panel = plan.rows(width, height, armed);
             if !was_read && plan.is_read() {
-                // Its end is only now in view, so a key that was meant to read on is no yes.
+                // Its end is only now in view, so a key that was meant to read on is no yes, and this
+                // frame doesn't say that one would count.
+                panel = plan.rows(width, height, false);
                 self.quiet_since = None;
             }
             return panel;
@@ -404,6 +406,10 @@ fn covers(rule: &str, access: &Access) -> bool {
                     is_one_command && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
                 }
                 None => rule == command,
+            }) || ["Edit", "Read"].iter().any(|name| {
+                // `mkdir made` is allowed with the one file it changes.
+                let file = inside(name).and_then(|path| path.rsplit('/').next());
+                file.is_some_and(|file| !file.is_empty() && !file.contains('*') && command.contains(file))
             })
         }
         Access::Network { url } => {
@@ -434,11 +440,14 @@ fn in_words(rule: &str) -> String {
     if let Some(domain) = inside("WebFetch").and_then(|rule| rule.strip_prefix("domain:")) {
         return format!("pages on {domain}");
     }
-    if let Some(paths) = inside("Edit") {
-        return format!("changes to {paths}");
+    // `//x` starts at the root of the disk, `/x` in the project.
+    let place =
+        |path: &str| path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path).to_owned();
+    if let Some(path) = inside("Edit") {
+        return format!("changes to {}", place(path));
     }
-    if let Some(paths) = inside("Read") {
-        return format!("reading {paths}");
+    if let Some(path) = inside("Read") {
+        return format!("reading {}", place(path));
     }
     rule.to_owned()
 }
@@ -648,6 +657,27 @@ mod tests {
         assert!(questions.is_armed(3_900 + QUIET_MS));
     }
 
+    /// The end of a plan that comes into view long after the last key: that frame must not show a
+    /// choice as ready, because a key counts only after the usual pause.
+    #[test]
+    fn the_end_of_a_plan_is_shown_as_ready_only_when_it_is() {
+        let long: String = (1..=60).map(|n| format!("{n}. Step.\n")).collect();
+        let mut questions = Questions::default();
+        questions.add(Pending::Plan(Plan::new("p".into(), &long, &[])));
+        questions.rows(60, 20, 0);
+        questions.draw();
+        questions.drawn(0);
+        questions.key_pressed(1_000);
+        questions.planned().unwrap().scroll(1_000);
+        // A slow computer draws the key only now.
+        let is_ready = |panel: &Panel| text(panel).lines().any(|row| row.contains("enter"));
+        assert!(!is_ready(&questions.rows(60, 20, 2_000)) && !questions.is_armed(2_000));
+        questions.draw();
+        questions.drawn(2_000);
+        assert!(!is_ready(&questions.rows(60, 20, 2_100)));
+        assert!(is_ready(&questions.rows(60, 20, 2_000 + QUIET_MS)) && questions.is_armed(2_000 + QUIET_MS));
+    }
+
     /// TUI-260, TUI-261
     #[test]
     fn the_next_question_waits_and_starts_afresh() {
@@ -815,6 +845,8 @@ mod tests {
             ("mcp__linear__list", tool.clone(), true),
             ("mcp__linear__delete", tool, false),
             ("Edit(src/**)", run("make"), false),
+            ("Edit(//work/made)", run("mkdir made"), true),
+            ("Edit(//work/other)", run("mkdir made"), false),
         ] {
             assert_eq!(covers(rule, &access), covered, "{rule} for {access:?}");
         }

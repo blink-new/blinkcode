@@ -8,25 +8,11 @@ use std::{
 
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, ProjectFiles, SandboxNetwork};
+use blinkcode_permissions::Hold;
 use blinkcode_protocol::PermissionMode;
 use blinkcode_tools::{Formatters, Helper, HoldHelpers, lsp::Servers};
 
 use super::trial::{SecondLook, Trial};
-
-/// Where a command is to run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Hold {
-    /// In the sandbox. The person said yes to these places too.
-    Sandbox { also_writable: Vec<PathBuf> },
-    /// Outside, after a yes of the person or in a mode that asks nothing.
-    Outside,
-}
-
-impl Hold {
-    pub fn sandbox() -> Self {
-        Self::Sandbox { also_writable: Vec::new() }
-    }
-}
 
 /// Why a command can't run as it was to. Neither ever turns into a command without walls by
 /// itself.
@@ -38,10 +24,22 @@ pub enum Refused {
     Never(String),
 }
 
+/// What holds the commands of a session, for scripts and for the status line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    Sandbox,
+    /// They run without walls: those that only read or that a rule allows, and the others after a yes
+    /// or in the mode that asks about nothing. Says why.
+    Outside(String),
+    /// None runs. Says why.
+    NoneRuns(String),
+}
+
 /// What holds for the commands of one session.
 #[derive(Debug, Clone)]
 pub struct Walls {
-    /// The project, where the session works, added folders, and what the settings open.
+    /// The project, where the session works, added folders, and what the settings open. The real
+    /// ones, as they were when the session began.
     folders: Vec<PathBuf>,
     /// Where the whole output of a command goes, for the next one to read.
     outputs: PathBuf,
@@ -83,6 +81,7 @@ impl Walls {
         folders.extend(config.settings().permissions.additional_directories.iter().map(place));
         folders.extend(repository_of(project));
         folders.extend(settings.writable.iter().map(place));
+        let folders = folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect();
         let mut hidden: Vec<PathBuf> = settings.unreadable.iter().map(place).collect();
         hidden.push(config.paths().data.clone());
         // Keys of other providers, as text, where there is no keychain.
@@ -108,6 +107,21 @@ impl Walls {
         let trust = config.trust();
         let nothing_to_ask = brings_nothing && config.project_files() == ProjectFiles::Folder;
         Self { trusted: trust.can_be_kept && (trust.trusted || nothing_to_ask), ..self }
+    }
+
+    /// Why this computer can't confine a command, if it can't. Waits for the trial of this start.
+    pub fn why_unconfined(&self) -> Option<&'static str> {
+        self.sandbox.why_unconfined()
+    }
+
+    /// Why the mode without questions isn't for this person here: as root a mistake reaches the
+    /// whole system, so something has to hold it, our sandbox or a container.
+    pub fn needs_questions(&self) -> Option<&'static str> {
+        let is_held = || self.is_on && self.why_unconfined().is_none() || is_in_a_container();
+        (is_root() && !is_held()).then_some(
+            "As root, commands without questions only run in a sandbox or a container, and here is \
+             neither. Use another user, or another permission mode.",
+        )
     }
 
     /// Where the whole output of a command goes.
@@ -164,6 +178,20 @@ impl Walls {
         }
     }
 
+    /// Waits for the trial of the sandbox.
+    pub fn held(&self, mode: PermissionMode, attended: bool) -> Held {
+        let why = match self.confinement(mode, &Hold::sandbox(), &[]) {
+            Ok(Confinement::Sandbox { .. }) => return Held::Sandbox,
+            Ok(Confinement::None) => "The sandbox is switched off in the settings.".into(),
+            Err(Refused::NeedsYes(why)) => why,
+            Err(Refused::Never(why)) => return Held::NoneRuns(why),
+        };
+        // While something can't be read, even a command that only reads takes a yes.
+        let may_ask = attended && !matches!(mode, PermissionMode::Plan | PermissionMode::DontAsk);
+        let runs = may_ask || !self.cautious;
+        if runs { Held::Outside(why) } else { Held::NoneRuns(why) }
+    }
+
     /// `refused_files` are those a rule keeps from being read.
     pub fn confinement(
         &self,
@@ -191,7 +219,7 @@ impl Walls {
         let mut writable = vec![self.outputs.clone()];
         // A plan changes nothing. The sandbox gives each session a temporary folder of its own.
         if mode != PermissionMode::Plan {
-            writable.extend_from_slice(&self.folders);
+            writable.extend(self.folders.iter().filter(|folder| !leads_elsewhere(folder)).cloned());
             writable.push("/tmp".into());
             writable.extend_from_slice(also_writable);
         }
@@ -207,17 +235,39 @@ impl Walls {
     }
 }
 
+/// A command can put a link in the place of a folder it may write to. The sandbox then refuses every
+/// command. Without that folder the others go on, and the place it leads to stays shut.
+fn leads_elsewhere(folder: &Path) -> bool {
+    folder.canonicalize().is_ok_and(|real| real != folder)
+}
+
 /// Settings that only open something, and can't yet. The person must not count on them.
 pub fn without_effect(config: &Config) -> Vec<&'static str> {
     let sandbox = &config.settings().sandbox;
     [
-        ("sandbox.excludedCommands", !sandbox.excluded_commands.is_empty()),
         ("sandbox.readable", !sandbox.readable.is_empty()),
         ("sandbox.network", sandbox.network != SandboxNetwork::default()),
     ]
     .into_iter()
     .filter_map(|(name, is_set)| is_set.then_some(name))
     .collect()
+}
+
+#[cfg(unix)]
+fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
+#[cfg(not(unix))]
+fn is_root() -> bool {
+    false
+}
+
+/// What Docker, Podman, Kubernetes and systemd leave for a program to see.
+fn is_in_a_container() -> bool {
+    std::env::var_os("container").is_some_and(|name| !name.is_empty())
+        || std::env::var_os("KUBERNETES_SERVICE_HOST").is_some()
+        || ["/.dockerenv", "/run/.containerenv"].iter().any(|mark| Path::new(mark).exists())
 }
 
 /// A linked worktree keeps its commits in the repository it belongs to.
@@ -315,6 +365,23 @@ pub mod tests {
                 }
                 assert_eq!(nothing_leaves(without_a_sandbox(walls())).helper(mode, helper), None);
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_holds_the_commands_of_a_session() {
+        let outside = |walls: &Walls, mode, attended| matches!(walls.held(mode, attended), Held::Outside(_));
+        for mode in [Default, AcceptEdits, Auto, DontAsk, Bypass, Plan] {
+            assert_eq!(walls().held(mode, false), Held::Sandbox);
+            for none in [without_a_sandbox(walls()), switched_off(walls())] {
+                assert!(outside(&none, mode, false) && outside(&none, mode, true), "{mode:?}");
+                let careful = Walls { cautious: true, ..none };
+                assert!(!outside(&careful, mode, false), "{mode:?}, with nobody there");
+                assert_eq!(outside(&careful, mode, true), !matches!(mode, Plan | DontAsk), "{mode:?}");
+            }
+            let never = nothing_leaves(without_a_sandbox(walls()));
+            assert!(matches!(never.held(mode, true), Held::NoneRuns(_)), "{mode:?}");
         }
     }
 }

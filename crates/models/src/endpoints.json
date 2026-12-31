@@ -6,6 +6,7 @@
     "formats": ["chat", "responses", "messages"],
     "key": { "env": ["BLINK_API_KEY"] },
     "headers": { "X-Title": "Blink Code" },
+    "key_url": "https://core.blink.new/api/v1/ai/key",
     "generation_url": "https://core.blink.new/api/v1/ai/generation?id={id}",
     "decisions": true,
     "dialect": {
@@ -45,6 +46,7 @@
     "base_url": "https://openrouter.ai/api/v1",
     "formats": ["chat", "messages"],
     "key": { "env": ["OPENROUTER_API_KEY"] },
+    "key_url": "https://openrouter.ai/api/v1/key",
     "generation_url": "https://openrouter.ai/api/v1/generation?id={id}",
     "headers": { "X-Title": "Blink Code" },
     "dialect": {
@@ -79,7 +81,7 @@
     "base_url": "https://api.moonshot.ai/v1",
     "formats": ["chat"],
     "key": { "env": ["MOONSHOT_API_KEY", "KIMI_API_KEY"] },
-    "dialect": { "reasoning": "effort" }
+    "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key" }
   },
   {
     "id": "zai",

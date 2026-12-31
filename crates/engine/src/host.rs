@@ -32,6 +32,7 @@ use crate::{
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
+    switch::Switches,
     toolbox::Toolbox,
 };
 
@@ -54,6 +55,8 @@ pub(crate) struct Shared {
     /// The plan the person said yes to. It outlives a summary.
     pub plan: Mutex<Option<String>>,
     pub crew: Crew,
+    /// What runs now and can be stopped alone.
+    pub switches: Arc<Switches>,
     /// What every new conversation begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
@@ -295,6 +298,8 @@ pub(crate) enum Input {
     Note(String),
     /// A notice that wakes nobody. It goes with the next message.
     Aside(String),
+    /// A command the person ran, and what it printed. It wakes nobody either.
+    Own(String),
     /// Make the conversation smaller, with what the summary must keep.
     Compact(Option<String>),
     /// The person wants to know what fills the context.
@@ -304,7 +309,7 @@ pub(crate) enum Input {
 impl Input {
     /// Whether it is a reason to start working.
     pub fn wakes(&self) -> bool {
-        !matches!(self, Self::Aside(_) | Self::Look)
+        !matches!(self, Self::Aside(_) | Self::Own(_) | Self::Look)
     }
 }
 
@@ -424,6 +429,31 @@ impl AgentHost {
         self.woken.notify_one();
     }
 
+    /// Tells what a background command did, as `kind`: with a note that wakes the model, or not.
+    pub fn hear_background(&self, id: &str, note: String, ended: bool, kind: fn(String) -> Input) {
+        let note = self.shared.masker.mask(&note).into_owned();
+        let was_running = ended && lock(&self.background).remove(id).is_some();
+        if !note.is_empty() {
+            self.deliver(kind(format!("Background command {id}: {note}")));
+        }
+        // Last, so that a script that waits for it finds the note already there.
+        if was_running {
+            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
+        }
+    }
+
+    /// What the person ran since the last message.
+    pub fn take_own(&self) -> Vec<String> {
+        let mut inbox = lock(&self.inbox);
+        let (own, rest) =
+            std::mem::take(&mut *inbox).into_iter().partition(|input| matches!(input, Input::Own(_)));
+        *inbox = rest;
+        let own: VecDeque<Input> = own;
+        own.into_iter()
+            .filter_map(|input| if let Input::Own(text) = input { Some(text) } else { None })
+            .collect()
+    }
+
     /// Everything that waits, or `None` when the turn was interrupted: words that came after
     /// an interrupt belong to the next turn.
     pub fn take_inbox(&self, turn: &CancellationToken) -> Option<Vec<Input>> {
@@ -487,6 +517,10 @@ fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
 
 #[async_trait::async_trait]
 impl SessionHost for AgentHost {
+    fn lost_outside(&self) -> Vec<String> {
+        lock(&self.shared.hooks.exported).inside.iter().map(|(name, _)| name.clone()).collect()
+    }
+
     fn permission_mode(&self) -> PermissionMode {
         self.mode()
     }
@@ -613,14 +647,10 @@ impl SessionHost for AgentHost {
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
-        let note = self.shared.masker.mask(&note).into_owned();
-        let was_running = ended && lock(&self.background).remove(id).is_some();
-        if !note.is_empty() {
-            self.deliver(Input::Note(format!("Background command {id}: {note}")));
-        }
-        // Last, so that a script that waits for it finds the note already there.
-        if was_running {
-            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
-        }
+        self.hear_background(id, note, ended, Input::Note);
+    }
+
+    async fn sent_to_background(&self, call_id: &str) {
+        self.shared.switches.sent_behind(call_id).await;
     }
 }

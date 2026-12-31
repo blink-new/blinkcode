@@ -1,12 +1,14 @@
 //! `cargo run -p xtask -- ledger`: is every feature and edge case in the list, and which ones
-//! does a test prove?
+//! does a test prove? `cargo run -p xtask -- shaky <junit.xml>`: what passed only the second time?
 
 mod found;
 mod ids;
 mod report;
 mod rules;
+mod shaky;
 mod tables;
 
+use anyhow::Context;
 use std::{
     env,
     io::{self, Write},
@@ -14,7 +16,8 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "usage: cargo run -p xtask -- ledger [--all]\n\n  \
+const USAGE: &str = "usage: cargo run -p xtask -- ledger [--all]\n       \
+                     cargo run -p xtask -- shaky <junit.xml>\n\n  \
                      --all  also print every row with its state and its tests";
 
 fn main() -> ExitCode {
@@ -34,6 +37,11 @@ fn run() -> anyhow::Result<bool> {
     let all = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["ledger"] => false,
         ["ledger", "--all"] => true,
+        ["shaky", file] => {
+            let report = std::fs::read_to_string(file).with_context(|| format!("{file} can't be read"))?;
+            io::stdout().write_all(shaky::shaky(&report).as_bytes())?;
+            return Ok(true);
+        }
         _ => anyhow::bail!(USAGE),
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."));

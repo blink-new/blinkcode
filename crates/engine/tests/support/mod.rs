@@ -21,14 +21,14 @@ use blinkcode_api::{
 };
 use blinkcode_engine::{
     Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo, Nothing,
-    Parts, PermissionCheck, Permissions, Price, Resume, RetryPolicy, ReviewOptions, Servers, Session,
-    SessionLog, SessionOptions, StartHook, Started, Surroundings, SwarmSetup, ToolSource, Unrecorded,
-    Verdict, Watch,
+    Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions, Servers,
+    Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, SwarmSetup, ToolSource,
+    Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
-    Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
-    PermissionMode, RuleScope, Secret, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
-    report::FileCount,
+    Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent,
+    ModelRequest, Part, PermissionMode, RuleScope, Secret, ToolContent, ToolResult, ToolSpec, TurnOutcome,
+    Usage, report::FileCount,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -392,6 +392,8 @@ pub struct Rules {
     pub closed: Option<PathBuf>,
     /// Files that every change is asked about, in each mode that asks.
     pub asked_about: Vec<PathBuf>,
+    /// What a yes opens at this moment.
+    pub opens: Mutex<Option<PathBuf>>,
     /// The mode of each check, in order.
     pub modes: Mutex<Vec<PermissionMode>>,
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
@@ -427,8 +429,20 @@ impl Permissions for Rules {
             return Verdict::Ask {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
+                answered_by: if tool == "Delete" { AnsweredBy::Person } else { AnsweredBy::Judge },
+                facts: Value::Null,
                 suggested_rule: Some(tool),
-                confinement: Confinement::None,
+                confinement: match &*self.opens.lock().unwrap() {
+                    Some(place) => Confinement::Sandbox {
+                        writable: vec![place.clone()],
+                        unreadable: Vec::new(),
+                        read_only: Vec::new(),
+                        readable: Vec::new(),
+                        unix_sockets: Vec::new(),
+                        network: false,
+                    },
+                    None => Confinement::None,
+                },
             };
         }
         let confinement = self.confinement.clone().unwrap_or(Confinement::None);
@@ -609,11 +623,12 @@ pub struct Stage {
     pub review: Option<ReviewOptions>,
     pub surroundings: Arc<dyn Surroundings>,
     pub servers: Option<Arc<dyn Servers>>,
+    pub person: Option<PersonShell>,
+    pub commands: Arc<dyn CommandRunner>,
     pub more_tools: Vec<Arc<dyn Tool>>,
     pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
-    pub commands: Arc<dyn CommandRunner>,
     pub swarm: Option<SwarmSetup>,
 }
 
@@ -640,9 +655,11 @@ impl Stage {
             opening: None,
             retry: RetryPolicy {
                 attempts: 3,
+                at_least: Duration::ZERO,
                 first_wait: Duration::from_millis(2),
                 longest_wait: Duration::from_millis(5),
                 longest_asked: Duration::from_secs(3_600),
+                ..RetryPolicy::default()
             },
             mode: PermissionMode::Default,
             resume: None,
@@ -653,10 +670,11 @@ impl Stage {
             review: None,
             surroundings: Arc::new(Nothing),
             servers: None,
+            person: None,
+            commands: Arc::new(NoCommands),
             more_tools: Vec::new(),
             later_tools: Vec::new(),
             prices: Default::default(),
-            commands: Arc::new(NoCommands),
             swarm: None,
         }
     }
@@ -688,6 +706,7 @@ impl Stage {
                 .collect(),
             later_tools: self.later_tools.clone(),
             commands: Arc::clone(&self.commands),
+            person: self.person.clone(),
             files: self.files.clone(),
             permissions: self.rules.clone(),
             log: self.disk.clone(),
@@ -931,6 +950,7 @@ impl Tool for Task {
             model: text("model"),
             background: input["run_in_background"] == true,
             resume: text("resume"),
+            call_id: context.call_id.clone(),
             ..AgentRequest::default()
         };
         context.session.run_agent(request).await
