@@ -1,4 +1,4 @@
-//! The B of Blink, as it is on every other product: square corners, two square windows, and a step at the right.
+//! The B of Blink, as it is on blink.new: two bows, round at the right as far as whole cells can be round.
 
 use crate::{
     style::{Ink, Paper, Style},
@@ -7,10 +7,17 @@ use crate::{
 
 /// `#` is the letter. All its edges lie between cells, and a cell is a space on a ground, so there is nothing
 /// that a font or the space between two rows could tear apart.
-const ROWS: [&str; 7] =
-    ["#########.", "###...###.", "###...###.", "########..", "###....###", "###....###", "##########"];
+const ROWS: [&str; 7] = [
+    "##########..",
+    "###....####.",
+    "###....####.",
+    "##########..",
+    "###.....####",
+    "###.....####",
+    "###########.",
+];
 /// Cells from one side to the other.
-pub const WIDTH: usize = 10;
+pub const WIDTH: usize = 12;
 pub const HEIGHT: usize = ROWS.len();
 
 pub fn rows() -> [Line; HEIGHT] {
