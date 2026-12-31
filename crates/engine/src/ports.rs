@@ -159,6 +159,12 @@ pub trait Files: Send + Sync {
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
 
+    /// A number for what the files hold that this session has changed. The same again when they hold the same
+    /// again. `None` when nobody can tell.
+    fn state(&self) -> Option<u64> {
+        None
+    }
+
     /// The names of all files this session has changed.
     fn changed_files(&self) -> Vec<String> {
         Vec::new()
