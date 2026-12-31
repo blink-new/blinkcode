@@ -660,7 +660,7 @@ async fn a_refused_tool_is_refused_under_every_name() {
         for reply in [Reply::tool_calls(&[("c", call.0, call.1)]), Reply::text("x"), Reply::text("x")] {
             stage.model.push(reply);
         }
-        let ended = stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+        stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
         let asked = stage.asked();
         let result = asked.iter().rev().find_map(|request| {
             let messages = request["messages"].as_array()?;
