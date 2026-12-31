@@ -12,6 +12,7 @@ use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, Ru
 use blinkcode_sandbox::SandboxRunner;
 
 const LONG: Duration = Duration::from_secs(30);
+const SHORT: Duration = Duration::from_secs(3);
 
 fn request(folder: &Path, command: &str) -> CommandRequest {
     let (command, cwd) = (command.into(), folder.to_owned());
@@ -47,10 +48,10 @@ async fn until(running: &mut Box<dyn RunningCommand>, text: &str) {
     tokio::time::timeout(LONG, read).await.unwrap_or_else(|_| panic!("no {text:?}"));
 }
 
-/// Whether a file is written again after it was removed.
-fn beats(file: &PathBuf) -> bool {
+/// Whether a file is written again after it was removed. `true` can take long on a busy computer.
+fn beats(file: &PathBuf, longest: Duration) -> bool {
     let _ = std::fs::remove_file(file);
-    let end = Instant::now() + Duration::from_secs(3);
+    let end = Instant::now() + longest;
     while Instant::now() < end {
         if file.exists() {
             return true;
@@ -91,23 +92,33 @@ async fn output_arrives_as_it_is_printed_and_input_goes_in() {
 async fn stopping_ends_all_of_it() {
     let folder = tempfile::tempdir().unwrap();
     let beat = folder.path().join("beat");
-    let server = "(while true; do date > beat; sleep 0.05; done) & echo started";
+    let server = "(while true; do echo beat; date > beat; sleep 0.05; done) & echo started";
     let mut running = start(folder.path(), server).await;
     assert_eq!(tokio::time::timeout(LONG, running.wait()).await.unwrap(), Ok(0));
-    assert!(beats(&beat) && running.is_alive(), "it outlives the shell");
+    assert!(beats(&beat, LONG) && running.is_alive(), "it outlives the shell");
     running.stop(Duration::from_millis(10)).await.unwrap();
-    assert!(!running.is_alive() && !beats(&beat));
+    assert!(!running.is_alive() && !beats(&beat, SHORT));
 
     let running = start(folder.path(), server).await;
-    assert!(beats(&beat));
+    assert!(beats(&beat, LONG));
     drop(running);
-    assert!(!beats(&beat), "dropping ends it too");
+    assert!(!beats(&beat, SHORT), "dropping ends it too");
+}
 
-    let running = start(folder.path(), &server.replace("true", "[ ! -e stop ]")).await;
-    assert!(beats(&beat));
+#[tokio::test]
+async fn detached_means_it_goes_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let beat = folder.path().join("beat");
+    let server = "while [ ! -e stop ]; do echo beat; date > beat; sleep 0.05; done; touch stopped";
+    let running = start(folder.path(), server).await;
+    assert!(beats(&beat, LONG));
     running.detach();
-    assert!(beats(&beat), "one that was let go goes on");
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(beats(&beat, LONG), "also when it prints");
+    }
     std::fs::write(folder.path().join("stop"), "").unwrap();
+    assert!(beats(&folder.path().join("stopped"), LONG));
 }
 
 /// SAFE-080, MODEL-301
@@ -137,6 +148,7 @@ async fn nothing_claims_to_be_confined() {
         readable: vec![],
         unix_sockets: vec![],
         network: false,
+        only_hosts: None,
     };
     assert!(matches!(runner.start(asked).await, Err(CommandError::Sandbox(_))));
     let mut asked = request(folder.path(), "echo x > ran");

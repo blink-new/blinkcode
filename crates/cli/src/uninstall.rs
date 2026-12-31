@@ -13,7 +13,7 @@ use blinkcode_account::{Environment, Hosts, Profiles};
 use blinkcode_config::Paths;
 use blinkcode_update::Installation;
 
-use crate::{account::Failure, exit::Exit, out, provider_key};
+use crate::{account::Failure, exit::Exit, out, provider_key, session::swarm_homes};
 
 /// What we write in the two folders. Only these names are ever deleted, never a whole folder:
 /// `BLINKCODE_HOME` can be a folder with other things in it. A name that is missing here fails the
@@ -31,13 +31,15 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 14] = [
+const DATA: [&str; 16] = [
     "sessions",
     "changes",
     "outputs",
     "cache",
     "logs",
     "history.jsonl",
+    "spending.json",
+    "company-rules.json",
     "memory",
     "plugins",
     "locks",
@@ -148,6 +150,8 @@ impl Plan {
         // They belong to what a person has set up, wherever they lie.
         settings.extend(there(&paths.data, &[provider_key::FILE]));
         settings.dedup();
+        // Copies that a swarm worked in, with work in them that may be nowhere else.
+        data.extend(Some(swarm_homes(&paths.data, None)).filter(|homes| homes.symlink_metadata().is_ok()));
         let cache = cache_folder().filter(|cache| !cache.starts_with(&paths.data));
         data.extend(cache.iter().flat_map(|cache| there(cache, &CACHE)));
         Ok(Self { installation, settings, data, cache, paths, update })

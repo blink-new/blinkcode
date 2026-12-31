@@ -65,7 +65,6 @@ pub(crate) struct Shared {
     /// What we add to every beginning: kinds of agents, and tools that are only named.
     pub lists: Vec<String>,
     /// The instruction files alone.
-    #[expect(dead_code, reason = "the swarm is its first user")]
     pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
@@ -344,6 +343,10 @@ pub(crate) struct AgentHost {
     pub always_background: bool,
     /// Told when its first answer begins.
     pub heard: Mutex<Option<Arc<Notify>>>,
+    /// Files to put behind the first words it gets.
+    pub shows: Mutex<Vec<PathBuf>>,
+    /// What it hears before the last step it has.
+    pub last_word: Option<String>,
     /// What the next request holds because of a skill or a server, in tokens.
     pub extras: Mutex<BTreeMap<(ContextKind, String), u64>>,
     /// What was sent last, to go on from in another place.
@@ -375,7 +378,7 @@ impl AgentHost {
                 id: None,
                 tools: Toolbox::default(),
                 place,
-                purses: Purses::of_session(&shared.meter),
+                purses: Purses::of_session(&shared.meter, shared.parts.till.clone()),
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
@@ -389,6 +392,8 @@ impl AgentHost {
                 own_mode: None,
                 always_background: false,
                 heard: Mutex::default(),
+                shows: Mutex::default(),
+                last_word: None,
                 extras: Mutex::default(),
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
@@ -463,6 +468,19 @@ impl AgentHost {
     pub fn take_inbox(&self, turn: &CancellationToken) -> Option<Vec<Input>> {
         let mut inbox = lock(&self.inbox);
         (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
+    }
+
+    /// The wishes to make room that wait. Everything else stays for the next turn: a prompt that
+    /// was taken here would never be answered.
+    pub fn take_wishes(&self) -> Vec<Option<String>> {
+        let mut inbox = lock(&self.inbox);
+        let (wishes, others): (Vec<Input>, Vec<Input>) =
+            inbox.drain(..).partition(|input| matches!(input, Input::Compact(_)));
+        inbox.extend(others);
+        wishes
+            .into_iter()
+            .filter_map(|input| if let Input::Compact(wish) = input { Some(wish) } else { None })
+            .collect()
     }
 
     /// Stops the turn and gives back the prompts it had not read. Both happen in one step, so
@@ -665,7 +683,16 @@ impl SessionHost for AgentHost {
 
     fn background_started(&self, id: &str, title: &str) {
         lock(&self.background).insert(id.to_owned(), title.to_owned());
-        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into() });
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: false });
+    }
+
+    fn background_left(&self, id: &str, title: &str) {
+        lock(&self.background).insert(id.to_owned(), title.to_owned());
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: true });
+    }
+
+    fn outlives_the_answer(&self) -> bool {
+        self.shared.attended
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {

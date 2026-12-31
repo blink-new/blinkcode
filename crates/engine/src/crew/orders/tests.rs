@@ -19,7 +19,7 @@ use crate::{
 struct Copy;
 
 impl FileJournal for Copy {
-    fn read(&self, _: &Path) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, _: &Path, _: &std::fs::File) -> Result<Vec<u8>, ToolError> {
         Ok(b"from the copy".to_vec())
     }
     fn apply(&self, _: &str, _: Vec<FileChange>) -> Result<(), ToolError> {
@@ -57,6 +57,8 @@ fn order(prompt: &str) -> Order {
         opening: None,
         tools: Vec::new(),
         heard: None,
+        shows: Vec::new(),
+        last_word: None,
         counted: false,
         stop: CancellationToken::new(),
     }
@@ -84,7 +86,7 @@ fn events(stage: &Stage) -> Vec<Event> {
 async fn an_agent_works_in_a_place_of_its_own() {
     let tool = |name: &str| {
         FakeTool::new(name, |_, context| {
-            let read = context.files.read(Path::new("a")).unwrap();
+            let read = context.files.read(Path::new("a"), &tempfile::tempfile().unwrap()).unwrap();
             Ok(ToolOutput::text(format!("{} {}", context.cwd.display(), String::from_utf8(read).unwrap())))
         })
     };

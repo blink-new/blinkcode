@@ -6,7 +6,9 @@
 //! nothing in this file changes for it.
 
 mod around;
+mod cash_desk;
 mod changes;
+pub mod company;
 mod draft;
 mod extensions;
 mod facts;
@@ -17,6 +19,7 @@ mod notes;
 pub mod offered;
 mod outputs;
 mod own_models;
+mod own_providers;
 mod parts;
 mod prompt;
 mod provider;
@@ -27,6 +30,7 @@ mod settings;
 mod setup;
 mod stand_ins;
 mod start;
+mod swarm;
 mod tools;
 mod trial;
 mod walls;
@@ -35,16 +39,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
+use blinkcode_protocol::Swarm;
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
+pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
 pub use facts::{brings_filters, run_git};
+pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 pub use live::Live;
-use provider::{connect, other_provider};
+use own_providers::other_provider;
+use provider::connect;
+pub use swarm::homes as swarm_homes;
 pub use walls::Held;
 
 /// Why a session can't start, in words for the person.
@@ -96,6 +105,8 @@ pub struct Request<'a> {
     pub attended: bool,
     /// Without a screen, notes go to standard error at once.
     pub has_screen: bool,
+    /// Models besides that of the session whose price has to be known before anything is paid.
+    pub priced: &'a [String],
 }
 
 pub struct Assembled {
@@ -115,6 +126,8 @@ pub struct Assembled {
     /// Skills and the person's own commands.
     pub skills: Vec<Skill>,
     pub handles: Handles,
+    /// The last swarm of the session, as it was before now.
+    pub swarm: Option<Swarm>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -127,6 +140,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     let Draft { parts, options, start, handles, .. } = draft;
     let Ground { notes, saved, config, live, waits, found, .. } = ground;
     Ok(Assembled {
+        swarm: options.resume.as_ref().and_then(|resume| resume.swarm.clone()),
         session: Session::start(parts, options),
         session_id,
         start,

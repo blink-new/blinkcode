@@ -31,9 +31,35 @@ pub struct SwarmPlan {
     pub readers: u32,
     /// The limit for everything together: planning, workers, retries and the review.
     pub budget_usd: f64,
+    /// Nobody looks at the whole at the end. The checks still run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_review: bool,
+    /// The parts are one change over and over, which a script could make.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alike: bool,
     /// A guess, from least to most. Absent when a price isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub likely_usd: Option<(f64, f64)>,
+    /// What this plan and one agent alone would take. Absent when a price isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<SwarmEstimate>,
+}
+
+/// The same job done both ways, worked out from the plan before anything starts. Rough: it is there
+/// to choose between the two, not to promise either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SwarmEstimate {
+    pub swarm_seconds: f64,
+    pub alone_seconds: f64,
+    pub swarm_usd: f64,
+    pub alone_usd: f64,
+}
+
+impl SwarmEstimate {
+    /// Clearly, and not by a little: at least a third of the time is saved.
+    pub fn is_sooner(&self) -> bool {
+        self.swarm_seconds * 3.0 <= self.alone_seconds * 2.0
+    }
 }
 
 /// One part of the job, for one agent.
@@ -46,6 +72,12 @@ pub struct SwarmTask {
     /// `src/orders/**`. Without any it only reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Files of others it has to see, such as the type it uses. They are shown to it at the start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// How many lines it will write or change, as far as the lead can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u32>,
     /// The command that proves it. Only a task that reads can do without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
@@ -80,6 +112,8 @@ pub struct SwarmOptions {
     pub worker: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub without_review: bool,
 }
 
 /// What a person asks of a swarm. No tool of a model leads here: only a front end sends these.
@@ -221,12 +255,21 @@ pub enum SwarmStep {
         /// The worker's last words.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         report: String,
+        /// Files it changed that decide what its own check runs. That check proves nothing then, and
+        /// only the one of the whole counts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        steers: Vec<String>,
     },
     TaskFailed {
         task: String,
         reason: String,
     },
     TaskStopped {
+        task: String,
+    },
+    /// Its worker rests before the end: the limit, a pause, or the program ended. It goes on in
+    /// the same copy, and this counts as no try.
+    TaskRested {
         task: String,
     },
     Noted {
@@ -245,6 +288,10 @@ pub enum SwarmStep {
     },
     Reviewed {
         review: Review,
+        /// What has to be repaired. Empty as well when nobody could review it, which
+        /// `review.passed` tells.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        findings: Vec<String>,
     },
     /// Repairs what the review or the last check found.
     TaskAdded {
@@ -259,6 +306,8 @@ pub enum SwarmStep {
     WouldLose {
         what: Vec<String>,
     },
+    /// The result is about to be written into the person's folder. An undo goes back to here.
+    Applying,
     /// The result is in the person's folder.
     Applied {
         files: Vec<String>,
@@ -316,6 +365,8 @@ pub struct TaskProgress {
     pub commit: Option<String>,
     pub check: Option<Check>,
     pub report: String,
+    /// Files it changed that decide what its own check runs.
+    pub steers: Vec<String>,
     /// Everybody who worked on it, together.
     pub usd: f64,
 }
@@ -334,6 +385,8 @@ pub struct Swarm {
     pub notes: Vec<SwarmNote>,
     pub paused: Option<(PauseReason, String)>,
     pub review: Option<Review>,
+    /// What the review wants repaired.
+    pub findings: Vec<String>,
     /// The check of the finished whole.
     pub check: Option<Check>,
     /// What every call of it cost. Calls without a known price are counted in `unpriced`.
@@ -411,22 +464,15 @@ impl Swarm {
                 self.plan.budget_usd = *budget_usd;
                 self.paused = None;
                 self.phase = SwarmPhase::Running;
-                // Who was stopped gets another chance; whatever ran when the program ended
-                // starts again in its own copy.
-                for progress in &mut self.progress {
-                    if matches!(progress.state, TaskState::Stopped | TaskState::Working | TaskState::Checking)
-                    {
-                        progress.state = TaskState::Waiting;
-                    }
-                }
             }
             SwarmStep::Noted { note } => self.notes.push(note.clone()),
             SwarmStep::Reviewing { agent } => {
                 self.agents.insert(agent.clone(), None);
                 self.phase = SwarmPhase::Reviewing;
             }
-            SwarmStep::Reviewed { review } => {
+            SwarmStep::Reviewed { review, findings } => {
                 self.review = Some(review.clone());
+                self.findings.clone_from(findings);
                 self.phase = SwarmPhase::Running;
             }
             SwarmStep::TaskAdded { task } => {
@@ -438,13 +484,14 @@ impl Swarm {
                 self.phase = SwarmPhase::Finished;
             }
             SwarmStep::Applied { .. } => self.phase = SwarmPhase::Applied,
-            SwarmStep::WouldLose { .. } | SwarmStep::NotApplied { .. } => {}
+            SwarmStep::Applying | SwarmStep::WouldLose { .. } | SwarmStep::NotApplied { .. } => {}
             SwarmStep::TaskStarted { task, .. }
             | SwarmStep::TaskChecking { task }
             | SwarmStep::TaskReturned { task, .. }
             | SwarmStep::TaskLanded { task, .. }
             | SwarmStep::TaskFailed { task, .. }
-            | SwarmStep::TaskStopped { task } => {
+            | SwarmStep::TaskStopped { task }
+            | SwarmStep::TaskRested { task } => {
                 if let Some(at) = self.position(task) {
                     self.task_step(at, step);
                 }
@@ -468,12 +515,13 @@ impl Swarm {
                 progress.returned += 1;
                 progress.problem = Some((reason.clone(), output.clone()));
             }
-            SwarmStep::TaskLanded { commit, files, check, report, .. } => {
+            SwarmStep::TaskLanded { commit, files, check, report, steers, .. } => {
                 progress.state = TaskState::Landed;
                 progress.commit.clone_from(commit);
                 progress.files = *files;
                 progress.check.clone_from(check);
                 progress.report.clone_from(report);
+                progress.steers.clone_from(steers);
             }
             SwarmStep::TaskFailed { reason, .. } => {
                 progress.state = TaskState::Failed;
@@ -481,8 +529,14 @@ impl Swarm {
                 progress.problem = Some((reason.clone(), output));
             }
             SwarmStep::TaskStopped { .. } => progress.state = TaskState::Stopped,
+            SwarmStep::TaskRested { .. } => progress.state = TaskState::Waiting,
             _ => {}
         }
+    }
+
+    /// Where the task with this name stands.
+    pub fn progress_of(&self, task: &str) -> Option<&TaskProgress> {
+        self.progress.get(self.position(task)?)
     }
 
     pub fn position(&self, task: &str) -> Option<usize> {
@@ -566,6 +620,7 @@ mod tests {
             files: FileCount::default(),
             check: None,
             report: String::new(),
+            steers: vec![],
         })
     }
 
@@ -627,14 +682,15 @@ mod tests {
     }
 
     #[test]
-    fn what_ran_when_the_program_ended_waits_again() {
+    fn a_worker_that_rests_uses_up_no_try() {
         let mut events = a_run();
+        events.push(step(SwarmStep::Paused { reason: PauseReason::Budget, detail: "spent".into() }));
+        events.push(step(SwarmStep::TaskRested { task: "b".into() }));
         events.push(step(SwarmStep::WentOn { budget_usd: 5.0 }));
         let swarm = Swarm::from_events(&events).unwrap();
-        let states: Vec<TaskState> = swarm.progress.iter().map(|progress| progress.state).collect();
-        assert_eq!(states, [TaskState::Landed, TaskState::Waiting, TaskState::Waiting]);
-        assert_eq!(swarm.plan.budget_usd, 5.0);
-        assert_eq!(swarm.progress[1].returned, 1, "tries count on");
+        let b = &swarm.progress[1];
+        assert_eq!((b.state, b.returned, b.agent.as_deref()), (TaskState::Waiting, 1, Some("a4")));
+        assert_eq!((swarm.phase, swarm.plan.budget_usd), (SwarmPhase::Running, 5.0));
     }
 
     #[test]

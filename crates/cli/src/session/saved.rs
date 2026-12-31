@@ -71,6 +71,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         agents: replay.agents,
         schedules: replay.schedules,
         goal: replay.goal,
+        swarm: replay.swarm,
     })
 }
 

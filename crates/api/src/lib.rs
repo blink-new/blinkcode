@@ -7,12 +7,14 @@ mod command;
 mod files;
 mod model;
 mod session;
+mod shell;
 mod tool;
 
 pub use command::{
-    CommandError, CommandOutput, CommandRequest, CommandRunner, Confinement, RunningCommand, Stream,
+    CommandError, CommandOutput, CommandRequest, CommandRunner, Confinement, LetGo, RunningCommand, Stream,
 };
 pub use files::{FileChange, FileJournal};
 pub use model::{ModelClient, ModelError, ModelStream};
 pub use session::{AgentRequest, Isolation, SessionHost};
+pub use shell::shell_line;
 pub use tool::{Tool, ToolContext, ToolError, ToolOutput};

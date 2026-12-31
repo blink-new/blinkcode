@@ -4,15 +4,19 @@ use std::{
     collections::HashMap,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
 };
 
-use blinkcode_api::{ToolContext, ToolError};
+use blinkcode_api::{Confinement, ToolContext, ToolError};
 use blinkcode_protocol::ToolSpec;
 use serde_json::{Value, json};
 
-use crate::{ToolOptions, shell::Shells};
+use crate::{Helper, ToolOptions, place::Place, shell::Shells};
+
+/// A call among those of all agents: whose it is, and its id. Services that number their calls give
+/// those of several agents the same ids.
+pub(crate) type CallName = (Option<String>, String);
 
 /// What the tools of one session share.
 pub struct Shared {
@@ -20,14 +24,25 @@ pub struct Shared {
     /// Where the shell of each agent is. Absent while it is in the project folder.
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
     /// Where the paths of each call led when it asked for permission.
-    pub(crate) asked: Mutex<HashMap<String, Vec<PathBuf>>>,
-    pub(crate) shells: Shells,
+    pub(crate) asked: Mutex<HashMap<CallName, Vec<Place>>>,
+    pub(crate) shells: Arc<Shells>,
 }
 
 impl Shared {
     pub(crate) fn new(options: ToolOptions) -> Self {
-        let shells = Shells::new(options.keep_running);
+        let shells = Shells::new(options.keep_running, &options.background);
         Self { options, folders: Mutex::default(), asked: Mutex::default(), shells }
+    }
+
+    /// What holds for a program that runs by itself after an edit. An edit that is held to a place
+    /// of its own, such as a worker's in its copy of the project, takes the program along: it reads
+    /// settings that the same worker can change.
+    pub(crate) fn hold(&self, context: &ToolContext, helper: Helper) -> Option<Confinement> {
+        let usual = (self.options.helpers)(context.session.permission_mode(), helper)?;
+        Some(match &context.confinement {
+            own @ Confinement::Sandbox { .. } => own.clone(),
+            Confinement::None => usual,
+        })
     }
 
     /// The folder relative paths start from: where the agent's last command left the shell.

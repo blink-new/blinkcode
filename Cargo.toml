@@ -24,6 +24,7 @@ blinkcode-protocol = { path = "crates/protocol" }
 blinkcode-testkit = { path = "crates/testkit" }
 blinkcode-sandbox = { path = "crates/sandbox" }
 blinkcode-store = { path = "crates/store" }
+blinkcode-swarm = { path = "crates/swarm" }
 blinkcode-tui = { path = "crates/tui" }
 blinkcode-update = { path = "crates/update" }
 

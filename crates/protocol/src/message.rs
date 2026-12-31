@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cut::{floor, named_in};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -71,6 +73,12 @@ pub const PROGRAM_MARKS: [&str; 5] =
 /// A command the person ran themselves, and what it printed.
 pub const OWN_COMMAND: &str = "<own-command>\n";
 
+/// Bytes of a result that isn't worth clearing. What takes its place is shorter.
+const SHORT_RESULT: usize = 400;
+const CLEARED: &str = "[Cleared to make room";
+/// Tools that change nothing, so that a call can be made again at any time.
+const ONLY_READ: [&str; 3] = ["Read", "Grep", "Glob"];
+
 impl Message {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
         Self { role, parts: vec![Part::Text { text: text.into() }] }
@@ -91,27 +99,45 @@ impl Message {
         })
     }
 
-    /// Makes room: long tool results are replaced by a line that says so, but not a skill. Whoever replays a
-    /// session does the same, so that a resumed conversation is byte for byte what it was.
-    pub fn clear_results(&mut self) {
-        const CLEARED: &str = "[This result was cleared to make room. Run the call again if you need it.]";
+    /// Makes room: long tool results are replaced by a line that says where they are, but not a
+    /// skill. Whoever replays a session does the same, so that a resumed conversation is byte for
+    /// byte what it was. `calls` is the message with the calls these results answer.
+    ///
+    /// Only reading is ever asked for again. A command may have moved a database or pushed a
+    /// branch, so what it said is kept: `keep` puts a text into a file and gives its place.
+    pub fn clear_results(&mut self, calls: Option<&Self>, keep: &mut dyn FnMut(&str) -> Option<String>) {
         for part in &mut self.parts {
             let Part::ToolResult(result) = part else { continue };
             // What the work goes by is no old result.
             let is_skill = |content: &ToolContent| matches!(content, ToolContent::Text { text } if text.starts_with("<skill name="));
-            if result.content.first().is_some_and(is_skill) {
+            let size = |content: &ToolContent| match content {
+                ToolContent::Text { text } | ToolContent::Image { data: text, .. } => text.len(),
+            };
+            if result.content.first().is_some_and(is_skill)
+                || result.content.iter().map(size).sum::<usize>() <= SHORT_RESULT
+            {
                 continue;
             }
-            let size: usize = result
-                .content
-                .iter()
-                .map(|content| match content {
-                    ToolContent::Text { text } | ToolContent::Image { data: text, .. } => text.len(),
-                })
-                .sum();
-            if size > 4 * CLEARED.len() {
-                result.content = vec![ToolContent::Text { text: CLEARED.into() }];
+            let text = result.text();
+            if text.contains(CLEARED) {
+                continue;
             }
+            let call = calls.and_then(|calls| calls.tool_calls().find(|call| call.id == result.call_id));
+            let line = if call.is_some_and(|call| ONLY_READ.contains(&call.name.as_str())) {
+                format!("{CLEARED}. Read it again if you need it.]")
+            } else if let Some(whole) = named_in(&text) {
+                format!("{CLEARED}. {whole}]")
+            } else if let Some(place) = keep(&text) {
+                format!("{CLEARED}. All of it is in {place}.]")
+            } else {
+                format!("{CLEARED}, and not kept. Don't repeat a command only to see this again.]")
+            };
+            // Why something failed is short, and worth more than that it did.
+            let line = match text.lines().next().filter(|_| result.is_error) {
+                Some(first) => format!("{}\n{line}", &first[..floor(first, SHORT_RESULT / 2)]),
+                None => line,
+            };
+            result.content = vec![ToolContent::Text { text: line }];
         }
     }
 
@@ -140,6 +166,15 @@ impl Message {
 }
 
 impl ToolResult {
+    /// Its texts, one below the other.
+    pub fn text(&self) -> String {
+        let texts = self.content.iter().filter_map(|content| match content {
+            ToolContent::Text { text } => Some(text.as_str()),
+            ToolContent::Image { .. } => None,
+        });
+        texts.collect::<Vec<_>>().join("\n")
+    }
+
     pub fn ok(call_id: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             call_id: call_id.into(),
@@ -164,12 +199,54 @@ mod tests {
         let text = Part::Text { text: "y".repeat(5_000) };
         let parts = vec![Part::ToolResult(long), Part::ToolResult(short.clone()), text.clone()];
         let mut message = Message { role: Role::Tool, parts };
-        message.clear_results();
+        message.clear_results(None, &mut |_| None);
         let Part::ToolResult(cleared) = &message.parts[0] else { panic!() };
         assert!(cleared.is_error && cleared.call_id == "a" && cleared.content.len() == 1);
         assert_eq!(message.parts[1..], [Part::ToolResult(short), text]);
         let once = message.clone();
-        message.clear_results();
+        message.clear_results(None, &mut |_| panic!("nothing is left to keep"));
         assert_eq!(message, once);
+    }
+
+    /// Nobody is asked to run a migration a second time to see what it said.
+    #[test]
+    fn what_a_command_said_is_kept_and_named() {
+        let names = ["Bash", "Read", "mcp__db__migrate", "Bash", "Bash"];
+        let ids = ["a", "b", "c", "d", "e"];
+        let calls = ids.iter().zip(names).map(|(id, name)| {
+            Part::ToolCall(ToolCall { id: (*id).into(), name: name.into(), arguments: "{}".into() })
+        });
+        let calls = Message { role: Role::Assistant, parts: calls.collect() };
+        let long = |what: &str| format!("{what}\n{}", "row\n".repeat(500));
+        let place = "The whole output is in /out/shell_1.txt.";
+        let results = [
+            ToolResult::ok("a", long("moved")),
+            ToolResult::ok("b", long("file")),
+            ToolResult::ok("c", long("server")),
+            ToolResult::ok("d", crate::cut::cut(&long("output"), 600, place).unwrap()),
+            ToolResult::error("e", long("relation exists")),
+        ];
+        let parts = results.into_iter().map(Part::ToolResult).collect();
+        let mut message = Message { role: Role::Tool, parts };
+        let mut kept = Vec::new();
+        message.clear_results(Some(&calls), &mut |text| {
+            kept.push(text.lines().next().unwrap().to_owned());
+            Some(format!("/out/{}.txt", kept.len()))
+        });
+        let lines = message.parts.iter().map(|part| match part {
+            Part::ToolResult(result) => result.text(),
+            _ => panic!("{part:?}"),
+        });
+        assert_eq!(
+            lines.collect::<Vec<_>>(),
+            [
+                "[Cleared to make room. All of it is in /out/1.txt.]",
+                "[Cleared to make room. Read it again if you need it.]",
+                "[Cleared to make room. All of it is in /out/2.txt.]",
+                "[Cleared to make room. The whole output is in /out/shell_1.txt.]",
+                "relation exists\n[Cleared to make room. All of it is in /out/3.txt.]",
+            ]
+        );
+        assert_eq!(kept, ["moved", "server", "relation exists"]);
     }
 }

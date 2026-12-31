@@ -30,8 +30,6 @@ use crate::{
 
 /// Calls that only read run side by side, up to this many.
 const SIDE_BY_SIDE: usize = 10;
-/// How long an interrupted tool may take to clean up and say what it had done.
-const GRACE: Duration = Duration::from_secs(2);
 /// A last line of defence. Tools limit their results far below this and say where the rest is.
 const LONGEST_RESULT: usize = 400_000;
 
@@ -40,6 +38,8 @@ pub(crate) struct CallsDone {
     pub results: Vec<ToolResult>,
     /// Every call was unreadable, so the answer brought the work no further.
     pub all_unreadable: bool,
+    /// A call that ends the agent's work went well, and so did all others.
+    pub is_over: bool,
 }
 
 pub(crate) enum Plan {
@@ -97,8 +97,11 @@ impl AgentHost {
                     result.unwrap_or_else(|| ToolResult::error(&call.id, "The tool stopped by itself."));
                 hinted(result, plan, guard)
             })
-            .collect();
-        CallsDone { results, all_unreadable }
+            .collect::<Vec<ToolResult>>();
+        let ends = |plan: &Plan| matches!(plan, Plan::Run(ready) if ready.tool.ends_work());
+        // An edit that failed beside it leaves something to do, whatever the last call says.
+        let is_over = plans.iter().any(ends) && results.iter().all(|result| !result.is_error);
+        CallsDone { results, all_unreadable, is_over }
     }
 
     fn plan(&self, calls: &[ToolCall]) -> Vec<Plan> {
@@ -213,6 +216,10 @@ impl AgentHost {
         let watch = self.watch(&id, &access, &context.confinement).await;
         let began = self.shared.evidence.now();
         let started = Instant::now();
+        // Its proof must stand without a server it left running, and nothing goes on after it.
+        if ready.tool.ends_work() {
+            self.end_background().await;
+        }
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
         let took = started.elapsed();
         self.note_evidence(&access, &outcome, began, watch).await;
@@ -319,6 +326,7 @@ impl AgentHost {
                 readable: vec![],
                 unix_sockets: vec![],
                 network: false,
+                only_hosts: None,
             },
             files: Arc::clone(&self.place.files),
             session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
@@ -429,7 +437,7 @@ impl AgentHost {
         tokio::pin!(run);
         let out_of_time = async {
             cancel.cancelled().await;
-            tokio::time::sleep(GRACE).await;
+            tokio::time::sleep(ready.tool.time_to_stop()).await;
         };
         tokio::pin!(out_of_time);
         let outcome = loop {

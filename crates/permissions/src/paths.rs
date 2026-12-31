@@ -27,6 +27,10 @@ pub struct Places {
     pub(crate) private: Vec<PathBuf>,
     /// Folders inside those that hold no keys.
     open: Vec<PathBuf>,
+    /// What the settings keep commands from changing (`sandbox.readOnly`) and from reading
+    /// (`sandbox.unreadable`): the names there, and where they lead.
+    pub(crate) kept: Vec<PathBuf>,
+    pub(crate) shut: Vec<PathBuf>,
     temp: Vec<PathBuf>,
     /// Where each folder led when it was first named. A command can put a link in the place of one
     /// later, so none is resolved a second time.
@@ -74,7 +78,15 @@ impl Places {
         for folder in writable(config) {
             places.lead(folder);
         }
-        let places = places.with_folder(&project.cwd).with_own(&paths.config).with_own(&paths.data);
+        let sandbox = &config.settings().sandbox;
+        let named = |list: &[String]| -> Vec<PathBuf> {
+            list.iter().map(|text| paths.resolve(&project.root, text)).collect()
+        };
+        let places = places
+            .with_closed(named(&sandbox.read_only), named(&sandbox.unreadable))
+            .with_folder(&project.cwd)
+            .with_own(&paths.config)
+            .with_own(&paths.data);
         let added = &config.settings().permissions.additional_directories;
         added.iter().fold(places, |places, folder| places.with_folder(paths.resolve(&project.cwd, folder)))
     }
@@ -153,12 +165,50 @@ impl Places {
         self
     }
 
+    /// Places that the settings close for commands: nothing changes the first ones, and nothing reads
+    /// the others.
+    #[must_use]
+    pub fn with_closed(mut self, read_only: Vec<PathBuf>, unreadable: Vec<PathBuf>) -> Self {
+        for place in read_only {
+            self.kept.push(straight(&place));
+            let real = self.lead(place);
+            self.kept.push(real);
+        }
+        for place in &unreadable {
+            self.shut.push(straight(place));
+            let real = self.lead(place.clone());
+            self.shut.push(real);
+        }
+        let shut = self.shut.clone();
+        self.with_private(shut)
+    }
+
+    /// Whether the settings keep commands from changing it, or from reading it.
+    pub(crate) fn is_kept(&self, path: &Path) -> bool {
+        self.kept.iter().any(|place| path.starts_with(place))
+    }
+
+    pub(crate) fn is_shut(&self, path: &Path) -> bool {
+        self.shut.iter().any(|place| path.starts_with(place))
+    }
+
+    /// The places that the settings close for commands, as the sandbox takes them: those they may
+    /// not change, and those they may not read.
+    pub fn closed(&self) -> (&[PathBuf], &[PathBuf]) {
+        (&self.kept, &self.shut)
+    }
+
     /// Whether keys and logins are kept there.
     pub(crate) fn is_private(&self, path: &Path) -> bool {
         let deepest = |places: &[PathBuf]| {
             places.iter().filter(|place| path.starts_with(place)).map(|place| place.as_os_str().len()).max()
         };
         deepest(&self.private) > deepest(&self.open)
+    }
+
+    /// All folders for temporary files, resolved.
+    pub(crate) fn temps(&self) -> &[PathBuf] {
+        &self.temp
     }
 
     pub(crate) fn temp(&self) -> &Path {

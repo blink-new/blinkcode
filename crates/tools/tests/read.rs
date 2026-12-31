@@ -9,12 +9,16 @@ use std::io::Cursor;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use blinkcode_api::Confinement;
 #[cfg(unix)]
+use blinkcode_api::ToolContext;
+#[cfg(unix)]
 use blinkcode_protocol::Access;
 use blinkcode_protocol::ToolContent;
 use blinkcode_testkit::pdf;
 use image::{DynamicImage, GenericImageView, ImageFormat, RgbImage, RgbaImage};
 use serde_json::{Value, json};
 use support::Bench;
+#[cfg(unix)]
+use support::text;
 
 fn numbered(count: usize) -> String {
     (1..=count).map(|n| format!("line {n}\n")).collect()
@@ -338,6 +342,7 @@ async fn a_hidden_file_is_refused() {
         readable: vec![],
         unix_sockets: vec![],
         network: false,
+        only_hosts: None,
     };
     assert!(bench.err("Read", json!({"file_path": "keys/id"})).await.contains("may not be read"));
     #[cfg(unix)]
@@ -345,6 +350,34 @@ async fn a_hidden_file_is_refused() {
         std::os::unix::fs::symlink(&secret, bench.root().join("harmless")).unwrap();
         assert!(bench.err("Read", json!({"file_path": "harmless"})).await.contains("may not be read"));
     }
+}
+
+/// Two agents side by side, whose service numbers their calls: neither gets in the way of the
+/// other's, and neither takes the look at a moved path away from it.
+#[cfg(unix)]
+#[tokio::test]
+async fn calls_of_two_agents_with_one_id_are_two_calls() {
+    let bench = Bench::new();
+    bench.write("safe/a.txt", "safe");
+    bench.write("other/a.txt", "other");
+    let link = bench.root().join("link");
+    std::os::unix::fs::symlink("safe", &link).unwrap();
+    let tool = bench.tool("Read");
+    let of = |agent: &str| ToolContext { agent_id: Some(agent.into()), ..bench.context() };
+    let (first, second) = (json!({"file_path": "link/a.txt"}), json!({"file_path": "safe/a.txt"}));
+
+    tool.access(&first, &of("a1")).unwrap();
+    tool.access(&second, &of("a2")).unwrap();
+    assert!(text(&tool.run(first.clone(), of("a1")).await.unwrap()).contains("safe"));
+    assert!(text(&tool.run(second.clone(), of("a2")).await.unwrap()).contains("safe"));
+
+    tool.access(&first, &of("a1")).unwrap();
+    tool.access(&second, &of("a2")).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("other", &link).unwrap();
+    tool.run(second, of("a2")).await.unwrap();
+    let error = tool.run(first, of("a1")).await.unwrap_err().to_string();
+    assert!(error.contains("leads somewhere else"), "{error}");
 }
 
 /// STATE-104, STATE-110, SAFE-036: what runs is what was asked about.
@@ -359,7 +392,7 @@ async fn a_path_that_moved_after_the_question_is_refused() {
     let input = json!({"file_path": "link/a.txt"});
     assert_eq!(
         tool.access(&input, &context).unwrap(),
-        Access::Read { paths: vec![bench.root().join("link/a.txt")] }
+        Access::Read { paths: vec![bench.root().join("link/a.txt"), bench.root().join("safe/a.txt")] }
     );
     std::fs::remove_file(bench.root().join("link")).unwrap();
     std::os::unix::fs::symlink("other", bench.root().join("link")).unwrap();

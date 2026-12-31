@@ -8,7 +8,10 @@ use std::{
 
 use blinkcode_api::{Confinement, ToolContext, ToolError};
 
-use crate::tool::{Shared, lock};
+use crate::{
+    place::{Folder, Place},
+    tool::{CallName, Shared, lock},
+};
 
 /// Looking for a similar name must not take longer than being told that there is none.
 const TIME_TO_LOOK: Duration = Duration::from_millis(300);
@@ -22,8 +25,11 @@ impl Shared {
     }
 
     /// Like [`path`](Self::path), and remember where it really leads for [`Self::claim`].
-    pub(crate) fn ask_for(&self, given: &str, context: &ToolContext) -> Result<PathBuf, ToolError> {
-        self.ask_for_all(&[given], context).map(|mut paths| paths.remove(0))
+    ///
+    /// That place is among the paths when it has another name. Whoever judges the call looks at the disk a moment
+    /// later, when the path may lead elsewhere, and must say yes to the place that will be opened.
+    pub(crate) fn ask_for(&self, given: &str, context: &ToolContext) -> Result<Vec<PathBuf>, ToolError> {
+        self.ask_for_all(&[given], context)
     }
 
     pub(crate) fn ask_for_all(
@@ -31,45 +37,55 @@ impl Shared {
         given: &[&str],
         context: &ToolContext,
     ) -> Result<Vec<PathBuf>, ToolError> {
-        let paths: Vec<PathBuf> =
-            given.iter().map(|given| self.path(given, context)).collect::<Result<_, _>>()?;
+        let places = self.places(given, context)?;
+        let mut paths: Vec<PathBuf> = places.iter().map(|place| place.to_path_buf()).collect();
+        for place in &places {
+            if !paths.iter().any(|path| path == place.real()) {
+                paths.push(place.real().to_owned());
+            }
+        }
         let mut asked = lock(&self.asked);
         // Calls that were refused never come back for theirs.
         if asked.len() > 1000 {
             asked.clear();
         }
-        asked.insert(context.call_id.clone(), paths.iter().map(|path| real(path)).collect());
+        asked.insert(name_of(context), places);
         Ok(paths)
     }
 
     /// The path of a call that may run now. It must still lead where it led when the person
-    /// or a rule allowed it: a folder may have become a symlink in between.
-    pub(crate) fn claim(&self, given: &str, context: &ToolContext) -> Result<PathBuf, ToolError> {
+    /// or a rule allowed it: a folder may have become a symlink in between. What happens after this
+    /// moment changes nothing, because the [`Place`] that was judged is opened, and no link on the way.
+    pub(crate) fn claim(&self, given: &str, context: &ToolContext) -> Result<Place, ToolError> {
         self.claim_all(&[given], context).map(|mut paths| paths.remove(0))
     }
 
-    pub(crate) fn claim_all(&self, given: &[&str], context: &ToolContext) -> Result<Vec<PathBuf>, ToolError> {
-        let paths: Vec<PathBuf> =
-            given.iter().map(|given| self.path(given, context)).collect::<Result<_, _>>()?;
-        let asked = lock(&self.asked).remove(&context.call_id);
-        for (index, path) in paths.iter().enumerate() {
-            if asked.as_ref().is_some_and(|asked| asked.get(index) != Some(&real(path))) {
+    pub(crate) fn claim_all(&self, given: &[&str], context: &ToolContext) -> Result<Vec<Place>, ToolError> {
+        let now = self.places(given, context)?;
+        // The very ones that were judged. Looking again only shows whether the person would still mean them.
+        let places = lock(&self.asked).remove(&name_of(context)).unwrap_or_default();
+        for (index, path) in now.iter().enumerate() {
+            if places.get(index) != Some(path) {
                 let path = path.display();
                 return Err(ToolError::Failed(format!(
                     "{path} leads somewhere else than when this call was allowed. Nothing was done; call again."
                 )));
             }
-            if is_hidden(path, self.confinement(path, context)) {
+            if is_hidden(path, self.confinement(path.real(), context)) {
                 return Err(ToolError::Failed(format!("{} may not be read.", path.display())));
             }
         }
-        Ok(paths)
+        Ok(places)
     }
 
-    /// What holds for reading at `path`. Our own data is hidden from commands, and with it the
+    fn places(&self, given: &[&str], context: &ToolContext) -> Result<Vec<Place>, ToolError> {
+        given.iter().map(|given| self.path(given, context).map(Place::of)).collect()
+    }
+
+    /// What holds for reading at a place, by its real path. Our own data is hidden from commands, and with it the
     /// outputs of this session. The model gets their names from us, so it may read those.
-    pub(crate) fn confinement<'a>(&self, path: &Path, context: &'a ToolContext) -> &'a Confinement {
-        if real(path).starts_with(real(&self.options.output_folder)) {
+    pub(crate) fn confinement<'a>(&self, real_path: &Path, context: &'a ToolContext) -> &'a Confinement {
+        if real_path.starts_with(real(&self.options.output_folder)) {
             return &Confinement::None;
         }
         &context.confinement
@@ -79,6 +95,10 @@ impl Shared {
     pub(crate) fn shown(&self, path: &Path, context: &ToolContext) -> String {
         short(path, &self.folder(context))
     }
+}
+
+fn name_of(context: &ToolContext) -> CallName {
+    (context.agent_id.clone(), context.call_id.clone())
 }
 
 pub fn absolute(given: &str, folder: &Path) -> Result<PathBuf, ToolError> {
@@ -140,15 +160,15 @@ pub fn real(path: &Path) -> PathBuf {
 }
 
 /// Windows gives real paths as `\\?\C:\…`, which other programs refuse.
-fn plain(path: PathBuf) -> PathBuf {
+pub fn plain(path: PathBuf) -> PathBuf {
     match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
         Some(text) if !text.starts_with("UNC") => PathBuf::from(text),
         _ => path,
     }
 }
 
-pub fn is_hidden(path: &Path, confinement: &Confinement) -> bool {
-    let real = real(path);
+pub fn is_hidden(path: &Place, confinement: &Confinement) -> bool {
+    let real = path.real();
     // The variables and the memory of running programs, our own keys among them. No rule and no
     // mode opens these.
     if real.starts_with("/proc")
@@ -182,7 +202,7 @@ pub fn printable(name: &str) -> String {
 }
 
 /// The answer to a path that does not exist: what it was, and what may have been meant.
-pub fn missing(path: &Path, folder: &Path, context: &ToolContext) -> ToolError {
+pub fn missing(path: &Place, folder: &Path, context: &ToolContext) -> ToolError {
     let project = context.cwd.as_path();
     let mut text = format!("{} does not exist.", short(path, folder));
     if folder != project {
@@ -202,7 +222,7 @@ fn nearest_folder(path: &Path) -> Option<&Path> {
     path.ancestors().skip(1).find(|parent| parent.is_dir())
 }
 
-fn similar(path: &Path, folder: &Path, project: &Path, confinement: &Confinement) -> Vec<PathBuf> {
+fn similar(path: &Place, folder: &Path, project: &Path, confinement: &Confinement) -> Vec<PathBuf> {
     let Some(name) = path.file_name() else { return Vec::new() };
     // The same relative path from the other starting point, and `/src/a.rs` for `src/a.rs`.
     let relative = path.strip_prefix(folder).or_else(|_| path.strip_prefix(project)).unwrap_or(path);
@@ -211,21 +231,23 @@ fn similar(path: &Path, folder: &Path, project: &Path, confinement: &Confinement
     let mut found: Vec<PathBuf> =
         [project.join(&relative), folder.join(&relative)].into_iter().filter(|p| p.exists()).collect();
 
-    if let Some(Ok(entries)) = path.parent().map(std::fs::read_dir) {
-        found
-            .extend(entries.flatten().take(10_000).filter(|e| alike(&e.file_name(), name)).map(|e| e.path()));
+    let beside = path.real().parent().and_then(|folder| Folder::open(folder).ok()?.names().ok());
+    if let (Some(names), Some(folder)) = (beside, path.parent()) {
+        let alike = names.iter().filter(|(there, _)| alike(there, name));
+        found.extend(alike.map(|(there, _)| folder.join(there)));
     }
     if found.is_empty() {
         let until = Instant::now() + TIME_TO_LOOK;
         let wanted = squeeze(name);
-        let mut elsewhere: Vec<PathBuf> = crate::walk::files(project, confinement, Box::new(|_| false))
-            .build()
-            .take_while(|_| Instant::now() < until)
-            .flatten()
-            .filter(|entry| squeeze(entry.file_name()) == wanted)
-            .map(ignore::DirEntry::into_path)
-            .take(200)
-            .collect();
+        let mut elsewhere: Vec<PathBuf> =
+            crate::walk::files(&Place::of(project.to_owned()), confinement, Box::new(|_| false))
+                .build()
+                .take_while(|_| Instant::now() < until)
+                .flatten()
+                .filter(|entry| squeeze(entry.file_name()) == wanted)
+                .map(ignore::DirEntry::into_path)
+                .take(200)
+                .collect();
         // The one that shares the most folders with the wrong path comes first.
         elsewhere.sort_by_cached_key(|found| (std::cmp::Reverse(shared_ending(found, path)), found.clone()));
         found.extend(elsewhere);

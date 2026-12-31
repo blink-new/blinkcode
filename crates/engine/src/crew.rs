@@ -6,6 +6,7 @@
 
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -33,6 +34,8 @@ use crate::{
 
 mod many;
 mod orders;
+
+pub(crate) use orders::Working;
 
 const NOTE: &str = include_str!("agent-note.md");
 const COPY_NOTE: &str = "From here on you are an agent with a copy of this conversation, started for one piece of side work. The other one goes on with the main work and reads only your last message. Do what follows and nothing else, don't go on with what was going on above, and report what you did or found in your last message.";
@@ -160,6 +163,10 @@ pub(crate) struct Crew {
 pub(crate) struct Order {
     pub kind: AgentDefinition,
     pub prompt: String,
+    /// Files put behind the prompt, as if it had read them. A rule against one still counts.
+    pub shows: Vec<PathBuf>,
+    /// What it hears before the last step it has, in place of the usual words.
+    pub last_word: Option<String>,
     /// A few words for the screen. Empty shows the name of the kind.
     pub title: String,
     /// Wins over the model of the kind.
@@ -476,6 +483,8 @@ impl AgentHost {
             opening: None,
             tools: Vec::new(),
             heard: None,
+            shows: Vec::new(),
+            last_word: None,
             counted: true,
             stop: lock(&self.turn).clone(),
         })
@@ -514,6 +523,8 @@ impl AgentHost {
             opening: None,
             tools: Vec::new(),
             heard: None,
+            shows: Vec::new(),
+            last_word: None,
             counted: true,
             stop: CancellationToken::new(),
         };
@@ -527,7 +538,20 @@ impl AgentHost {
     fn enlist(self: &Arc<Self>, order: Order) -> Result<String, String> {
         let crew = &self.shared.crew;
         let task = order.task();
-        let Order { kind, prompt: words, title, model, place, opening, tools, heard, counted, stop } = order;
+        let Order {
+            kind,
+            prompt: words,
+            title,
+            model,
+            place,
+            opening,
+            tools,
+            heard,
+            counted,
+            stop,
+            shows,
+            last_word,
+        } = order;
         let using = lock(&self.wanted).clone();
         let model = match model {
             Some(name) => self.shared.parts.catalog.find(&name)?,
@@ -566,6 +590,8 @@ impl AgentHost {
             host.place = place;
             host.purses = purses;
             host.heard = Mutex::new(heard);
+            host.shows = Mutex::new(shows);
+            host.last_word = last_word;
             host.wanted = Mutex::new(Wanted { model: model.clone(), effort });
             host.parent = Some(Arc::clone(self));
             host.depth = self.depth + 1;
@@ -848,7 +874,9 @@ impl AgentHost {
             calls => format!("It made {calls} tool calls."),
         };
         let mut text = format!("Agent {id} {state}. {used}");
-        if let Some(error) = agent.last_error.as_ref().filter(|_| outcome == TurnOutcome::Failed) {
+        // Of several limits it says which one, and what helps.
+        let has_error = matches!(outcome, TurnOutcome::Failed | TurnOutcome::BudgetLimit);
+        if let Some(error) = agent.last_error.as_ref().filter(|_| has_error) {
             text.push_str(&format!(" The reason: {error}"));
         }
         let words = agent.history.last_answer();
@@ -862,7 +890,7 @@ impl AgentHost {
         }
         let why = if outcome == TurnOutcome::Done { "ask it more" } else { "go on with it" };
         text.push_str(&format!("\n\nTo {why}, call Task with `resume` set to {id}. It remembers its work."));
-        let error = agent.last_error.clone().filter(|_| outcome == TurnOutcome::Failed);
+        let error = agent.last_error.clone().filter(|_| has_error);
         Report { text, outcome, words, error, by_person }
     }
 

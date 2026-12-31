@@ -10,7 +10,7 @@ use blinkcode_api::Confinement;
 use blinkcode_config::{Config, ProjectFiles, SandboxNetwork};
 use blinkcode_permissions::Hold;
 use blinkcode_protocol::PermissionMode;
-use blinkcode_tools::{Formatters, Helper, HoldHelpers, lsp::Servers};
+use blinkcode_tools::{Formatters, Helper, lsp::Servers};
 
 use super::trial::{SecondLook, Trial};
 
@@ -22,6 +22,15 @@ pub enum Refused {
     NeedsYes(String),
     /// In no mode, whatever the reason.
     Never(String),
+}
+
+/// Places that are closed besides, as the settings and the rules are at this moment.
+#[derive(Debug, Clone, Default)]
+pub struct Closed {
+    /// Nothing changes them.
+    pub read_only: Vec<PathBuf>,
+    /// Nothing reads them, because the settings or a rule say so.
+    pub unreadable: Vec<PathBuf>,
 }
 
 /// What holds the commands of a session, for scripts and for the status line.
@@ -82,10 +91,8 @@ impl Walls {
         folders.extend(repository_of(project));
         folders.extend(settings.writable.iter().map(place));
         let folders = folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect();
-        let mut hidden: Vec<PathBuf> = settings.unreadable.iter().map(place).collect();
-        hidden.push(config.paths().data.clone());
-        // Keys of other providers, as text, where there is no keychain.
-        hidden.push(config.paths().config.join("provider-keys.json"));
+        // The second one has keys of other providers, as text, where there is no keychain.
+        let hidden = vec![config.paths().data.clone(), config.paths().config.join("provider-keys.json")];
         let may_leave = settings.allow_unconfined != Some(false) && !settings.required;
         Self {
             folders,
@@ -159,16 +166,11 @@ impl Walls {
         self.trusted.then(|| Arc::new(Formatters::new(config.settings().formatters.clone())))
     }
 
-    /// What holds for programs that run by themselves after an edit.
-    pub fn helpers(&self) -> HoldHelpers {
-        let walls = self.clone();
-        Arc::new(move |mode, helper| walls.helper(mode, helper))
-    }
-
-    /// Nobody is asked about a helper. So without walls only those run that the person named, or
-    /// all of them in the mode that asks about nothing.
-    fn helper(&self, mode: PermissionMode, helper: Helper) -> Option<Confinement> {
-        match self.confinement(mode, &Hold::sandbox(), &[]) {
+    /// What holds for programs that run by themselves after an edit. Nobody is asked about one. So
+    /// without walls only those run that the person named, or all of them in the mode that asks about
+    /// nothing.
+    pub fn helper(&self, mode: PermissionMode, helper: Helper, closed: &Closed) -> Option<Confinement> {
+        match self.confinement(mode, &Hold::sandbox(), closed) {
             Ok(Confinement::None) | Err(Refused::NeedsYes(_)) => {
                 let runs = helper == Helper::Named || mode == PermissionMode::Bypass;
                 (runs && !self.cautious).then_some(Confinement::None)
@@ -180,7 +182,7 @@ impl Walls {
 
     /// Waits for the trial of the sandbox.
     pub fn held(&self, mode: PermissionMode, attended: bool) -> Held {
-        let why = match self.confinement(mode, &Hold::sandbox(), &[]) {
+        let why = match self.confinement(mode, &Hold::sandbox(), &Closed::default()) {
             Ok(Confinement::Sandbox { .. }) => return Held::Sandbox,
             Ok(Confinement::None) => "The sandbox is switched off in the settings.".into(),
             Err(Refused::NeedsYes(why)) => why,
@@ -192,12 +194,11 @@ impl Walls {
         if runs { Held::Outside(why) } else { Held::NoneRuns(why) }
     }
 
-    /// `refused_files` are those a rule keeps from being read.
     pub fn confinement(
         &self,
         mode: PermissionMode,
         hold: &Hold,
-        refused_files: &[PathBuf],
+        closed: &Closed,
     ) -> Result<Confinement, Refused> {
         let also_writable = match hold {
             Hold::Outside if self.may_leave => return Ok(Confinement::None),
@@ -223,14 +224,15 @@ impl Walls {
             writable.push("/tmp".into());
             writable.extend_from_slice(also_writable);
         }
-        let unreadable = [&*self.hidden, refused_files].concat();
+        let unreadable = [&*self.hidden, &*closed.unreadable].concat();
         Ok(Confinement::Sandbox {
             writable,
             unreadable,
-            read_only: vec![],
+            read_only: closed.read_only.clone(),
             readable: vec![],
             unix_sockets: vec![],
             network: false,
+            only_hosts: None,
         })
     }
 }
@@ -313,13 +315,18 @@ pub mod tests {
         Walls { is_on: false, ..walls }
     }
 
+    fn closed() -> Closed {
+        Closed { read_only: vec!["/project/vendor".into()], unreadable: vec!["/project/.env".into()] }
+    }
+
     #[test]
     fn what_holds_for_a_command() {
         let inside = Hold::Sandbox { also_writable: vec!["/named".into()] };
         let ask = Err(Refused::NeedsYes("There is no sandbox here.".into()));
         let open = Ok(Confinement::None);
         for mode in [Default, AcceptEdits, Auto, DontAsk, Bypass, Plan] {
-            let what = |walls: &Walls, hold: &Hold| walls.confinement(mode, hold, &["/project/.env".into()]);
+            let closed = closed();
+            let what = |walls: &Walls, hold: &Hold| walls.confinement(mode, hold, &closed);
             let places: &[&str] = if mode == Plan {
                 &["/data/outputs/commands"]
             } else {
@@ -328,10 +335,11 @@ pub mod tests {
             let confined = Ok(Confinement::Sandbox {
                 writable: places.iter().map(PathBuf::from).collect(),
                 unreadable: vec!["/data".into(), "/project/.env".into()],
-                read_only: vec![],
+                read_only: vec!["/project/vendor".into()],
                 readable: vec![],
                 unix_sockets: vec![],
                 network: false,
+                only_hosts: None,
             });
             let is_never = |answer| matches!(answer, Err(Refused::Never(_)));
 
@@ -356,14 +364,18 @@ pub mod tests {
         use Helper::{Found, Named};
         for mode in [Default, AcceptEdits, Auto, DontAsk, Bypass] {
             for helper in [Found, Named] {
-                let inside = walls().confinement(mode, &Hold::sandbox(), &[]).ok();
-                assert_eq!(walls().helper(mode, helper), inside, "{mode:?}");
+                let inside = walls().confinement(mode, &Hold::sandbox(), &closed()).ok();
+                assert_eq!(walls().helper(mode, helper, &closed()), inside, "{mode:?}");
                 let open = (helper == Named || mode == Bypass).then_some(Confinement::None);
                 for none in [without_a_sandbox(walls()), switched_off(walls())] {
-                    assert_eq!(none.helper(mode, helper), open, "{mode:?} {helper:?}");
-                    assert_eq!(Walls { cautious: true, ..none }.helper(mode, helper), None, "{mode:?}");
+                    assert_eq!(none.helper(mode, helper, &closed()), open, "{mode:?} {helper:?}");
+                    assert_eq!(
+                        Walls { cautious: true, ..none }.helper(mode, helper, &closed()),
+                        None,
+                        "{mode:?}"
+                    );
                 }
-                assert_eq!(nothing_leaves(without_a_sandbox(walls())).helper(mode, helper), None);
+                assert_eq!(nothing_leaves(without_a_sandbox(walls())).helper(mode, helper, &closed()), None);
             }
         }
     }

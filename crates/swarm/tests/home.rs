@@ -409,6 +409,34 @@ fn the_result_is_compared_with_what_the_person_has_now() {
     assert_eq!(files, [("a", Some(b"A\n".as_slice())), ("d", None), ("new", Some(b"n\n".as_slice()))]);
 }
 
+/// A rule names a file as the session writes its folder, which on Windows isn't how Git writes it.
+#[test]
+fn files_of_the_result_are_named_as_the_session_names_them() {
+    let project = Project::with_git(&[("sub/a.txt", "old")]);
+    let inside = project.root.join("sub");
+    // The second one has a `\\?\` in front on Windows.
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "links need a right there"))]
+    let mut given = vec![inside.clone(), inside.canonicalize().unwrap()];
+    #[cfg(unix)]
+    {
+        let link = project.all.path().join("link");
+        std::os::unix::fs::symlink(&inside, &link).unwrap();
+        given.push(link);
+    }
+    for (at, given) in given.iter().enumerate() {
+        let made = Home::make(&project.all.path().join(format!("data/{at}")), given).unwrap();
+        let commit = work(&made.home, "t", &made.base, &[("sub/a.txt", "new")]);
+        let landed = made.home.bring(&commit).unwrap().unwrap();
+        made.home.keep(&landed).unwrap();
+        let file = made.home.delivery(&made.base).unwrap().files.remove(0);
+        // Behind a link the folders above are others, so there it is the true name.
+        let expected =
+            if at < 2 { given.join("a.txt") } else { inside.canonicalize().unwrap().join("a.txt") };
+        assert_eq!(file.path, expected);
+        assert_eq!(fs::read_to_string(&file.path).unwrap(), "old");
+    }
+}
+
 #[test]
 fn numbers_and_contents_are_right() {
     let project = Project::with_git(&[("a", "1\n2\n3\n"), ("b", "x\n")]);
@@ -443,6 +471,27 @@ fn a_folder_that_exists_is_never_taken() {
     // A folder that no swarm made isn't deleted either.
     let error = Home::open(&project.root, &project.root).err().unwrap();
     assert!(!error.is_empty() && project.root.join("a").exists());
+}
+
+/// AGENT-139, AGENT-172: somebody deletes a copy by hand. The same one can be made again, and
+/// so can every later one; the others stay.
+#[test]
+fn a_copy_that_was_deleted_by_hand_can_be_made_again() {
+    let project = Project::with_git(&[("a", "a\n")]);
+    let Made { home, base, .. } = project.make();
+    home.copy("x", &base).unwrap();
+    work(&home, "y", &base, &[("b", "of y\n")]);
+    fs::remove_dir_all(home.place("x").0).unwrap();
+    assert!(!home.has_copy("x"));
+    home.copy("x", &base).unwrap();
+    assert_eq!(read(&home.place("x").0, "a"), "a\n");
+    fs::remove_dir_all(home.place("x").0).unwrap();
+    home.remove_copy("x");
+    home.copy("z", &base).unwrap();
+    assert_eq!(
+        (read(&home.place("z").0, "a"), read(&home.place("y").0, "b")),
+        ("a\n".into(), "of y\n".into())
+    );
 }
 
 /// AGENT-169: removing a copy removes links, never what they lead to.
@@ -508,4 +557,73 @@ fn a_branch_that_moves_meanwhile_changes_nothing_here() {
     let delivery = home.delivery(&base).unwrap();
     assert_eq!(delivery.files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["a"]);
     assert!(delivery.conflicts.is_empty() && !project.root.join("dropped").exists());
+}
+
+/// Files that are there, that a person could read, and that together fit into a request. A folder is
+/// a border and no reading list.
+#[test]
+fn a_worker_is_shown_a_few_files_as_text() {
+    let project = Project::plain(&[
+        ("src/a.rs", "fn a() {}"),
+        ("src/[id].tsx", "page"),
+        ("src/deep/b.rs", "fn b() {}"),
+        ("large.txt", &"x".repeat(50_000)),
+        ("picture.png", "\u{0}PNG"),
+        ("types.rs", "struct T;"),
+    ]);
+    (0..9).for_each(|n| project.write(&format!("many/{n}.txt"), "x"));
+    (0..4).for_each(|n| project.write(&format!("big/{n}.txt"), &"x".repeat(40_000)));
+    let Made { home, base, .. } = project.make();
+    home.copy("x", &base).unwrap();
+    let shown = |own: &[&str], others: &[&str]| -> Vec<String> {
+        let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let shown = home.to_show("x", &list(own), &list(others)).unwrap();
+        let root = home.place("x").0;
+        shown
+            .iter()
+            .map(|path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect()
+    };
+    assert_eq!(shown(&["src/a.rs", "src/new.rs"], &["types.rs", "src/a.rs"]), ["src/a.rs", "types.rs"]);
+    assert_eq!(shown(&["src/[id].tsx"], &[]), ["src/[id].tsx"]);
+    assert_eq!(shown(&["src/**"], &[]).len(), 3);
+    assert_eq!(shown(&["many/", "large.txt", "picture.png"], &["many/**", "../types.rs", ""]), [""; 0]);
+    assert_eq!(shown(&["big/**"], &["types.rs"]), ["big/0.txt", "big/1.txt", "types.rs"]);
+    #[cfg(unix)]
+    {
+        let root = home.place("x").0;
+        fs::remove_file(root.join("types.rs")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", root.join("types.rs")).unwrap();
+        assert_eq!(shown(&[], &["types.rs"]), [""; 0], "a link can lead anywhere");
+    }
+}
+
+/// A check may write reports, change files and delete some. The copy is as it was before, with the
+/// work of its worker in it, and what Git ignores is still there for the next check.
+#[test]
+fn a_check_in_a_copy_leaves_nothing_behind() {
+    let project = Project::with_git(&[(".gitignore", "build/\n"), ("a.txt", "one"), ("b.txt", "two")]);
+    let Made { home, base, .. } = project.make();
+    home.copy("x", &base).unwrap();
+    let (copy, _) = home.place("x");
+    write(&copy, "a.txt", "changed");
+    write(&copy, "new/c.txt", "made");
+    fs::remove_file(copy.join("b.txt")).unwrap();
+    let before = home.work("x").unwrap().changes;
+    let mark = home.mark("x").unwrap();
+    for (name, text) in [
+        ("report/index.html", "r"),
+        ("a.txt", "formatted"),
+        ("b.txt", "back"),
+        ("build/o", "o"),
+        ("d.db", ""),
+    ] {
+        write(&copy, name, text);
+    }
+    fs::remove_dir_all(copy.join("new")).unwrap();
+    home.back_to("x", &mark).unwrap();
+    assert_eq!((read(&copy, "a.txt"), read(&copy, "new/c.txt")), ("changed".into(), "made".into()));
+    assert!(!copy.join("report").exists() && !copy.join("d.db").exists() && !copy.join("b.txt").exists());
+    assert_eq!(read(&copy, "build/o"), "o");
+    assert_eq!(home.work("x").unwrap().changes, before);
 }

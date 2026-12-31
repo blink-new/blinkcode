@@ -8,7 +8,8 @@
 use std::{
     collections::BTreeSet,
     ffi::OsStr,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
@@ -16,7 +17,7 @@ use std::{
 use blinkcode_config::git;
 use blinkcode_protocol::report::FileCount;
 
-use crate::copying;
+use crate::{Claim, copying};
 
 /// Folders that are never part of anybody's work, also in a project that forgot to ignore them.
 const NEVER_WORK: [&str; 5] = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"];
@@ -36,12 +37,21 @@ const AS_IT_IS: &str = "* -text !eol !filter !ident !working-tree-encoding !merg
 /// So much of a file with a conflict is shown.
 const LONGEST_CONFLICT: usize = 6_000;
 
+/// So many files of a copy are shown to its worker at the start, so large each and all together.
+const SHOWN: usize = 12;
+const SHOWN_FILE: u64 = 48 << 10;
+const SHOWN_BYTES: u64 = 96 << 10;
+/// A pattern that covers more files than this is a border and no reading list.
+const SHOWN_OF_A_PATTERN: usize = 6;
+
 /// The folder of one swarm.
 pub struct Home {
     folder: PathBuf,
     repo: PathBuf,
     /// The root of the project, and where in it the person works.
     project: PathBuf,
+    /// The same root, written as the session writes its folder: a rule about a file names it so.
+    named: PathBuf,
     inside: PathBuf,
     /// Git can't make two worktrees at the same moment.
     making: Mutex<()>,
@@ -95,6 +105,8 @@ pub struct Conflict {
     pub files: Vec<String>,
     /// The files with both sides in them.
     pub text: String,
+    /// The result with this work on it and both sides in the files, for [`Home::renew`].
+    pub merged: String,
 }
 
 /// A file of the result for the person's folder.
@@ -135,8 +147,8 @@ impl Home {
         made
     }
 
-    fn make_in(folder: &Path, cwd: &Path) -> Outcome<Made> {
-        let cwd = real(cwd)?;
+    fn make_in(folder: &Path, given: &Path) -> Outcome<Made> {
+        let cwd = real(given)?;
         let theirs = Theirs::find(&cwd)?;
         let project = theirs.as_ref().map_or_else(|| cwd.clone(), |theirs| theirs.root.clone());
         let inside = cwd.strip_prefix(&project).unwrap_or(Path::new("")).to_owned();
@@ -144,7 +156,8 @@ impl Home {
             .map_err(|error| no_folder(folder, &error))?;
         let folder = real(folder)?;
         let repo = folder.join("repo");
-        let home = Self { repo, folder, project, inside, making: Mutex::default() };
+        let named = as_given(given, &inside, &project);
+        let home = Self { repo, folder, project, named, inside, making: Mutex::default() };
         home.make_repo(theirs.as_ref())?;
         let (base, left_out) = home.take_in(theirs.as_ref())?;
         home.git(&["update-ref", RESULT, &base])?;
@@ -155,15 +168,22 @@ impl Home {
     /// Goes on with a home that was made earlier, for the project that `cwd` belongs to. Work
     /// that was being brought onto the result when the program ended is taken off it again: it is
     /// still in its worker's copy.
-    pub fn open(folder: &Path, cwd: &Path) -> Outcome<Self> {
+    pub fn open(folder: &Path, given: &Path) -> Outcome<Self> {
         let folder = real(folder)?;
-        let cwd = real(cwd)?;
+        let cwd = real(given)?;
         let project = Theirs::find(&cwd)?.map_or_else(|| cwd.clone(), |theirs| theirs.root);
         let inside = cwd.strip_prefix(&project).unwrap_or(Path::new("")).to_owned();
-        let home = Self { repo: folder.join("repo"), folder, project, inside, making: Mutex::default() };
+        let (repo, named) = (folder.join("repo"), as_given(given, &inside, &project));
+        let home = Self { repo, folder, project, named, inside, making: Mutex::default() };
         home.break_locks();
         home.undo()?;
         Ok(home)
+    }
+
+    /// The root of the project that a folder belongs to: of its repository, or the folder itself.
+    pub fn root_of(cwd: &Path) -> Outcome<PathBuf> {
+        let cwd = real(cwd)?;
+        Ok(Theirs::find(&cwd)?.map_or(cwd, |theirs| theirs.root))
     }
 
     pub fn folder(&self) -> &Path {
@@ -216,6 +236,37 @@ impl Home {
         self.git(&["update-ref", &start_of(copy), commit]).map(drop)
     }
 
+    /// The files of a copy that a worker is shown at the start: those that are its own and there
+    /// already, then those the plan names. Nothing is said about what is left out, because the
+    /// worker can still read it.
+    pub fn to_show(&self, copy: &str, own: &[String], others: &[String]) -> Outcome<Vec<PathBuf>> {
+        let known: Vec<String> = names(&self.in_copy(copy, &["ls-files", "-z"])?).collect();
+        let mut wanted: Vec<&String> = Vec::new();
+        for (text, most) in
+            own.iter().map(|text| (text, SHOWN_OF_A_PATTERN)).chain(others.iter().map(|text| (text, 1)))
+        {
+            let Ok(claim) = Claim::parse(text) else { continue };
+            let covered: Vec<&String> =
+                known.iter().filter(|name| claim.covers(name)).take(most + 1).collect();
+            if covered.len() <= most {
+                wanted.extend(covered);
+            }
+        }
+        let (root, _) = self.place(copy);
+        let mut left = SHOWN_BYTES;
+        let mut shown: Vec<PathBuf> = Vec::new();
+        for path in wanted.into_iter().map(|name| root.join(name)) {
+            let size =
+                fs::symlink_metadata(&path).ok().filter(fs::Metadata::is_file).map(|about| about.len());
+            let Some(size) = size.filter(|size| *size <= left.min(SHOWN_FILE)) else { continue };
+            if shown.len() < SHOWN && !shown.contains(&path) && is_text(&path) {
+                left -= size;
+                shown.push(path);
+            }
+        }
+        Ok(shown)
+    }
+
     /// What stands in a copy now, as a commit on top of where it began.
     pub fn work(&self, copy: &str) -> Outcome<Work> {
         let start = self.commit_of(&start_of(copy))?;
@@ -227,6 +278,19 @@ impl Home {
         }
         let commit = self.commit(&tree, Some(&start), copy)?;
         Ok(Work { commit: Some(commit), changes })
+    }
+
+    /// Remembers a copy as it stands now, for [`back_to`](Self::back_to).
+    pub fn mark(&self, copy: &str) -> Outcome<String> {
+        self.in_copy(copy, &["add", "-A", "--", "."])?;
+        Ok(line(self.in_copy(copy, &["write-tree"])?))
+    }
+
+    /// Takes everything back that changed in a copy since `mark`. What Git ignores stays, so the next
+    /// check doesn't build everything again.
+    pub fn back_to(&self, copy: &str, mark: &str) -> Outcome<()> {
+        self.in_copy(copy, &["read-tree", "-u", "--reset", mark])?;
+        self.in_copy(copy, &["clean", "-q", "-ffd"]).map(drop)
     }
 
     /// Brings a commit onto the result, to be checked there. It counts only after [`keep`].
@@ -247,8 +311,28 @@ impl Home {
             let shown: String = String::from_utf8_lossy(&content).chars().take(LONGEST_CONFLICT).collect();
             both.push_str(&format!("{name}:\n{shown}\n"));
         }
+        let merged = if files.is_empty() { Err(why) } else { self.as_it_stands() };
         self.undo()?;
-        if files.is_empty() { Err(why) } else { Ok(Err(Conflict { files, text: both })) }
+        Ok(Err(Conflict { files, text: both, merged: merged? }))
+    }
+
+    /// The result's copy with everything in it, also what isn't solved, as a commit on the result.
+    fn as_it_stands(&self) -> Outcome<String> {
+        self.on_result(&["add", "-A", "--", "."])?;
+        let tree = line(self.on_result(&["write-tree"])?);
+        self.commit(&tree, Some(&self.result()?), "both sides")
+    }
+
+    /// Gives a copy everything that has landed, with its own work on top as it is in `merged`, a
+    /// commit whose parent is the result. Without one it had no work. What Git ignores stays.
+    pub fn renew(&self, copy: &str, merged: Option<&str>) -> Outcome<()> {
+        let (state, start) = match merged {
+            Some(merged) => (merged.to_owned(), self.commit_of(&format!("{merged}^"))?),
+            None => (self.result()?, self.result()?),
+        };
+        // Everything in the copy is in a commit already, so nothing is lost here.
+        self.in_copy(copy, &["read-tree", "-u", "--reset", &state])?;
+        self.git(&["update-ref", &start_of(copy), &start]).map(drop)
     }
 
     /// The result is now what stands in its copy.
@@ -378,7 +462,7 @@ impl Home {
         for change in wanted {
             let old = change.old.as_ref().and_then(|_| contents.next());
             let new = change.new.as_ref().and_then(|_| contents.next());
-            let path = self.project.join(&change.path);
+            let path = change.path.split('/').fold(self.named.clone(), |path, name| path.join(name));
             let now = self.now(&change.path)?;
             if now == Now::File(new.clone()) {
                 continue;
@@ -448,7 +532,7 @@ impl Home {
     }
 
     /// Deletes everything of this swarm. Links are removed and never followed.
-    pub fn remove(self) -> Outcome<()> {
+    pub fn remove(&self) -> Outcome<()> {
         if !self.folder.join("ours").is_file() {
             return Err(format!("{} was not made by a swarm, so it stays.", self.folder.display()));
         }
@@ -722,6 +806,13 @@ fn fills_itself(folder: &str) -> bool {
     NEVER_WORK.contains(&folder) || MADE_AGAIN.contains(&folder)
 }
 
+/// As far as its beginning tells.
+fn is_text(path: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = fs::File::open(path).and_then(|file| file.take(1_024).read_to_end(&mut start));
+    read.is_ok() && !start.contains(&0)
+}
+
 fn start_of(copy: &str) -> String {
     format!("refs/start/{copy}")
 }
@@ -743,11 +834,19 @@ fn text(path: &Path) -> Outcome<&str> {
 }
 
 /// The one true name of a folder, without the `\\?\` that Git on Windows can't read.
-fn real(path: &Path) -> Outcome<PathBuf> {
+pub fn real(path: &Path) -> Outcome<PathBuf> {
     let real = fs::canonicalize(path).map_err(|error| no_folder(path, &error))?;
     let plain =
         real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|text| !text.starts_with("UNC"));
     Ok(plain.map(PathBuf::from).unwrap_or(real))
+}
+
+/// The root of the project in the words of `given`, a folder that lies `inside` it.
+fn as_given(given: &Path, inside: &Path, project: &Path) -> PathBuf {
+    let root = given.ancestors().nth(inside.components().count());
+    // Behind a link the folders above are others.
+    let root = root.filter(|root| real(root).is_ok_and(|root| root == project));
+    root.unwrap_or(project).to_owned()
 }
 
 fn no_folder(path: &Path, error: &io::Error) -> String {

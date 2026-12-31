@@ -41,7 +41,7 @@ mod transcript;
 mod trust;
 mod undo;
 
-pub use app::{App, Effect, Look, Options};
+pub use app::{App, Effect, Look, Options, Sight};
 pub use changes::Since;
 pub use commands::{Choice, CustomCommand};
 pub use history::{count as count_prompts, forget as forget_prompts};
@@ -49,5 +49,6 @@ pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use plain::run_plain;
 pub use screen::{Abilities, Screen};
 pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};
+pub use text::{exact, prose};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use trust::{Held, HeldBack, HeldFile, Trusted};

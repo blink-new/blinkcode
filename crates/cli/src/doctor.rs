@@ -18,7 +18,11 @@ use blinkcode_protocol::Masker;
 use blinkcode_update::{How, install_method, this_version};
 use serde_json::json;
 
-use crate::{exit::Exit, out};
+use crate::{
+    exit::Exit,
+    out,
+    session::{self, company},
+};
 
 /// A proxy that is there answers at once.
 const PROXY_TIME: Duration = Duration::from_secs(5);
@@ -143,14 +147,37 @@ fn program(found: &mut Findings) {
         How::Ours => String::new(),
         other => other.removal().map(|(name, _)| format!(", installed with {name}")).unwrap_or_default(),
     };
-    found.add("program", State::Good, format!("{version} at {}{by}", program.display()));
+    found.add("program", State::Good, format!("{version} at {}{by}", plain(&program)));
     let name = if cfg!(windows) { "blinkcode.exe" } else { "blinkcode" };
     if let Some(first) = in_path(name).and_then(|first| first.canonicalize().ok())
         && first != program
+        && !(matches!(install_method(&program), How::Package(..)) && is_our_starter(&first, &program))
     {
         let says =
-            format!("Typing `blinkcode` starts another copy: {}. It comes first in PATH.", first.display());
+            format!("Typing `blinkcode` starts another copy: {}. It comes first in PATH.", plain(&first));
         found.add("program", State::Note, says);
+    }
+}
+
+/// With the package from npm, a small file starts the program: ours, or one that the package manager
+/// has written, which names ours. Bun's on Windows is a program that names nobody, in `bin` beside the
+/// `install/global` that holds us.
+fn is_our_starter(file: &Path, program: &Path) -> bool {
+    const PACKAGE: &str = "@blinkdotnew/blinkcode/";
+    let named = |text: &str| text.replace('\\', "/").contains(PACKAGE);
+    let of_bun = |bun: &Path| program.starts_with(bun.join("install").join("global"));
+    named(&file.to_string_lossy())
+        || file.ancestors().nth(2).is_some_and(of_bun)
+        || (file.metadata().is_ok_and(|about| about.len() < 16 * 1024)
+            && std::fs::read_to_string(file).is_ok_and(|text| named(&text)))
+}
+
+/// A path as people know it: Windows gives the real one as `\\?\C:\…`.
+fn plain(path: &Path) -> String {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(short) if short.as_bytes().get(1) == Some(&b':') => short.to_owned(),
+        _ => text,
     }
 }
 
@@ -185,8 +212,17 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     if config.problems().is_empty() && rules.problems().is_empty() {
         found.add("settings", State::Good, "every file can be read");
     }
-    for source in config.policy().sources() {
-        found.add("company", State::Note, format!("Rules of your company count: {}", source.name));
+    for rules in config.company_rules() {
+        found.add("company", State::Note, format!("{}: {}", rules.source, rules.says.join("; ")));
+    }
+    if let Err(refused) = company::may_start(&config) {
+        found.add("company", State::Problem, refused);
+    }
+    for text in company::not_applied(&config) {
+        found.add("settings", State::Problem, text);
+    }
+    if !config.spending_limits().is_empty() {
+        found.add("spending", State::Good, session::spent_in_words(&config));
     }
     if !config.held_back().is_empty() {
         let names: Vec<_> =

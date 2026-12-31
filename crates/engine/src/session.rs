@@ -15,7 +15,7 @@ use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, Ru
 use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, Part, PermissionMode, Role, Schedule,
-    Todo, TurnOutcome, report::UsageReport,
+    Swarm, Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
@@ -38,6 +38,7 @@ use crate::{
     outbox::Outbox,
     receipt::Evidence,
     schedule::{Change, Due, INTERRUPTED, Schedules},
+    swarm::{SwarmDesk, SwarmSetup},
     toolbox::Toolbox,
 };
 
@@ -85,6 +86,8 @@ pub struct SessionOptions {
     pub resume: Option<Resume>,
     pub hooks: Hooks,
     pub agents: Agents,
+    /// Without it the session can't have a swarm.
+    pub swarm: Option<SwarmSetup>,
     /// Let an agent that hasn't seen the work check every change once. `None` is no.
     pub review: Option<ReviewOptions>,
     /// The model for reviews the person asks for. Absent, it is the one of the session.
@@ -115,6 +118,7 @@ impl SessionOptions {
             resume: None,
             hooks: Hooks::default(),
             agents: Agents::default(),
+            swarm: None,
             review: None,
             reviewer: None,
         }
@@ -156,6 +160,8 @@ pub struct Resume {
     pub usage: UsageReport,
     /// How many agents it had started.
     pub agents: u64,
+    /// Its last swarm, which can go on.
+    pub swarm: Option<Swarm>,
     /// Prompts that were still to come by themselves.
     pub schedules: Vec<Schedule>,
     /// A goal that was not reached yet. It goes on when the person says so.
@@ -187,7 +193,9 @@ impl Session {
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
-        let resume = options.resume;
+        let mut resume = options.resume;
+        let session_id = options.session_id.clone();
+        let earlier_swarm = resume.as_mut().and_then(|resume| resume.swarm.take());
         let spent = resume.as_ref().map_or_else(Spent::default, |resume| resume.spent);
         let shared = Arc::new(Shared {
             outbox: Outbox::new(Arc::clone(&parts.log)),
@@ -251,6 +259,10 @@ impl Session {
         let earlier = resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default();
         let (schedules, changes) = Schedules::resume(earlier);
         let goal = resume.as_ref().and_then(|resume| resume.goal.clone()).map(Pursuit::new);
+        let mut swarm = SwarmDesk::new(options.swarm, session_id, earlier_swarm);
+        if swarm.is_open() {
+            swarm.open(&host);
+        }
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             *lock(&host.shared.plan) = resume.plan;
@@ -279,6 +291,7 @@ impl Session {
             resting: Some(agent),
             idle: Vec::new(),
             held: false,
+            swarm,
             schedules,
             goal,
             goal_rests: true,
@@ -374,6 +387,7 @@ struct Desk {
     idle: Vec<oneshot::Sender<()>>,
     /// A turn was stopped or failed. Notices wait until the person says something.
     held: bool,
+    swarm: SwarmDesk,
     schedules: Schedules,
     goal: Option<Pursuit>,
     /// It waits for the person to say that it goes on.
@@ -436,6 +450,9 @@ impl Desk {
             Command::Prompt { parts }
                 if !lock(&self.host.turn).is_cancelled() && shared.object_to_plan(&parts) => {}
             Command::Prompt { parts } => {
+                if let Some(text) = self.swarm.about() {
+                    self.host.deliver(Input::Aside(text));
+                }
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
             }
@@ -514,7 +531,8 @@ impl Desk {
                 }
             }
             Command::Rewind { .. } | Command::PlanRewind { .. } => {}
-            Command::TakeOver { .. } | Command::Swarm(_) => {
+            Command::Swarm(order) => self.swarm.order(&self.host, order),
+            Command::TakeOver { .. } => {
                 let text = "This is not part of this version yet.".into();
                 self.host.emit(EventBody::Notice { text });
             }
@@ -819,6 +837,7 @@ impl Desk {
             lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
         }
+        self.swarm.close(SHUTDOWN).await;
         self.host.shared.switches.stop_all();
         let own = async { while self.own.join_next().await.is_some() {} };
         tokio::time::timeout(SHUTDOWN, own).await.ok();

@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod command;
+pub mod cut;
 pub mod event;
 pub mod goal;
 pub mod message;
@@ -17,7 +18,7 @@ pub mod secret;
 pub mod swarm;
 pub mod usage;
 
-pub use access::{Access, AnsweredBy, Decision, PermissionMode, PlanAnswer, RuleScope};
+pub use access::{Access, AnsweredBy, Decision, PermissionMode, PlanAnswer, RuleScope, ScriptSum};
 pub use command::{Command, OwnCommand};
 pub use event::{
     ErrorKind, Event, EventBody, HookOutcome, OwnEnd, Question, QuestionOption, Todo, TodoStatus, TurnOutcome,
@@ -28,5 +29,5 @@ pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
 pub use report::{Receipt, RewindPlan, Takeover};
 pub use schedule::{Schedule, When};
 pub use secret::{MaskStream, Masker, Secret};
-pub use swarm::{Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};
+pub use swarm::{Swarm, SwarmEstimate, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};
 pub use usage::{Cost, Usage};

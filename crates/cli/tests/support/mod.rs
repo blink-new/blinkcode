@@ -5,13 +5,17 @@
 
 pub mod calls;
 pub mod person;
+pub mod window;
 
 use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use blinkcode_testkit::{FakeModel, Reply};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 pub const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST";
 pub const MODEL: &str = "test/model";
@@ -89,6 +93,7 @@ impl Stage {
             .env("BLINK_API_KEY", KEY)
             .env("BLINKCODE_MODEL", MODEL)
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
+            .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -142,13 +147,28 @@ impl Stage {
     }
 }
 
-pub async fn ended(child: tokio::process::Child) -> Ended {
-    let output =
-        tokio::time::timeout(HANGS, child.wait_with_output()).await.expect("the program ends").unwrap();
+async fn read_all(from: &mut Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>) {
+    if let Some(from) = from {
+        from.read_to_end(into).await.unwrap();
+    }
+}
+
+pub async fn ended(mut child: tokio::process::Child) -> Ended {
+    drop(child.stdin.take());
+    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let end = async {
+        tokio::join!(read_all(&mut out, &mut stdout), read_all(&mut err, &mut stderr));
+        child.wait().await.unwrap()
+    };
+    let Ok(status) = tokio::time::timeout(HANGS, end).await else {
+        let (out, err) = (String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+        panic!("the program did not end in {HANGS:?}. It said:\n{out}\n{err}");
+    };
     Ended {
-        code: output.status.code(),
-        stdout: String::from_utf8(output.stdout).expect("stdout is UTF-8"),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: status.code(),
+        stdout: String::from_utf8(stdout).expect("stdout is UTF-8"),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     }
 }
 

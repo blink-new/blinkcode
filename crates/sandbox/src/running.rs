@@ -14,12 +14,16 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandError, CommandOutput, RunningCommand, Stream};
+use blinkcode_api::{CommandError, CommandOutput, LetGo, RunningCommand, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, unix::AsyncFd},
     net::unix::pipe,
     process::Child,
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Notify,
+        mpsc::{Receiver, Sender, channel},
+    },
+    task::JoinHandle,
     time::{Instant, sleep},
 };
 
@@ -40,6 +44,9 @@ pub struct Ends {
     output: Receiver<CommandOutput>,
     input: Input,
     detached: Arc<AtomicBool>,
+    /// Those who read its pipes, and how they are told to stop and give them back.
+    readers: Vec<JoinHandle<Option<pipe::Receiver>>>,
+    stop_reading: Arc<Notify>,
 }
 
 enum Input {
@@ -57,17 +64,27 @@ impl Ends {
             let ours = Arc::new(Terminal::new(ours)?);
             tokio::spawn(read_terminal(Arc::clone(&ours), sender, Arc::clone(&detached)));
             let theirs = [theirs.try_clone()?, theirs.try_clone()?, theirs];
-            return Ok((Self { output, input: Input::Terminal(ours), detached }, theirs));
+            let (readers, stop_reading) = (Vec::new(), Arc::default());
+            return Ok((
+                Self { output, input: Input::Terminal(ours), detached, readers, stop_reading },
+                theirs,
+            ));
         }
         let (input_theirs, input) = spawn::pipe()?;
         let (out, out_theirs) = spawn::pipe()?;
         let (errors, errors_theirs) = spawn::pipe()?;
+        let stop_reading = Arc::<Notify>::default();
+        let mut readers = Vec::new();
         for (stream, from) in [(Stream::Out, out), (Stream::Err, errors)] {
             let from = pipe::Receiver::from_owned_fd(from)?;
-            tokio::spawn(read_pipe(stream, from, sender.clone(), Arc::clone(&detached)));
+            let (to, detached, stop) = (sender.clone(), Arc::clone(&detached), Arc::clone(&stop_reading));
+            readers.push(tokio::spawn(read_pipe(stream, from, to, detached, stop)));
         }
         let input = Input::Pipe(pipe::Sender::from_owned_fd(input)?);
-        Ok((Self { output, input, detached }, [input_theirs, out_theirs, errors_theirs]))
+        Ok((
+            Self { output, input, detached, readers, stop_reading },
+            [input_theirs, out_theirs, errors_theirs],
+        ))
     }
 }
 
@@ -76,11 +93,19 @@ async fn read_pipe(
     mut from: pipe::Receiver,
     to: Sender<CommandOutput>,
     detached: Arc<AtomicBool>,
-) {
+    stop: Arc<Notify>,
+) -> Option<pipe::Receiver> {
     let mut buffer = vec![0; CHUNK];
-    while let Ok(count @ 1..) = from.read(&mut buffer).await {
-        if !pass_on(stream, &buffer[..count], &to, &detached).await {
-            break;
+    loop {
+        // Nothing is lost when this is told to stop: a read that didn't happen took nothing.
+        let count = tokio::select! {
+            biased;
+            () = stop.notified() => return Some(from),
+            count = from.read(&mut buffer) => count,
+        };
+        match count {
+            Ok(count @ 1..) if pass_on(stream, &buffer[..count], &to, &detached).await => {}
+            _ => return None,
         }
     }
 }
@@ -161,19 +186,49 @@ impl Running {
         Self { shell, ends, group, gone: first == 0, walls, temporary }
     }
 
-    fn signal(&self, signal: i32) -> bool {
+    /// The process groups that are ours.
+    fn groups(&self) -> impl Iterator<Item = i32> + use<> {
         let front = match &self.ends.input {
             Input::Terminal(terminal) => terminal.in_front().filter(|front| *front != self.group),
             Input::Pipe(_) => None,
         };
+        std::iter::once(self.group).chain(front)
+    }
+
+    fn signal(&self, signal: i32) -> bool {
         let mut reached = false;
-        for group in std::iter::once(self.group).chain(front) {
+        for group in self.groups() {
             // SAFETY: a signal to groups that are ours. One of them that is owned by another user,
             // such as `sudo`, is there all the same.
             let result = unsafe { libc::kill(-group, signal) };
             reached |= result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
         }
         reached
+    }
+
+    /// Whether something in our groups still runs. A process that has ended can be reached until its
+    /// parent takes note, and for an orphan that is the first process of the system. In a container
+    /// that is often a program that never does.
+    fn has_living(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let has_living = || {
+                let living = living_groups()?;
+                Some(self.groups().any(|group| living.contains(&group)))
+            };
+            // One that starts another and ends could slip through a single look.
+            has_living().unwrap_or(true) || has_living().unwrap_or(true)
+        }
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
+    /// From now on dropping it ends nothing.
+    fn stay(&self) {
+        self.ends.detached.store(true, Ordering::Release);
+        if let Some(temporary) = &self.temporary {
+            temporary.keep.store(true, Ordering::Release);
+        }
     }
 
     fn kill(&mut self) {
@@ -241,16 +296,49 @@ impl RunningCommand for Running {
         // Asking also clears away a shell that has ended, which would count as alive otherwise.
         let shell_runs = matches!(self.shell.try_wait(), Ok(None));
         let alive = shell_runs
-            || self.walls.as_ref().and_then(system::Walls::is_alive).unwrap_or_else(|| self.signal(0));
+            || self
+                .walls
+                .as_ref()
+                .and_then(system::Walls::is_alive)
+                .unwrap_or_else(|| self.signal(0) && self.has_living());
         self.gone = !alive;
         alive
     }
 
     fn detach(self: Box<Self>) {
-        self.ends.detached.store(true, Ordering::Release);
-        if let Some(temporary) = &self.temporary {
-            temporary.keep.store(true, Ordering::Release);
+        self.stay();
+    }
+
+    async fn let_go(mut self: Box<Self>) -> Option<LetGo> {
+        // The end of a terminal ends what runs in it.
+        if matches!(self.ends.input, Input::Terminal(_)) {
+            return None;
         }
+        let group = u32::try_from(self.group).ok().filter(|_| self.is_alive());
+        let (mut pipes, mut unread) = (Vec::new(), Vec::new());
+        for mut reader in std::mem::take(&mut self.ends.readers) {
+            // One permit for each, whether or not it waits right now.
+            self.ends.stop_reading.notify_one();
+            let pipe = loop {
+                tokio::select! {
+                    pipe = &mut reader => break pipe.ok().flatten(),
+                    // It may wait for room.
+                    Some(chunk) = self.ends.output.recv() => unread.push(chunk),
+                }
+            };
+            pipes.extend(pipe.and_then(|pipe| pipe.into_blocking_fd().ok()));
+        }
+        while let Ok(chunk) = self.ends.output.try_recv() {
+            unread.push(chunk);
+        }
+        if group.is_none() && pipes.is_empty() {
+            return None;
+        }
+        self.stay();
+        let print_to = Box::new(move |file: std::fs::File| {
+            pipes.into_iter().try_for_each(|pipe| spawn::copy_on(pipe, file.try_clone()?))
+        });
+        Some(LetGo { group, unread, print_to })
     }
 }
 
@@ -271,6 +359,30 @@ impl Drop for Running {
             }
         }
     }
+}
+
+/// The groups of all processes that haven't ended. `None` where the system doesn't show them all.
+#[cfg(target_os = "linux")]
+fn living_groups() -> Option<std::collections::HashSet<i32>> {
+    let mut groups = std::collections::HashSet::new();
+    // Hidden ones of other people, such as `sudo`, would seem to have ended.
+    std::fs::read_to_string("/proc/1/stat").ok()?;
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        if !entry.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        // It ended while we looked.
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        // The name in brackets can hold anything, brackets and spaces too.
+        let mut fields = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_whitespace();
+        let (state, group, threads) = (fields.next(), fields.nth(1), fields.nth(14));
+        // One whose first thread has ended looks the same, while the others go on.
+        let has_threads = threads.and_then(|threads| threads.parse::<u32>().ok()).is_none_or(|n| n > 1);
+        if !matches!(state, Some("Z" | "X")) || has_threads {
+            groups.extend(group.and_then(|group| group.parse::<i32>().ok()));
+        }
+    }
+    Some(groups)
 }
 
 fn code(status: ExitStatus) -> i32 {

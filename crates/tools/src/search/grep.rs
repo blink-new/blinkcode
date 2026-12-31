@@ -2,7 +2,7 @@
 
 use std::{
     cmp::Reverse,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{LONGEST, TEXT};
+use crate::place::{Opener, Place};
 use crate::{
     args::parse,
     tool::{Form, Shared, floor, from_spec, lock, quiet, shown, spec},
@@ -105,7 +106,7 @@ impl Tool for Grep {
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let path = input["path"].as_str().filter(|path| !path.trim().is_empty()).unwrap_or(".");
-        Ok(Access::Read { paths: vec![self.shared.ask_for(path, context)?] })
+        Ok(Access::Read { paths: self.shared.ask_for(path, context)? })
     }
 
     fn title(&self, input: &Value) -> String {
@@ -138,7 +139,7 @@ impl Tool for Grep {
 struct Search {
     matcher: RegexMatcher,
     walk: WalkBuilder,
-    root: PathBuf,
+    root: Place,
     mode: Mode,
     numbers: bool,
     before: usize,
@@ -158,7 +159,7 @@ struct Hits {
 }
 
 impl Search {
-    fn new(args: &Args, root: &Path, shared: &Shared, context: &ToolContext) -> Result<Self, ToolError> {
+    fn new(args: &Args, root: &Place, shared: &Shared, context: &ToolContext) -> Result<Self, ToolError> {
         let mode = match args.output_mode.as_deref() {
             Some("content") => Mode::Content,
             Some("count") => Mode::Count,
@@ -167,10 +168,10 @@ impl Search {
         // A line end in the pattern can only mean that a match may span lines.
         let multiline = args.multiline || args.pattern.contains("\\n") || args.pattern.contains('\n');
         let (matcher, note) = matcher(&args.pattern, args.ignore_case, multiline, args.multiline)?;
-        let skips = (shared.options.passes_over)(root, true);
-        let mut walk = crate::walk::files(root, shared.confinement(root, context), skips);
+        let skips = (shared.options.passes_over)(root.real(), true);
+        let mut walk = crate::walk::files(root, shared.confinement(root.real(), context), skips);
         if let Some(globs) = &args.glob {
-            let mut only = OverrideBuilder::new(root);
+            let mut only = OverrideBuilder::new(&**root);
             for glob in split_globs(globs) {
                 only.add(&glob).map_err(|error| ToolError::Failed(format!("`glob`: {error}")))?;
             }
@@ -194,7 +195,7 @@ impl Search {
         Ok(Self {
             matcher,
             walk,
-            root: root.to_owned(),
+            root: root.clone(),
             mode,
             numbers: args.numbers.unwrap_or(true),
             before: args.before.unwrap_or(around),
@@ -225,6 +226,7 @@ impl Search {
         let (late, full) = (AtomicBool::new(false), AtomicBool::new(false));
         self.walk.build_parallel().run(|| {
             let (mut searcher, matcher) = (self.searcher(), self.matcher.clone());
+            let mut opener = Opener::default();
             let (found, searched, size, late, full) = (&found, &searched, &size, &late, &full);
             Box::new(move |entry| {
                 if context.cancel.is_cancelled() || full.load(Ordering::Relaxed) {
@@ -248,14 +250,16 @@ impl Search {
                 searched.fetch_add(1, Ordering::Relaxed);
                 let mut sink =
                     Lines { search: self, matcher: &matcher, lines: Vec::new(), count: 0, bytes: 0 };
-                let done = searcher.search_path(&matcher, entry.path(), &mut sink);
+                let Ok(file) = opener.open(&self.root.below(entry.path().to_owned())) else {
+                    return WalkState::Continue;
+                };
+                let done = searcher.search_file(&matcher, &file, &mut sink);
                 if done.is_err() || sink.count == 0 {
                     return WalkState::Continue;
                 }
                 let (lines, count, bytes) = (sink.lines, sink.count, sink.bytes);
                 let changed = if self.mode == Mode::Files {
-                    entry
-                        .metadata()
+                    file.metadata()
                         .ok()
                         .and_then(|about| about.modified().ok())
                         .unwrap_or(SystemTime::UNIX_EPOCH)

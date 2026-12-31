@@ -5,7 +5,10 @@
 //! - The next question waits its turn and says that it waits.
 //! - All of what will run can be read, and its last lines are always in view.
 
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
 use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
 use serde_json::Value;
@@ -99,6 +102,8 @@ pub struct Questions {
     /// Changes of questions that haven't come yet.
     previews: Vec<(String, Diff)>,
     quiet: Quiet,
+    /// Another one for everything that has to be read anew.
+    number: u64,
 }
 
 impl Questions {
@@ -165,8 +170,13 @@ impl Questions {
         if is_first {
             // It looks different now, so it has to be read again, and a frame that is still on its
             // way to the terminal shows the old one.
-            (self.quiet, self.in_frame) = (Quiet::default(), None);
+            self.begin();
         }
+    }
+
+    fn begin(&mut self) {
+        (self.quiet, self.in_frame) = (Quiet::default(), None);
+        self.number += 1;
     }
 
     pub fn ask(&mut self, mut question: Permission) {
@@ -207,7 +217,7 @@ impl Questions {
         let is_risky = self.permission().is_some_and(Permission::is_risky);
         let selected = if is_risky { self.choices().len().saturating_sub(1) } else { 0 };
         (self.selected, self.confirming, self.scroll) = (selected, false, 0);
-        (self.quiet, self.in_frame) = (Quiet::default(), None);
+        self.begin();
     }
 
     /// `y` says yes to a risky question, where Enter alone says no.
@@ -220,12 +230,25 @@ impl Questions {
         self.in_frame = self.waiting.front().map(|question| question.request_id().to_owned());
     }
 
+    /// What can be read in the last frame: which question, and whether the end of a plan is there. The
+    /// same as before only when nothing about it has changed.
+    pub fn sight(&self) -> Option<(u64, bool)> {
+        let front = self.waiting.front()?;
+        let is_there = Some(front.request_id()) == self.in_frame.as_deref();
+        let is_end = matches!(front, Pending::Plan(plan) if plan.end_is_in_frame());
+        is_there.then_some((self.number, is_end))
+    }
+
+    /// Something in that frame has not been on the terminal before, as far as we know.
+    pub fn is_sight_new(&self) -> bool {
+        let is_end_new = matches!(self.waiting.front(), Some(Pending::Plan(plan)) if plan.end_is_in_frame() && !plan.was_read());
+        self.sight().is_some() && (!self.quiet.was_shown() || is_end_new)
+    }
+
     /// The last frame is on the terminal. A question that came after it wasn't in it. What decides
     /// whether a key counts changes here, and never while a frame is drawn.
     pub fn drawn(&mut self, now: u64) {
-        let was_shown =
-            self.waiting.front().is_some_and(|now| Some(now.request_id()) == self.in_frame.as_deref());
-        if !was_shown {
+        if self.sight().is_none() {
             return;
         }
         self.quiet.shown(now);
@@ -354,6 +377,7 @@ impl Questions {
         }
         let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(width, self.len() - 1)];
+        question.places(width, &mut head);
         let mut facts = Vec::new();
         question.facts(width, &mut facts);
         let choices = self.choice_rows(question, width, armed);
@@ -514,11 +538,32 @@ impl Permission {
         self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
     }
 
+    /// The files the call names, and the places that some of them lead to, because they are links or lie
+    /// behind one. Only a patch names several. When we can't tell how many, all of them are places, so that
+    /// none goes unsaid.
+    fn named<'a>(&self, paths: &'a [PathBuf]) -> (&'a [PathBuf], Vec<&'a Path>) {
+        let count = if self.call.name == "apply_patch" { files_of_patch(&self.call.arguments) } else { 1 };
+        let (named, places) = paths.split_at(count.min(paths.len()));
+        let is_news = |place: &&Path| !named.iter().any(|name| is_the_same_on_a_mac(name, place));
+        (named, places.iter().map(PathBuf::as_path).filter(is_news).collect())
+    }
+
+    /// Where the files really are, when a link leads there. In full, because this is what a yes is for.
+    pub fn places(&self, width: usize, out: &mut Vec<Line>) {
+        let (Access::Read { paths } | Access::Write { paths }) = &self.access else { return };
+        let (named, places) = self.named(paths);
+        let start = if named.len() == 1 { "It leads to" } else { "One leads to" };
+        for place in places {
+            let line = Line::new(&format!("{start} {}", text::exact(&place.to_string_lossy())), WARN);
+            wrap(&line, width, &Line::default(), &Line::new("  ", WARN), out);
+        }
+    }
+
     pub fn title(&self, width: usize, more: usize) -> Line {
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
-            Access::Read { paths } => format!("Read {}?", name_files(paths)),
-            Access::Write { paths } => format!("Change {}?", name_files(paths)),
+            Access::Read { paths } => format!("Read {}?", name_files(self.named(paths).0)),
+            Access::Write { paths } => format!("Change {}?", name_files(self.named(paths).0)),
             Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
@@ -555,7 +600,8 @@ impl Permission {
             Access::Execute { command, .. } => quoted(command, Language::named("sh"), out),
             Access::Network { url } => quoted(url, None, out),
             Access::Read { paths } => {
-                let paths: Vec<_> = paths.iter().map(|path| path.display().to_string()).collect();
+                let paths: Vec<_> =
+                    self.named(paths).0.iter().map(|path| path.display().to_string()).collect();
                 quoted(&paths.join("\n"), None, out);
             }
             Access::Write { .. } => match self.change() {
@@ -621,7 +667,26 @@ impl Permission {
     }
 }
 
-fn name_files(paths: &[std::path::PathBuf]) -> String {
+/// How many files a patch names, read as the tool reads it. What it writes into them starts with another sign.
+fn files_of_patch(arguments: &str) -> usize {
+    let Ok(Value::Object(arguments)) = serde_json::from_str(arguments) else { return 0 };
+    let mut patches = arguments.values().filter_map(Value::as_str).filter(|text| text.contains("*** "));
+    // With a second one nobody here knows which of them counts.
+    let (Some(patch), None) = (patches.next(), patches.next()) else { return 0 };
+    let commands = patch.lines().filter_map(|line| line.strip_prefix("*** "));
+    let names = ["Add File:", "Update File:", "Delete File:", "Move to:"];
+    commands
+        .take_while(|command| command.trim_end() != "End Patch")
+        .filter(|command| names.iter().any(|name| command.starts_with(name)))
+        .count()
+}
+
+/// `/tmp`, `/var` and `/etc` are links into `/private` on every Mac. Saying so helps nobody.
+fn is_the_same_on_a_mac(name: &Path, place: &Path) -> bool {
+    place.strip_prefix("/private").is_ok_and(|rest| name.strip_prefix("/").is_ok_and(|name| name == rest))
+}
+
+fn name_files(paths: &[PathBuf]) -> String {
     match paths {
         [only] => {
             let name = only.file_name().unwrap_or(only.as_os_str()).to_string_lossy();
@@ -635,6 +700,8 @@ pub const MARK: (&str, Style) = ("›", ACCENT);
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::quiet::QUIET_MS;
 
@@ -650,6 +717,59 @@ mod tests {
             may_free_edits: false,
             preview: None,
         }
+    }
+
+    /// On a Mac `/tmp` itself is a link. A file there is still one file.
+    #[test]
+    fn a_file_behind_a_link_is_one_file() {
+        let paths = vec!["/tmp/a.rs".into(), "/private/tmp/a.rs".into()];
+        let title = |name: &str, access: &Access| {
+            let mut question = run("r", "");
+            (question.call.name, question.access) = (name.into(), access.clone());
+            question.title(80, 0).text
+        };
+        assert_eq!(title("Read", &Access::Read { paths: paths.clone() }), "Read a.rs?");
+        assert_eq!(title("Write", &Access::Write { paths: paths.clone() }), "Change a.rs?");
+    }
+
+    /// The person reads where a yes really leads, for reading and for changing, and nothing that helps nobody.
+    #[test]
+    fn a_question_says_where_a_link_leads() {
+        let place = format!("/home/me/{}/.zshrc", "a-long-name/".repeat(12));
+        let patch = json!({"patch": "*** Begin Patch\n*** Update File: notes.txt\n@@\n-a\n+b\n+*** Add File: no\n\
+                           *** Add File: b.txt\n+x\n*** End Patch\n*** Add File: after\n"});
+        let shown = |name: &str, arguments: &Value, access: Access, height: usize| {
+            let mut question = run("r", "");
+            question.call = ToolCall { id: "c".into(), name: name.into(), arguments: arguments.to_string() };
+            question.access = access;
+            let mut questions = Questions::default();
+            questions.ask(question);
+            let rows = questions.rows(60, height).rows;
+            rows.iter().map(|row| row.text.trim().to_owned()).collect::<String>()
+        };
+        let link = || vec!["/work/notes.txt".into(), place.clone().into()];
+        let edit = json!({"file_path": "notes.txt", "old_string": "a", "new_string": "b"});
+        let write = json!({"file_path": "notes.txt", "content": "long\n".repeat(200)});
+        for (name, arguments, access) in [
+            ("Read", json!({"file_path": "notes.txt"}), Access::Read { paths: link() }),
+            ("Edit", edit, Access::Write { paths: link() }),
+            ("Write", write, Access::Write { paths: link() }),
+        ] {
+            for height in [14, 40] {
+                let text = shown(name, &arguments, access.clone(), height);
+                assert!(text.contains(&format!("It leads to {place}")), "{name} {height}: {text}");
+            }
+        }
+        let paths = vec!["/work/notes.txt".into(), "/work/b.txt".into(), place.clone().into()];
+        let text = shown("apply_patch", &patch, Access::Write { paths: paths.clone() }, 40);
+        assert!(
+            text.contains("Change 2 files?") && text.contains(&format!("One leads to {place}")),
+            "{text}"
+        );
+        let unclear = shown("apply_patch", &json!({"patch": 1}), Access::Write { paths }, 40);
+        assert!(unclear.contains("/work/notes.txt") && unclear.contains(&place), "{unclear}");
+        let temporary = Access::Write { paths: vec!["/tmp/a.rs".into(), "/private/tmp/a.rs".into()] };
+        assert!(!shown("Write", &json!({}), temporary, 40).contains("private"));
     }
 
     fn answered(id: &str, decision: Decision) -> Option<Answered> {

@@ -15,11 +15,18 @@ mod preview;
 mod status;
 mod trust;
 
-use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    io::IsTerminal,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
+use blinkcode_tools::Background;
 use blinkcode_tui::{
     App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain,
 };
@@ -158,13 +165,15 @@ struct Started {
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
+    /// The commands of the session.
+    background: Background,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, live, held, skills, handles } =
-        assemble(Request { args: &args, attended: true, has_screen: true }).await?;
+    let Assembled { session, session_id, start, notes, scratch, config, live, held, skills, handles, .. } =
+        assemble(Request { args: &args, attended: true, has_screen: true, priced: &[] }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -188,6 +197,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     let held = waiting.hold(config.clone(), held, start);
     let commands = commands::of(skills);
     let held_by = handles.held_by;
+    let background = handles.background;
     Ok(Started {
         session,
         live,
@@ -199,6 +209,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         effort,
         facts,
         config,
+        background,
         _scratch: scratch,
     })
 }
@@ -230,7 +241,8 @@ fn show(
         // The channel is new, so there is room.
         let _ = commands.try_send(Command::Prompt { parts: vec![Part::Text { text }] });
     }
-    let session = runtime.spawn(relay(start, inbox.clone(), received));
+    let background = Arc::new(OnceLock::new());
+    let session = runtime.spawn(relay(start, inbox.clone(), received, Arc::clone(&background)));
 
     let send = move |command: Command| {
         // Full means that nothing has been taken for a long time, and the screen shows that.
@@ -244,6 +256,9 @@ fn show(
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
     if over.is_err() {
         out::note("Something was still running and has been stopped.");
+    }
+    if let Some(background) = background.get() {
+        runtime.block_on(Background::over(background));
     }
     runtime.shutdown_background();
     let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
@@ -280,6 +295,7 @@ async fn relay(
     start: impl Future<Output = Result<Started, Failure>>,
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
+    background: Arc<OnceLock<Background>>,
 ) -> Over {
     let Started {
         session,
@@ -292,6 +308,7 @@ async fn relay(
         mut effort,
         mut facts,
         config,
+        background: commands_of_session,
         _scratch,
     } = match start.await {
         Ok(started) => started,
@@ -303,6 +320,7 @@ async fn relay(
             return Over { exit, again: None };
         }
     };
+    background.set(commands_of_session).ok();
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);

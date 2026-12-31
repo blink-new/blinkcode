@@ -29,7 +29,7 @@ How to read this list: [parity.md](../parity.md).
 |---|---|---|---|---|
 | F-0216 | Tokens, dollars and the share read from the cache are always on screen, agents included | The numbers equal the sum of what the scripted server reported, to the cent | core | CC-1329 CX-222 OC-150 AG-065 |
 | F-0217 | See with `/usage` which agent, model, skill and server spent what | The parts add up to the total | core | CC-189 CC-820 |
-| F-0218 | Set a limit for a session, a day or a month; the work stops before it is crossed | With several agents at once the sum never passes the limit, everything finished is kept, and you are asked | core | ours |
+| F-0218 | Set a limit for a session, a day or a month; the work stops before it is crossed | With several agents or sessions at once the next call is not made, everything finished is kept, and you read until when the limit holds and how to go on; on a new day or with a higher limit the work goes on where it stopped | core | ours |
 
 ## Long conversations
 
@@ -68,7 +68,7 @@ How to read this list: [parity.md](../parity.md).
 |---|---|---|---|---|
 | F-0240 | Split a large job with `/swarm`: a plan with parts, files, checks and price, and nothing starts before your yes | For three broken packages the plan has three parts without a shared file, each with its check, and a price; Esc leaves everything as it was | core | AG-001 AG-003 |
 | F-0241 | Only you start a swarm; the agent can suggest one | Over 20 broad prompts no swarm starts by itself | core | AG-002 |
-| F-0242 | A job that can't be split into two parts that can be checked apart is done by one agent, and you are told | A one-line fix gets no swarm | core | ours |
+| F-0242 | A job that can't be split into two parts that can be checked apart is done by one agent, and one that a swarm wouldn't do clearly sooner is left to one agent unless you say otherwise; you are told what both would take | A one-line fix gets no swarm; three small parts start nothing with `--yes` | core | ours |
 | F-0243 | Each worker that writes has its own copy of the project, with your unsaved work in it | Every worker sees a change that isn't committed, and your files are byte for byte the same until you take the result | core | AG-010 |
 | F-0244 | A part counts only when its check passed when we ran it | A worker that says "done" with a failing check doesn't land, and neither does one that deleted the test | core | ours |
 | F-0245 | Finished parts are joined one at a time; you take the result with `/swarm apply` or throw it away | Two parts that collide end in one right result or a clear failure, never in lost lines; after `/swarm discard` nothing of it is left | core | ours |

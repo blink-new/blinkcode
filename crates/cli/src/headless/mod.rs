@@ -15,6 +15,7 @@ use blinkcode_protocol::{
     Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, Receipt, Role, Schedule, ToolCall,
     TurnOutcome, Usage, When,
 };
+use blinkcode_tools::{Background, LeftRunning};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
@@ -102,7 +103,8 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         InputFormat::StreamJson => Input::Lines,
     };
     let Assembled { session, session_id, mut start, scratch, handles, live, .. } =
-        session::assemble(Request { args: &args, attended: args.attended, has_screen: false }).await?;
+        session::assemble(Request { args: &args, attended: args.attended, has_screen: false, priced: &[] })
+            .await?;
     // Only who reads the first line waits for this answer.
     if args.output_format == OutputFormat::StreamJson
         && let Some(held_by) = handles.held_by
@@ -131,6 +133,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         verbose: args.verbose,
         max_time: args.max_time,
         keep_running: false,
+        background: handles.background,
         session_id,
         start,
         live,
@@ -155,6 +158,7 @@ struct Run {
     max_time: Option<Duration>,
     /// Background commands live on by themselves, so nothing waits for them.
     keep_running: bool,
+    background: Background,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
@@ -179,12 +183,15 @@ enum Input {
 async fn run(session: Session, input: Input, run: Run) -> Exit {
     let mut signals = Signals::listen();
     let mut again = signals.clone();
-    tokio::select! {
+    let background = run.background.clone();
+    let exit = tokio::select! {
         biased;
-        // Asked a second time, it ends at once. Dropping the session ends its commands.
+        // Asked a second time, it says nothing more.
         exit = again.after(1) => exit,
         exit = work(session, input, run, &mut signals) => exit,
-    }
+    };
+    background.over().await;
+    exit
 }
 
 async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -> Exit {
@@ -195,6 +202,7 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
         printer.line(run.start.to_string()).await;
     }
     let forced = drive(&session, input, &run, &mut report, &mut printer, (signals, began)).await;
+    leave(&run, &mut report, forced.is_none()).await;
     session.send(Command::Shutdown).await;
     while let Some(event) = session.next_event().await {
         show(&event, &run, &mut report, &mut printer).await;
@@ -205,6 +213,29 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
     }
     finish(&session, &run, &report, exit, began.elapsed(), &mut printer).await;
     if printer.close().await { exit } else { Exit::ReaderGone }
+}
+
+/// What a shell would leave running, we leave running, and say so. The rest ends with this run.
+async fn leave(run: &Run, report: &mut Report, is_done: bool) {
+    // A session that is not kept takes its files with it.
+    report.left = run.background.leave(is_done, run._scratch.is_some()).await;
+    for left in &report.left {
+        report.late.remove(&left.id);
+        let command = left.command.lines().next().unwrap_or_default();
+        let end = end_of(left).map(|end| format!(" End it with `{end}`.")).unwrap_or_default();
+        let file = left.file.as_ref().map_or_else(
+            || " Its output is lost from here on.".to_owned(),
+            |file| format!(" It prints to {}.", file.display()),
+        );
+        note(&format!("{} goes on after this run: {command}.{end}{file}", left.id));
+    }
+    for (id, title) in &report.late {
+        note(&format!("{id} still ran and ends with this run: {title}"));
+    }
+}
+
+fn end_of(left: &LeftRunning) -> Option<String> {
+    left.group.map(|group| format!("kill -- -{group}"))
 }
 
 /// Reads events until the work is done. Returns the exit code when something other than the
@@ -245,8 +276,9 @@ async fn drive(
             forced = Some(Exit::Failed);
             session.send(Command::Interrupt).await;
         }
-        let waits_for_background =
-            report.agents > 0 || !report.schedules.is_empty() || report.background > 0 && !run.keep_running;
+        let waits_for_background = report.agents > 0
+            || !report.schedules.is_empty()
+            || !report.background.is_empty() && !run.keep_running;
         let event = tokio::select! {
             biased;
             exit = signals.after(0), if forced.is_none() => {
@@ -291,9 +323,9 @@ async fn drive(
                     (None, None) => return forced,
                 }
             }
-            () = &mut quiet, if !lines.is_open() && report.background > 0 && report.agents == 0 && !report.in_turn => {
-                let count = report.background;
-                note(&format!("{count} background commands said nothing for 10 minutes and are ended."));
+            () = &mut quiet, if !lines.is_open() && !report.background.is_empty() && report.agents == 0 && !report.in_turn => {
+                let count = report.background.len();
+                note(&format!("{count} background commands said nothing for 10 minutes. This run doesn't wait longer."));
                 return None;
             }
         };
@@ -419,7 +451,12 @@ struct Report {
     /// What the last turn proved.
     receipt: Option<Receipt>,
     models: BTreeMap<String, (Usage, Option<Cost>)>,
-    background: usize,
+    /// Commands the model sent to the background. The run waits for them.
+    background: BTreeSet<String>,
+    /// Those whose time was up. They end with the run.
+    late: BTreeMap<String, String>,
+    /// What goes on when this run is over.
+    left: Vec<LeftRunning>,
     /// Agents at work.
     agents: usize,
     in_turn: bool,
@@ -475,8 +512,16 @@ impl Report {
             EventBody::PermissionResolved { .. }
             | EventBody::QuestionAnswered { .. }
             | EventBody::PlanAnswered { .. } => self.questions = self.questions.saturating_sub(1),
-            EventBody::BackgroundStarted { .. } => self.background += 1,
-            EventBody::BackgroundFinished { .. } => self.background = self.background.saturating_sub(1),
+            EventBody::BackgroundStarted { id, title, late: true } => {
+                self.late.insert(id.clone(), title.clone());
+            }
+            EventBody::BackgroundStarted { id, .. } => {
+                self.background.insert(id.clone());
+            }
+            EventBody::BackgroundFinished { id, .. } => {
+                self.background.remove(id);
+                self.late.remove(id);
+            }
             EventBody::AgentStarted { .. } => self.agents += 1,
             EventBody::AgentFinished { .. } => self.agents = self.agents.saturating_sub(1),
             EventBody::UsageUpdated { model, usage, cost, .. } => self.count(model, *usage, *cost),
@@ -661,6 +706,13 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
         "modelUsage": models,
         "permission_denials": report.denials,
         "receipt": report.receipt,
+        "left_running": report.left.iter().map(|left| json!({
+            "id": left.id,
+            "command": left.command,
+            "process_group": left.group,
+            "output": left.file,
+            "end_with": end_of(left),
+        })).collect::<Vec<_>>(),
     });
     if let Some(value) = &report.structured {
         result["structured_output"] = value.clone();

@@ -21,7 +21,7 @@ use super::{
 use crate::headless::args::RunArgs;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
-const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 /// The model list is asked for again when it is older than this. It holds the prices, and those are
 /// the gateway's to say.
 const MODELS_FRESH: Duration = Duration::from_secs(10 * 60);
@@ -53,7 +53,7 @@ pub struct Ground<'a> {
 impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
-        let Request { args: cli, attended, has_screen } = request;
+        let Request { args: cli, attended, has_screen, priced } = request;
         let notes = Notes::new(has_screen);
         let cwd =
             std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
@@ -64,7 +64,7 @@ impl<'a> Ground<'a> {
         if let Some(mode) = cli.mode() {
             config.may_use_mode(mode).map_err(usage)?;
         }
-        let provider = who_answers(cli, &config, &notes).await?;
+        let provider = who_answers(cli, &config, &notes, priced).await?;
         let saved = open_session(cli, &config.paths().data, cwd.clone())?;
         let waits = [config.held_back(), found.held_back(), instructions.held_back()].concat();
         let outputs = saved.writer.output_folder();
@@ -99,13 +99,22 @@ impl<'a> Ground<'a> {
     }
 }
 
-async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Provider, Failure> {
+async fn who_answers(
+    cli: &RunArgs,
+    config: &Config,
+    notes: &Notes,
+    priced: &[String],
+) -> Result<Provider, Failure> {
     let settings = config.settings();
     let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
     let provider = connect(cli, config, &named, notes).await?;
     config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
     let client = &provider.client;
-    if settings.budget.session_usd.is_some() && client.model(&provider.model).prices.is_none() {
+    let own = format!("{}:", provider.name);
+    let others = priced.iter().map(|name| name.strip_prefix(&own).unwrap_or(name));
+    let has_price = |name: &str| client.model(name).prices.is_some();
+    let has_limit = settings.budget.session_usd.is_some() || !config.spending_limits().is_empty();
+    if (has_limit || !priced.is_empty()) && !others.chain([provider.model.as_str()]).all(has_price) {
         // A limit in dollars needs the price. Without it the engine says so and stops.
         client.refresh_models().await.ok();
     } else {
