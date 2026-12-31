@@ -14,14 +14,17 @@ use serde_json::{Value, json};
 
 use crate::{Helper, ToolOptions, shell::Shells};
 
+/// A call among those of all agents: whose it is, and its id. Services that number their calls give
+/// those of several agents the same ids.
+pub(crate) type CallName = (Option<String>, String);
+
 /// What the tools of one session share.
 pub struct Shared {
     pub(crate) options: ToolOptions,
     /// Where the shell of each agent is. Absent while it is in the project folder.
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
-    /// Where the paths of each call led when it asked for permission. By agent too: services that
-    /// number their calls give those of several agents the same names.
-    pub(crate) asked: Mutex<HashMap<(Option<String>, String), Vec<PathBuf>>>,
+    /// Where the paths of each call led when it asked for permission.
+    pub(crate) asked: Mutex<HashMap<CallName, Vec<PathBuf>>>,
     pub(crate) shells: Arc<Shells>,
 }
 
