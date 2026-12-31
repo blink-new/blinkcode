@@ -69,20 +69,21 @@ impl App {
         [self.level, self.effort].into_iter().flatten().find(|level| model.efforts.contains(level))
     }
 
+    /// Whether the model can think as it does by itself: the session has no level, or none that it knows.
+    fn has_own_level(&self, model: &Model) -> bool {
+        self.effort.is_none_or(|level| !model.efforts.contains(&level))
+    }
+
     /// The next level of the marked model, up or down, round and round.
     pub(super) fn next_level(&mut self, is_up: bool) {
-        let Some(model) = self.marked_model() else { return };
-        let levels = &model.efforts;
-        let at = self.level_of(model).and_then(|level| levels.iter().position(|known| *known == level));
-        let next = match (at, is_up) {
-            (None, true) => levels.first(),
-            (None, false) => levels.last(),
-            (Some(at), true) => levels.get(at + 1).or(levels.first()),
-            (Some(at), false) => at.checked_sub(1).map_or(levels.last(), |at| levels.get(at)),
-        };
-        if let Some(next) = next.copied() {
-            self.level = Some(next);
-        }
+        let Some(model) = self.marked_model().filter(|model| !model.efforts.is_empty()) else { return };
+        let own = self.has_own_level(model).then_some(None);
+        let round: Vec<Option<Effort>> =
+            own.into_iter().chain(model.efforts.iter().copied().map(Some)).collect();
+        let now = self.level_of(model);
+        let at = round.iter().position(|level| *level == now).unwrap_or(0);
+        let step = if is_up { 1 } else { round.len() - 1 };
+        self.level = round[(at + step) % round.len()];
     }
 
     /// Those to show, by their place in `all`. Without words the ones used lately and the recommended ones;
@@ -127,9 +128,11 @@ impl App {
     }
 
     /// After a key that moved the cursor or cut something out of what is looked for.
-    pub(super) fn search_model(&mut self) {
-        let Some(from) = self.menu.as_ref().map(|menu| menu.from) else { return };
-        if !is("model", self.command_name()) || self.draft.text().len() < from {
+    pub(super) fn search_again(&mut self) {
+        let Some((kind, from)) = self.menu.as_ref().map(|menu| (menu.kind, menu.from)) else { return };
+        // Ctrl+_ can take the command away as well.
+        let before = self.draft.text().get(..from);
+        if before.is_none_or(|before| kind == Kind::Argument && self.argument_start(before) != Some(from)) {
             self.menu = None;
             return;
         }
@@ -150,7 +153,7 @@ impl App {
     /// False when it isn't open, or has no room. Then the list stands at the prompt.
     pub(super) fn draw_models(&mut self, screen: &mut Screen, place: &Place, floor: usize) -> bool {
         self.places.has_models = false;
-        let is_free = self.questions.is_empty() && self.panel.is_none() && !self.is_inline;
+        let is_free = self.list_has_keyboard() && self.panel.is_none() && !self.is_inline;
         let head = if screen.rows() >= HIGH { 4 } else { 0 };
         if !is_free || !self.is_choosing_model() || place.width < 40 || floor < head + LEAST + 3 {
             return false;
@@ -175,6 +178,7 @@ impl App {
             },
             tokens: self.meter.context,
             effort: self.marked_model().and_then(|model| self.level_of(model)),
+            has_own_level: self.marked_model().is_none_or(|model| self.has_own_level(model)),
             more_come: self.more_models_come,
         };
         screen.cursor = Some(page.draw(screen, place, top, bottom));

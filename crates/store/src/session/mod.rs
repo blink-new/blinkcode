@@ -101,6 +101,8 @@ pub enum EventKind {
     State,
     /// A step of a swarm.
     Swarm,
+    /// A goal, or one more round of it.
+    Goal,
 }
 
 impl EventKind {
@@ -118,6 +120,7 @@ impl EventKind {
             Usage,
             State,
             Swarm,
+            Goal,
         ];
         all.get(usize::from(byte)).copied()
     }

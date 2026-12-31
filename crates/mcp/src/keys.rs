@@ -52,12 +52,11 @@ impl Keys {
         };
         let record = Record { server: name.into(), home, values };
         let record = serde_json::to_string(&record).map_err(|error| Error::Settings(error.to_string()))?;
-        let kept = self.0.save(&account(&id), &Secret::new(record)).await.map_err(|reason| {
-            Error::Settings(format!(
-                "Couldn't save the server key: {}. Try again or store the key in an environment variable and use `${{NAME}}`.",
-                reason.to_string().trim_end_matches('.')
-            ))
-        })?;
+        let kept = self
+            .0
+            .save(&account(&id), &Secret::new(record))
+            .await
+            .map_err(|reason| Error::KeyNotKept(reason.to_string().trim_end_matches('.').to_owned()))?;
         Ok(Some((entry, kept)))
     }
 
@@ -99,7 +98,7 @@ impl Keys {
         ids.sort();
         ids.dedup();
         if !ids.is_empty() && !entry.scope.may_have_keys() {
-            return Err("Saved keys can't be used from files others can edit. The user needs to add the server again.".into());
+            return Err("Saved keys can't be used from files others can edit. Add the server again.".into());
         }
         let mut keys = BTreeMap::new();
         for id in ids {
@@ -107,10 +106,15 @@ impl Keys {
             let secret = secret.map_err(|reason| format!("Can't read the saved server key: {reason}"))?;
             let record = secret.and_then(|secret| serde_json::from_str::<Record>(secret.expose()).ok());
             let Some(record) = record else {
-                return Err("The saved key is missing or unreadable on this computer. The user needs to add the server again.".into());
+                return Err(
+                    "The saved key is missing or unreadable on this computer. Add the server again.".into()
+                );
             };
             if (&*record.server, &record.home) != (&*entry.name, &home) {
-                return Err("The saved key belongs to a different server, address or program. The user needs to add the server again.".into());
+                return Err(
+                    "The saved key belongs to a different server, address or program. Add the server again."
+                        .into(),
+                );
             }
             let values = record.values.into_iter().enumerate();
             keys.extend(values.map(|(at, value)| (format!("{id}.{at}"), value)));

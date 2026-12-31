@@ -117,6 +117,12 @@ impl Script {
         self
     }
 
+    pub fn with_usage(mut self, usage: Usage, cost: Option<Cost>) -> Self {
+        self.events.retain(|event| !matches!(event, ModelEvent::Usage { .. }));
+        self.events.push(ModelEvent::Usage { usage, cost });
+        self
+    }
+
     pub fn then_hang(mut self) -> Self {
         self.then = Then::Hang;
         self
@@ -872,6 +878,17 @@ pub fn messages(events: &[Event]) -> Vec<Message> {
             _ => None,
         })
         .collect()
+}
+
+/// The calls that the screen is told somebody stopped.
+pub fn stopped(events: &[Event]) -> Vec<&str> {
+    let ids = events.iter().filter_map(|event| match &event.body {
+        EventBody::ToolFinished { call_id, display: Some(display), .. } if display["stopped"] == true => {
+            Some(call_id.as_str())
+        }
+        _ => None,
+    });
+    ids.collect()
 }
 
 pub fn count(events: &[Event], fits: impl Fn(&EventBody) -> bool) -> usize {

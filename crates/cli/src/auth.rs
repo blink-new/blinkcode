@@ -9,6 +9,7 @@ use crate::{
     account::{self, Failure, Here},
     exit::Exit,
     login, logout, out, whose_key,
+    without_blink::{self, Other},
 };
 
 #[derive(clap::Args)]
@@ -70,6 +71,11 @@ async fn status(here: Here, json: bool, profile: Option<String>) -> Result<Exit,
     let chosen = match chosen(&here, profile) {
         Ok(chosen) => chosen,
         Err(reason) => {
+            if matches!(reason, NoKey::SignedOut)
+                && let Some(other) = without_blink::find(&here.config, &here.environment).await
+            {
+                return other_status(&other?, json).await;
+            }
             if json {
                 out::line(&json!({"signed_in": false, "problem": reason.to_string()}).to_string());
             } else {
@@ -89,6 +95,26 @@ async fn status(here: Here, json: bool, profile: Option<String>) -> Result<Exit,
     Ok(match &standing {
         Ok(_) => Exit::Done,
         Err(AccountError::Refused(refusal)) if refusal.status == 401 => Exit::SignIn,
+        Err(_) => Exit::Failed,
+    })
+}
+
+/// Nobody is signed in to Blink, and nobody has to be.
+async fn other_status(other: &Other, json: bool) -> Result<Exit, Failure> {
+    let checked = other.check().await;
+    if json {
+        out::line(&other.as_json(&checked).to_string());
+    } else {
+        out::line(&other.explain());
+        other.key().iter().for_each(|key| out::line(&format!("Key: {key}")));
+        out::line("Blink: not signed in");
+        if let Err(problem) = &checked {
+            out::error(&problem.words);
+        }
+    }
+    Ok(match &checked {
+        Ok(()) => Exit::Done,
+        Err(problem) if problem.is_refused => Exit::SignIn,
         Err(_) => Exit::Failed,
     })
 }

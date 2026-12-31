@@ -330,6 +330,11 @@ fn step(bytes: &[u8], has_protocol: bool) -> Step {
         },
         0x1b => Step::Take(1, vec![key(Code::Escape)]),
         _ => {
+            // Esc, and right behind it the first key of tmux or `screen`. Nobody presses Alt and Ctrl together here but
+            // with Z, which brings back what was undone.
+            if matches!(second, 0x01..=0x07 | 0x0b | 0x0c | 0x0e..=0x19) {
+                return Step::Take(1, vec![key(Code::Escape)]);
+            }
             let text = burst_length(&bytes[1..]).unwrap_or(1);
             let letters = std::str::from_utf8(&bytes[1..=text]).map_or(1, |text| text.chars().count());
             if has_protocol || letters > 1 {
@@ -765,6 +770,23 @@ mod tests {
             [Report::Input(Input::Key(key))] => *key,
             other => panic!("{bytes:?} gave {other:?}"),
         }
+    }
+
+    /// 2K18: Esc and at once a key with Ctrl are two keys, also where the terminal hands both over in one piece.
+    #[test]
+    fn esc_and_a_control_key_are_two_keys() {
+        for letter in ['a', 'b', 'c', 'g', 'n', 'p', 't'] {
+            let bytes = [0x1b, letter as u8 - b'a' + 1];
+            assert_eq!(
+                read(&bytes),
+                [key(Code::Escape), Report::Input(Input::Key(ctrl(letter)))],
+                "{letter}"
+            );
+        }
+        assert!(
+            one(b"\x1b\x1a").alt && one(b"\x1b\x7f").alt && one(b"\x1b\r").alt,
+            "these mean something with Alt"
+        );
     }
 
     /// S1: the Enter that was held back came with the text before it, however it is let go.

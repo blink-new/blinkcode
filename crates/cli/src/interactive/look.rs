@@ -39,6 +39,7 @@ pub fn of(config: &Config) -> Look {
             Some(blinkcode_config::View::Focus) => View::Focus,
             Some(blinkcode_config::View::Normal) | None => View::Normal,
         },
+        steps: false,
     }
 }
 

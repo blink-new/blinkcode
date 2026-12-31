@@ -18,7 +18,7 @@ use crate::{
     account::Here,
     exit::Exit,
     first, login, logout, out,
-    session::payer::{Payer, with_ways},
+    session::payer::{Payer, is_offline, with_ways},
 };
 
 /// A session starts in much less. Only a question that comes before waits at all.
@@ -216,7 +216,11 @@ impl Paying {
             return tell(News::Payer(shown::Payer::Other(other())));
         };
         tell(News::Payer(if payer.is_ai_only() { shown::Payer::BlinkKey } else { shown::Payer::Blink }));
-        tell(News::Account(runtime.block_on(payer.account())));
+        tell(match runtime.block_on(payer.account()) {
+            Ok(account) => News::Account(Some(account)),
+            Err(error) if is_offline(&error) => News::Offline,
+            Err(_) => News::Account(None),
+        });
     }
 
     pub fn stop_waiting(&self) {

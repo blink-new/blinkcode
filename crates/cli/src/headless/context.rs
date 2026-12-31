@@ -8,12 +8,13 @@ use blinkcode_protocol::report::{ContextKind, ContextReport, UsageReport};
 const SHOWN: usize = 40;
 
 pub fn table(report: &ContextReport) -> String {
-    let share = |tokens: u64| tokens * 100 / report.window.max(1);
+    // A little is never none.
+    let share = (report.used * 100).div_ceil(report.window.max(1)).min(100);
     let mut text = format!(
-        "{} of {} tokens are used ({}%) with {}.",
+        "{}{} of {} tokens are used ({share}%) with {}.",
+        if report.is_estimate { "About " } else { "" },
         grouped(report.used),
         grouped(report.window),
-        share(report.used),
         report.model
     );
     if let Some(at) = report.summary_at {
@@ -28,6 +29,9 @@ pub fn table(report: &ContextReport) -> String {
     if let Some(rest) = report.parts.get(SHOWN..).filter(|rest| !rest.is_empty()) {
         let tokens = rest.iter().map(|part| part.tokens).sum();
         text.push_str(&format!("{:>9}  {} smaller parts\n", grouped(tokens), rest.len()));
+    }
+    for name in &report.starting {
+        text.push_str(&format!("\nThe MCP server {name} is still starting, so it isn't counted yet."));
     }
     for advice in &report.advice {
         text.push_str(&format!("\n{advice}"));

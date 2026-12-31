@@ -46,6 +46,7 @@ impl Computer {
             ("BLINK_APP_URL", url),
             ("BLINK_APIS_URL", url),
             ("BLINKCODE_CONSOLE_URL", url),
+            ("BLINKCODE_TEST_KEYCHAIN", "none"),
         ];
         all.extend_from_slice(more);
         let mut all: Vec<(String, String)> = all.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
@@ -85,6 +86,12 @@ impl Computer {
             cols,
         })
         .unwrap()
+    }
+
+    /// Nobody in a test asks the real OpenAI whether a key works.
+    fn has_openai_nowhere(&self) {
+        let nowhere = json!({"providers": {"openai": {"baseUrl": "http://127.0.0.1:9/v1"}}});
+        fs::write(self.home.path().join("settings.json"), nowhere.to_string()).unwrap();
     }
 
     fn file(&self) -> PathBuf {
@@ -363,6 +370,7 @@ exec /usr/bin/env python3 -I -c "import urllib.request; urllib.request.urlopen('
 #[tokio::test(flavor = "multi_thread")]
 async fn the_key_of_another_provider_is_kept_where_the_person_says() {
     let computer = Computer::new("pro").await;
+    computer.has_openai_nowhere();
     let file = computer.home.path().join("data/provider-keys.json");
     let saved = computer.run(&["login", "openai", "--with-key", "--in-file"], &[], "sk-one\n");
     assert!(saved.status.success(), "{}", err(&saved));
@@ -383,10 +391,10 @@ async fn the_key_of_another_provider_is_kept_where_the_person_says() {
 }
 
 /// MODEL-295
-#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_keychain_the_other_ways_are_named() {
     let computer = Computer::new("pro").await;
+    computer.has_openai_nowhere();
     let refused = computer.run(&["login", "openai", "--with-key"], &[], "sk-one");
     assert_eq!(refused.status.code(), Some(1));
     assert!(err(&refused).contains("blinkcode login openai --in-file"), "{}", err(&refused));

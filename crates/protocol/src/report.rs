@@ -71,6 +71,12 @@ pub struct RewindPlan {
     pub maybe_yours: Vec<String>,
     /// What can't come back, and why.
     pub uncovered: Vec<Uncovered>,
+    /// What else undo doesn't cover, in a sentence each. No file is known to be lost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// There is no other prompt to go back to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,8 +126,14 @@ pub struct ContextReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_at: Option<u64>,
     pub used: u64,
+    /// No provider has counted this conversation yet, so all numbers are our own estimate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_estimate: bool,
     /// The largest first.
     pub parts: Vec<ContextPart>,
+    /// MCP servers that are still starting. Nobody knows yet what they add.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starting: Vec<String>,
     /// What would make room, the most useful first. Empty when nothing stands out.
     pub advice: Vec<String>,
 }

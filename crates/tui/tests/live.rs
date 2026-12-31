@@ -290,6 +290,44 @@ fn a_theme_is_seen_before_it_is_chosen() {
     assert!(paints_dark(&terminal.raw_output()) > before);
 }
 
+/// 2K4: a theme with a ground of its own has a cursor that can be seen on it. The terminal's own was chosen for
+/// another ground, and it comes back with that and at the end. On Windows it stays as it is.
+#[cfg(not(windows))]
+#[test]
+fn the_cursor_can_be_seen_on_the_ground_of_a_theme() {
+    let mut played = play("first-start", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let last = |raw: &[u8]| {
+        let raw = String::from_utf8_lossy(raw).into_owned();
+        let (own, theirs) = (raw.rfind("\x1b]12;#"), raw.rfind("\x1b]112\x1b\\"));
+        (own.map(|at| raw[at + 5..at + 12].to_owned()), own > theirs)
+    };
+    assert_eq!(last(&terminal.raw_output()).0, None, "it is the person's own as long as the ground is");
+    terminal.type_text("/theme ").unwrap();
+    terminal.wait_for_marked("auto").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for_marked("dark").unwrap();
+    let (color, is_ours) = last(&terminal.raw_output());
+    let color = u32::from_str_radix(color.unwrap().trim_start_matches('#'), 16).unwrap();
+    assert!(is_ours && color.to_be_bytes()[1..].iter().all(|part| *part > 0xa0), "light on dark: {color:x}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the list to close", |screen| !screen.marks("dark")).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    assert!(!last(&terminal.raw_output()).1, "Esc brings theirs back");
+
+    terminal.type_text("/theme dark").unwrap();
+    terminal.wait_for_marked("/theme dark").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("dark, from now on").unwrap();
+    assert!(last(&terminal.raw_output()).1);
+    terminal.type_text("/exit").unwrap();
+    terminal.wait_for_marked("/exit").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    played.terminal.wait_for_exit().unwrap();
+    assert!(!last(&played.terminal.raw_output()).1, "and so does the end");
+}
+
 /// The servers stand on a page with their state. One that is chosen shows its tools and what can be
 /// done. Esc does nothing to it, and goes back to the page.
 #[test]
@@ -752,36 +790,43 @@ mod leaving {
         }
     }
 
-    /// S25: the terminal is already ours when the threads begin that read and write it. When the system gives us none,
-    /// the shell gets its terminal back all the same.
+    /// S25: when the start fails after the terminal was taken, the shell gets it back all the same. Without another
+    /// open file there is no log, and without a thread nobody reads the keys. macOS counts no threads there.
     #[test]
     fn by_a_start_that_fails_halfway() {
-        let home = tempfile::tempdir().unwrap();
-        // It runs in a shell of its own, because a limit can't be raised again.
-        let script = format!(
-            "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; \
-             /bin/bash -c 'ulimit -u 0; exec \"$0\" \"$@\"' {} {SESSIONS}/first-start.jsonl; \
-             echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; echo \"line=[$line]\"",
-            program().display()
-        );
-        let options = TerminalOptions {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), script],
-            cwd: home.path().into(),
-            env: environment(),
-            rows: 30,
-            cols: 100,
-        };
-        let played = Played { terminal: Terminal::start_with(options, light()).unwrap(), home };
-        let terminal = &played.terminal;
-        terminal.wait_for("code=").unwrap();
-        let screen = terminal.screen();
-        assert!(screen.contains("code=2"), "it is an error, and no panic\n{screen}");
-        terminal.wait_for("same settings").unwrap();
-        terminal.type_text("ls\r").unwrap();
-        terminal.wait_for("line=[ls]").unwrap();
-        let raw = raw(terminal);
-        assert!(raw.rfind("?1049l") > raw.rfind("?1049h"), "{raw:?}");
+        let limits: &[&str] =
+            if cfg!(target_os = "linux") { &["ulimit -n 5", "ulimit -u 0"] } else { &["ulimit -n 5"] };
+        for limit in limits {
+            let home = tempfile::tempdir().unwrap();
+            // In a shell of its own, because a limit can't be raised again. The two files that the start needs
+            // before that get the numbers 3 and 4, and there is no 5.
+            let script = format!(
+                "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; \
+                 /bin/bash -c 'exec 3<&- 4<&-; {limit}; exec \"$0\" \"$@\"' {} {SESSIONS}/first-start.jsonl; \
+                 echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; \
+                 echo \"line=[$line]\"",
+                program().display()
+            );
+            let options = TerminalOptions {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: home.path().into(),
+                env: environment(),
+                rows: 30,
+                cols: 100,
+            };
+            let played = Played { terminal: Terminal::start_with(options, light()).unwrap(), home };
+            let terminal = &played.terminal;
+            terminal.wait_for("code=").unwrap();
+            let screen = terminal.screen();
+            assert!(screen.contains("code=2"), "{limit}: it is an error, and no panic\n{screen}");
+            terminal.wait_for("same settings").unwrap();
+            terminal.type_text("ls\r").unwrap();
+            terminal.wait_for("line=[ls]").unwrap();
+            let raw = raw(terminal);
+            let (taken, given) = (raw.rfind("?1049h"), raw.rfind("?1049l"));
+            assert!(taken.is_some() && given > taken, "{limit}: it was taken, and given back: {raw:?}");
+        }
     }
 
     /// TUI-307: after SIGKILL nothing can clean up, so the next start does.

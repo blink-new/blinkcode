@@ -67,7 +67,7 @@ pub struct Plain {
     folder: String,
     /// Which call each open permission question is about.
     asked_about: Vec<(String, String)>,
-    /// Calls the person said no to.
+    /// Calls the person said no to, or nothing until now.
     declined: Vec<String>,
     /// Requests for a secret, which nobody can give here without showing it.
     no_secrets: Vec<String>,
@@ -99,6 +99,11 @@ impl Plain {
         self.out.push(text.into());
     }
 
+    /// The newest call that runs and has this verb.
+    fn newest(&self, verb: &str) -> Option<String> {
+        self.titles.iter().rev().find(|(_, title)| title.starts_with(verb)).map(|(id, _)| id.clone())
+    }
+
     pub fn event(&mut self, event: &Event, now: u64) {
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
@@ -120,17 +125,20 @@ impl Plain {
                 self.say(format!("{who}{verb}: {object}"));
                 self.titles.push((call.id.clone(), format!("{verb} {object}")));
             }
-            EventBody::ToolFinished { call_id, result, duration_ms, .. } => {
+            EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 let at = self.titles.iter().position(|(id, _)| id == call_id);
                 let title = at.map(|at| self.titles.remove(at).1).unwrap_or_default();
                 if self.declined.contains(call_id) {
                     self.declined.retain(|id| id != call_id);
                     // It never started, so it can be without a title.
-                    self.say(if title.is_empty() {
-                        format!("{who}Declined.")
-                    } else {
-                        format!("{who}Declined: {title}")
+                    self.say(match title.split(' ').next() {
+                        None | Some("") => format!("{who}Declined."),
+                        Some("Plan") => format!("{who}Plan not approved. Plan mode is still on."),
+                        Some("Ask") => format!("{who}Not answered: {title}"),
+                        Some(_) => format!("{who}Declined: {title}"),
                     });
+                } else if display.as_ref().is_some_and(|display| display["stopped"] == true) {
+                    self.say(format!("{who}Stopped after {}: {title}", format::took(*duration_ms)));
                 } else if result.is_error {
                     self.say(format!("{who}Failed: {title}"));
                 } else if *duration_ms > 5_000 {
@@ -181,6 +189,7 @@ impl Plain {
                 self.ask_first(now, 1);
             }
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
+                self.declined.extend(self.newest("Ask "));
                 let (request_id, questions) = (request_id.clone(), questions.clone());
                 self.waiting.push(Waiting::Questions { request_id, questions, answers: Vec::new() });
                 self.ask_first(now, 1);
@@ -198,6 +207,7 @@ impl Plain {
                 let mut lines = vec!["The plan:".to_owned()];
                 lines.extend(text::prose(plan.trim()).lines().map(str::to_owned));
                 self.waiting.push(Waiting::Plan { request_id: request_id.clone(), lines });
+                self.declined.extend(self.newest("Plan "));
                 self.ask_first(now, 1);
             }
             EventBody::PlanAnswered { request_id, .. }
@@ -209,6 +219,12 @@ impl Plain {
                 {
                     self.declined.push(call.clone());
                 }
+                let given = match &event.body {
+                    EventBody::QuestionAnswered { .. } => self.newest("Ask "),
+                    EventBody::PlanAnswered { approved: true, .. } => self.newest("Plan "),
+                    _ => None,
+                };
+                self.declined.retain(|id| Some(id) != given.as_ref());
                 self.asked_about.retain(|(id, _)| id != request_id);
                 let before = self.waiting.len();
                 self.waiting.retain(|waiting| waiting.id() != request_id);
@@ -231,8 +247,12 @@ impl Plain {
             EventBody::AgentStarted { name, task, .. } => {
                 self.say(format!("Agent {} starts: {}", text::exact(name), text::prose(task)));
             }
-            EventBody::AgentFinished { id, ok, summary, .. } => {
-                let how = if *ok { "is done" } else { "failed" };
+            EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
+                let how = match (ok, stopped) {
+                    (true, _) => "is done",
+                    (false, true) => "was stopped",
+                    (false, false) => "failed",
+                };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
             EventBody::Notice { text } => self.say(text::prose(text)),
@@ -263,6 +283,7 @@ impl Plain {
                     plan.conflicts.len(),
                     plan.uncovered.len()
                 ));
+                plan.notes.iter().for_each(|note| self.say(text::exact(note)));
                 self.commands.push(Command::Rewind {
                     to_event: plan.to_event,
                     files: true,

@@ -4,7 +4,10 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{Marks as _, is_idle},
+};
 use serde_json::Value;
 use support::{person::*, *};
 
@@ -18,12 +21,17 @@ fn change(terminal: &Terminal, row: &str) {
     for _ in 0..8 {
         terminal.press(Key::Up).unwrap();
     }
+    terminal.wait_for_marked("Model").unwrap();
+    let marked = |screen: &str| screen.lines().find(|line| line.contains('›')).map(str::to_owned);
     for _ in 0..12 {
-        if terminal.screen().lines().any(|line| line.contains('›') && line.contains(row)) {
+        let before = marked(&terminal.screen());
+        if before.as_ref().is_some_and(|line| line.contains(row)) {
             break;
         }
         terminal.press(Key::Down).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        terminal
+            .wait_until("the next row", |screen| marked(screen).is_some_and(|line| Some(line) != before))
+            .unwrap();
     }
     terminal.wait_for_marked(row).unwrap();
     // It has to be read before Enter does something to it.
@@ -87,7 +95,10 @@ async fn what_the_list_does_not_have_is_neither_taken_nor_written() {
         assert!(screen.contains("Ask first") && !screen.contains("from now on"), "{row}: {screen}");
         terminal.press(Key::Escape).unwrap();
         terminal.press(Key::Escape).unwrap();
-        terminal.wait_until("the prompt is empty", |screen| !screen.contains(command)).unwrap();
+        // The start page of a Mac names `/model` as well.
+        terminal
+            .wait_until("the prompt is empty", |screen| is_idle(screen) && !screen.marks(command))
+            .unwrap();
     }
 
     // One that is on it counts now, and is written.
@@ -121,6 +132,27 @@ async fn a_choice_made_elsewhere_is_not_written() {
     say(&terminal, "hi");
     terminal.wait_for("Hello.").unwrap();
     assert_eq!(written(&stage)["effort"], Value::Null);
+}
+
+/// Whoever types the name and the value means it. The answer says what it does from now on, also when the company
+/// doesn't let it.
+#[tokio::test(flavor = "multi_thread")]
+async fn full_access_for_every_session_is_said_in_plain_words() {
+    let stage = Stage::new([]).await;
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    let says = |words: &str| {
+        let terminal = open(&stage, ASKS, &[("BLINKCODE_TEST_SYSTEM_FOLDER", company.to_str().unwrap())]);
+        terminal.wait_for("Ask first").unwrap();
+        say(&terminal, "/config permissions.defaultMode=bypass");
+        wait_for_words(&terminal, words);
+        assert_eq!(written(&stage)["permissions"]["defaultMode"], "bypass");
+        assert!(terminal.screen().contains("Ask first"), "not this one: {}", terminal.screen());
+        assert_eq!(leave(terminal), 0);
+    };
+    says("Every new session starts with full access");
+    std::fs::write(company.join("managed.json"), r#"{"policy": {"deniedModes": ["bypass"]}}"#).unwrap();
+    says("Saved, but this permission mode is refused by your company");
 }
 
 /// F-0100: any setting by its name. What isn't one or can't be is refused, with what is possible.

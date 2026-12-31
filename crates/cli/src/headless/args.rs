@@ -7,7 +7,7 @@ use clap::{Args, ValueEnum};
 
 /// Printed below the options.
 pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage, 3 sign-in, 4 payment, 5 turn limit, \
-                              6 budget limit,\n7 provider not available, 8 refused, 9 answer doesn't fit the \
+                              6 budget limit, 7 provider not available, 8 refused, 9 answer doesn't fit the \
                               schema, 10 out of time, 11 a review found something, 130 and 143 interrupted, 141 reader gone";
 
 /// What to do and how. The program adds its subcommands beside it.
@@ -57,8 +57,8 @@ pub struct RunArgs {
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     pub continue_last: bool,
 
-    /// Resume a session by ID, ID prefix or name
-    #[arg(short = 'r', long, value_name = "SESSION")]
+    /// Resume a session by ID, ID prefix or name, or choose one from a list
+    #[arg(short = 'r', long, value_name = "SESSION", num_args = 0..=1, default_missing_value = "")]
     pub resume: Option<String>,
 
     /// Use --continue or --resume on a copy and keep the original session intact
@@ -127,6 +127,9 @@ pub struct RunArgs {
     pub max_turns: Option<u32>,
 
     /// Stop this run before it costs more than this, including subagents
+    ///
+    /// No answer may be longer than the rest of the money pays for. Two things nobody can promise: what is read is
+    /// estimated until the provider has counted it, and a provider can ignore the longest answer it was given.
     #[arg(long, value_parser = dollars, value_name = "DOLLARS")]
     pub max_budget_usd: Option<f64>,
 
@@ -200,6 +203,17 @@ pub struct RunArgs {
     /// Print progress to stderr
     #[arg(long)]
     pub verbose: bool,
+}
+
+/// Said where nobody can choose from the list.
+pub const WHICH_SESSION: &str =
+    "--resume needs a session here: --resume <ID or name>. Use --continue for the most recent one.";
+
+impl RunArgs {
+    /// `--resume` alone: the person wants to choose from the list.
+    pub fn wants_the_list(&self) -> bool {
+        self.resume.as_deref().is_some_and(|text| text.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]

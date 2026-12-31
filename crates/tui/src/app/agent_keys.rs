@@ -22,7 +22,6 @@ impl App {
     pub(super) fn agents_key(&mut self, key: Key) {
         let waiting = self.questions.agents();
         let Some(list) = &mut self.agent_list else { return };
-        let stopping = list.stopping.take();
         match key.code {
             Code::Escape => self.agent_list = None,
             // No name begins like that. It is a command, so it goes where commands are written.
@@ -54,12 +53,12 @@ impl App {
                 let Some(agent) = self.agents.get(&id).filter(|agent| agent.ended.is_none()) else {
                     return self.say("It has already ended");
                 };
-                if stopping.as_ref() == Some(&id) {
+                let stops = Again::StopAgent(id.clone());
+                let words = format!("ctrl+x again stops {}. What it did stays", agent.name);
+                if self.is_second(&stops) {
                     self.commands.push(Command::AgentStop { agent_id: id });
                 } else {
-                    let name = agent.name.clone();
-                    list.stopping = Some(id);
-                    self.say(&format!("ctrl+x again stops {name}. What it did stays"));
+                    self.ask_again(stops, &words);
                 }
             }
             _ => {
@@ -87,8 +86,7 @@ impl App {
     /// All of them at once. The second press does it, and the work of the main agent goes on.
     pub(super) fn stop_all_agents(&mut self) {
         let at_work: Vec<String> = self.agents.at_work().map(str::to_owned).collect();
-        let is_second = self.now < self.stopping_all_until;
-        self.stopping_all_until = 0;
+        let is_second = self.is_second(&Again::StopAllAgents);
         let count = format::plural(at_work.len(), "agent", "agents");
         if at_work.is_empty() {
             self.say("No agents are at work");
@@ -96,34 +94,36 @@ impl App {
             self.say(&format!("Stopping {count}. What they did stays"));
             self.commands.extend(at_work.into_iter().map(|agent_id| Command::AgentStop { agent_id }));
         } else {
-            self.stopping_all_until = self.now + LEAVE_MS;
-            self.say(&format!("alt+x again stops {count}. The session goes on"));
+            self.ask_again(Again::StopAllAgents, &format!("alt+x again stops {count}. The session goes on"));
         }
     }
 
-    /// Put another conversation on the screen. Each keeps its place and its draft.
+    /// Put another conversation on the screen. Each keeps its place and its prompt.
     pub(super) fn show_agent(&mut self, id: Option<String>) {
         if id == self.shown_agent {
             return;
         }
         self.selecting.clear();
         self.transcript.close_peeked();
+        self.close_list();
         // The one on screen goes back to where it is kept.
-        let (transcript, draft) = (std::mem::take(&mut self.transcript), std::mem::take(&mut self.draft));
+        let (transcript, prompt) =
+            (std::mem::take(&mut self.transcript), self.change_prompt(Prompt::default()));
         match self.shown_agent.take().and_then(|id| self.agents.get(&id)) {
-            Some(agent) => (agent.transcript, agent.draft) = (transcript, draft),
-            None => self.parked = (transcript, draft),
+            Some(agent) => (agent.transcript, agent.prompt) = (transcript, prompt),
+            None => self.parked = (transcript, prompt),
         }
         let next = match id.as_deref().and_then(|id| self.agents.get(id)) {
             Some(agent) => {
                 self.shown_agent = id;
-                (std::mem::take(&mut agent.transcript), std::mem::take(&mut agent.draft))
+                (std::mem::take(&mut agent.transcript), std::mem::take(&mut agent.prompt))
             }
             None => std::mem::take(&mut self.parked),
         };
-        (self.transcript, self.draft) = next;
+        self.transcript = next.0;
+        self.change_prompt(next.1);
         self.transcript.set_view(self.look.view);
-        (self.menu, self.reading, self.is_command) = (None, None, false);
+        self.reading = None;
     }
 
     /// A few of them, with what each does. False when there are more, or no room for it.
@@ -199,7 +199,7 @@ fn column(agent: &Agent, transcript: &Transcript, waiting: &[String], now: u64) 
         Group::NeedsYou => (words("Needs you"), WARN),
         Group::Done => (words("Done"), GOOD),
         Group::Failed => (words("Failed"), BAD),
-        Group::Stopped => (words("Stopped"), SOFT),
+        Group::Stopped => (words("Stopped"), WARN),
         Group::Working => match (agent.silence(waiting, now), transcript.at_work()) {
             (Some(silence), _) => (silence, WARN),
             (None, Some(work)) => (words(work), ACCENT),

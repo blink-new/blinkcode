@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
+use blinkcode_protocol::Masker;
 use serde_json::Value;
 
 use crate::{
@@ -20,6 +21,7 @@ pub struct About {
     pub kinds: [Vec<(String, String)>; 2],
     /// With `--bare` nothing of the project is read, so nothing waits.
     pub is_bare: bool,
+    pub masker: Masker,
 }
 
 /// Names and values, from the first line of the session and from the settings.
@@ -46,7 +48,10 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
         .map(|file| out::short(&file.display().to_string()));
     out.push(("Settings".to_owned(), files.collect::<Vec<_>>().join(", ")));
     out.push(("Rules".to_owned(), rules(config)));
-    out.push(("Spent here".to_owned(), spent_in_words(config)));
+    // What was spent is on `/usage`. Here it matters how much of a limit is left.
+    if !config.spending_limits().is_empty() {
+        out.push(("Spent".to_owned(), spent_in_words(config)));
+    }
     for rules in config.company_rules() {
         out.push(("Company".to_owned(), format!("{}: {}", rules.source, rules.says.join("; "))));
     }

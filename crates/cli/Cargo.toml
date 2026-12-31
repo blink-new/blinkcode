@@ -24,7 +24,7 @@ blinkcode-store.workspace = true
 blinkcode-tools = { path = "../tools" }
 blinkcode-tui.workspace = true
 blinkcode-update.workspace = true
-clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage", "wrap_help"] }
 clap_complete = { version = "4.6.12", default-features = false }
 crossterm = "0.29"
 ignore = "0.4"

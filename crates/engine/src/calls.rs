@@ -3,10 +3,10 @@
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use blinkcode_api::{Confinement, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{Confinement, GoesOn, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, AnsweredBy, Decision, EventBody, Masker, PermissionMode, ToolCall, ToolContent, ToolResult,
 };
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::{
     sync::{Semaphore, mpsc},
     task::{JoinSet, spawn_blocking},
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -232,8 +233,9 @@ impl AgentHost {
         };
         let began = self.shared.evidence.now();
         let started = Instant::now();
+        let asked = self.waited.so_far();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
-        let took = started.elapsed();
+        let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)
         {
@@ -338,8 +340,12 @@ impl AgentHost {
         match (access, outcome) {
             (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
             (Access::Execute { command, .. }, outcome) => {
+                let goes_on = outcome.as_ref().ok().and_then(|output| output.goes_on.clone());
                 let changed = match watch {
-                    Some(watch) => spawn_blocking(move || watch.finish()).await.ok().flatten(),
+                    Some(watch) => match goes_on {
+                        Some(goes_on) => self.watch_behind(watch, goes_on).await,
+                        None => spawn_blocking(move || watch.finish()).await.ok().flatten(),
+                    },
                     None => Some(0),
                 };
                 lock(&self.touched).ran(changed);
@@ -358,6 +364,38 @@ impl AgentHost {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Its command goes on in the background, and the watch with it.
+    async fn watch_behind(
+        &self,
+        mut watch: Box<dyn Watch>,
+        GoesOn { id, began_there }: GoesOn,
+    ) -> Option<usize> {
+        let (watch, changed) = spawn_blocking(move || {
+            let changed = watch.goes_on(began_there);
+            (watch, changed)
+        })
+        .await
+        .ok()?;
+        lock(&self.behind).insert(id.clone(), watch);
+        // It can have ended meanwhile, and then nobody else ends the watch.
+        if !lock(&self.background).contains_key(&id) {
+            self.end_watch(&id);
+        }
+        changed
+    }
+
+    pub(crate) fn end_watch(&self, id: &str) {
+        if let Some(watch) = lock(&self.behind).remove(id) {
+            let shared = Arc::clone(&self.shared);
+            spawn_blocking(move || {
+                // What was checked before may be worth nothing now.
+                if watch.finish().is_some_and(|changed| changed > 0) {
+                    shared.evidence.changed();
+                }
+            });
         }
     }
 
@@ -640,6 +678,9 @@ impl AgentHost {
 
     /// Every call ends here, once, whether it ran or not.
     fn finish(&self, id: &str, mut result: ToolResult, took: Duration, display: Option<Value>) -> ToolResult {
+        // Esc came before it, and the screen says that in its own words.
+        let is_stopped = display.is_none() && result == not_run(id);
+        let display = display.or_else(|| is_stopped.then(|| json!({"stopped": true, "words": ""})));
         clean(&mut result, &self.shared.masker);
         self.emit(EventBody::ToolFinished {
             call_id: id.to_owned(),
@@ -727,10 +768,17 @@ fn to_result(
             (ToolResult { call_id: id.into(), content, is_error: output.is_error }, output.display)
         }
         Err(ToolError::Failed(text)) => (ToolResult::error(id, text), None),
-        Err(ToolError::Interrupted(text)) => {
-            (ToolResult::error(id, format!("Interrupted by the user; it may have partly run: {text}")), None)
+        Err(ToolError::Interrupted(text)) => stopped(id, &text, json!({"words": text})),
+        Err(ToolError::Stopped(output)) => {
+            stopped(id, &text_in(&output.content), output.display.unwrap_or_else(|| json!({})))
         }
     }
+}
+
+/// To the model it is an error. The screen doesn't call it one, because somebody wanted it.
+fn stopped(id: &str, text: &str, mut display: Value) -> (ToolResult, Option<Value>) {
+    display["stopped"] = true.into();
+    (ToolResult::error(id, format!("Interrupted by the user; it may have partly run: {text}")), Some(display))
 }
 
 /// Makes a result fit for the model, the screen and the disk.

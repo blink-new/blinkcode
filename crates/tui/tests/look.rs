@@ -40,7 +40,7 @@ fn first_start_on_a_mac() {
     let mut screen = Screen::new(110, 30);
     app.draw(&mut screen);
     let screen = screen.text();
-    assert!(screen.contains("? help    /model switch model    esc esc go back"), "{screen}");
+    assert!(screen.contains("? help    /model switch model"), "{screen}");
     assert!(!screen.contains("alt+"), "{screen}");
 }
 
@@ -156,6 +156,28 @@ fn trust_takes_no_key_with_a_modifier() {
             );
         }
     }
+}
+
+/// 2F18: on the first screen there is nothing to go back to. 2F19: a part of the status line is described by what it shows,
+/// and not by the command of the same name.
+#[test]
+fn the_first_screen_offers_only_what_works_there() {
+    use blinkcode_tui::{Code, Input, Key};
+    for width in [40, 60, 80, 120, 200] {
+        let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
+        let mut screen = Screen::new(width, 40);
+        app.settle_for_picture(&mut screen);
+        assert!(!screen.text().contains("go back"), "{}", screen.text());
+    }
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_time(10_000);
+    for code in "/statusline ".chars().map(Code::Char) {
+        app.input(Input::Key(Key::new(code)));
+    }
+    let mut screen = Screen::new(100, 40);
+    app.settle_for_picture(&mut screen);
+    let shown = screen.text();
+    assert!(shown.contains("The permission mode") && !shown.contains("asks for approval"), "{shown}");
 }
 
 /// What the program has to say about the start stands under the first screen, not in its place.
@@ -441,9 +463,15 @@ mod several_agents {
         let said = press(&mut app, Code::Enter, false);
         assert!(said.contains("stops the work, also of 2 agents, and leaves"), "{said}");
         assert!(app.take_commands().is_empty());
-        app.set_time(9_500);
+        press(&mut app, Code::Char('c'), true);
+        assert_eq!(app.take_commands(), [Command::Shutdown], "it does what the words say");
+
+        // Without those words it stops the work first.
+        let mut app = self::app();
         press(&mut app, Code::Char('c'), true);
         assert_eq!(app.take_commands(), [Command::Interrupt]);
+        let said = press(&mut app, Code::Char('c'), true);
+        assert!(said.contains("ctrl+c again") && app.take_commands().is_empty(), "{said}");
         press(&mut app, Code::Char('c'), true);
         assert_eq!(app.take_commands(), [Command::Shutdown]);
     }
@@ -511,6 +539,11 @@ mod several_agents {
         };
         app.event(end("interrupted"));
         assert_eq!(app.take_commands(), [], "after a stop nothing goes out by itself");
+        app.event(end("done"));
+        assert_eq!(app.take_commands(), [], "and nothing does later");
+
+        let mut app = self::app();
+        queue(&mut app, "first");
         app.event(end("done"));
         assert!(
             matches!(&app.take_commands()[..], [Command::Prompt { parts }] if format!("{parts:?}").contains("first"))
@@ -995,6 +1028,26 @@ fn says(mut body: serde_json::Value) -> Event {
     body["seq"] = 1.into();
     body["at"] = 0.into();
     serde_json::from_value(body).unwrap()
+}
+
+/// 2F6: whoever looks at the levels of a model comes back to where they began, and then nothing was chosen.
+#[test]
+fn tab_comes_back_to_the_level_of_the_model_itself() {
+    use blinkcode_protocol::Command;
+    use blinkcode_tui::Code;
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(many_models(), false);
+    typed(&mut app, "/model glm-5.4");
+    let begins = shown(&mut app, 120, 36);
+    assert!(begins.contains("Thinking   default  off  low  high  max"), "{begins}");
+    for _ in 0..5 {
+        press(&mut app, Code::Tab);
+        let screen = shown(&mut app, 120, 36);
+        assert!(screen.contains("Thinking   default  off  low  high  max"), "{screen}");
+    }
+    app.take_commands();
+    press(&mut app, Code::Enter);
+    assert_eq!(app.take_commands(), [Command::SetModel { model: "zai/glm-5.4".into() }]);
 }
 
 /// Where nobody has chosen a level, Enter in the list right away leaves it at that.

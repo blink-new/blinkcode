@@ -10,14 +10,18 @@ use serde_json::{Value, json};
 use support::*;
 
 fn wants(person: &mut Person, rule: Option<&str>) {
-    let call = json!({"id": "c1", "name": "Bash", "arguments": "{\"command\":\"make test\"}"});
+    wants_to_run(person, rule, "make test");
+}
+
+fn wants_to_run(person: &mut Person, rule: Option<&str>, command: &str) {
+    let call = json!({"id": "c1", "name": "Bash", "arguments": json!({"command": command}).to_string()});
     let part = json!({"type": "tool_call", "id": "c1", "name": "Bash", "arguments": call["arguments"]});
     person.sees(None, json!({"type": "turn_started", "turn": 1}));
     person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": [part]}}));
     person.sees(
         None,
         json!({"type": "permission_requested", "request_id": "r1", "reason": "no rule", "call": call,
-            "access": {"kind": "execute", "command": "make test", "cwd": "/work/shop"}, "suggested_rule": rule}),
+            "access": {"kind": "execute", "command": command, "cwd": "/work/shop"}, "suggested_rule": rule}),
     );
 }
 
@@ -45,6 +49,14 @@ fn a_no_is_quiet() {
     let screen = ends(&mut person, "person", &format!("{TOLD} They said: use pnpm for that"));
     assert!(screen.contains("declined") && screen.contains("use pnpm for that"), "{screen}");
     assert!(!screen.contains("said"), "{screen}");
+
+    // A long command stands there once, also with words under it.
+    let mut person = Person::new();
+    let command = format!("npm install {}", "a-package-with-a-name ".repeat(9));
+    wants_to_run(&mut person, None, &command);
+    let screen = ends(&mut person, "person", &format!("{TOLD} They said: use pnpm for that"));
+    assert!(screen.contains("use pnpm for that"), "{screen}");
+    assert_eq!(screen.matches("npm install").count(), 1, "{screen}");
 
     // Whatever else ends it stays as it was.
     let mut person = Person::new();
@@ -349,4 +361,40 @@ fn a_lasting_yes_says_all_of_what_it_allows() {
         person.press(Code::Char('1'));
         assert_eq!(answers(&mut person).len(), 1, "{width}");
     }
+}
+
+/// 2A6: the row that says how much is hidden counts down with every page, and the keys stand below the answers in every
+/// window that isn't low.
+#[test]
+fn what_is_hidden_counts_down() {
+    let mut person = Person::new();
+    person.size = (80, 24);
+    let lines: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+    let arguments = json!({"file_path": "/work/shop/a.txt", "content": lines}).to_string();
+    person.sees(
+        None,
+        json!({"type": "permission_requested", "request_id": "r1", "reason": "",
+            "call": {"id": "c1", "name": "Write", "arguments": arguments},
+            "access": {"kind": "write", "paths": ["/work/shop/a.txt"]}}),
+    );
+    let mut screen = has_read(&mut person);
+    let hidden = |screen: &str| {
+        let row = screen.lines().find(|row| row.contains('⋯')).unwrap_or_else(|| panic!("{screen}"));
+        let words: Vec<&str> = row.split_whitespace().collect();
+        (words[1].parse::<usize>().unwrap(), row.contains("hidden"))
+    };
+    let mut before = hidden(&screen);
+    assert!(before.1 && screen.contains("PgDn") && screen.contains("enter choose"), "{screen}");
+    for _ in 0..40 {
+        person.press(Code::PageDown);
+        screen = has_read(&mut person);
+        let now = hidden(&screen);
+        if !now.1 {
+            break;
+        }
+        assert!(now.0 < before.0, "{} and then {}\n{screen}", before.0, now.0);
+        before = now;
+    }
+    assert!(!hidden(&screen).1 && screen.contains("PgUp to go back"), "{screen}");
+    assert!(screen.contains("line 27") && screen.contains("line 30"), "{screen}");
 }

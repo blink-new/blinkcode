@@ -151,7 +151,7 @@ impl Head {
 }
 
 /// For somebody who has never seen it.
-pub const WHAT_IT_IS: &str = "An AI agent that writes, runs and fixes code in this folder";
+pub const WHAT_IT_IS: &str = "An AI agent that writes and runs code in this folder";
 
 fn what_it_is(width: usize) -> Drawn {
     Drawn::new(Line::new(&text::shorten(WHAT_IT_IS, width), TEXT))
@@ -318,10 +318,9 @@ fn keys(width: usize, has_alt: bool) -> Drawn {
         } else {
             ("/model", " switch model", Hit::List("/model "))
         },
-        ("esc esc", " go back", Hit::Run("/undo")),
     ];
     let wide = GAP.len() + 1;
-    for at in [4, 3, 0, 0] {
+    for at in [3, 0, 0] {
         let needs: usize = keys.iter().map(|(key, does, _)| key.len() + does.len() + wide).sum();
         if needs <= width + wide {
             break;

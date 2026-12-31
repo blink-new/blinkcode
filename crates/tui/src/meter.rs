@@ -35,6 +35,12 @@ impl Meter {
         Self { budget, ..Self::default() }
     }
 
+    /// Nothing was used yet, and the conversation is as full as it is.
+    pub fn begin_anew(&mut self) {
+        let Self { context, window, budget, .. } = *self;
+        *self = Self { context, window, budget, ..Self::default() };
+    }
+
     pub fn add(&mut self, agent: Option<&str>, model: &str, usage: Usage, cost: Option<Cost>) {
         let known = self.parts.iter_mut().find(|(who, what, ..)| who.as_deref() == agent && what == model);
         match known {
@@ -114,7 +120,8 @@ impl Meter {
 
     /// The context, and what was spent of a limit. The context goes first when there is no room.
     pub fn line(&self, room: usize, has_cost: bool) -> Line {
-        let mut line = self.used(room >= WITH_NAMES);
+        let named = self.used(true);
+        let mut line = if room >= WITH_NAMES || named.width() <= room { named } else { self.used(false) };
         if self.has_money(has_cost) {
             // Money stands at the edge, where the eye finds it without looking.
             let money = self.money(room);

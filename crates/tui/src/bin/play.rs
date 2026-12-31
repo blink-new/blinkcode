@@ -174,7 +174,7 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     app.set_payer(Some("Blink Max".to_owned()));
     app.suggest("how does src/orders.rs work?");
     if let Some(path) = &arguments.changes {
-        app.show_changes(&Since::Commit, Ok(read(path)?));
+        app.show_changes(&Since::Commit, Ok(Some(read(path)?)));
     }
     if let Some(path) = &arguments.more_servers {
         app.set_more_servers(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
@@ -343,7 +343,7 @@ impl Host for ThisFolder {
         show(known, false);
     }
 
-    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) -> Vec<String> {
         let mut folders = vec![Path::new(".").to_path_buf()];
         while let Some(folder) = folders.pop() {
             let mut piece = Vec::new();
@@ -358,9 +358,10 @@ impl Host for ThisFolder {
                 }
             }
             if !found(piece) {
-                return;
+                break;
             }
         }
+        Vec::new()
     }
 }
 

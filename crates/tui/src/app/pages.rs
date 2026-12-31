@@ -17,7 +17,7 @@ use crate::{
     menu::Item,
     page::{About, Did, Page, Sheet},
     server_page::{Enter, Row, ServerPage},
-    servers::MoreServers,
+    servers::{MoreServers, ServerState},
     settings::{Configured, Kept, Settings},
     transcript::Direction,
     usage::{News, Status},
@@ -42,7 +42,7 @@ impl App {
         if let Some(before) = self.page.take().filter(|before| before.title == page.title) {
             (page.scroll, page.selected) = (before.scroll, before.selected);
         }
-        self.menu = None;
+        self.close_list();
         self.agent_list = None;
         self.page = Some(page);
     }
@@ -132,8 +132,31 @@ impl App {
 
     /// It has looked. Whoever has gone on meanwhile isn't interrupted.
     pub(super) fn knows_context(&mut self, report: ContextReport) {
-        if let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) {
-            context.report = Some(report);
+        if self.meter.context == 0 {
+            // The last line of the screen says the same as the page.
+            (self.meter.context, self.meter.window) = (report.used, report.window);
+        }
+        let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) else { return };
+        let starting = |report: &ContextReport| report.starting.clone();
+        let waited_for = context.report.as_ref().map(starting).unwrap_or_default();
+        let is_news = report.starting != waited_for;
+        context.report = Some(report);
+        // One of them can have started on the way of this report. The same names twice are no reason to ask on.
+        if is_news {
+            self.look_again_at_context();
+        }
+    }
+
+    /// A server has started that the open page still waits for, so the agent looks again.
+    fn look_again_at_context(&mut self) {
+        let Some(About::Context(context)) = self.page.as_ref().map(|page| &page.about) else { return };
+        let Some(report) = &context.report else { return };
+        let still = |name: &String| {
+            let is_it = |server: &&Server| server.name == *name;
+            self.servers.iter().find(is_it).is_some_and(|server| server.state == ServerState::Starting)
+        };
+        if !report.starting.iter().all(still) {
+            self.commands.push(Command::Context);
         }
     }
 
@@ -213,6 +236,7 @@ impl App {
             About::Secrets(secrets) => secrets.sheet(width),
             About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
             About::Call(call) => self.call_sheet(call, width),
+            About::Skills(filter) => self.skills_sheet(filter, width),
         }
     }
 
@@ -245,6 +269,8 @@ impl App {
             return self.call_does(did);
         }
         let Some(page) = &mut self.page else { return };
+        // What was chosen stays in sight, however high it is afterwards.
+        page.was_scrolled &= !matches!(did, Did::Choice(_));
         match (&mut page.about, did) {
             (About::Changes(files), Did::Choice(at)) => {
                 if let Some(file) = files.get_mut(at) {
@@ -280,8 +306,10 @@ impl App {
             }
             (About::Usage(usage), Did::Key('a', _)) => {
                 let page = usage.known_account().and_then(|account| account.page.clone());
+                usage.has_address = page.is_some();
                 self.effects.extend(page.map(Effect::Open));
             }
+            (About::Skills(_), Did::Choice(at)) => self.take_skill(at),
             (About::Settings(settings), Did::Choice(at)) => {
                 let settings = settings.clone();
                 self.change_setting(at, &settings);
@@ -309,6 +337,7 @@ impl App {
                 | About::Planned { .. }
                 | About::Usage(_)
                 | About::Status(_)
+                | About::Skills(_)
                 | About::Settings(_)
                 | About::Keys
                 | About::Context(_)
@@ -366,6 +395,7 @@ impl App {
         };
         let before = row(self).and_then(|(rows, at)| rows.into_iter().nth(at));
         change(self);
+        self.look_again_at_context();
         let Some((rows, _)) = row(self) else { return };
         let Some(page) = &mut self.page else { return };
         match before.and_then(|before| rows.iter().position(|row| *row == before)) {
@@ -393,8 +423,11 @@ impl App {
     /// What came of an order about servers, in all its words where there is room for them.
     pub fn servers_said(&mut self, said: Result<String, String>) {
         match &mut self.page {
-            Some(Page { about: About::Servers(servers), scroll, .. }) => {
-                servers.has_said(said);
+            Some(Page { about: About::Servers(servers), scroll, selected, quiet, .. }) => {
+                if servers.has_said(said) {
+                    // The rows it stood among are gone.
+                    (*selected, *quiet) = (0, Quiet::default());
+                }
                 *scroll = 0;
                 self.effects.push(Effect::MoreServers);
             }
@@ -543,7 +576,7 @@ impl App {
     /// Every key while a page is open. One that means nothing here does nothing: the page covers the prompt, so
     /// nobody would see where it goes.
     pub(super) fn page_key(&mut self, key: Key) {
-        if self.call_key(key) {
+        if self.call_key(key) || self.skills_key(key) {
             return;
         }
         let Some(page) = &mut self.page else { return };
@@ -652,11 +685,22 @@ impl App {
             let title = Line::new(&text::shorten(&page.title, place.width), TEXT.bold());
             put_row(screen, place, top, &title);
             let aside = text::shorten(&sheet.aside, place.width.saturating_sub(title.width() + GAP.len()));
-            screen.put(place.right.saturating_sub(text::width(&aside)), top, place.right, &aside, SOFT);
+            let end = place.right.saturating_sub(text::width(&aside));
+            screen.put(end, top, place.right, &aside, SOFT);
+            if let About::Skills(filter) = &mut page.about {
+                let from = place.left + title.width() + GAP.len();
+                self.draw_skill_filter(screen, (from, end), top, filter);
+            }
             let foot = bottom.saturating_sub(1);
             match &mut page.about {
                 About::Call(call) if call.find.is_on() => self.draw_find(screen, place, foot, &mut call.find),
-                _ => put_row(screen, place, foot, &page_keys(&page, &sheet, place.width)),
+                _ => {
+                    let (keys, more) = page_keys(&page, &sheet, place.width);
+                    put_row(screen, place, foot, &keys);
+                    // In a narrow window it has the end of the empty row above them.
+                    let from = place.right.saturating_sub(text::width(&more));
+                    screen.put(from, foot.saturating_sub(1), place.right, &more, SOFT);
+                }
             }
         }
         let first = top + around;
@@ -701,8 +745,9 @@ fn key_name(letter: char) -> String {
     if letter == ' ' { "space".to_owned() } else { letter.to_string() }
 }
 
-/// `↑↓ move    enter open    esc back`, in the words of every other list, and how much there is below.
-fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
+/// `↑↓ move    enter open    esc back`, in the words of every other list, and how much there is below. When that has no
+/// room beside the keys, it comes by itself.
+fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> (Line, String) {
     let letters: Vec<(String, &str)> =
         sheet.keys.iter().map(|(letter, does)| (key_name(*letter), *does)).collect();
     let mut keys = Vec::new();
@@ -727,6 +772,7 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
     if !more.is_empty() && line.width() + GAP.len() + text::width(&more) <= width {
         line.push(&" ".repeat(width - line.width() - text::width(&more)), TEXT);
         line.push(&more, SOFT);
+        return (line, String::new());
     }
-    line
+    (line, more)
 }

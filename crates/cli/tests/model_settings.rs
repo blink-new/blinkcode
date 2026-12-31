@@ -112,7 +112,8 @@ async fn the_screen_has_the_effort_that_is_really_used() {
     stage.has_models(&[("zai/glm-5.4", 200_000), ("deepseek/deepseek-v4.1-flash-1214", 200_000)]);
     settings(&stage, &json!({"models": {"zai/glm-5.4": {"effort": "max"}}}));
     let terminal = open(&stage, &["--model", "zai/glm-5.4"], &[]);
-    terminal.wait_for("glm-5.4  max").unwrap();
+    // The list has only low and high for it. Before the list is there, max stands there for a moment.
+    terminal.wait_for("glm-5.4  high").unwrap();
     say(&terminal, "/effort medium");
     terminal.wait_for("glm-5.4  low").unwrap();
     say(&terminal, "one");

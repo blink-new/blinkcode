@@ -253,7 +253,7 @@ fn the_state_line_says_what_it_waits_for() {
     let mut person = working();
     person.waits(45_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for    45s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for 45s"), "{screen}");
     person.sees(
         None,
         json!({"type": "retrying", "attempt": 3, "max_attempts": 10, "delay_ms": 8_000, "reason": "The service is overloaded (529). The fault is at the provider, not here"}),
@@ -272,7 +272,7 @@ fn the_state_line_says_what_it_waits_for() {
     assert!(person.sent().is_empty(), "once is enough");
     person.waits(12_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for    12s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for 12s"), "{screen}");
     let call = json!({"id": "c", "name": "Bash", "arguments": "{\"command\":\"make all\"}"});
     person.sees(
         None,
@@ -316,7 +316,7 @@ fn nobody_waits_for_what_runs_in_the_background() {
     person.sees(None, message("user", "The agent has begun."));
     person.waits(20_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for    20s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for 20s"), "{screen}");
 
     // Once it is over, the model has the word again.
     person.sees(None, json!({"type": "compaction_started"}));
@@ -349,6 +349,7 @@ fn the_reason_to_wait_is_whole_and_stays() {
     }
     for delay in [2_000, 4_000, 8_000] {
         let screen = fails(&mut person, delay);
+        assert!(screen.contains("Say more for when it goes on"), "nothing works now: {screen}");
         assert_eq!(words(&screen).matches(reason).count(), 1, "{screen}");
     }
     let mut quick = working();
@@ -416,15 +417,16 @@ fn a_stop_gives_back_what_was_queued() {
     let sent = format!("{:?}", person.sent());
     assert!(sent.contains(r"then run the tests\nand say how it went"), "one message, in their order: {sent}");
 
-    // What is being written stays as it is. The next Esc on an empty prompt takes the other one back.
+    // What is being written stays as it is. The other one is put aside, and nothing sends it.
     let mut person = working();
     queue(&mut person, "later");
     person.types("half a tho");
     let screen = stopped(&mut person);
-    assert!(screen.marks("half a tho") && screen.contains("Next        later"), "{screen}");
+    assert!(screen.marks("half a tho") && screen.contains("Saved the unsent message"), "{screen}");
+    assert!(!screen.contains("Next   "), "{screen}");
     person.ctrl('u');
-    let screen = person.press(Code::Escape);
-    assert!(screen.marks("later") && !screen.contains("Next   "), "{screen}");
+    let screen = person.ctrl('s');
+    assert!(screen.marks("later"), "{screen}");
     assert_eq!(person.sent(), []);
 }
 
@@ -628,8 +630,9 @@ fn an_open_list_follows_what_it_lists() {
     let mine =
         |name: &str| blinkcode_tui::ThemeFile { name: name.into(), place: "yours".into(), text: "{}".into() };
     person.app.set_themes(&[mine("night"), mine("fog")]);
-    let screen = person.screen();
-    assert!(screen.marks("dark") && screen.contains("night"), "{screen}");
+    assert!(person.screen().marks("dark"), "{}", person.screen());
+    let is_there = (0..8).any(|_| person.press(Code::Down).marks("night"));
+    assert!(is_there, "{}", person.screen());
 }
 
 /// The models come a moment after the start. The page is there for whoever is quicker, and says so; they come

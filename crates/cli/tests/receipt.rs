@@ -6,9 +6,12 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use blinkcode_testkit::{Key, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
+use tokio::sync::Barrier;
 
 /// Passes when `price.txt` says 12.
 const TESTS: &str = "if grep -q 12 price.txt; then echo '3 passed in 0.01s'\nelse echo '1 failed, 2 passed in 0.01s'; exit 1; fi\n";
@@ -252,8 +255,8 @@ async fn twenty_steps_of_editing_and_testing_ask_for_nothing() {
     assert_eq!(result["receipt"]["checks"][0]["exit_code"], 0, "{result}");
 }
 
-/// F-0203: Esc ends the command with everything it started. What was finished stays, the words the
-/// model had not read and the draft are back, and the next prompt works.
+/// F-0203: Esc ends the command with everything it started. What was finished stays, and so does the draft. The words
+/// the model had not read are put aside and come back with ctrl+s, and the next prompt works.
 #[tokio::test(flavor = "multi_thread")]
 async fn esc_stops_the_turn_and_loses_nothing() {
     let stage = stage().await;
@@ -270,6 +273,11 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     };
     tokio::time::timeout(HANGS, runs).await.expect("the command runs");
     say(&terminal, "and round it");
+    // With text right behind it Enter is a line break of a paste, and nothing would be sent.
+    let is_sent = |screen: &str| {
+        screen.lines().any(|row| row.contains("and round it") && row.contains("read after this step"))
+    };
+    terminal.wait_until("the message to be sent", is_sent).unwrap();
     terminal.type_text("half a thought").unwrap();
     terminal.wait_for("half a thought").unwrap();
     terminal.press(Key::Escape).unwrap();
@@ -285,18 +293,20 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     };
     tokio::time::timeout(HANGS, gone).await.expect("what the command started is gone");
     assert_eq!(stage.read("price.txt"), "12\n", "what was finished stays");
-    terminal
-        .wait_until("both texts", |screen| {
-            screen.contains("and round it") && screen.contains("half a thought")
-        })
-        .unwrap();
     assert_eq!(stage.asked().len(), 2, "nothing was sent after Esc");
 
+    stage.model.push(Reply::text("Thought."));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Thought.").unwrap();
+    let sent = last_text(stage.asked().last().unwrap());
+    assert!(sent.contains("half a thought") && !sent.contains("and round it"), "{sent}");
+    terminal.wait_until("the end of the turn", is_idle).unwrap();
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_for("and round it").unwrap();
     stage.model.push(Reply::text("Rounded."));
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Rounded.").unwrap();
-    let sent = last_text(stage.asked().last().unwrap());
-    assert!(sent.contains("and round it") && sent.contains("half a thought"), "{sent}");
+    assert!(last_text(stage.asked().last().unwrap()).contains("and round it"));
     assert_eq!(leave(terminal), 0);
 }
 
@@ -328,4 +338,32 @@ async fn the_end_of_a_turn_is_quiet_and_shows_what_counts() {
     let row = screen.lines().rfind(|row| row.contains("3 passed")).unwrap();
     assert!(row.contains("READY=1 sh ./run_tests.sh") && row.trim_end().ends_with('s'), "{screen}");
     assert!(!screen.contains("Failed") && !screen.contains("exit 1"), "{screen}");
+}
+
+/// F-0206: what the person changes with `!` makes a run from before it old, also in the middle of a turn. Then it
+/// proves nothing about the files as they are, and a model that says so is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_the_person_makes_an_earlier_run_old() {
+    let stage = stage().await;
+    write(&stage, "12");
+    bash(&stage, "sh ./run_tests.sh");
+    let gate = Arc::new(Barrier::new(2));
+    stage.model.push(Reply::text(CLAIM).waits_at(&gate));
+    stage.model.push(Reply::text("You changed it since, so nobody knows."));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("the prompt", is_idle).unwrap();
+    say(&terminal, "set the price");
+    stage.until_asked(3).await;
+    terminal.type_text("!echo 13 > price.txt; exit 4").unwrap();
+    terminal.wait_for("echo 13 > price.txt; exit 4").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    // Once in the command, and once more behind it when it has ended.
+    terminal.wait_until("its end", |screen| screen.matches("exit 4").count() == 2).unwrap();
+    gate.wait().await;
+    terminal.wait_for("so nobody knows.").unwrap();
+    let screen = terminal.wait_until("the turn to end", is_idle).unwrap();
+    let asked = asked_for_proof(&stage);
+    assert!(asked.contains("no command showed that after the last change"), "{asked}");
+    let is_proof = |row: &str| row.contains('✓') && row.contains("run_tests.sh");
+    assert!(!screen.lines().any(is_proof), "{screen}");
 }

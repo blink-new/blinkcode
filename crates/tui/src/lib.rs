@@ -6,6 +6,7 @@
 //! put events into an [`Inbox`], and get the person's commands back.
 
 mod agents;
+mod all_output;
 mod ansi;
 mod app;
 mod areas;
@@ -35,6 +36,7 @@ mod look;
 mod markdown;
 mod menu;
 mod meter;
+mod names;
 mod own;
 mod own_folder;
 mod own_theme;
@@ -70,6 +72,7 @@ pub mod usage;
 mod whole;
 mod words;
 
+pub use all_output::AllOutput;
 pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sight};
 pub use changes::{Since, count as count_changes};
 pub use commands::{Choice, CustomCommand, Model, Price, REVIEW, SessionReply, SessionWish};
@@ -81,6 +84,7 @@ pub use hooks::HookRow;
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use keep_key::FindsKeys;
 pub use look::foot::mode_name;
+pub use names::is_usual as is_usual_file;
 pub use own_theme::ThemeFile;
 pub use payer::{Answer, Help, SignedIn};
 pub use plain::run_plain;

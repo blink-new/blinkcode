@@ -24,6 +24,7 @@ use crate::{
     exit::Exit,
     out::{self, error, note},
     plan_credits,
+    servers::Servers,
     session::{self, Assembled, Failure, Held, Live, Request, payer::Payer},
     streams::{Printer, Signals},
 };
@@ -35,7 +36,7 @@ mod receipt;
 mod schema;
 pub mod stdin;
 
-use args::{InputFormat, OutputFormat, RunArgs};
+use args::{InputFormat, OutputFormat, RunArgs, WHICH_SESSION};
 use lines::{Heard, Lines, Order};
 use schema::{CORRECTIONS, Schema};
 
@@ -56,6 +57,9 @@ pub fn review(args: RunArgs) -> Exit {
 
 fn start(args: RunArgs, is_review: bool) -> Exit {
     let format = args.output_format;
+    if args.wants_the_list() {
+        return fail(format, Exit::Usage, WHICH_SESSION);
+    }
     if args.input_format == InputFormat::StreamJson && args.prompt.is_some() {
         return fail(format, Exit::Usage, "With --input-format stream-json the task comes through stdin.");
     }
@@ -138,6 +142,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         background: handles.background,
         payer: handles.payer,
         client: handles.client,
+        servers: handles.servers,
         session_id,
         start,
         live,
@@ -166,6 +171,7 @@ struct Run {
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
     client: Client,
+    servers: Option<Servers>,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
@@ -260,7 +266,12 @@ async fn drive(
     match input {
         Input::Task(task, attached) => {
             let schema = run.schema.as_ref().map(|schema| format!("\n\n{}", schema.instruction()));
-            let command = match own_command(&task) {
+            let command = own_command(&task);
+            if let (Some(Command::Context), Some(servers)) = (&command, &run.servers) {
+                // They have only begun to start, and what they add is asked for. A screen shows them later.
+                servers.mcp.settled(session::PATIENCE).await;
+            }
+            let command = match command {
                 Some(command) => command,
                 None => Command::Prompt {
                     parts: std::iter::once(task + &schema.unwrap_or_default())
@@ -624,7 +635,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         body @ EventBody::UsageUpdated { .. } => {
             plan_credits::first_time(body, "blinkcode usage").iter().for_each(|text| note(text));
         }
-        EventBody::Goal { goal } if goal.rounds == 0 => {
+        EventBody::Goal { goal, .. } if goal.rounds == 0 => {
             note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));
         }
         EventBody::GoalEnded { end: GoalEnd::Reached, reason, .. } => {

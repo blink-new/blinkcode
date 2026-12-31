@@ -11,9 +11,11 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolResult,
+    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolCall, ToolResult,
 };
-use blinkcode_store::{EventKind, ForkPoint, ListQuery, NewSession, RecordBody, SessionId, StoreError};
+use blinkcode_store::{
+    EventKind, ForkPoint, ListQuery, NewSession, RecordBody, SessionId, Store, StoreError,
+};
 use common::*;
 
 /// The conversation as one line for each message.
@@ -123,6 +125,25 @@ fn every_call_has_a_result_after_a_crash() {
     let state = session.reader().unwrap().replay(None).unwrap();
     assert_eq!(said(&state.messages)[2..], ["Tool: result a: 1, result b: 2, result c: 3"]);
     assert!(state.interrupted.is_empty());
+}
+
+/// A plan or a question that waited for the person when the program stopped ran nothing, so there is nothing to look
+/// after.
+#[test]
+fn what_waited_for_the_person_ran_nothing() {
+    for name in ["ExitPlanMode", "AskUserQuestion"] {
+        let place = Place::new();
+        let session = place.start();
+        let asked = ToolCall { name: name.into(), ..call("a", "") };
+        add(&session, user("go"));
+        add(&session, calls(std::slice::from_ref(&asked)));
+        add(&session, tool_started(&asked));
+        let state = session.reader().unwrap().replay(None).unwrap();
+        let Part::ToolResult(told) = &state.messages[2].parts[0] else { panic!() };
+        let told = text_of(told);
+        assert!(told.contains("before the person answered") && told.contains("Nothing was run"), "{told}");
+        assert!(!told.contains("partly") && state.interrupted.is_empty(), "{told}");
+    }
 }
 
 /// Some models count the ids of their calls from the start in every answer. A call that was cut off never gets the
@@ -951,6 +972,42 @@ fn discarding_races_with_nobody() {
     assert!(place.store.list(&ListQuery::default()).unwrap().sessions.is_empty());
 }
 
+/// One point for a goal: where it was set. Its rounds, its state and its end are none.
+#[test]
+fn a_goal_is_one_point_to_go_back_to() {
+    use blinkcode_protocol::{Goal, GoalEnd};
+    let place = Place::new();
+    let session = place.start();
+    let goal = |text: &str, rounds: u32| Goal {
+        text: text.into(),
+        rounds,
+        spent_usd: 0.0,
+        budget_usd: 3.0,
+        own_budget: text == "second",
+        until: 1,
+    };
+    let at = |goal: Goal, begins: bool| add(&session, EventBody::Goal { goal, begins });
+    at(goal("first", 0), true);
+    at(goal("first", 0), false);
+    at(goal("first", 1), false);
+    add(
+        &session,
+        EventBody::GoalEnded {
+            goal: goal("first", 1),
+            end: GoalEnd::Stopped,
+            reason: "x".into(),
+            proved: false,
+        },
+    );
+    add(&session, user("hello"));
+    at(goal("second", 0), true);
+
+    let reader = session.reader().unwrap();
+    let points: Vec<String> = reader.prompts().unwrap().into_iter().map(|point| point.text).collect();
+    assert_eq!(points, ["/goal first", "hello", "/goal max $3 second"]);
+    assert_eq!(reader.replay(None).unwrap().goal, Some(goal("second", 0)), "the state has it as before");
+}
+
 /// The last swarm comes back with its long texts and what it has cost, applying its result is a
 /// point to go back to, and a fork doesn't take the copies of the first session as its own.
 #[test]
@@ -983,4 +1040,40 @@ fn a_session_remembers_its_swarm_and_a_fork_has_none() {
 
     let fork = place.store.fork(session.id(), ForkPoint::End, new_in(&place.project)).unwrap();
     assert_eq!(fork.reader().unwrap().replay(None).unwrap().swarm, None);
+}
+
+/// Two programs copy two sessions under the same id at the same moment. One of them gets it, whole, and the
+/// other one hears that it is taken.
+#[test]
+fn two_copies_under_one_id_never_mix() {
+    let place = Place::new();
+    let from: Vec<SessionId> = (0..2)
+        .map(|n| {
+            let session = place.start();
+            for _ in 0..50 {
+                add(&session, user(&format!("said in {n}")));
+            }
+            session.id().clone()
+        })
+        .collect();
+    for round in 0..40 {
+        let id: SessionId = format!("copy-{round}").parse().unwrap();
+        let start = std::sync::Barrier::new(2);
+        let copy = |from: &SessionId| {
+            let store = Store::open(place.store.data()).unwrap();
+            let new = NewSession { id: Some(id.clone()), ..new_in(&place.project) };
+            start.wait();
+            store.fork(from, ForkPoint::End, new)
+        };
+        let copies: Vec<_> = std::thread::scope(|scope| {
+            let threads: Vec<_> = from.iter().map(|from| scope.spawn(|| copy(from))).collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        let won: Vec<usize> = (0..2).filter(|n| copies[*n].is_ok()).collect();
+        assert_eq!(won.len(), 1, "{round}");
+        let lost = copies[1 - won[0]].as_ref().err().unwrap();
+        assert!(matches!(lost, StoreError::SessionExists(_)), "{lost}");
+        let said = copies[won[0]].as_ref().unwrap().reader().unwrap().replay(None).unwrap().messages;
+        assert!(said.iter().all(|one| one.plain_text() == format!("said in {}", won[0])), "{round}");
+    }
 }

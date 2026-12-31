@@ -188,6 +188,25 @@ fn a_long_answer_streams_at_the_same_speed_to_its_end() {
     }
 }
 
+/// The last sentence of a thought stands on the screen while it is thought, and some models think for a megabyte.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_long_thought_streams_at_the_same_speed_to_its_end() {
+    let mut stage = Stage::new();
+    stage.send(EventBody::TurnStarted { turn: 1 });
+    let mut times = Vec::new();
+    for number in 0..2_000 {
+        // Few sentences, so that the last one is long, and letters of several bytes.
+        let end = if number % 100 == 0 { "Dann über die Brücke. " } else { "" };
+        stage.send(EventBody::ReasoningDelta {
+            text: format!("{}{end}", "noch ein Wort für später ".repeat(20)),
+        });
+        times.push(stage.frame());
+    }
+    println!("early {:?}, late {:?}", slowest(times[..200].to_vec()), slowest(times[1_800..].to_vec()));
+    within("a frame while it thinks", slowest(times[1_800..].to_vec()), 2);
+}
+
 /// TUI-071
 #[test]
 #[ignore = "a limit: run with --release"]
@@ -204,6 +223,25 @@ fn one_line_of_10_mb_is_no_different() {
     });
     within("the frame that shows it", stage.frame(), 10);
     within("a key", slowest((0..200).map(|_| stage.key(Code::Char('x')))), 2);
+}
+
+/// A letter that stands a million times in one line, looked for on the page of its call. That page has all that was
+/// printed.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_search_in_one_long_line_is_quick() {
+    let mut stage = Stage::new();
+    stage.exchange(1, &"x".repeat(1_000_000));
+    stage.frame();
+    let begun = Instant::now();
+    stage.app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('o')) }));
+    stage.frame();
+    within("the page of the call", begun.elapsed(), 500);
+    stage.key(Code::Char('/'));
+    // On the machine that checks this it takes 140 ms for the megabyte. Nobody waits for that, and nothing longer is
+    // searched. Measured from the beginning of the line for every place, 64 KB of it took 180 ms, and all of it would
+    // take most of a minute.
+    within("a letter that is everywhere", stage.key(Code::Char('x')), 250);
 }
 
 /// TUI-091: what a frame costs when only a clock moves, and when nothing does.

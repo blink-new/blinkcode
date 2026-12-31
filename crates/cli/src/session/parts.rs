@@ -38,6 +38,16 @@ fn is_not_listed(catalog: &Catalog, model: &str) -> bool {
     catalog.age().is_some() && !catalog.list().iter().any(|known| known.id == model)
 }
 
+/// The provider of this session may have a model with this name. Of the gateway we know them all, unless nobody has
+/// looked yet, and of others only those it has named.
+pub fn may_be_there(client: &Client, model: &str) -> bool {
+    let catalog = client.catalog();
+    if client.endpoint().id == "blink" {
+        return !is_not_listed(catalog, model);
+    }
+    catalog.list().iter().any(|known| known.id == model)
+}
+
 /// A name that isn't on the list may be a model that came out since, so the list is fetched once more before
 /// [`Models::find`] refuses it. Without an answer the old one decides.
 pub async fn look_for_new(client: &Client, command: &Command) {
@@ -107,6 +117,16 @@ impl ModelCatalog for Models {
             return Err(format!("There is no model {model}.{near}"));
         }
         Ok(model)
+    }
+
+    fn dearest(&self, model: &str, input: u64) -> Option<Price> {
+        let known = self.client.model(model);
+        let rates = known.prices.as_ref()?.for_input(input);
+        Some(Price {
+            input: rates.cache_write.map_or(rates.input, |write| write.max(rates.input)),
+            cached_input: rates.cache_read.unwrap_or(rates.input),
+            output: rates.output,
+        })
     }
 
     fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {

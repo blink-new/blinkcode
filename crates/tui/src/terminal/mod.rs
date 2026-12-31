@@ -46,8 +46,8 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
-    input::Input, own, secret::Given, shortcuts, small, theme::Wish, words::Words,
+    Abilities, App, Depth, Ground, Look, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts,
+    history, input::Input, own, secret::Given, shortcuts, small, theme::Wish, words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -133,7 +133,12 @@ pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
     /// The person wants to go on with that session, or to begin a new one. What they wrote since comes along.
-    Switched { session: Option<String>, draft: Words },
+    Switched {
+        session: Option<String>,
+        draft: Words,
+        /// The next one is on the same screen.
+        look: Look,
+    },
     /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
     /// the last prompt still waits for its answer.
     Elsewhere { draft: Words, goes_on: bool },
@@ -207,6 +212,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         shortcuts: String::new(),
         history: setup.history.clone(),
         title: String::new(),
+        cursor_color: None,
         codes: Vec::new(),
         inline: (kind == Kind::Inline).then(Inline::begin),
         asked: VecDeque::new(),
@@ -300,6 +306,8 @@ struct Window<'a> {
     /// The file with the person's own keys, as it was read last.
     shortcuts: String,
     title: String,
+    /// The color we gave the cursor. `None` is the terminal's own.
+    cursor_color: Option<Rgb>,
     /// Codes that aren't part of the picture. They go out in front of the next frame: written
     /// beside it they could land in the middle of one.
     codes: Vec<u8>,
@@ -402,7 +410,7 @@ impl Window<'_> {
                     Effect::Quit => return Ok(Ended::Left),
                     Effect::Switch(session) => {
                         let (draft, _) = app.left_behind();
-                        return Ok(Ended::Switched { session, draft });
+                        return Ok(Ended::Switched { session, draft, look: app.look() });
                     }
                     Effect::Session(wish) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -436,7 +444,7 @@ impl Window<'_> {
                     Effect::DropDraft(name) => {
                         self.write_beside_history(move |path| drafts::drop_one(path, &name));
                     }
-                    Effect::Copy { text, what } => self.copy(text, what),
+                    Effect::Copy { text, what } => clipboard::copy_beside(self.inbox, text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -446,6 +454,13 @@ impl Window<'_> {
                                 Ok(()) => Message::Saved { said: format!("{value}, from now on"), notices },
                                 Err(why) => Message::Said(format!("{value}, for this session: {why}")),
                             });
+                        });
+                    }
+                    Effect::ReadOutput { call, file } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let read = host.output(&file);
+                            inbox.system(Message::Output { call, read });
                         });
                     }
                     Effect::Changes(since) => {
@@ -819,6 +834,10 @@ impl Window<'_> {
                     app.show_status(more);
                     self.is_dirty = true;
                 }
+                Message::Output { call, read } => {
+                    app.output_is_read(&call, read);
+                    self.is_dirty = true;
+                }
                 Message::Usage(news) => {
                     app.learn_usage(news);
                     self.is_dirty = true;
@@ -1035,6 +1054,9 @@ impl Window<'_> {
         if self.kind.is_modern() {
             self.codes.extend_from_slice(modes::FOCUS_REPORTS);
         }
+        // It was taken back when the terminal was given away.
+        self.cursor_color = None;
+        self.color_cursor();
         self.parser.forget();
         self.asked.clear();
         self.screen.forget();
@@ -1066,6 +1088,7 @@ impl Window<'_> {
             self.theme = theme;
             self.screen.forget();
         }
+        self.color_cursor();
     }
 
     /// Ask for the colors again, and set the modes again that others may have reset.
@@ -1140,23 +1163,21 @@ impl Window<'_> {
         }
     }
 
+    /// The terminal's own cursor was chosen for the terminal's ground, and nobody sees it on another one.
+    fn color_cursor(&mut self) {
+        let color = self.theme.ground().filter(|_| self.theme.paints()).map(|ground| ground.text);
+        // The console of older Windows never passes on that the cursor is the person's own again.
+        if color != self.cursor_color && self.kind.is_modern() && !cfg!(windows) {
+            self.codes.extend(modes::cursor_color(color));
+            self.cursor_color = color;
+        }
+    }
+
     fn open(&self, address: String) {
         let inbox = self.inbox.clone();
         thread::spawn(move || {
             let said = open::open(&address);
             inbox.system(Message::Said(said));
-        });
-    }
-
-    fn copy(&self, text: String, what: String) {
-        let inbox = self.inbox.clone();
-        thread::spawn(move || {
-            let write = |bytes: &[u8]| {
-                inbox.system(Message::Codes(bytes.to_vec()));
-                Ok(())
-            };
-            let how = clipboard::copy(&text, write);
-            inbox.system(Message::Copied { what, how });
         });
     }
 

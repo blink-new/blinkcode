@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Duration};
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_idle},
+    look::{has_begun, is_idle, is_over},
 };
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -155,7 +155,7 @@ async fn an_agent_without_an_answer_ends_with_the_keys_and_when_it_is_not_needed
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("One was stopped.").unwrap();
     let screen = terminal.wait_until("it to be gone", is_alone).unwrap();
-    assert!(screen.contains("You stopped it.") && !screen.contains("resume"), "{screen}");
+    assert!(screen.contains("stopped after") && !screen.contains("resume"), "{screen}");
     terminal.press(Key::Ctrl('t')).unwrap();
     let screen = terminal.wait_for("1 stopped").unwrap();
     assert!(!screen.contains("ailed"), "a stop is no mistake: {screen}");
@@ -450,7 +450,8 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "first");
-    terminal.wait_for("One.").unwrap();
+    // No session is left while it works.
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "One.")).unwrap();
     for pause in [0, 5, 30] {
         terminal.type_text("/clear").unwrap();
         terminal.wait_for_marked("/clear").unwrap();
@@ -490,10 +491,18 @@ async fn a_session_that_ended_leaves_nothing_open() {
     clear();
     let (_, files) = count();
     (0..6).for_each(|_| clear());
-    let after = count();
-    assert_eq!(after.0, 1, "one thread reads the keyboard");
-    // A connection or a file of the moment comes and goes.
-    assert!(after.1 <= files + 2, "{files} files were open, and now {}", after.1);
+    assert_eq!(count().0, 1, "one thread reads the keyboard");
+    // A connection or a file of the moment comes and goes, on a busy computer several at once. What stays is a leak.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while count().1 > files + 2 {
+        if std::time::Instant::now() > until {
+            let open = std::fs::read_dir(format!("{process}/fd")).unwrap().flatten();
+            let mut open: Vec<_> = open.filter_map(|file| std::fs::read_link(file.path()).ok()).collect();
+            open.sort();
+            panic!("{files} files were open, and now {}: {open:#?}", open.len());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// `/agents` shows the agents that the person has written, before any of them has worked.
@@ -509,4 +518,19 @@ async fn the_agents_of_the_person_are_on_a_page() {
     say(&terminal, "/agents");
     let screen = terminal.wait_for("Finds faults in a change.").unwrap();
     assert!(screen.contains("critic") && screen.contains("explore"), "{screen}");
+}
+
+/// The log of the screen is for us. When it can't be written, as after one start with `sudo`, the program works all the
+/// same.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_cannot_be_written_stops_nobody() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    // Nobody can open a folder to write into it, whoever they are.
+    std::fs::create_dir_all(stage.home.path().join("blinkcode/data/logs/screen.log")).unwrap();
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    assert_eq!(leave(terminal), 0);
 }
