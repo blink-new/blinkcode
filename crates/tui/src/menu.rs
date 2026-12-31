@@ -112,6 +112,15 @@ impl Menu {
         self.height = most.clamp(1, HEIGHT);
     }
 
+    /// What it is, for a list that has the whole prompt to itself.
+    pub fn title(&self) -> Option<&'static str> {
+        match self.kind {
+            Kind::History => Some("History"),
+            Kind::Turn => Some("Go back to before a prompt"),
+            _ => None,
+        }
+    }
+
     /// How many fit what was typed.
     pub fn count(&self) -> usize {
         self.items.len()

@@ -509,6 +509,9 @@ impl App {
 
     /// The prompts of this session, to go back to before one of them.
     fn open_prompts(&mut self) {
+        if self.transcript.prompts().next().is_none() {
+            return;
+        }
         self.unsent = Some(std::mem::take(&mut self.draft));
         self.said = None;
         self.menu = Some(Menu::new(Kind::Turn, 0));
@@ -866,6 +869,9 @@ impl App {
     }
 
     fn open_history(&mut self) {
+        if self.earlier().is_empty() {
+            return self.say("Nothing in the history yet");
+        }
         if self.unsent.is_none() {
             self.unsent = Some(std::mem::take(&mut self.draft));
         }

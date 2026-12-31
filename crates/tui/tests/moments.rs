@@ -342,6 +342,44 @@ fn a_stop_gives_back_what_was_queued() {
     assert_eq!(person.sent(), []);
 }
 
+/// A list with the prompt to itself says what it is and what the keys do, and never opens empty.
+#[test]
+fn the_lists_of_prompts_have_a_title_and_keys() {
+    let mut person = Person::new();
+    let screen = person.ctrl('r');
+    assert!(screen.contains("Nothing in the history yet") && !screen.contains("Type to search"), "{screen}");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    let screen = person.types("/usa");
+    assert!(screen.marks("/usage"), "nothing swallows it: {screen}");
+
+    let mut person = working();
+    person.turn_ends();
+    person.types("a second question");
+    person.press(Code::Enter);
+    let mut opens = |keys: &[Key], title: &str| {
+        keys.iter().for_each(|key| drop(person.press(*key)));
+        let screen = person.screen();
+        let row = |words: &str| screen.lines().position(|row| row.contains(words));
+        let (title, keys, field) =
+            (row(title), row("↑↓ move    enter choose    esc back"), row("Type to search"));
+        assert!(title.is_some() && title < keys && keys < field, "{screen}");
+        assert!(!screen.contains("@ files"), "they would be searched for: {screen}");
+        let screen = person.types("zzz");
+        assert!(screen.contains("esc back") && !screen.contains("enter choose"), "nothing fits: {screen}");
+        person.ctrl('u');
+        // In a low window the prompts themselves come first.
+        person.size = (90, 9);
+        let screen = person.screen();
+        assert!(screen.marks("split the work") || screen.marks("a second question"), "{screen}");
+        person.size = (90, 24);
+        assert!(person.press(Code::Escape).contains("@ files"));
+        person.waits(10_000);
+    };
+    opens(&[Key { ctrl: true, ..Key::new(Code::Char('r')) }], "History");
+    opens(&[Code::Escape.into(), Code::Escape.into()], "Go back to before a prompt");
+}
+
 /// SAFE-070: the question is whole in a tiny window, and one answer counts once.
 #[test]
 fn a_question_survives_a_tiny_window() {
