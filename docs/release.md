@@ -4,7 +4,7 @@
 
 [publish.yml](../.github/workflows/publish.yml) then builds the program for six systems, packs the packages, proves the packed files on five kinds of machines, and only then publishes them. No token is stored anywhere: npm trusts this repository, this file and the environment `npm`, which only `main` can use.
 
-**To rehearse all of it,** push a branch named `rehearse/…`. It does everything but publish. Do this for a change to the packages or to the workflow, and not for others: it takes the few machines with macOS. Started by hand on `main` with `dry_run`, the workflow also asks npm whether it is trusted.
+**To rehearse all of it,** push a branch named `rehearse/…`. It does everything but publish. Do this for a change to the packages or to the workflow, and not for others: it takes the few machines with macOS. A branch named `rehearse/without-mac/…` leaves those out. Started by hand on `main` with `dry_run`, the workflow also asks npm whether it is trusted.
 
 **When a run breaks off** in the middle, start its failed jobs again. What npm has already is left out.
 

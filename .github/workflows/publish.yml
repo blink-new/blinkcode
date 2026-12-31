@@ -1,6 +1,7 @@
 # Publishes to npm what is on main when its version is new. docs/release.md says how to release.
 #
-# A push to a branch `rehearse/…` does everything but the last job. Started by hand on main with
+# A push to a branch `rehearse/…` does everything but the last job. With `rehearse/without-mac/…` it
+# leaves out macOS, whose machines everybody waits for. Started by hand on main with
 # `dry_run`, that job runs too, and asks npm whether it accepts this workflow. Neither publishes.
 name: Publish to npm
 
@@ -33,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       go: ${{ steps.look.outputs.go }}
+      builds: ${{ steps.systems.outputs.builds }}
+      proofs: ${{ steps.systems.outputs.proofs }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: look
@@ -52,19 +55,30 @@ jobs:
             exit 1
           }
 
+      - id: systems
+        env:
+          WITHOUT_MAC: ${{ startsWith(github.ref, 'refs/heads/rehearse/without-mac/') }}
+        run: |
+          # One machine for both programs of macOS.
+          BUILDS='[
+            {"os": "ubuntu-latest", "targets": "x86_64-unknown-linux-musl"},
+            {"os": "ubuntu-24.04-arm", "targets": "aarch64-unknown-linux-musl"},
+            {"os": "macos-latest", "targets": "aarch64-apple-darwin x86_64-apple-darwin"},
+            {"os": "windows-latest", "targets": "x86_64-pc-windows-msvc"},
+            {"os": "windows-11-arm", "targets": "aarch64-pc-windows-msvc"}
+          ]'
+          LEFT_OUT=$([ "$WITHOUT_MAC" = true ] && echo macos-latest || true)
+          pick() { jq -c --arg out "$LEFT_OUT" "map(select(.os != \$out)$1)" <<< "$BUILDS"; }
+          echo "builds=$(pick '')" >> "$GITHUB_OUTPUT"
+          echo "proofs=$(pick ' | {os}')" >> "$GITHUB_OUTPUT"
+
   build:
     needs: check
     if: needs.check.outputs.go == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, targets: x86_64-unknown-linux-musl }
-          - { os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl }
-          # One machine for both: there are few of them.
-          - { os: macos-latest, targets: aarch64-apple-darwin x86_64-apple-darwin }
-          - { os: windows-latest, targets: x86_64-pc-windows-msvc }
-          - { os: windows-11-arm, targets: aarch64-pc-windows-msvc }
+        include: ${{ fromJSON(needs.check.outputs.builds) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -109,25 +123,22 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: 'program-*', path: programs, merge-multiple: true }
       # The second one is the same as a later version, to prove an update with.
-      - run: |
-          node packaging/npm/pack.mjs programs packed/packages | tee -a "$GITHUB_STEP_SUMMARY"
-          node packaging/npm/pack.mjs programs packed/newer --version 99.0.0 > /dev/null
+      - env:
+          SOME: ${{ startsWith(github.ref, 'refs/heads/rehearse/without-mac/') && '--only-there' || '' }}
+        run: |
+          node packaging/npm/pack.mjs programs packed/packages $SOME | tee -a "$GITHUB_STEP_SUMMARY"
+          node packaging/npm/pack.mjs programs packed/newer $SOME --version 99.0.0 > /dev/null
           cat packed/packages/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: packed, path: packed, if-no-files-found: error, retention-days: 7 }
 
   prove:
-    name: Prove on ${{ matrix.name }}
-    needs: pack
+    name: Prove on ${{ matrix.os }}
+    needs: [check, pack]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Linux x64, os: ubuntu-latest }
-          - { name: Linux ARM, os: ubuntu-24.04-arm }
-          - { name: macOS, os: macos-latest }
-          - { name: Windows x64, os: windows-latest }
-          - { name: Windows ARM, os: windows-11-arm }
+        include: ${{ fromJSON(needs.check.outputs.proofs) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
