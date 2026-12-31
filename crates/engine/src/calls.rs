@@ -616,6 +616,11 @@ impl AgentHost {
                 _ => agreed.is_some() || hook != Some(Permission::Ask),
             };
             if secret.is_none() && may_run {
+                let mut confinement = confinement;
+                // Whatever the rules say: another command could send on what this one is told.
+                if let (Some(_), Confinement::Sandbox { alone, .. }) = (secrets, &mut confinement) {
+                    *alone = true;
+                }
                 return Ok(Permitted { confinement, by_a_person });
             }
             if secret.is_some() && check.mode == PermissionMode::DontAsk {

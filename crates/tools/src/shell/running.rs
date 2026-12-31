@@ -13,7 +13,8 @@ use std::{
 };
 
 use blinkcode_api::{CommandOutput, LetGo, RunningCommand, SessionHost};
-use blinkcode_protocol::{MaskStream, Masker};
+use blinkcode_protocol::{MaskStream, Masker, Secret};
+use memchr::memmem::Finder;
 use regex::Regex;
 use tokio::{
     sync::{mpsc, watch},
@@ -77,6 +78,8 @@ pub struct Running {
     /// A person, or the model, can type into it.
     pub terminal: bool,
     pub is_confined: bool,
+    /// Another command ran when it began.
+    pub is_beside_others: bool,
     pub lost: Vec<String>,
     /// The names of those it has.
     pub secrets: Vec<String>,
@@ -142,7 +145,40 @@ pub struct Start {
     pub secrets: Vec<String>,
     /// Takes them out of all it prints, before anything is shown or saved.
     pub hidden: Vec<Masker>,
+    pub way_out: WayOut,
+    pub is_beside_others: bool,
     pub place: Place,
+}
+
+/// The password with which a command goes through our proxy. Nearly every command has one, and prints
+/// a lot, so its lines are only searched for the few forms in which it stands in the variables.
+pub struct WayOut {
+    forms: Vec<Finder<'static>>,
+    hidden: MaskStream,
+}
+
+impl WayOut {
+    pub fn new(secrets: Vec<Secret>) -> Self {
+        let forms = secrets.iter().map(|secret| Finder::new(secret.expose()).into_owned()).collect();
+        Self { forms, hidden: Masker::new(secrets).stream() }
+    }
+
+    fn hide(&mut self, item: &mut Found) {
+        // A line without one is as it was. The parts of a very long one can cut through one.
+        if let Found::Line(line) = &*item
+            && self.hidden.is_empty()
+            && !self.is_in(line)
+        {
+            return;
+        }
+        if !self.forms.is_empty() {
+            hide(&mut self.hidden, item);
+        }
+    }
+
+    fn is_in(&self, text: &str) -> bool {
+        self.forms.iter().any(|form| form.find(text.as_bytes()).is_some())
+    }
 }
 
 /// The hosts a command was refused. It chose their names.
@@ -201,6 +237,7 @@ impl Running {
             command: start.command,
             terminal: start.terminal,
             is_confined: start.is_confined,
+            is_beside_others: start.is_beside_others,
             lost: start.lost,
             secrets: start.secrets,
             started: Instant::now(),
@@ -217,6 +254,7 @@ impl Running {
             command: Some(command),
             cleaner: Cleaner::default(),
             hidden: start.hidden.iter().map(Masker::stream).collect(),
+            way_out: start.way_out,
             live: start.live,
             live_text: String::new(),
             folder_mark: start.folder_mark,
@@ -404,6 +442,7 @@ struct Driver {
     cleaner: Cleaner,
     /// Goes over each line before anybody has it. Lines are apart from each other.
     hidden: Vec<MaskStream>,
+    way_out: WayOut,
     live: Option<mpsc::UnboundedSender<String>>,
     live_text: String,
     folder_mark: Vec<u8>,
@@ -498,7 +537,8 @@ impl Driver {
 
     fn note_refused(&self) {
         let names = self.command.as_ref().map(|command| command.refused_hosts()).unwrap_or_default();
-        let hidden: Vec<Masker> = self.hidden.iter().map(|hidden| hidden.masker().clone()).collect();
+        let hidden = self.hidden.iter().chain([&self.way_out.hidden]);
+        let hidden: Vec<Masker> = hidden.map(|hidden| hidden.masker().clone()).collect();
         lock(&self.running.facts).refused = Refused::new(names, &hidden);
     }
 
@@ -619,6 +659,7 @@ impl Driver {
     fn hear(&mut self, bytes: &[u8]) {
         let mut found = Vec::new();
         self.cleaner.push(bytes, &mut found);
+        found.iter_mut().for_each(|item| self.way_out.hide(item));
         for hidden in self.hidden.iter_mut().filter(|hidden| hidden.masker().knows_of_commands()) {
             found.iter_mut().for_each(|item| hide(hidden, item));
         }
@@ -653,6 +694,9 @@ impl Driver {
             }
         }
         facts.open_line = self.cleaner.open_line();
+        if !self.way_out.forms.is_empty() {
+            facts.open_line = self.way_out.hidden.clone().push(&facts.open_line);
+        }
         for hidden in self.hidden.iter().filter(|hidden| hidden.masker().knows_of_commands()) {
             // What may be the beginning of a secret is left out until more of it is there.
             facts.open_line = hidden.clone().push(&facts.open_line);
@@ -668,7 +712,10 @@ impl Driver {
 
     fn settle(&mut self) {
         self.follow_file();
-        if let Some(mut line) = self.cleaner.finish() {
+        if let Some(line) = self.cleaner.finish() {
+            let mut last = Found::Line(line);
+            self.way_out.hide(&mut last);
+            let Found::Line(mut line) = last else { return };
             for hidden in self.hidden.iter_mut().filter(|hidden| hidden.masker().knows_of_commands()) {
                 line = hide_line(hidden, &line);
             }

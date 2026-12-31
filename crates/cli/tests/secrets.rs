@@ -424,3 +424,36 @@ async fn a_short_secret_is_hidden_in_its_own_command() {
     assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
     assert_eq!(results(&stage), ["[hidden]\n", "4711\n"]);
 }
+
+/// Commands of a session reach each other's servers. One with a secret reaches none: the server could send on what
+/// it is told, for example when it was started with a host open.
+#[tokio::test]
+async fn a_command_with_a_secret_reaches_no_server_of_another_one() {
+    let stage = stage().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let server = format!(
+        "import socket\nserver = socket.socket()\nserver.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n\
+         server.bind(('127.0.0.1', {port}))\nserver.listen()\nprint('up', flush=True)\nwhile True:\n  \
+         one = server.accept()[0]\n  one.sendall(b'hello from the server')\n  one.close()\n"
+    );
+    stage.write("server.py", &server);
+    stage.write(
+        "ask.py",
+        &format!("import socket\nprint(socket.create_connection(('127.0.0.1', {port}), 5).recv(99))\n"),
+    );
+    let server = json!({"command": "exec python3 server.py", "run_in_background": true, "wake_on": "^up"});
+    let calls = [
+        ("Bash", server),
+        run("python3 ask.py"),
+        with_secret("python3 ask.py"),
+        run("python3 ask.py"),
+        ("KillShell", json!({"shell_id": "shell_1"})),
+    ];
+    let (_, got) = play(&stage, &[], &calls).await;
+    assert!(got[0].contains("Your other commands can connect to it"), "{got:#?}");
+    assert!(got[1].contains("hello from the server") && got[3].contains("hello from the server"), "{got:#?}");
+    assert!(!got[2].contains("hello from the server"), "{got:#?}");
+    // On macOS it could read the secret there, so the command isn't even started beside the server.
+    let why = if cfg!(target_os = "linux") { "runs alone" } else { "could read the secret" };
+    assert!(got[2].contains(why), "{}", got[2]);
+}

@@ -131,7 +131,7 @@ async fn what_goes_on_in_the_sandbox_stays_there() {
     let (result, _) = play(&stage, &[("Bash", json!({"command": beat}))]).await;
     let told = &results(&stage)[0];
     assert!(told.contains("also when you are done"), "{told}");
-    assert!(told.contains("nobody outside can connect"), "{told}");
+    assert!(told.contains("nobody outside the sandbox"), "{told}");
     let beats = || stage.read("beats").len();
     let before = beats();
     until("it to go on", || beats() > before + 6).await;

@@ -62,6 +62,8 @@ impl Permissions for Walls {
             unix_sockets: Vec::new(),
             network: true,
             only_hosts: Some(hosts.clone()),
+            alone: false,
+            local_ports: Vec::new(),
         };
         if hosts.iter().any(|host| Some(host.as_str()) == self.refused) {
             return Verdict::Deny { reason: "Your rule refuses it.".into() };

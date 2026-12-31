@@ -18,7 +18,7 @@ use blinkcode_api::{CommandRequest, Confinement, SecretWant, Tool, ToolContext, 
 use blinkcode_protocol::{Access, Masker, ToolSpec};
 use output::Output;
 use regex::Regex;
-use running::{BY_THE_MODEL, Phase, Running, STOPPED_WITHIN, Start, Wake};
+use running::{BY_THE_MODEL, Phase, Running, STOPPED_WITHIN, Start, Wake, WayOut};
 pub use running::{Background, LeftRunning, Shells};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -256,6 +256,7 @@ impl Bash {
             lost.dedup();
         }
         let has_secret = !args.secrets.is_empty();
+        let is_beside_others = !shells.alive().is_empty();
         let Some(place) = shells.beside.enter(has_secret, beside::can_look(is_confined)) else {
             return Err(self.not_beside(has_secret));
         };
@@ -266,7 +267,7 @@ impl Bash {
         }
         // What it gets is hidden whatever its length, and what the session knows as everywhere.
         let own = (!secrets.is_empty()).then(|| Masker::of_command(secrets.iter().map(|(_, value)| value)));
-        let hidden = own.into_iter().chain([context.session.masker()]).collect();
+        let session = context.session.masker();
         // A pipe to us breaks when we end. What must outlive us writes to a file, by itself: with a
         // secret it could write that, so such a command ends with us.
         let keep_running = shells.keep_running && secrets.is_empty();
@@ -290,6 +291,13 @@ impl Bash {
         let names = secrets.iter().map(|(name, _)| name.clone()).collect();
         let command = context.commands.start_with_secrets(request, secrets).await;
         let command = command.map_err(|error| ToolError::Failed(error.to_string()))?;
+        // The password of its way out stands in its variables, and counts as long as it runs.
+        let way_out = command.own_secrets();
+        if log.is_some() {
+            // It writes that file by itself, and other tools read it.
+            way_out.iter().for_each(|secret| session.learn(secret));
+        }
+        let hidden = own.into_iter().chain([session]).collect();
         let start = Start {
             id,
             command: args.command.clone(),
@@ -304,6 +312,8 @@ impl Bash {
             keep_running,
             secrets: names,
             hidden,
+            way_out: WayOut::new(way_out),
+            is_beside_others,
             place,
         };
         let running = Running::start(command, start, shells);
@@ -498,9 +508,29 @@ fn finished(
              the command needs more, run it again with unconfined_reason.]",
         ));
     }
+    if let Some(why) = out_of_reach(running, &said, confinement) {
+        notes.push_str(why);
+    }
     let refused_hosts = if may_run_again { refused.hosts } else { Vec::new() };
     let is_error = failed(running, code);
     ToolOutput { is_error, refused_hosts, ..output(join(&said, &notes), Some(code), running) }
+}
+
+/// Why nobody answered on this computer, when it can be that a server of the agent runs all the same. The
+/// model would search for a fault that isn't there.
+fn out_of_reach(running: &Running, said: &str, confinement: &Confinement) -> Option<&'static str> {
+    const SIGNS: [&str; 3] = ["onnection refused", "ECONNREFUSED", "ouldn't connect to server"];
+    let Confinement::Sandbox { alone, .. } = confinement else { return None };
+    if !SIGNS.iter().any(|sign| said.contains(sign)) {
+        return None;
+    }
+    if *alone {
+        return Some("\n[A command with a secret runs alone, so it can't reach a server you started.]");
+    }
+    running.is_beside_others.then_some(
+        "\n[If this was a server you started: it is out of reach when the settings have closed or opened a file \
+         for commands since then. Start it again.]",
+    )
 }
 
 fn failed(running: &Running, code: i32) -> bool {
@@ -523,12 +553,16 @@ fn output(mut text: String, code: Option<i32>, running: &Running) -> ToolOutput 
     ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(text) }
 }
 
-/// A server is of no use to anybody there, and models don't know it.
+/// Who can connect to a server of this command. Models don't know it.
 fn alone(confinement: &Confinement) -> &'static str {
     match confinement {
         Confinement::None => "",
+        Confinement::Sandbox { alone: true, .. } => {
+            ". It has a secret and runs alone: nobody can connect to it, your other commands neither"
+        }
         Confinement::Sandbox { .. } => {
-            ". Inside the sandbox nobody outside can connect to it: a server for others needs unconfined_reason"
+            ". Your other commands can connect to it, and nobody outside the sandbox: a server for others needs \
+             unconfined_reason"
         }
     }
 }

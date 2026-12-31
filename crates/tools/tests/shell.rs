@@ -533,8 +533,10 @@ async fn the_end_is_never_lost_between_looking_and_waking() {
     }
 }
 
-/// Runs commands as they are, and says that they were refused these hosts.
+/// Runs commands as they are, says that they were refused these hosts, and that this is their password.
 struct Refusing(Arc<dyn CommandRunner>, Vec<String>);
+
+const PASSWORD: &str = "way-out-4f1c9a7e22b05d";
 
 struct RefusedOne(Box<dyn RunningCommand>, Vec<String>);
 
@@ -567,6 +569,9 @@ impl RunningCommand for RefusedOne {
     }
     fn refused_hosts(&self) -> Vec<String> {
         self.1.clone()
+    }
+    fn own_secrets(&self) -> Vec<Secret> {
+        vec![Secret::new(PASSWORD)]
     }
     fn detach(self: Box<Self>) {
         self.0.detach();
@@ -612,5 +617,24 @@ async fn names_that_a_command_makes_up_are_no_question() {
         let told = text(&failed);
         assert!(failed.is_error && failed.refused_hosts.is_empty(), "{told}");
         assert!(!told.contains(key) && !told.contains('\u{1b}') && told.len() < 1_000, "{told}");
+    }
+}
+
+/// Every command has the password of its way out in its variables, and `env` prints it.
+#[tokio::test]
+async fn the_password_of_the_way_out_is_not_shown() {
+    let bench = refusing(&[]);
+    let long = "x".repeat(300_000);
+    bench.write("line", format!("before {PASSWORD} after\nnext\n"));
+    bench.write("long", format!("{long}{PASSWORD}{long}"));
+    bench.write("open", PASSWORD);
+    assert_eq!(bench.ok("Bash", json!({"command": "cat line"})).await, "before [hidden] after\nnext\n");
+    for command in ["cat long", "cat open", "head -c 9 open; sleep 0.3; tail -c +10 open", "cat open >&2"] {
+        let output = bench.call("Bash", json!({"command": command})).await.unwrap();
+        let file = output.display.as_ref().and_then(|display| display["file"].as_str().map(str::to_owned));
+        let kept = file.map(|file| std::fs::read_to_string(file).unwrap()).unwrap_or_default();
+        let shown = text(&output);
+        assert!(shown.contains("[hidden]") || kept.contains("[hidden]"), "{command}: {shown}");
+        assert!(!shown.contains("4f1c9a7e") && !kept.contains("4f1c9a7e"), "{command}: {shown}");
     }
 }

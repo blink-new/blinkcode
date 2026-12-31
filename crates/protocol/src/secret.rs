@@ -300,6 +300,11 @@ impl MaskStream {
         self.masker.mask(&ready).into_owned()
     }
 
+    /// Whether it holds back nothing, so that the next text can be looked at by itself.
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
     /// The text still held back, once the stream has ended.
     pub fn finish(self) -> String {
         self.masker.mask(&self.held).into_owned()
