@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 use blinkcode_api::Confinement;
 use support::Ground;
 
-/// The virtual Mac of GitHub takes three to four times as long as a real one for each part of it:
-/// `sandbox-exec` alone, without a rule of ours, is most of the time. Its Linux machines differ
-/// too: the same program adds 8 ms on those with an Intel processor, and 12 to 16 ms on AMD.
-const LIMIT: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 50 } else { 20 });
+/// On the virtual Mac of GitHub `sandbox-exec` alone, without a rule of ours, is most of the time.
+const LIMIT: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 50 } else { 15 });
+/// The limit is for a computer that runs a command alone in this time. GitHub's Linux machines
+/// differ by twice as much, and one that starts programs slowly builds the walls slowly too. It
+/// gets that much more, so what fails here is our code and not the machine.
+const ALONE: Duration = Duration::from_micros(1_700);
 
 /// In a project with the usual files, and with everything there is to hide and to protect.
 #[tokio::test]
@@ -42,7 +44,10 @@ async fn the_sandbox_adds_little_to_a_command() {
     let [plain, confined] = times.each_mut().map(middle);
     let added = confined.saturating_sub(plain);
     println!("a command takes {plain:?}, in the sandbox {confined:?}: {added:?} more");
-    assert!(added < LIMIT, "{added:?}");
+    let slower = if cfg!(target_os = "macos") { 1.0 } else { plain.as_secs_f64() / ALONE.as_secs_f64() };
+    let limit = LIMIT.mul_f64(slower.max(1.0));
+    println!("the limit here is {limit:?}");
+    assert!(added < limit, "{added:?}");
 }
 
 #[tokio::test]
