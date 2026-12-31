@@ -724,7 +724,7 @@ mod tests {
             question.access = access;
             let mut questions = Questions::default();
             questions.ask(question);
-            let rows = questions.rows(60, height, 0).rows;
+            let rows = questions.rows(60, height).rows;
             rows.iter().map(|row| row.text.trim().to_owned()).collect::<String>()
         };
         let link = || vec!["/work/notes.txt".into(), place.clone().into()];
