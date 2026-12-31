@@ -186,13 +186,15 @@ impl Files for ProjectFiles {
     }
 
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
-        let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
+        let reader = self.session.reader().map_err(words)?;
+        let prompts = reader.prompts().map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
         let to_event = to_event.ok_or("Nothing to undo")?;
         let is_only = prompts.len() < 2;
         // Redo goes to an event that is no prompt.
         let at = prompts.iter().position(|prompt| prompt.seq == to_event);
         let text = at.map(|at| prompts[at].text.clone()).unwrap_or_default();
+        let to_event = reader.beginning_of(to_event).map_err(words)?;
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
         let mut plan = self.journal.describe(&plan, text, SHOWN);
         plan.notes.extend(at.and_then(|at| self.journal.commits_stay(prompts[at].at)));
@@ -234,7 +236,8 @@ impl Files for ProjectFiles {
             (false, true) => RewindScope::Conversation,
             (false, false) => return Err("Choose files, the conversation, or both.".into()),
         };
-        let plan = self.journal.plan_rewind(wish.to_event, scope).map_err(words)?;
+        let to_event = self.session.reader().and_then(|reader| reader.beginning_of(wish.to_event));
+        let plan = self.journal.plan_rewind(to_event.map_err(words)?, scope).map_err(words)?;
         let names = self.journal.describe(&plan, String::new(), 0).conflicts;
         if !wish.new_work
             && let Some(new) = self.new_work(wish.to_event, !names.is_empty())?

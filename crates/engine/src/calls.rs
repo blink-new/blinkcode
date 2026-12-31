@@ -115,6 +115,14 @@ impl AgentHost {
         CallsDone { results, all_unreadable }
     }
 
+    /// One call that no model asked for.
+    pub async fn run_alone(self: &Arc<Self>, call: ToolCall, cancel: &CancellationToken) -> ToolResult {
+        match self.understand(&call) {
+            Ok(ready) => Arc::clone(self).run_one(ready, cancel.clone()).await,
+            Err(reason) => ToolResult::error(&call.id, reason),
+        }
+    }
+
     fn plan(&self, calls: &[ToolCall]) -> Vec<Plan> {
         let mut plans: Vec<Plan> = Vec::with_capacity(calls.len());
         for call in calls {
@@ -747,7 +755,7 @@ fn add_words(result: &mut ToolResult, before: Vec<String>, after: Said) {
     }
 }
 
-fn text_of(result: &ToolResult) -> String {
+pub(crate) fn text_of(result: &ToolResult) -> String {
     text_in(&result.content)
 }
 

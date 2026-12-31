@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_protocol::{EventBody, SwarmStep};
+use blinkcode_protocol::{EventBody, SwarmStep, ToolCall};
 
 use super::{
     EventKind, Header, LongText, Prompt, Record, RecordBody, Recovery, Replay, SessionId, line, line::Entry,
@@ -427,6 +427,34 @@ impl SessionReader {
                 _ => None,
             }
         })
+    }
+
+    /// Where the work for a prompt began. Commands in the text of a skill run before the prompt is
+    /// written down, and whoever takes the prompt back means them too.
+    pub fn beginning_of(&self, prompt: u64) -> Result<u64> {
+        let mut beginning = prompt;
+        let at = self.position(prompt).filter(|at| self.kind(*at) == Some(EventKind::Prompt)).unwrap_or(0);
+        for before in (0..at).rev().filter(|before| !self.of_agent(*before)) {
+            match self.kind(before) {
+                Some(EventKind::ToolStarted) => {
+                    let record = self.records(before..before + 1)?.pop();
+                    let call = record.as_ref().and_then(|record| match record.known()? {
+                        EventBody::ToolStarted { call, .. } => Some(&call.id),
+                        _ => None,
+                    });
+                    if call.is_some_and(|id| id.starts_with(ToolCall::OF_SKILL)) {
+                        beginning = self.seq(before).unwrap_or(beginning);
+                    }
+                }
+                Some(
+                    EventKind::Prompt | EventKind::Message | EventKind::TurnFinished | EventKind::Rewound,
+                ) => {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Ok(beginning)
     }
 
     /// Everything needed to go on with this session, or with one of its subagents.

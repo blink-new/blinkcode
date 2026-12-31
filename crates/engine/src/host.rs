@@ -797,7 +797,7 @@ impl SessionHost for AgentHost {
     }
 
     async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError> {
-        let skill = match self.shared.skill(name, args, false).await {
+        let mut skill = match self.shared.skill(name, args, false).await {
             // It looked for one and hears what there is, so nothing went wrong.
             None => {
                 let (around, name) = (Arc::clone(&self.shared.parts.surroundings), name.to_owned());
@@ -808,8 +808,12 @@ impl SessionHost for AgentHost {
             Some(Err(problem)) => return Err(ToolError::Failed(problem)),
             Some(Ok(skill)) => skill,
         };
-        let (Some(agent), Some(host)) = (&skill.fork, self.me.upgrade()) else {
-            self.take_in(name, &skill, false);
+        let Some(host) = self.me.upgrade() else {
+            return Err(ToolError::Interrupted("the session has ended".into()));
+        };
+        let Some(agent) = &skill.fork else {
+            let cancel = lock(&self.turn).clone();
+            host.use_skill(name, &mut skill, false, &cancel).await.map_err(ToolError::Failed)?;
             let mut text = skill.text;
             if !skill.files.is_empty() {
                 text.push_str(&format!(

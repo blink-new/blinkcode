@@ -246,3 +246,179 @@ async fn a_hook_that_can_answer_is_named_once_for_each_version() {
     assert_eq!(run(&["/guard"]).await, [said], "its script is another one");
     assert!(run(&["/guard"]).await.is_empty());
 }
+
+/// F-0131, AGENT-377, AGENT-380: the output of a command in a skill is in the request, whoever starts
+/// it and also in an agent of its own. An argument stays text.
+#[tokio::test]
+async fn commands_in_a_skill_give_their_output() {
+    let load = json!({"skill": "state", "args": "\"it's; touch pwned\" b"});
+    let replies =
+        [Reply::text("ok"), Reply::tool_calls(&[("s", "Skill", load)]), Reply::text("ok"), Reply::text("ok")];
+    let stage = Stage::new(replies).await;
+    let body = "Sum: !`echo sum $((40+2))`.\nAsked: !`printf '%s|' \"$1\" $2`\nNone: !`grep -c x empty.txt`\n\
+        As text: `echo no`";
+    stage.write("empty.txt", "");
+    skill(&stage, ".claude/skills", "state", "", body);
+    skill(&stage, ".claude/skills", "apart", "context: fork\n", body);
+    let asked = "\"it's; touch pwned\" b";
+    let prompts = [&format!("/state {asked}")[..], "go", &format!("/apart {asked}")];
+    let ended = talk(&stage, &prompts, &["--permission-mode", "bypass"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let requests = stage.asked();
+    assert_eq!(requests.len(), 4);
+    for (at, request) in [(0, &requests[0]), (2, &requests[2]), (3, &requests[3])] {
+        let last = text_of(request["messages"].as_array().unwrap().last().unwrap());
+        assert!(last.contains("Sum: sum 42.\nAsked: it's; touch pwned|b|\nNone: 0"), "{at}: {last}");
+        assert!(last.contains("As text: `echo no`"), "{at}: {last}");
+    }
+    assert!(!stage.project.path().join("pwned").exists());
+    let lines = ended.lines().into_iter();
+    let ran = lines.filter(|line| line["type"] == "tool_started" && line.to_string().contains("sum $"));
+    assert_eq!(ran.count(), 3, "the person sees each");
+}
+
+/// F-0131: a skill whose command fails or is refused isn't used, whoever starts it, and everybody hears
+/// which command and why. In a project nobody trusts nothing of its skills runs.
+#[tokio::test]
+async fn a_skill_without_its_output_is_not_used() {
+    let refused = r#"{"permissions": {"deny": ["Bash"]}}"#;
+    // Without walls such a command is a question, and nobody is there to answer it.
+    let asks = r#"{"sandbox": {"enabled": false}}"#;
+    for (body, args, why) in [
+        ("Now: !`cat not-here.txt`", &["--trust", "--permission-mode", "bypass"][..], "No such file"),
+        ("Now: !`touch ran.txt`", &["--trust", "--settings", refused], "no tool named Bash"),
+        ("Now: !`touch ran.txt`", &["--trust", "--settings", asks], "this run can't ask for it"),
+        ("Now: !`touch ran.txt`", &["--permission-mode", "bypass"], ""),
+    ] {
+        for fork in ["", "context: fork\n"] {
+            let load = Reply::tool_calls(&[("s", "Skill", json!({"skill": "state"}))]);
+            let stage = Stage::new([load, Reply::text("ok")]).await;
+            let folder = stage.project.path().join(".claude/skills/state");
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = format!("---\ndescription: x\n{fork}---\n{body}\n");
+            std::fs::write(folder.join("SKILL.md"), text).unwrap();
+            // The model first, because the scripted answers are for it.
+            let ended = stage.run(&[&["-p", "go"], args].concat()).await;
+            let told = last_text(stage.asked().last().unwrap());
+            assert!(!told.contains("Now: "), "{told}");
+            let is_trusted = args.contains(&"--trust");
+            if is_trusted {
+                assert!(told.contains("was not used, because its command") && told.contains(why), "{told}");
+            } else {
+                assert!(told.contains("There is no skill named state"), "{told} {}", ended.stderr);
+            }
+            let before = stage.asked().len();
+            if !is_trusted {
+                // A name nobody has is just text, and goes to the model.
+                stage.model.push(Reply::text("ok"));
+            }
+            let ended = stage.run(&[&["-p", "/state"], args].concat()).await;
+            if is_trusted {
+                assert_eq!(stage.asked().len(), before, "nothing was sent");
+                assert!(ended.code != Some(0) && ended.stderr.contains(why), "{}", ended.stderr);
+            }
+            assert!(!stage.project.path().join("ran.txt").exists(), "{args:?} {fork}");
+        }
+    }
+}
+
+/// F-0131: a command of a skill goes the way of every call. A hook sees the whole of it, with what the
+/// person typed as a value in quotes, and can refuse it. What it changed can be taken back.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_of_a_skill_can_be_refused_by_a_hook_and_undone() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one\n");
+    skill(&stage, ".claude/skills", "add", "", "Now: !`echo \"$1\" >> a.txt`");
+    let guard = stage.home.path().join("guard.sh");
+    let script = "cat > seen.json; if grep -q never seen.json; then echo 'not that' >&2; exit 2; fi";
+    std::fs::write(&guard, script).unwrap();
+    let hook = json!({"type": "command", "command": format!("sh {}", guard.display())});
+    let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}).to_string();
+    let bypass = ["--permission-mode", "bypass", "--settings", &hooks];
+    let refused = stage.run(&[&["-p", "/add never"], &bypass[..]].concat()).await;
+    assert!(refused.code != Some(0) && refused.stderr.contains("not that"), "{}", refused.stderr);
+    assert!(stage.asked().is_empty() && stage.read("a.txt") == "one\n");
+
+    let stream = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut command = stage.command(&[&stream, &bypass[..]].concat());
+    let mut child = command.stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    // Taken back by the last prompt, and by the one somebody picks in the list. Both mean the command too.
+    for by_plan in [true, false] {
+        stage.model.push(Reply::text("ok"));
+        talk.say(&said(r#"/add "x'; touch pwned; '""#)).await;
+        let mut to = talk.until("message_added").await["seq"].clone();
+        talk.until("turn_finished").await;
+        assert_eq!(stage.read("a.txt"), "one\nx'; touch pwned; '\n");
+        let seen: Value = serde_json::from_str(&stage.read("seen.json")).unwrap();
+        let line = r#"BLINKCODE_ARG_1='x'\''; touch pwned; '\'''"#;
+        let whole = format!("{line}\necho \"${{BLINKCODE_ARG_1}}\" >> a.txt");
+        assert_eq!(seen["tool_input"]["command"], json!(whole));
+        assert!(!stage.project.path().join("pwned").exists());
+        if by_plan {
+            talk.say(r#"{"type":"plan_rewind"}"#).await;
+            let plan = talk.until("rewind_planned").await["plan"].clone();
+            assert_eq!(plan["files"][0]["path"], json!("a.txt"), "{plan}");
+            to = plan["to_event"].clone();
+        }
+        let back = json!({"type": "rewind", "to_event": to, "files": true, "conversation": true});
+        talk.say(&back.to_string()).await;
+        talk.until("rewound").await;
+        assert_eq!(stage.read("a.txt"), "one\n", "by the plan: {by_plan}");
+    }
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// F-0131: a rule sees what the person typed, although it reaches the command as a variable. A refusal
+/// or a question about one argument holds, also in the mode that asks about nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn rules_see_the_arguments_of_a_skills_command() {
+    let mut wrong = Vec::new();
+    for (rules, mode, args, runs) in [
+        (json!({"deny": ["Bash(touch *)"]}), "bypass", "made", false),
+        (json!({"deny": ["Bash(touch made)"]}), "bypass", "made", false),
+        (json!({"deny": ["Bash(touch made)"]}), "bypass", "other", true),
+        (json!({"deny": ["Bash(touch ma*)"]}), "bypass", "made", false),
+        (json!({"deny": ["Bash(touch made)"]}), "bypass", "\"made\"", false),
+        (json!({"deny": ["Edit(made)"]}), "bypass", "made", false),
+        (json!({"ask": ["Bash(touch made)"]}), "bypass", "made", false),
+        (json!({"allow": ["Bash(touch *)"], "ask": ["Bash(touch made)"]}), "default", "made", false),
+        (json!({"allow": ["Bash(touch *)"]}), "default", "made", true),
+        (json!({"allow": ["Bash(touch made)"]}), "default", "made", true),
+        (json!({"allow": ["Bash(touch made)"]}), "default", "other", false),
+        (json!({}), "default", "made", false),
+    ] {
+        // `$ARGUMENTS` is what was typed, with its quotes, and so another name.
+        let lines = ["touch $1", "touch \"$1\"", "touch $ARGUMENTS"].into_iter();
+        for line in lines.filter(|line| !(args.starts_with('"') && line.contains("ARGUMENTS"))) {
+            let stage = Stage::apart().await;
+            stage.model.push(Reply::text("ok"));
+            skill(&stage, ".claude/skills", "make", "", &format!("Now: !`{line}`"));
+            let settings = json!({"sandbox": {"enabled": false}, "permissions": rules}).to_string();
+            let prompt = format!("/make {args}");
+            let ended = stage.run(&["-p", &prompt, "--permission-mode", mode, "--settings", &settings]).await;
+            let file = args.trim_matches('"');
+            let ran = stage.project.path().join(file).exists();
+            if ran != runs || (ended.code == Some(0)) != runs {
+                wrong.push(format!("{rules} {mode} {args} {line}: ran {ran}, {}", ended.stderr.trim()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// CC-387: commands in skills can be switched off, also by a project, and then the model hears it.
+#[tokio::test]
+async fn commands_in_skills_can_be_switched_off() {
+    let stage = Stage::new([Reply::text("ok")]).await;
+    skill(&stage, ".claude/skills", "state", "", "Now: !`touch ran.txt`.");
+    stage.write(".claude/settings.json", r#"{"disableSkillShellExecution": true}"#);
+    let ended = talk(&stage, &["/state"], &["--trust", "--permission-mode", "bypass"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let text = last_text(&stage.asked()[0]);
+    assert!(text.contains("Now: [A command was not run: the settings switch"), "{text}");
+    assert!(!stage.project.path().join("ran.txt").exists());
+}

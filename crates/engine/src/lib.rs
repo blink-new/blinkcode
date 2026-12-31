@@ -67,8 +67,8 @@ pub use meter::{Limits, Spent};
 pub use own::PersonShell;
 pub use ports::{
     Author, Claim, Does, Files, FromTill, HooksNow, Lending, Loan, MayUse, ModelCatalog, ModelInfo, Nothing,
-    Parts, PermissionCheck, Permissions, RewindWish, Room, Servers, SessionLog, SkillText, Surcharge,
-    Surroundings, Till, ToolSource, Touched, Unrecorded, Verdict, Watch, WentBack,
+    Parts, PermissionCheck, Permissions, RewindWish, Room, Servers, SessionLog, SkillLine, SkillText,
+    Surcharge, Surroundings, Till, ToolSource, Touched, Unrecorded, Verdict, Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;

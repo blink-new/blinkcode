@@ -671,6 +671,7 @@ impl AgentHost {
         host.borrow_refusals(lock(&self.in_use).denied());
         if let Some(skill) = &skill {
             host.take_in(&title, skill, true);
+            host.run_later(&skill.lines);
         }
         let own_words = !kind.prompt.trim().is_empty();
         let prompt = SystemPrompt {

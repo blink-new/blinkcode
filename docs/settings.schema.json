@@ -597,6 +597,10 @@
       "type": "boolean",
       "description": "Run no hooks at all, except the company's. In a project's file it counts once you trust it."
     },
+    "disableSkillShellExecution": {
+      "type": "boolean",
+      "description": "Run no commands that stand in the text of a skill, except in the company's."
+    },
     "env": {
       "type": "object",
       "additionalProperties": {

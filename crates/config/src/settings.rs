@@ -47,6 +47,8 @@ settings! {
         hooks "hooks": BTreeMap<String, Vec<HookGroup>> = Join, Trusted;
         /// Run no hooks at all, except the company's.
         disable_all_hooks "disableAllHooks": bool = TrueWins, Trusted;
+        /// Run no commands that stand in the text of a skill, except in the company's.
+        disable_skill_commands "disableSkillShellExecution": bool = TrueWins, Anyone;
         /// Environment variables for commands, hooks and MCP servers.
         env "env": BTreeMap<String, String> = Join, Trusted;
         /// How shell commands run.

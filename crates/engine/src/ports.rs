@@ -430,6 +430,8 @@ pub trait ToolSource: Send + Sync {
 pub struct SkillText {
     /// Begins with `<skill name="…"` and ends with `</skill>`, so that it outlives a summary.
     pub text: String,
+    /// Commands of its own whose output belongs in the text.
+    pub lines: Vec<SkillLine>,
     /// Files it names with `@`.
     pub files: Vec<String>,
     /// It wants an agent of its own, of this kind.
@@ -485,6 +487,14 @@ pub struct Lending<'a> {
     pub deny: &'a [String],
     /// Those of `allow` that a yes of the person named, word for word. `None` when nobody was asked.
     pub approved: Option<&'a [String]>,
+}
+
+/// A command in the text of a skill.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillLine {
+    /// What stands in its place until it has run. It says so, should that never happen.
+    pub place: String,
+    pub command: String,
 }
 
 /// Rules that hold until this is dropped, so that no turn can leave them behind, however it ends.

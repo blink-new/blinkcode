@@ -1,12 +1,20 @@
 //! What a skill changes for the agent that uses it: rights, model and effort until the turn is
 //! over, and hooks from then on.
 
-use blinkcode_protocol::{Effort, EventBody};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use blinkcode_protocol::{Effort, EventBody, ToolCall, ToolResult};
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
+    crew::defang,
     host::{AgentHost, Wanted},
     lock,
-    ports::{Author, Lending, Loan, SkillText},
+    ports::{Author, Lending, Loan, SkillLine, SkillText},
 };
 
 /// What holds for one agent because of the skills it uses.
@@ -18,6 +26,8 @@ pub(crate) struct InUse {
     without_tools: bool,
     model: Option<String>,
     effort: Option<Effort>,
+    /// Commands in the text an agent of its own was started with.
+    lines: Vec<SkillLine>,
 }
 
 impl InUse {
@@ -64,6 +74,77 @@ impl AgentHost {
         let mut now = lock(&self.in_use);
         now.model = model.or(now.model.take());
         now.effort = skill.effort.or(now.effort);
+    }
+
+    /// Keeps the commands of a skill until the agent that was made for it begins.
+    pub fn run_later(&self, lines: &[SkillLine]) {
+        lock(&self.in_use).lines = lines.to_vec();
+    }
+
+    pub fn lines_to_run(&self) -> Vec<SkillLine> {
+        std::mem::take(&mut lock(&self.in_use).lines)
+    }
+
+    /// Makes a skill ready and lets it count, or says why it can't be used. Its commands run first, with
+    /// what it allows itself, and when one gives no result nothing of the skill stays behind.
+    pub async fn use_skill(
+        self: &Arc<Self>,
+        name: &str,
+        skill: &mut SkillText,
+        with_model: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        if !skill.lines.is_empty() {
+            let loan = self.place.permissions.lend(self.id.as_deref(), &skill.lending(name));
+            // Said before anything runs because of it.
+            if let Some(text) = skill.rights.take_if(|_| loan.is_some()) {
+                self.tell(text);
+            }
+            self.fill_lines(name, &mut skill.text, &skill.lines, cancel).await?;
+        }
+        self.take_in(name, skill, with_model);
+        Ok(())
+    }
+
+    /// Runs the commands a skill has in its text and puts their output there. Each goes the way of
+    /// every call, with the question, the sandbox and the hooks, and the person sees it. One that fails
+    /// or is refused is an error: a skill without what it asked for would say something else.
+    pub async fn fill_lines(
+        self: &Arc<Self>,
+        name: &str,
+        text: &mut String,
+        lines: &[SkillLine],
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        self.hear_of_hooks().await;
+        let mut from = 0;
+        for line in lines {
+            // Behind what was filled in, so that no output can ask for the next one's.
+            let Some(at) = text[from..].find(&line.place).map(|at| from + at) else { continue };
+            let result = self.run_line(&line.command, cancel).await;
+            let words = defang(&crate::calls::text_of(&result));
+            let words = words.trim_end();
+            if result.is_error {
+                let command = defang(&line.command);
+                return Err(format!(
+                    "{name} was not used, because its command `{command}` gave no result. {words}"
+                ));
+            }
+            text.replace_range(at..at + line.place.len(), words);
+            from = at + words.len();
+        }
+        Ok(())
+    }
+
+    async fn run_line(self: &Arc<Self>, command: &str, cancel: &CancellationToken) -> ToolResult {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let number = self.tool_calls.load(Ordering::Relaxed);
+        let call = ToolCall {
+            id: format!("{}{now}-{number}", ToolCall::OF_SKILL),
+            name: "Bash".into(),
+            arguments: json!({ "command": command }).to_string(),
+        };
+        self.run_alone(call, cancel).await
     }
 
     /// What was taken away from the one above is taken away here too. Its rights stay with it.

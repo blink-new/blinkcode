@@ -74,6 +74,7 @@ const CLAUDE: &[(&str, &str)] = &[
     ("permissions.defaultMode", "permissions.defaultMode"),
     ("hooks", "hooks"),
     ("disableAllHooks", "disableAllHooks"),
+    ("disableSkillShellExecution", "disableSkillShellExecution"),
     ("env", "env"),
     ("language", "language"),
     ("outputStyle", "outputStyle"),

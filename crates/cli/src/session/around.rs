@@ -11,7 +11,7 @@ use blinkcode_config::{
     CHECK, Change, Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Level,
     Plugin, Skill, State, is_change, render_instructions,
 };
-use blinkcode_engine::{Author, Hook, HooksNow, SkillText, Surroundings};
+use blinkcode_engine::{Author, Hook, HooksNow, SkillLine, SkillText, Surroundings};
 use blinkcode_net::Net;
 use blinkcode_protocol::Access;
 
@@ -192,13 +192,22 @@ impl Around {
         let folder = Some(skill.folder.display().to_string()).filter(|folder| !folder.is_empty());
         let folder = folder.map(|folder| format!(" folder=\"{folder}\"")).unwrap_or_default();
         let mut text = format!("<skill name=\"{name}\"{folder}>\n");
+        let mut lines = Vec::new();
+        let is_off = config.settings().disable_skill_commands && skill.entry.origin.level != Level::Company;
         for part in &filled.parts {
             match part {
                 FilledPart::Text(part) => text.push_str(part),
-                FilledPart::Shell { command, .. } => {
-                    text.push_str(&format!(
-                        "[Not run yet: {command}. Run it with Bash if you need what it prints.]"
-                    ));
+                FilledPart::Shell { command, env, shell } => {
+                    if is_off {
+                        text.push_str("[A command was not run: the settings switch commands in skills off.]");
+                        continue;
+                    }
+                    let place = format!("[Not run: {command}. Run it with Bash if you need what it prints.]");
+                    text.push_str(&place);
+                    // A line for PowerShell means something else in ours.
+                    if shell.as_deref() != Some("powershell") {
+                        lines.push(SkillLine { place, command: with_arguments(command, env) });
+                    }
                 }
             }
         }
@@ -232,6 +241,7 @@ impl Around {
         says.retain(|text| self.is_first(text));
         Ok(SkillText {
             text,
+            lines,
             files,
             fork: skill.fork.then(|| skill.agent.clone()),
             model,
@@ -293,6 +303,13 @@ fn author_of(skill: &Skill) -> Author {
         Level::User if skill.links_to.is_none() => Author::Person,
         _ => Author::Project,
     }
+}
+
+/// The command as it is asked and run. The arguments stand before it as values, in quotes that nothing
+/// in them can end, so what the person reads is all there is.
+fn with_arguments(command: &str, env: &[(String, String)]) -> String {
+    let values = env.iter().map(|(name, value)| format!("{name}='{}'\n", value.replace('\'', r"'\''")));
+    values.chain([command.to_owned()]).collect()
 }
 
 impl Surroundings for Around {

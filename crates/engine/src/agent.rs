@@ -670,20 +670,30 @@ impl Agent {
         cancel: &CancellationToken,
     ) -> Result<Vec<Input>, Stop> {
         let mut ready = Vec::with_capacity(inputs.len());
+        // An agent that was made for a skill begins with its text.
+        let lines = self.host.lines_to_run();
         for mut input in inputs {
+            if !lines.is_empty()
+                && let Input::Prompt(parts) = &mut input
+                && let Some(Part::Text { text }) = parts.last_mut()
+            {
+                let filled = self.host.fill_lines("The skill", text, &lines, cancel).await;
+                self.unless_interrupted(filled, cancel)?;
+            }
             if let Input::Prompt(parts) = &mut input
                 && let Some(Part::Text { text }) = parts.first()
                 && let Some((name, arguments)) = skill_call(text)
                 && let Some(skill) = self.host.shared.skill(name, arguments, true).await
             {
-                let skill = skill.map_err(cant_be_done)?;
+                let mut skill = skill.map_err(cant_be_done)?;
                 if skill.fork.is_some() {
                     let order = self.host.order_for(name, skill).map_err(cant_be_done)?;
                     self.add(Message { role: Role::User, parts: std::mem::take(parts) });
                     self.answer_through(order, cancel).await?;
                     continue;
                 }
-                self.host.take_in(name, &skill, true);
+                let used = self.host.use_skill(name, &mut skill, true, cancel).await;
+                self.unless_interrupted(used, cancel)?;
                 lock(&self.host.in_use).go_without_tools(skill.without_tools && begins);
                 parts.insert(1, Part::Text { text: skill.text });
                 parts.extend(self.host.attach_for_skill(&skill.files).await);
@@ -691,6 +701,11 @@ impl Agent {
             ready.push(input);
         }
         Ok(ready)
+    }
+
+    /// What a skill said when it can't be used, unless the person stopped it.
+    fn unless_interrupted(&self, used: Result<(), String>, cancel: &CancellationToken) -> Result<(), Stop> {
+        if cancel.is_cancelled() { Err(Stop::Interrupted) } else { used.map_err(cant_be_done) }
     }
 
     /// Lets an agent do what the person asked for, and makes its report our answer.

@@ -61,6 +61,12 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
+impl ToolCall {
+    /// How the id of a call begins that no model made: a command in the text of a skill. It runs before
+    /// the prompt that names the skill is written down, and belongs to it.
+    pub const OF_SKILL: &str = "line-";
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResult {
     pub call_id: String,

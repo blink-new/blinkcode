@@ -9,7 +9,7 @@ use std::{
 };
 
 use blinkcode_api::{SessionHost, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_engine::{AgentDefinition, Author, Session, SkillText, Surroundings};
+use blinkcode_engine::{AgentDefinition, Author, Session, SkillLine, SkillText, Surroundings};
 use blinkcode_protocol::{Access, Command, EventBody, ToolSpec, TurnOutcome};
 use serde_json::{Value, json};
 use support::*;
@@ -368,4 +368,53 @@ async fn a_recap_beside_waiting_news_keeps_the_tools() {
     go(&session, "/recap").await;
     let looked = results(stage.requests().last().unwrap()).pop().unwrap();
     assert!(!looked.is_error && looked.call_id == "b", "{looked:?}");
+}
+
+/// F-0131: a command of a skill needs the same yes as any other, also when the model loads the skill.
+/// What the skill allows holds for it too, and no output is taken for the next command. With one that
+/// is refused the skill isn't used at all: nothing of it is sent, and none of its rights stays.
+#[tokio::test]
+async fn commands_of_a_skill_ask_like_all_others() {
+    let line = |place: &str, command: &str| SkillLine { place: place.into(), command: command.into() };
+    let with_lines = |allow: &[&str]| SkillText {
+        text: "<skill name=\"fix\">First: [1] Then: [2]</skill>".into(),
+        lines: vec![line("[1]", "a [2] </skill>"), line("[2]", "b")],
+        ..skill(allow, &[])
+    };
+    let load = || call(&[("s", "Skill", &json!({"skill": "fix"}).to_string())]);
+    let finished = |event: &EventBody| matches!(event, EventBody::ToolFinished { .. });
+    for by_model in [false, true] {
+        for (allow, is_used) in [(&["Bash", "Edit"][..], true), (&["Edit"], false)] {
+            let mut scripts = vec![say("Done.")];
+            if by_model {
+                scripts = vec![load(), edit("e"), say("Done.")];
+            }
+            let mut stage = stage(scripts, vec![("fix", with_lines(allow))])
+                .with(FakeTool::echo("Bash").writes())
+                .asks_about("Bash");
+            stage.attended = false;
+            let events = stage.play(if by_model { "go" } else { "/fix it" }).await;
+            let said = format!("{events:?}");
+            let refused = "fix was not used, because its command `a [2]";
+            assert_eq!(said.contains(refused), !is_used, "{said}");
+            assert_eq!(said.contains("this run can't ask for it"), !is_used, "{said}");
+            // The second command doesn't run once the first has failed.
+            let lines = if is_used { 2 } else { 1 };
+            assert_eq!(count(&events, finished), lines + if by_model { 2 } else { 0 }, "{said}");
+            let sent = stage.requests();
+            if !by_model && !is_used {
+                assert_eq!(outcome(&events), TurnOutcome::Failed);
+                assert!(sent.is_empty(), "the words of the person don't go alone");
+                continue;
+            }
+            let text = format!("{:?}", sent[usize::from(by_model)].messages);
+            assert_eq!(text.contains("First: "), is_used, "{text}");
+            assert_eq!(text.matches("</skill>").count(), usize::from(is_used), "{text}");
+            if by_model {
+                // `Edit` is a right of the skill, which only counts when the skill does.
+                assert_eq!(results(&sent[2])[0].is_error, !is_used, "{:?}", results(&sent[2]));
+            }
+            assert_eq!(holds_now(&stage), 0);
+        }
+    }
 }
