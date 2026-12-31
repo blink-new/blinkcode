@@ -911,13 +911,15 @@ impl Permission {
     /// Why it is asked, and where it would happen.
     /// `known` is the folder that the window names already.
     pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
+        if !self.reason.trim().is_empty() {
+            let label = if self.is_risky() { "Risk" } else { "Why" };
+            let reason = Line::with_code(&text::exact(self.reason.trim()).replace('\n', " "), TEXT);
+            frame::fact(label, TEXT.bold(), &reason, width, out);
+        }
         let mut fact = |name: &str, value: &str| {
             let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
             frame::fact(name, TEXT.bold(), &value, width, out);
         };
-        if !self.reason.trim().is_empty() {
-            fact(if self.is_risky() { "Risk" } else { "Why" }, self.reason.trim());
-        }
         if let Access::Execute { cwd, unconfined_reason, .. } = &self.access {
             if let Some(reason) = unconfined_reason {
                 fact("Agent", reason.trim());

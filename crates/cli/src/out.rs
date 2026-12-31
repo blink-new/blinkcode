@@ -44,9 +44,31 @@ fn fold(text: &str, width: usize) -> Vec<String> {
     rows
 }
 
-/// Something beside the result.
-pub fn note(text: &str) {
+/// Commands, paths and other data to show verbatim beside the result.
+pub fn literal_note(text: &str) {
     let _ = writeln!(io::stderr(), "{text}");
+}
+
+/// Only app messages carry markup. Leave pipes, commands, JSON and other literal output alone.
+fn message(mut stream: impl Write + IsTerminal, text: &str) {
+    if text.contains('`') && stream.is_terminal() {
+        let depth = blinkcode_tui::Setup::from_environment().depth;
+        let mut shown = blinkcode_tui::Theme::new(depth, None).message(text);
+        shown.push(b'\n');
+        let _ = stream.write_all(&shown);
+    } else {
+        let _ = writeln!(stream, "{text}");
+    }
+}
+
+/// An explanation as part of the result.
+pub fn advice(text: &str) {
+    message(io::stdout(), text);
+}
+
+/// A hint beside the result.
+pub fn note(text: &str) {
+    message(io::stderr(), text);
 }
 
 /// The same text with `~` for the home folder of the person, as in `~/.claude/CLAUDE.md`.
@@ -93,8 +115,7 @@ pub fn over(text: &str) {
 
 /// A failure, in one or two sentences: what happened, and what to do.
 pub fn error(text: &str) {
-    // Nobody reads it any more when this fails.
-    let _ = writeln!(io::stderr(), "{text}");
+    note(text);
 }
 
 #[cfg(test)]

@@ -511,7 +511,7 @@ pub fn status(
     }
     for (_, note) in notes {
         let point = Line::new(&format!("{POINT} "), SOFT);
-        wrap(&Line::new(&text::prose(note), TEXT), width, &point, &Line::new("  ", SOFT), &mut out);
+        wrap(&Line::with_code(&text::prose(note), TEXT), width, &point, &Line::new("  ", SOFT), &mut out);
     }
     out
 }

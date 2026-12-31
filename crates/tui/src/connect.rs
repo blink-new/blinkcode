@@ -430,7 +430,7 @@ impl Connect {
         let width = place.width;
         let mut rows = Vec::new();
         if let Some(trouble) = &page.trouble {
-            let mut lines = wrapped(&Line::new(&text::prose(trouble), TEXT), width);
+            let mut lines = wrapped(&Line::with_code(&text::prose(trouble), TEXT), width);
             if let Some(first) = lines.first_mut() {
                 first.sign = Some(signs::NOT_PROVED);
             }
@@ -438,7 +438,7 @@ impl Connect {
             rows.push(Row::new(Line::default()));
         }
         let widest = place.right - place.mark;
-        let mut question = wrapped(&Line::new(&text::prose(&page.question), TEXT.bold()), widest);
+        let mut question = wrapped(&Line::with_code(&text::prose(&page.question), TEXT.bold()), widest);
         if let [one] = &mut question[..]
             && one.width() + GAP.len() + page.aside.len() <= widest
         {
@@ -469,7 +469,7 @@ impl Connect {
         for (at, hint) in page.hints.iter().enumerate() {
             let line = match &instead {
                 Some(words) if at + 1 == page.hints.len() => Line::new(words, TEXT.bold()),
-                _ => Line::new(&text::prose(hint), SOFT),
+                _ => Line::with_code(&text::prose(hint), SOFT),
             };
             rows.push(Row::new(Line::default()));
             rows.extend(wrapped(&line, width).into_iter().map(Row::new));
@@ -566,11 +566,11 @@ impl Connect {
     /// The whole page, said once.
     pub fn words(&self) -> String {
         let page = &self.page;
-        let mut out: Vec<String> = page.trouble.iter().map(|text| text::prose(text).into_owned()).collect();
+        let mut out: Vec<String> = page.trouble.iter().map(|text| text::spoken(text)).collect();
         if !page.has_a_page_before {
             out.push(format!("{}.", start::WHAT_IT_IS));
         }
-        out.push(text::prose(&page.question).into_owned());
+        out.push(text::spoken(&page.question));
         for (at, Way { name, about }) in page.ways.iter().enumerate() {
             let about = if about.is_empty() { String::new() } else { format!(": {}", text::exact(about)) };
             out.push(format!("{}. {}{about}", at + 1, text::exact(name)));
@@ -578,7 +578,7 @@ impl Connect {
         out.extend(
             page.key.iter().map(|key| if key.said.is_empty() { &key.hint } else { &key.said }.clone()),
         );
-        out.extend(page.hints.iter().map(|hint| text::prose(hint).into_owned()));
+        out.extend(page.hints.iter().map(|hint| text::spoken(hint)));
         if let Some(address) = &page.address {
             out.extend([address.clone(), "C copies the address.".into()]);
         }
@@ -919,6 +919,15 @@ mod tests {
         for rows in [24, 40] {
             let shown = drawn(&connect(page()), 80, rows).join("\n");
             assert!(shown.contains(start::WHAT_IT_IS), "{shown}");
+        }
+    }
+
+    #[test]
+    fn code_in_a_setup_error_is_readable_on_screen_and_in_words() {
+        let trouble = Some("Start `ollama serve`. Set `baseUrl` under `providers`.".to_owned());
+        let shown = connect(Page { trouble, ..page() });
+        for words in [drawn(&shown, 100, 36).join("\n"), shown.words()] {
+            assert!(words.contains("Start ollama serve. Set baseUrl under providers."), "{words}");
         }
     }
 

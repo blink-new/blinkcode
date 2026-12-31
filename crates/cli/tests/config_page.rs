@@ -164,7 +164,7 @@ async fn any_setting_is_changed_by_its_name() {
     for (typed, said) in [
         ("/config screen.proseWidth=70", "screen.proseWidth is 70 · applies now"),
         ("/config screen.notify=loud", "It can be auto, bell, desktop, off"),
-        ("/config screen.notifi=bell", "Did you mean `screen.notify`?"),
+        ("/config screen.notifi=bell", "Did you mean screen.notify?"),
         ("/config screen.proseWidth=unset", "screen.proseWidth is unset"),
     ] {
         say(&terminal, typed);

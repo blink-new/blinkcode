@@ -109,7 +109,7 @@ impl Plain {
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
         if let Some(said) = self.goals.hear(event) {
-            self.say(sentence(&said.text));
+            self.say(sentence(&text::spoken(&said.text)));
         } else if let (EventBody::Goal { .. }, Some(progress)) = (&event.body, self.goals.progress(event.at))
         {
             // There is no row that shows it, so each round has a line.
@@ -230,7 +230,7 @@ impl Plain {
             EventBody::Retrying { attempt, max_attempts, reason, .. } => {
                 let count =
                     if *max_attempts > 0 { format!(", {attempt} of {max_attempts}") } else { String::new() };
-                self.say(format!("Trying again{count}: {}", text::exact(reason)));
+                self.say(format!("Trying again{count}: {}", text::spoken(&text::exact(reason))));
             }
             EventBody::AgentStarted { name, task, .. } => {
                 self.say(format!("Agent {} starts: {}", text::exact(name), text::prose(task)));
@@ -243,11 +243,11 @@ impl Plain {
                 };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
-            EventBody::Notice { text } => self.say(text::prose(text)),
+            EventBody::Notice { text } => self.say(text::spoken(text)),
             EventBody::Context { report } => self.out.extend(pages::context_lines(report)),
             EventBody::Error { message, url, .. } => {
                 let more = url.as_ref().map(|url| format!(" {url}")).unwrap_or_default();
-                self.say(format!("Error: {}{more}", text::prose(message)));
+                self.say(format!("Error: {}{more}", text::spoken(message)));
             }
             EventBody::Rewound { files, .. } => {
                 self.say(format!("{} back.", format::plural(files.len(), "file is", "files are")));
@@ -271,7 +271,7 @@ impl Plain {
                     plan.conflicts.len(),
                     plan.uncovered.len()
                 ));
-                plan.notes.iter().for_each(|note| self.say(text::exact(note)));
+                plan.notes.iter().for_each(|note| self.say(text::spoken(&text::exact(note))));
                 self.commands.push(Command::Rewind {
                     to_event: plan.to_event,
                     files: true,
@@ -286,7 +286,7 @@ impl Plain {
                     self.say(format!("{word}: {command}, exit {}", check.exit_code));
                 }
                 for claim in &receipt.unproved {
-                    self.say(format!("Not proved: {}", text::prose(claim)));
+                    self.say(format!("Not proved: {}", text::spoken(claim)));
                 }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
@@ -654,7 +654,11 @@ pub fn run_plain(
             }
             _ => Vec::new(),
         };
-        rows.into_iter().for_each(|(name, value)| plain.say(text::prose(&format!("{name}: {value}"))));
+        for (name, value) in rows {
+            let value =
+                if matches!(name.as_str(), "Problem" | "Note") { text::spoken(&value) } else { value };
+            plain.say(text::prose(&format!("{name}: {value}")));
+        }
         for text in plain.out.drain(..) {
             writeln!(out, "{text}")?;
         }

@@ -188,7 +188,7 @@ async fn the_end_of_a_goal_says_what_proves_it() {
     stage.write("run_tests.sh", "echo '3 passed in 0.01s'\n");
     let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
     type_command(&terminal, "/goal all tests pass");
-    wait_for_words(&terminal, "The goal is reached: `sh ./run_tests.sh` passed after the last change");
+    wait_for_words(&terminal, "The goal is reached: sh ./run_tests.sh passed after the last change");
     terminal.wait_until("no row any more", |screen| goal_row(screen).is_none()).unwrap();
 
     let answers = ["It reads well.\nGOAL: reached", "Read it yourself.\nGOAL: reached"];

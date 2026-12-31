@@ -1890,7 +1890,13 @@ impl Tool {
             self.result = diff.summary();
             self.detail = Detail::Diff(diff);
         } else if !output.trim().is_empty() {
-            self.detail = Detail::output(&output, display);
+            // Shell output carries display data even on failure. Agents and MCP servers supply their own text.
+            self.detail =
+                if result.is_error && display.is_none() && !matches!(self.verb.as_str(), "Agent" | "Use") {
+                    Detail::Output(Printed::message(&output))
+                } else {
+                    Detail::output(&output, display)
+                };
         }
         let answer = self.answer.or((self.is_declined && result.is_error).then_some("declined"));
         if let Some(answer) = answer {
@@ -1902,7 +1908,7 @@ impl Tool {
             }
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
-            self.detail = Detail::output(reason, None);
+            self.detail = Detail::Output(Printed::message(reason));
         } else if display.and_then(|display| display.get("stopped")).is_some_and(|stopped| stopped == true) {
             // Somebody wanted that, so nothing went wrong.
             (self.state, self.result) = (State::Done, stopped(has_begun.then_some(ms)));
@@ -2202,10 +2208,33 @@ mod tests {
         let mut transcript = Transcript::default();
         let call =
             ToolCall { id: "c".into(), name: "Bash".into(), arguments: r#"{"command":"make"}"#.into() };
-        transcript.refused(&call, "A rule of your company forbids make");
+        transcript.refused(&call, "A rule of your company forbids `make`");
         transcript.tool_finished("c", &ToolResult::error("c", "denied"), 0, None);
         let shown = text(&mut transcript);
-        assert!(shown.contains("not allowed") && shown.contains("A rule of your company"), "{shown}");
+        assert!(
+            shown.contains("not allowed") && shown.contains("A rule of your company forbids make"),
+            "{shown}"
+        );
+    }
+
+    /// 3N4: the preview and the full page agree, including when the command itself failed.
+    #[test]
+    fn tool_errors_show_code_but_output_is_literal() {
+        for (name, display, shown) in [
+            ("Write", None, "Use p4 edit main.rs"),
+            ("Bash", Some(serde_json::json!({"exit_code": 1})), "Use `p4 edit main.rs`"),
+            ("mcp__local__test", None, "Use `p4 edit main.rs`"),
+        ] {
+            let call = ToolCall { id: "c".into(), name: name.into(), arguments: "{}".into() };
+            let mut tool = Tool::new(&call, "", "");
+            tool.finish(&ToolResult::error("c", "Use `p4 edit main.rs`"), 0, display.as_ref());
+            let (mut preview, mut full) = (Vec::new(), Vec::new());
+            tool.rows(80, false, &mut preview);
+            tool.whole(80, &crate::app::Rest::NotAsked, &mut full);
+            for lines in [preview, full] {
+                assert!(lines.iter().any(|line| line.text.contains(shown)), "{name}: {lines:?}");
+            }
+        }
     }
 
     /// TUI-094

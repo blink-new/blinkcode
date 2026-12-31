@@ -36,6 +36,8 @@ pub struct Item {
     pub label: String,
     pub value: Option<String>,
     pub detail: String,
+    /// Only explanations written by the app can contain code markup.
+    pub has_code: bool,
     /// More has to follow it, so choosing it doesn't send anything yet.
     pub wants_more: bool,
     /// The label together with another name that it is found by.
@@ -65,7 +67,19 @@ pub struct Menu {
 
 impl Item {
     pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { label: label.into(), value: None, detail: detail.into(), wants_more: false, also: None }
+        Self {
+            label: label.into(),
+            value: None,
+            detail: detail.into(),
+            has_code: false,
+            wants_more: false,
+            also: None,
+        }
+    }
+
+    pub fn explained(mut self) -> Self {
+        self.has_code = true;
+        self
     }
 
     /// Choosing it doesn't send anything yet.
@@ -216,12 +230,14 @@ impl Menu {
             };
             let mut line = Line::new(&label, style);
             if !item.detail.is_empty() {
-                let detail = text::exact(&item.detail).replace('\n', " ");
+                let words = text::exact(&item.detail).replace('\n', " ");
+                let detail =
+                    if item.has_code { Line::with_code(&words, SOFT) } else { Line::new(&words, SOFT) };
                 // A long name beside it takes no words from one that fits behind its own.
-                let room = width.saturating_sub(text::width(&detail));
+                let room = width.saturating_sub(detail.width());
                 let column = if line.width() + 3 <= room { room.min(widest + 3) } else { widest + 3 };
                 line.push(&" ".repeat(column.saturating_sub(line.width())), TEXT);
-                line.push(&text::shorten(&detail, width.saturating_sub(line.width())), SOFT);
+                line.push_line(&detail.shortened(width.saturating_sub(line.width()), SOFT));
             }
             rows.push(line);
         }

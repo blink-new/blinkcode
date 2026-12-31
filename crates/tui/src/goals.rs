@@ -172,7 +172,8 @@ impl Goals {
         };
         prose(&current.goal.text, TEXT);
         let Goal { rounds, until, .. } = &current.goal;
-        let mut say = |name: &str, words: String| fact(name, SOFT, &Line::new(&words, TEXT), width, &mut out);
+        let mut say =
+            |name: &str, words: String| fact(name, SOFT, &Line::with_code(&words, TEXT), width, &mut out);
         if let Some(money) = current.money() {
             say("Budget", money);
         }

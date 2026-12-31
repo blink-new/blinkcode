@@ -12,7 +12,7 @@ use super::{
 use crate::{
     format,
     meter::Meter,
-    style::{ACCENT, SOFT, Style, TEXT},
+    style::{SOFT, Style, TEXT},
     text::{self, Line, wrap},
     transcript,
 };
@@ -216,11 +216,7 @@ impl Page<'_> {
 
     /// What stands between backticks is something to type.
     fn advice(&self, advice: &str) -> Line {
-        let mut line = Line::default();
-        for (at, words) in self.near(&text::exact(advice)).split('`').enumerate() {
-            line.push(words, if at % 2 == 1 { ACCENT } else { SOFT });
-        }
-        line
+        Line::with_code(&self.near(&text::exact(advice)), SOFT)
     }
 
     /// Nobody needs to read the folder they are in.

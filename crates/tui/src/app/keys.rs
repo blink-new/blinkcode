@@ -1114,6 +1114,7 @@ impl App {
             let shown = |part: &str| self.look.line_parts.iter().any(|shown| shown == part);
             let row = |(part, what): &(&str, &str)| {
                 Item::new(*part, format!("{} {what}", if shown(part) { signs::DONE.0 } else { " " }))
+                    .explained()
             };
             return commands::LINE_PARTS.iter().map(row).collect();
         }
@@ -1121,7 +1122,7 @@ impl App {
             let builtin = commands::choices(name).iter().map(|(name, detail)| item(name, detail));
             let own = self.themes.iter().map(|(file, read)| match read {
                 Ok(_) => item(&file.name, &file.place),
-                Err(why) => item(&file.name, why),
+                Err(why) => item(&file.name, why).explained(),
             });
             return builtin.chain(own).collect();
         }

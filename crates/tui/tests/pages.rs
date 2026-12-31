@@ -15,6 +15,24 @@ fn run(person: &mut Person, command: &str) -> String {
     person.press(Code::Enter)
 }
 
+/// 3N4: setup messages on both pages use inline code. Session titles are literal.
+#[test]
+fn status_and_doctor_keep_code_out_of_the_session_name() {
+    for command in ["/status", "/doctor"] {
+        let mut person = Person::new();
+        run(&mut person, command);
+        person.app.show_status(vec![
+            ("Session".into(), "try `echo`".into()),
+            ("Problem".into(), "Run `ollama serve`.".into()),
+            ("Note".into(), "Set `baseUrl` under `providers`.".into()),
+        ]);
+        let page = person.screen();
+        for words in ["try `echo`", "Run ollama serve.", "Set baseUrl under providers."] {
+            assert!(page.contains(words), "{words}: {page}");
+        }
+    }
+}
+
 /// Esc goes back to exactly where one was: the place in the conversation, and what is written.
 #[test]
 fn a_page_leaves_nothing_behind() {

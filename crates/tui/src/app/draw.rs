@@ -219,7 +219,7 @@ impl App {
             // For as long as it is there, it covers what stands below the field.
             let mut rows = Vec::new();
             let none = Line::default();
-            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
+            wrap(&Line::with_code(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
             rows.truncate(floor.saturating_sub(field_end + 1));
             for row in field_end..(field_end + rows.len() + 1).min(floor) {
                 screen.paint(place.mark, row, place.right, TEXT);
@@ -367,7 +367,8 @@ impl App {
         match self.said.as_ref().filter(|(_, until)| *until > self.now && !self.questions.is_empty()) {
             Some((said, _)) => {
                 let said = text::prose(said).replace('\n', " ");
-                screen.put(place.left, row, place.right, &text::shorten(&said, place.width), SOFT);
+                let line = Line::with_code(&said, SOFT).shortened(place.width, SOFT);
+                screen.put_line(place.left, row, place.right, &line);
             }
             None => Foot { has_model, ..self.foot() }.draw(screen, place, row),
         }
@@ -819,7 +820,7 @@ impl App {
         if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
             let none = Line::default();
             let mut rows = Vec::new();
-            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
+            wrap(&Line::with_code(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
             rows.truncate(4);
             let top = row.saturating_sub(rows.len() - 1);
             for (at, line) in rows.iter().enumerate() {

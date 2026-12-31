@@ -510,12 +510,14 @@ async fn a_long_list_of_notes_does_not_hide_the_conversation() {
 async fn without_an_earlier_session_nothing_opens() {
     let stage = Stage::new([]).await;
     for (args, says) in [
-        (&["-c"][..], "No session to resume in this folder. Run `blinkcode` to start a new session."),
+        (&["-c"][..], "No session to resume in this folder. Run blinkcode to start a new session."),
         (&["--resume", "nothing like this"], "No session is called “nothing like this”."),
     ] {
         let mut terminal = open(&stage, args, &[]);
         assert_eq!(terminal.wait_for_exit().unwrap(), 2);
         wait_for_words(&terminal, says);
+        let screen = terminal.screen();
+        assert!(!screen.contains('`'), "{screen}");
     }
 }
 

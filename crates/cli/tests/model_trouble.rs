@@ -215,6 +215,17 @@ async fn settings_of_a_provider_reach_its_requests() {
     assert_eq!(ended.result()["result"], "In time.");
 }
 
+/// 3N4: the terminal shows a command to type without any Markdown punctuation.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_command_to_start_ollama_is_readable_on_screen() {
+    let stage = Stage::new([]).await;
+    let terminal = person::open(&stage, &["--model", "ollama:qwen3.5"], &[("OLLAMA_HOST", "127.0.0.1:9")]);
+    terminal.wait_for("/ commands").unwrap();
+    person::say(&terminal, "hi");
+    let screen = terminal.wait_for("ollama serve").unwrap();
+    assert!(screen.contains("Ollama isn't running") && !screen.contains('`'), "{screen}");
+}
+
 /// A server on this computer that wasn't started: waiting doesn't bring it, and whoever asked has to know what
 /// to start.
 #[tokio::test]

@@ -375,6 +375,27 @@ impl Theme {
         self.ground
     }
 
+    /// The same inline code in a terminal message before the full screen opens or after it closes.
+    pub fn message(&self, words: &str) -> Vec<u8> {
+        let line = crate::text::Line::with_code(&crate::text::prose(words), crate::style::TEXT);
+        if self.depth == Depth::None {
+            return line.text.into_bytes();
+        }
+        let mut out = Vec::new();
+        let mut start = 0;
+        for run in line.runs {
+            if run.style.ink == Ink::Type {
+                self.write(run.style, &mut out);
+            }
+            out.extend_from_slice(&line.text.as_bytes()[start..run.end]);
+            if run.style.ink == Ink::Type {
+                out.extend_from_slice(b"\x1b[0m");
+            }
+            start = run.end;
+        }
+        out
+    }
+
     /// Write the codes that turn on `style`, starting from a reset.
     pub fn write(&self, style: Style, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\x1b[0");
@@ -758,6 +779,13 @@ pub fn nearest_of_256(color: Rgb) -> u8 {
 mod tests {
     use super::*;
     use crate::style::{self, TEXT};
+
+    #[test]
+    fn code_in_a_terminal_message_resets_the_color_after_the_command() {
+        let message = |depth| Theme::new(depth, None).message("Run `blinkcode` again");
+        assert_eq!(message(Depth::Sixteen), b"Run \x1b[0;36mblinkcode\x1b[0m again");
+        assert_eq!(message(Depth::None), b"Run blinkcode again");
+    }
 
     const GROUNDS: [(&str, Rgb, Rgb); 6] = [
         ("dark", Ground::DARK.text, Ground::DARK.paper),

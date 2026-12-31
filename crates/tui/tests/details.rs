@@ -235,6 +235,35 @@ fn two_escapes_clear_a_draft_or_go_back() {
     assert!(list.contains("Go back") && list.contains("split the work"), "{list}");
 }
 
+/// 3N4: display inline code in messages without interpreting literal input, paths or shell commands.
+#[test]
+fn messages_show_code_and_leave_literal_text_alone() {
+    let mut person = Person::new();
+    person.types("/statusline session");
+    let hints = person.screen();
+    assert!(hints.contains("Session ID for --resume"), "{hints}");
+
+    let mut person = Person::new();
+    person.app.say("Run `ollama serve`.");
+    assert!(person.screen().contains("Run ollama serve."));
+    person.types("echo `date`");
+    assert!(person.screen().contains("echo `date`"));
+
+    let mut person = Person::with_agents(0);
+    person.sees(
+        None,
+        json!({"type": "error", "kind": "internal", "message": "Set `baseUrl` under `providers`."}),
+    );
+    person.app.say("Did you mean `screen.notify`?");
+    let shown = person.screen();
+    assert!(
+        shown.contains("Set baseUrl under providers.") && shown.contains("Did you mean screen.notify?"),
+        "{shown}"
+    );
+    person.asks(None, "p", "echo `date`");
+    assert!(person.screen().contains("echo `date`"));
+}
+
 /// F-0648: custom keys use the same names and replace the default on both pages.
 #[test]
 fn both_pages_explain_custom_keys_and_when_option_is_needed() {
