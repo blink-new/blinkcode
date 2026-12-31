@@ -133,3 +133,75 @@ async fn a_goal_that_gets_on_is_not_ended() {
     assert_eq!(stage.asked().len(), 25, "{}", ended.stderr);
     assert!(ended.stderr.contains("That is all."), "{}", ended.stderr);
 }
+
+fn goal_words(words: &str) -> String {
+    json!({"type": "goal", "words": words}).to_string()
+}
+
+/// F-0269: a check that passed for an earlier goal proves nothing about the next one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_goal_is_proved_only_by_checks_of_its_own() {
+    let stage = Stage::new([]).await;
+    stage.write("run_tests.sh", "echo '3 passed in 0.01s'\n");
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({"command": "sh ./run_tests.sh"}))]));
+    stage.model.push(Reply::text("They pass.\nGOAL: reached"));
+    stage.model.push(Reply::text("It is friendly.\nGOAL: reached"));
+    stage.model.push(Reply::text("I read it. Nothing can check that.\nGOAL: reached"));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&goal_words("all tests pass")).await;
+    let first = talk.until("goal_ended").await;
+    assert_eq!((&first["end"], &first["proved"]), (&json!("reached"), &json!(true)), "{first}");
+    talk.say(&goal_words("the text is friendly")).await;
+    let second = talk.until("goal_ended").await;
+    assert_eq!((&second["end"], &second["proved"]), (&json!("reached"), &json!(false)), "{second}");
+    talk.finish().await;
+    ended(child).await;
+    assert!(last_text(&stage.asked()[3]).contains("no command has shown it"), "it is asked once for a check");
+}
+
+/// A goal that waits for a turn at work rests when that turn is stopped or fails, and can go on.
+#[tokio::test]
+async fn a_goal_that_waits_rests_when_the_turn_before_it_does_not_end_well() {
+    let stage = Stage::new([]).await;
+    let long = || Reply::text("never whole ").with_pause(std::time::Duration::from_secs(600));
+    let refused = || Reply::error(400, json!({"error": {"message": "No."}}));
+    for (reply, stops, end) in [(long(), true, "stopped"), (refused(), false, "failed")] {
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let before = stage.asked().len();
+        stage.model.push(if stops { reply } else { reply.waits_at(&gate) });
+        let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+        let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut talk = Talk::with(&mut child);
+        talk.say(&said("Tell me a long story")).await;
+        stage.until_asked(before + 1).await;
+        talk.say(&goal_words("square the circle")).await;
+        talk.until("goal").await;
+        if stops {
+            talk.say(r#"{"type":"interrupt"}"#).await;
+        } else {
+            gate.wait().await;
+        }
+        let rests = talk.until("goal_ended").await;
+        assert_eq!(rests["end"], end, "{rests}");
+        stage.model.push(Reply::text("Nobody can.\nGOAL: impossible"));
+        talk.say(&goal_words("go on")).await;
+        let over = talk.until("goal_ended").await;
+        assert_eq!(over["end"], "impossible", "{over}");
+        talk.finish().await;
+        ended(child).await;
+    }
+}
+
+/// What other agents call stopping a goal, or going on with it, starts no work that costs money.
+#[tokio::test]
+async fn words_of_other_agents_set_no_goal() {
+    let stage = Stage::new([]).await;
+    for words in ["clear", "off", "cancel", "resume", "Continue"] {
+        let ended = stage.run(&["-p", &format!("/goal {words}")]).await;
+        assert!(ended.stderr.contains("There is no goal."), "{words}: {}", ended.stderr);
+    }
+    assert!(stage.asked().is_empty());
+}
