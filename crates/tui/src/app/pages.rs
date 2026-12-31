@@ -10,6 +10,7 @@ use crate::{
         usage as usage_look,
     },
     page::{About, Did, Page, Sheet},
+    transcript::Direction,
     usage::{News, Status},
 };
 
@@ -152,6 +153,7 @@ impl App {
                 keys: vec![('d', if status.has_details { "overview" } else { "details" })],
                 ..Sheet::default()
             },
+            About::Call(call) => self.call_sheet(call, width),
         }
     }
 
@@ -180,6 +182,9 @@ impl App {
 
     /// Somebody chose something on it, or pressed one of its keys.
     fn page_does(&mut self, did: Did) {
+        if self.call_on_page().is_some() {
+            return self.call_does(did);
+        }
         let Some(page) = &mut self.page else { return };
         match (&mut page.about, did) {
             (About::Changes(files), Did::Choice(at)) => {
@@ -209,7 +214,8 @@ impl App {
                 | About::Goal
                 | About::Planned { .. }
                 | About::Usage(_)
-                | About::Status(_),
+                | About::Status(_)
+                | About::Call(_),
                 _,
             ) => {}
         }
@@ -224,6 +230,9 @@ impl App {
 
     /// Every key while a page is open. Whoever begins to type goes on in the prompt.
     pub(super) fn page_key(&mut self, key: Key) {
+        if self.call_key(key) {
+            return;
+        }
         let Some(page) = &mut self.page else { return };
         let is_letter = !(key.ctrl || key.alt);
         let screen = page.room.saturating_sub(2).max(1) as isize;
@@ -234,6 +243,8 @@ impl App {
             Code::PageUp => page.scroll(-screen),
             Code::PageDown => page.scroll(screen),
             Code::Char(' ') if is_letter && page.choices == 0 => page.scroll(screen),
+            Code::Left if is_letter && page.has_beside => self.page_does(Did::Beside(Direction::Up)),
+            Code::Right if is_letter && page.has_beside => self.page_does(Did::Beside(Direction::Down)),
             Code::Home => (page.scroll, page.selected) = (0, 0),
             Code::End => {
                 page.selected = page.choices.saturating_sub(1);
@@ -273,7 +284,16 @@ impl App {
         if !self.has_page() {
             return false;
         }
+        let has_call = matches!(&self.page, Some(Page { about: About::Call(_), .. }));
+        if has_call && self.call_on_page().is_none() {
+            // The conversation went back to before it.
+            self.page = None;
+            return false;
+        }
         let Some(mut page) = self.page.take() else { return false };
+        // Whoever reads the end of what is being printed goes on reading its end.
+        let is_first = page.height == 0;
+        let follows = matches!(&page.about, About::Call(call) if call.is_running()) && page.below() == 0;
         let is_high = screen.rows() >= HIGH;
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= 20));
         let head = if self.is_inline || !is_high { 0 } else { self.draw_header(screen, place) };
@@ -282,7 +302,15 @@ impl App {
         let height = bottom.saturating_sub(head);
         let around = if height >= 8 { 2 } else { 0 };
         let room = height.saturating_sub(2 * around).max(1);
+        if follows {
+            page.scroll = usize::MAX;
+        }
         page.fit(&sheet, room);
+        if let About::Call(call) = &page.about
+            && let Some(row) = call.find.row().filter(|_| is_first)
+        {
+            page.show(row);
+        }
         let shown = page.height.min(room);
         // In the terminal's own scrollback it takes no more rows than it needs.
         let top = if self.is_inline { bottom.saturating_sub(shown + 2 * around) } else { head };
@@ -291,11 +319,23 @@ impl App {
             put_row(screen, place, top, &title);
             let aside = text::shorten(&sheet.aside, place.width.saturating_sub(title.width() + GAP.len()));
             screen.put(place.right.saturating_sub(text::width(&aside)), top, place.right, &aside, SOFT);
-            put_row(screen, place, bottom.saturating_sub(1), &page_keys(&page, &sheet, place.width));
+            let foot = bottom.saturating_sub(1);
+            match &mut page.about {
+                About::Call(call) if call.find.is_on() => self.draw_find(screen, place, foot, &mut call.find),
+                _ => put_row(screen, place, foot, &page_keys(&page, &sheet, place.width)),
+            }
         }
         let first = top + around;
         for (at, line) in sheet.rows.iter().skip(page.scroll).take(room).enumerate() {
             put_row(screen, place, first + at, line);
+        }
+        if let About::Call(call) = &page.about {
+            let shown = page.scroll..page.scroll + room;
+            for (row, cols, is_shown) in call.find.marks().filter(|(row, ..)| shown.contains(row)) {
+                let paper = if is_shown { Paper::CurrentMatch } else { Paper::Match };
+                let (row, cols) = (first + row - page.scroll, place.left + cols.start..place.left + cols.end);
+                screen.highlight(cols.start, row, cols.end, paper);
+            }
         }
         for (at, row) in sheet.choices.iter().enumerate() {
             let end = sheet.choices.get(at + 1).copied().unwrap_or(page.height);
@@ -311,6 +351,9 @@ impl App {
         if page.choices > 0 {
             // It has to be read before Enter does something to it.
             page.quiet.shown(self.now);
+        }
+        if let About::Call(call) = &mut page.about {
+            call.take_back(sheet.rows);
         }
         self.page = Some(page);
         (self.places.prompt, self.places.transcript) = ((0, 0, 0), (0, 0));
@@ -328,6 +371,9 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
         keys.extend([("↑↓", "choose"), ("enter", sheet.enter)]);
     } else if page.height > page.room {
         keys.push(("↑↓", "scroll"));
+    }
+    if !sheet.beside.is_empty() {
+        keys.push(("←→", sheet.beside));
     }
     keys.extend(letters.iter().map(|(letter, does)| (letter.as_str(), *does)));
     keys.push(("esc", "back"));

@@ -54,7 +54,8 @@ impl App {
         let rows = transcript.take_settled(place.width, works, is_over);
         let screen = (!rows.is_empty()).then(|| {
             let mut screen = Screen::new(cols, rows.len());
-            let view = Reader { now: self.now, still: true, marked: None, wanted: "", selected: None };
+            let view =
+                Reader { now: self.now, still: true, marked: None, wanted: "", place: None, selected: None };
             conversation::draw(&mut screen, &place, 0, &rows, &view);
             screen
         });
@@ -835,6 +836,7 @@ impl App {
             still: self.options.still,
             marked: self.reading.as_ref().map(|reading| reading.item),
             wanted: self.reading.as_ref().map_or("", |reading| reading.wanted.as_str()),
+            place: self.reading.as_ref().and_then(|reading| reading.place),
             selected: None,
         };
         let rows = self.transcript.view(place.width, height);

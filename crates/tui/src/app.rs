@@ -18,10 +18,12 @@ mod own_keys;
 mod pages;
 mod paying;
 mod reading;
+mod reading_page;
 mod selecting;
 
 pub use keys::RESULTS;
 use reading::Reading;
+pub use reading_page::Call;
 
 use crate::{
     agents::{Agent, AgentList, Agents},

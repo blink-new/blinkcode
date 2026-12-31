@@ -101,6 +101,7 @@ impl App {
             return;
         }
         self.selecting.clear();
+        self.transcript.close_peeked();
         // The one on screen goes back to where it is kept.
         let (transcript, draft) = (std::mem::take(&mut self.transcript), std::mem::take(&mut self.draft));
         match self.shown_agent.take().and_then(|id| self.agents.get(&id)) {

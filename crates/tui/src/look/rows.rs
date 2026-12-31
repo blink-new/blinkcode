@@ -104,6 +104,44 @@ impl Tool {
         }
     }
 
+    /// Its rows say how many more there are.
+    pub fn is_cut(&self, all: bool) -> bool {
+        self.is_open(all)
+            && match &self.detail {
+                Detail::None => false,
+                Detail::Diff(diff) => diff.len() > self.limit(DIFF_PREVIEW, all).saturating_add(2),
+                Detail::Output { lines, .. } => *lines > self.limit(FAILURE_PREVIEW, all).saturating_add(1),
+            }
+    }
+
+    /// All of it, for a page of its own. A long line goes on in the next row.
+    pub fn whole(&self, width: usize, out: &mut Vec<Line>) {
+        let none = Line::default();
+        if text::width(&self.title()) + self.result.width() + 3 > width {
+            // The title has no room for all of it.
+            wrap(&Line::new(&text::exact(&self.object), SOFT), width, &none, &none, out);
+            out.push(Line::default());
+        }
+        match &self.detail {
+            Detail::None => {}
+            Detail::Diff(diff) => diff.rows(width, usize::MAX, out),
+            Detail::Output { text, lines } => {
+                let text = text::output(text.trim_end());
+                let before = lines.saturating_sub(text.lines().count());
+                if before > 0 {
+                    let said = format!(
+                        "{} before this are only in the session's file",
+                        format::plural(before, "line", "lines")
+                    );
+                    out.extend([Line::new(&said, SOFT), Line::default()]);
+                }
+                for line in text.split('\n') {
+                    wrap(&Line::new(line, TEXT), width, &none, &none, out);
+                }
+            }
+        }
+    }
+
     pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
         let verb_style = match self.state {
             State::Running { .. } => ACCENT.bold(),
@@ -168,12 +206,17 @@ pub fn step_rows(todo: &Todo, width: usize, out: &mut Vec<Line>) {
     wrap(&text, width, &Line::new(&format!("{mark} "), mark_style), &Line::new("  ", TEXT), out);
 }
 
+/// What one presses or clicks to read all of it.
+pub const TO_READ: &str = "ctrl+o to read them";
+
 /// `12 more lines    ctrl+o to read them`
 pub fn more_lines(count: usize, width: usize) -> Line {
     let mut line = Line::new(&format!("{count} more lines"), SOFT);
-    if line.width() + 24 <= width {
-        line.push("    ctrl+o", ACCENT.bold());
-        line.push(" to read them", SOFT);
+    if line.width() + 4 + TO_READ.len() <= width {
+        let (key, does) = TO_READ.split_at(6);
+        line.push("    ", TEXT);
+        line.push(key, ACCENT.bold());
+        line.push(does, SOFT);
     }
     line
 }
