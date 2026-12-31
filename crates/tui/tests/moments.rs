@@ -366,6 +366,83 @@ fn the_reason_to_wait_is_whole_and_stays() {
     }
 }
 
+fn loses_the_network(person: &mut Person) {
+    for delay in [500, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000] {
+        person.sees(
+            None,
+            json!({"type": "retrying", "attempt": 1, "max_attempts": 0, "delay_ms": delay, "offline": true,
+                "reason": "This computer is offline, so it can't reach a.example"}),
+        );
+        let screen = person.screen();
+        assert!(screen.contains("Offline. Trying again in"), "{screen}");
+        assert!(!screen.contains("This computer is offline"), "the row over the prompt is enough: {screen}");
+        person.waits(delay);
+    }
+}
+
+fn ends_offline(person: &mut Person) -> String {
+    person.sees(None, json!({"type": "error", "kind": "offline", "message": "This computer is offline."}));
+    person
+        .sees(None, json!({"type": "turn_finished", "turn": 1, "outcome": "failed", "duration_ms": 36_000}));
+    person.screen()
+}
+
+/// 3N1: one line says it, and what was asked stands in the line again. Enter sends it once more, and it isn't in
+/// the conversation twice.
+#[test]
+fn without_a_network_the_question_comes_back() {
+    let mut person = working();
+    loses_the_network(&mut person);
+    let screen = ends_offline(&mut person);
+    assert_eq!(screen.matches("offline").count(), 1, "{screen}");
+    assert!(screen.contains("Press Enter to send your message again."), "{screen}");
+    assert_eq!(screen.matches("split the work").count(), 2, "above and in the line: {screen}");
+    assert!(!screen.contains("Failed after"), "{screen}");
+    assert_eq!(person.sent(), []);
+    let screen = person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::Prompt { parts: Vec::new() }]);
+    assert_eq!(screen.matches("split the work").count(), 1, "{screen}");
+
+    // Changed words are new ones.
+    let mut person = working();
+    ends_offline(&mut person);
+    person.types(" now");
+    person.press(Code::Enter);
+    let sent = person.sent();
+    assert!(matches!(&sent[..], [Command::Prompt { parts }] if parts.len() == 1), "{sent:?}");
+}
+
+/// Whoever has written something else meanwhile keeps that.
+#[test]
+fn without_a_network_nothing_is_written_over() {
+    let mut person = working();
+    person.types("and another thing");
+    let screen = ends_offline(&mut person);
+    assert!(screen.contains("takes the last one along") && screen.contains("and another thing"), "{screen}");
+    assert_eq!(screen.matches("split the work").count(), 1, "{screen}");
+}
+
+/// 3N6: said where one looks before the first word, and gone when the server runs.
+#[test]
+fn a_server_that_is_not_running_is_said_on_the_start_page() {
+    let words =
+        "Ollama isn't running at http://127.0.0.1:11434. Start it with `ollama serve`, or open the app.";
+    let mut person = Person::new();
+    person.app.server_down(Some(words.into()));
+    let screen = person.screen();
+    assert!(screen.contains("Ollama isn't running"), "{screen}");
+    person.app.server_down(None);
+    assert!(!person.screen().contains("Ollama"));
+
+    // In a conversation it is a line like any other, and a turn says it by itself.
+    let mut person = working();
+    person.app.server_down(Some(words.into()));
+    assert!(!person.screen().contains("Ollama"));
+    person.turn_ends();
+    person.app.server_down(Some(words.into()));
+    assert!(person.screen().contains("Ollama isn't running"));
+}
+
 /// TUI-325, TUI-326: titles of any kind take one row each.
 #[test]
 fn odd_titles_take_one_row_each() {

@@ -750,6 +750,10 @@ impl Window<'_> {
                     app.set_up(notes);
                     self.is_dirty = true;
                 }
+                Message::ServerDown(words) => {
+                    app.server_down(words);
+                    self.is_dirty = true;
+                }
                 Message::Elsewhere(what, place) => {
                     app.others_have(what, place);
                     self.is_dirty = true;

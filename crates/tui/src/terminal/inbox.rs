@@ -115,6 +115,8 @@ pub enum Message {
     SetUp(usize),
     /// What other programs have for the person, and the command that shows it.
     Elsewhere(String, &'static str),
+    /// The server on this computer that has the model isn't running, and this is what to do.
+    ServerDown(Option<String>),
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
@@ -276,6 +278,11 @@ impl Inbox {
     /// The very first start says this in the place of that number.
     pub fn others_have(&self, what: String, place: &'static str) {
         self.system(Message::Elsewhere(what, place));
+    }
+
+    /// The server on this computer that has the model isn't running. `None` when it runs again.
+    pub fn server_down(&self, words: Option<String>) {
+        self.system(Message::ServerDown(words));
     }
 
     /// Nothing will answer in this session, and this is why and what helps.

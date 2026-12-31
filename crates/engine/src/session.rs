@@ -265,6 +265,8 @@ impl Session {
             cwd: options.cwd.clone(),
             attended: options.attended,
             is_alone: AtomicBool::new(false),
+            is_round: AtomicBool::new(false),
+            heard_person: Mutex::default(),
             is_prepared: AtomicBool::new(false),
             mode: Mutex::new(mode),
             may_bypass: mode == PermissionMode::Bypass,
@@ -529,6 +531,16 @@ impl Desk {
 
     fn handle(&mut self, command: Command) {
         let shared = &self.host.shared;
+        if matches!(
+            command,
+            Command::Prompt { .. }
+                | Command::Permission { .. }
+                | Command::Answer { .. }
+                | Command::AnswerPlan { .. }
+                | Command::RetryNow
+        ) {
+            *lock(&shared.heard_person) = Some(Instant::now());
+        }
         match command {
             Command::Prompt { parts } if parts.is_empty() => self.start(),
             // Words in place of a yes are no yes.
@@ -763,6 +775,7 @@ impl Desk {
         let changes = self.schedules.turn_ended(outcome, &answer, &why);
         self.host.purses.limit_round(None);
         self.host.shared.is_alone.store(false, Ordering::Relaxed);
+        self.host.shared.is_round.store(false, Ordering::Relaxed);
         self.tell(Ok(changes));
         let next = self.after_goal_round(outcome, &answer, &why);
         self.resting = Some(agent);
@@ -873,6 +886,7 @@ impl Desk {
         if let Some(goal) = &mut self.goal {
             goal.is_running = true;
             self.host.purses.limit_round(Some(Arc::clone(&goal.purse)));
+            self.host.shared.is_round.store(true, Ordering::Relaxed);
             self.host.deliver(Input::Note(words));
             self.start();
         }

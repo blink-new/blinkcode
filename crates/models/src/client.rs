@@ -483,6 +483,17 @@ impl Client {
         }
     }
 
+    /// The server is one that somebody starts on this computer, and it isn't running. Says how to start it.
+    pub async fn not_running(&self) -> Option<String> {
+        if !self.0.endpoint.is_started_here() {
+            return None;
+        }
+        match self.refresh_models().await {
+            Err(ModelError::NotRunning { message }) => Some(message),
+            _ => None,
+        }
+    }
+
     /// Opens the connection in the background, so that the next request finds it ready. For when a
     /// person comes, and needs a running Tokio runtime. No key is sent.
     pub fn open_early(&self) {

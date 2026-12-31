@@ -115,6 +115,10 @@ pub(crate) struct Shared {
     pub attended: bool,
     /// A prompt runs that came by itself, so nobody may be looking.
     pub is_alone: AtomicBool,
+    /// A round of a goal runs, which the person need not wait for.
+    pub is_round: AtomicBool,
+    /// When the person did something last.
+    pub heard_person: Mutex<Option<std::time::Instant>>,
     /// The files were told that somebody works here.
     pub is_prepared: AtomicBool,
     /// Changed only by [`set_mode`](Self::set_mode).
@@ -126,6 +130,9 @@ pub(crate) struct Shared {
     pub asking: Asking,
     pub last_request: AtomicU64,
 }
+
+/// Whoever did nothing for so long may have gone, and then hours of work must not end for a short gap.
+const STAYS: Duration = Duration::from_secs(5 * 60);
 
 /// A question on the screen that nobody has answered yet.
 pub(crate) enum OpenRequest {
@@ -155,6 +162,12 @@ impl Shared {
     /// Whether a question would reach somebody now.
     pub fn is_attended(&self) -> bool {
         self.attended && !self.is_alone.load(Ordering::Relaxed)
+    }
+
+    /// Whether somebody sits there and waits for this turn, as far as anybody can know.
+    pub fn is_watched(&self) -> bool {
+        let is_there = lock(&self.heard_person).is_some_and(|at| at.elapsed() < STAYS);
+        is_there && self.is_attended() && !self.is_round.load(Ordering::Relaxed)
     }
 
     /// Ends every wait for a provider.

@@ -594,6 +594,9 @@ impl App {
         if self.draft.is_own() {
             return self.run_own();
         }
+        if self.sends_again() {
+            return;
+        }
         let words = self.draft.words();
         let text = words.text().to_owned();
         if self.is_command && text.starts_with('/') && self.run_command(&text) {
