@@ -108,12 +108,14 @@ impl Draft {
         let review = settings.review.auto.unwrap_or(ground.profile().review);
         options.review = review.then(|| ReviewOptions { model: settings.review.model.clone() });
         options.reviewer = settings.review.model.clone();
+        let tools = ToolOptions::new(&ground.outputs);
+        let background = tools.background.clone();
         Ok(Self {
             parts,
             options,
-            tools: ToolOptions::new(&ground.outputs),
+            tools,
             start: json!({}),
-            handles: Handles { client, effort, servers: None, held_by: None },
+            handles: Handles { client, effort, servers: None, held_by: None, background },
         })
     }
 }
