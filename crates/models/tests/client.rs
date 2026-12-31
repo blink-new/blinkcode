@@ -602,7 +602,10 @@ async fn a_connection_that_breaks_can_be_tried_again() {
     let server = FakeModel::start([Reply::text("a b c d e f g").cut_after(6)]).await.unwrap();
     let (events, error) = collect(&client(preset("blink", server.url())), hello("m")).await;
     let error = error.unwrap();
-    assert!(error.may_retry() && error.to_string().contains("broke off"), "{error}");
+    assert!(
+        error.may_retry() && error.to_string().contains("stopped before finishing the answer"),
+        "{error}"
+    );
     assert_eq!(events.iter().filter(|event| matches!(event, ModelEvent::TextDelta { .. })).count(), 6);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -666,10 +669,7 @@ async fn silence_ends_with_an_error_that_names_it() {
     let mut endpoint = preset("blink", &silent_after("").await);
     endpoint.first_byte_seconds = 1;
     let error = fail(&client(endpoint), hello("m")).await;
-    assert!(
-        error.may_retry() && error.to_string().contains("did not begin to answer in 1 seconds"),
-        "{error}"
-    );
+    assert!(error.may_retry() && error.to_string().contains("didn't start responding within 1 s"), "{error}");
     assert!(started.elapsed() < NO_HANG);
 }
 
@@ -868,7 +868,7 @@ async fn a_key_from_a_program_is_kept_and_renewed_when_it_is_refused() {
     endpoint.key = Key::Command(vec!["false".into()]);
     let error = fail(&self::client(endpoint), hello("m")).await;
     assert!(
-        matches!(error, ModelError::SignIn { .. }) && error.to_string().contains("`false` gave no key"),
+        matches!(error, ModelError::SignIn { .. }) && error.to_string().contains("`false` returned no key"),
         "{error}"
     );
 }

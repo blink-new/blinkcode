@@ -465,7 +465,10 @@ impl Client {
     fn resolve(&self, url: &str, model: &str) -> Result<String, ModelError> {
         let endpoint = &self.0.endpoint;
         endpoint.resolve(url, model, |name| (self.0.options.variables)(name)).map_err(|name| {
-            let message = format!("{} needs {name}. Set this variable and start again.", endpoint.title());
+            let message = format!(
+                "{} requires {name}. Set this environment variable and restart Blink Code.",
+                endpoint.title()
+            );
             ModelError::BadRequest { message }
         })
     }
@@ -486,11 +489,13 @@ impl Client {
         let id = &self.0.endpoint.id;
         match &self.0.endpoint.key {
             Key::Command(command) => {
-                format!("Its key comes from `{}`. Run it to see what is wrong.", command.join(" "))
+                format!("The key comes from `{}`. Run the command to check for errors.", command.join(" "))
             }
             _ if id == "blink" => "Sign in again with `blinkcode login`.".into(),
             _ if has_key => format!("Save another key with `blinkcode login {id}`."),
-            _ => format!("Name the variable that holds its key: `apiKeyEnv` of the provider `{id}`."),
+            _ => format!(
+                "Set `apiKeyEnv` for `{id}` to the name of the environment variable that holds your key."
+            ),
         }
     }
 
@@ -517,7 +522,7 @@ impl Client {
                     Some(key) => Ok(Some(Secret::new(key))),
                     None => Err(ModelError::SignIn {
                         message: format!(
-                            "There is no key for {}. Set {}.",
+                            "No key found for {}. Set {}.",
                             endpoint.title(),
                             names.join(" or ")
                         ),
@@ -540,7 +545,7 @@ impl Client {
         let key = printed.trim();
         // What it printed is not shown, because it may be half a key.
         if key.is_empty() || key.contains(char::is_whitespace) {
-            return Err(self.gave_none(command, "key", "it did not print one word"));
+            return Err(self.gave_none(command, "key", "the output must be a single word"));
         }
         let key = Secret::new(key);
         *held = Some((key.clone(), Instant::now()));
@@ -550,7 +555,7 @@ impl Client {
     fn gave_none(&self, command: &[String], what: &str, why: &str) -> ModelError {
         let name = command.first().map(String::as_str).unwrap_or_default();
         ModelError::SignIn {
-            message: format!("`{name}` gave no {what} for {}: {why}.", self.0.endpoint.title()),
+            message: format!("`{name}` returned no {what} for {}: {why}", self.0.endpoint.title()),
         }
     }
 
@@ -560,10 +565,10 @@ impl Client {
         let run = program(command).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
-            .map_err(|_| failed("it took longer than 30 seconds"))?
+            .map_err(|_| failed("the command timed out after 30 s"))?
             .map_err(|error| failed(&error.to_string()))?;
         if !output.status.success() {
-            return Err(failed(&format!("it ended with {}", output.status)));
+            return Err(failed(&format!("the command exited with {}", output.status)));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -703,7 +708,7 @@ impl Client {
                 && !self.learned().sends_unpacked;
         if is_packed {
             body = gzip(&body).map_err(|error| ModelError::BadRequest {
-                message: format!("The request can't be packed: {error}."),
+                message: format!("Couldn't compress the request: {error}"),
             })?;
         }
         let patience = Duration::from_secs(endpoint.first_byte_seconds + body.len() as u64 / SLOWEST_UPLOAD);
@@ -727,7 +732,7 @@ impl Client {
             Err(_) => {
                 self.0.net.renew().await;
                 let message = format!(
-                    "{} did not begin to answer in {} seconds ({}).",
+                    "{} didn't start responding within {} s ({})",
                     endpoint.title(),
                     patience.as_secs(),
                     place.url
@@ -799,17 +804,16 @@ impl Client {
             let mut learned = self.learned();
             let from = learned.reasoning_from.insert(conversation, request.messages.len());
             // It was left out already, so something else is wrong.
-            return (from != Some(request.messages.len())).then(|| {
-                format!(
-                    "{provider} no longer takes the earlier thinking of this conversation, so it is left out."
-                )
-            });
+            return (from != Some(request.messages.len()))
+                .then(|| format!("{provider} no longer accepts earlier reasoning, so Blink Code omits it"));
         }
         let own = self.own(&request.model);
         let field = refused_field(&said, &prepared.body)
             .filter(|field| !own.is_some_and(|own| own.fields.contains_key(field)))?;
         let added = self.learned().refused.entry(request.model.clone()).or_default().insert(field.clone());
-        added.then(|| format!("{provider} does not take the field `{field}`, so it is left out from now on."))
+        added.then(|| {
+            format!("{provider} doesn't accept `{field}`, so Blink Code will omit it from future requests")
+        })
     }
 
     pub(crate) async fn open(&self, mut request: ModelRequest) -> Result<ModelStream, Refused> {

@@ -129,7 +129,7 @@ pub async fn look_at(asked: &Asked, net: &Net) -> Result<Seen, Trouble> {
         return Err(Trouble::new(
             Kind::NoAddress,
             format!(
-                "{} has no protection, so everybody on the way could read your key. Use https://.",
+                "{} uses an unencrypted connection, so anyone along the way could read your key. Use https://.",
                 shown(&typed)
             ),
         ));
@@ -155,7 +155,7 @@ pub async fn look_at(asked: &Asked, net: &Net) -> Result<Seen, Trouble> {
     Err(last.unwrap_or_else(|| {
         Trouble::new(
             Kind::NoModels,
-            format!("Something answers at {}, but it is no server of language models.", shown(&typed)),
+            format!("{} responded but isn't a model server. Check the server URL.", shown(&typed)),
         )
     }))
 }
@@ -200,7 +200,7 @@ pub fn read_address(text: &str) -> Result<Url, Trouble> {
     let no_address = || {
         Trouble::new(
             Kind::NoAddress,
-            "That is no address. It looks like https://llm.example.com/v1 or localhost:8000.",
+            "Invalid server address. Use a URL like https://llm.example.com/v1 or localhost:8000.",
         )
     };
     let with_scheme = if text.contains("://") {
@@ -221,7 +221,7 @@ pub fn read_address(text: &str) -> Result<Url, Trouble> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Trouble::new(
             Kind::NoAddress,
-            "There is a password in this address. Give it as the key.",
+            "This address contains a password. Enter it as the key instead.",
         ));
     }
     Ok(url)
@@ -414,7 +414,7 @@ impl Visitor<'_> {
         let mut notes = Vec::new();
         let right = &endpoint.base_url;
         if right != typed.as_str().trim_end_matches('/') {
-            let message = format!("The address is {}, not {}.", safe_address(right), shown(typed));
+            let message = format!("Use {} instead of {}", safe_address(right), shown(typed));
             notes.push(Trouble::new(Kind::WrongPath { right: right.clone() }, message));
         }
         if models.is_none() {
@@ -432,7 +432,7 @@ impl Visitor<'_> {
             return None;
         }
         let names: Vec<&str> = speaks.iter().map(|format| title(*format)).collect();
-        let message = format!("It speaks {}, and not {}.", names.join(" and "), title(said));
+        let message = format!("This server supports {} instead of {}", names.join(" and "), title(said));
         Some(Trouble::new(Kind::OtherForm { speaks }, message))
     }
 
@@ -484,7 +484,8 @@ impl Visitor<'_> {
         };
         let http = self.net.client(url).await.map_err(told)?;
         let query = self.query();
-        let mut full = Url::parse(url).map_err(|_| Trouble::new(Kind::NoAddress, "That is no address."))?;
+        let mut full =
+            Url::parse(url).map_err(|_| Trouble::new(Kind::NoAddress, "Invalid server address"))?;
         if !query.is_empty() {
             full.query_pairs_mut().extend_pairs(&query);
         }
@@ -493,7 +494,7 @@ impl Visitor<'_> {
             None => http.get(full),
         };
         let slow =
-            || Trouble::new(Kind::Slow, format!("{place} did not answer in {} seconds.", PATIENCE.as_secs()));
+            || Trouble::new(Kind::Slow, format!("{place} didn't respond within {} s", PATIENCE.as_secs()));
         let answered = async {
             let response = request.headers(self.headers(key_in)?).send().await;
             let response = response.map_err(|error| told(self.net.explain(url, &error)))?;
@@ -514,8 +515,9 @@ impl Visitor<'_> {
 
     fn headers(&self, key_in: KeyIn) -> Result<HeaderMap, Trouble> {
         let mut headers = HeaderMap::new();
-        let bad =
-            |name: &str| Trouble::new(Kind::NoAddress, format!("The header {name} can't be sent as it is."));
+        let bad = |name: &str| {
+            Trouble::new(Kind::NoAddress, format!("Invalid header. Check the name and value of {name}."))
+        };
         if let Some(key) = &self.asked.key {
             let (name, value) = match key_in {
                 KeyIn::Bearer => ("authorization", format!("Bearer {}", key.expose().trim())),
@@ -524,8 +526,9 @@ impl Visitor<'_> {
                     (self.asked.key_header.as_deref().unwrap_or_default(), key.expose().trim().to_owned())
                 }
             };
-            let mut value = HeaderValue::try_from(value)
-                .map_err(|_| Trouble::new(Kind::WrongKey, "The key has letters a key can't have."))?;
+            let mut value = HeaderValue::try_from(value).map_err(|_| {
+                Trouble::new(Kind::WrongKey, "The key contains invalid characters. Copy it again.")
+            })?;
             value.set_sensitive(true);
             headers.insert(HeaderName::try_from(name).map_err(|_| bad(name))?, value);
         }
@@ -546,17 +549,17 @@ impl Visitor<'_> {
             error.as_str().or_else(|| error.get("message")?.as_str())
         });
         let words = words.map(|words| self.masker.mask(words).chars().take(200).collect::<String>());
-        let says = words.map(|words| format!(" It says: {words}")).unwrap_or_default();
+        let says = words.map(|words| format!(": {words}")).unwrap_or_default();
         match heard.status.as_u16() {
             401 if self.asked.key.is_none() => {
-                Some(Trouble::new(Kind::NeedsKey, format!("It wants a key.{says}")))
+                Some(Trouble::new(Kind::NeedsKey, format!("The server requires a key{says}")))
             }
-            401 => Some(Trouble::new(Kind::WrongKey, format!("It doesn't take this key.{says}"))),
-            402 | 403 => Some(Trouble::new(Kind::NotAllowed, format!("This key may not do that.{says}"))),
-            407 => Some(Trouble::new(Kind::InBetween, "The proxy wants a name and password.")),
+            401 => Some(Trouble::new(Kind::WrongKey, format!("The server rejected this key{says}"))),
+            402 | 403 => Some(Trouble::new(Kind::NotAllowed, format!("This key doesn't allow that{says}"))),
+            407 => Some(Trouble::new(Kind::InBetween, "The proxy requires a username and password")),
             429 | 500..=599 => Some(Trouble::new(
                 Kind::ServerFailed,
-                format!("The server is there and has trouble of its own ({}).{says}", heard.status.as_u16()),
+                format!("The server returned an error ({}){says}", heard.status.as_u16()),
             )),
             _ => None,
         }
@@ -586,7 +589,7 @@ fn no_list(typed: &Url) -> Trouble {
 fn no_list_at(place: &str) -> Trouble {
     Trouble::new(
         Kind::NoList,
-        format!("{place} doesn't say which models it has. Take the name of one from its documentation."),
+        format!("{place} doesn't list its models. Check the server documentation for a model name."),
     )
 }
 
@@ -659,7 +662,7 @@ pub async fn try_answer(client: &Client, model: &str) -> Result<Tried, Trouble> 
     if tried.answer.trim().is_empty()
         && !events.iter().any(|event| matches!(event, ModelEvent::ReasoningDelta { .. }))
     {
-        return Err(Trouble::new(Kind::ServerFailed, format!("{model} gave an empty answer.")));
+        return Err(Trouble::new(Kind::ServerFailed, format!("{model} returned an empty answer")));
     }
     Ok(tried)
 }
@@ -683,7 +686,7 @@ pub async fn try_tool(client: &Client, model: &str) -> Result<Tried, Trouble> {
         .and_then(|all| Some(all.get("word")?.as_str()?.to_lowercase()));
     if !is_whole || word.is_none_or(|word| !word.contains("heron")) {
         let message =
-            format!("{model} answered and used no tool, or not as asked. Work here needs one that does.");
+            format!("{model} didn't call the tool as requested. Choose a model that supports tool calls.");
         return Err(Trouble::new(Kind::NoTools, message));
     }
     tried.answer = arguments;
@@ -783,8 +786,8 @@ mod tests {
             Endpoint { key_url: Some(format!("{base}/key")), ..Endpoint::openai_compatible("open", &base) };
         for (key, expected) in [
             (Some("sk-right"), None),
-            (Some("sk-wrong"), Some((Kind::WrongKey, "It doesn't take this key. It says: No such key"))),
-            (None, Some((Kind::NeedsKey, "It wants a key. It says: No such key"))),
+            (Some("sk-wrong"), Some((Kind::WrongKey, "The server rejected this key: No such key"))),
+            (None, Some((Kind::NeedsKey, "The server requires a key: No such key"))),
         ] {
             let asked = Asked {
                 base_url: Url::parse(&base).unwrap(),

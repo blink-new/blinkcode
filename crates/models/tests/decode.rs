@@ -206,7 +206,7 @@ fn an_answer_without_an_end_is_never_a_finished_one() {
         check_order(&items);
         let error = error(&items);
         assert!(matches!(error, ModelError::Unavailable { .. }), "{error:?}");
-        assert!(error.to_string().contains("broke off"), "{error}");
+        assert!(error.to_string().contains("stopped before finishing the answer"), "{error}");
         assert_eq!(answer(&items).into_message().tool_calls().count(), 0);
     }
     let last = format!("data: {}", finish("stop"));

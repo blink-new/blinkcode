@@ -468,19 +468,19 @@ async fn first_failure(stage: &Stage, args: &[&str]) -> (bool, String) {
 async fn each_failure_says_what_to_do_next() {
     let mut told: Vec<String> = Vec::new();
     for (status, code, words, next) in [
-        (400, "invalid_request_error", "Odd field", "the fault is ours"),
+        (400, "invalid_request_error", "Odd field", "report this as a Blink Code bug"),
         (400, "context_length_exceeded", "Too many tokens", "/compact"),
         (401, "invalid_api_key", "Unknown key", "blinkcode login"),
-        (402, "insufficient_quota", "No money left", "Add money"),
-        (402, "key_limit_reached", "The key is used up", "Only an owner"),
+        (402, "insufficient_quota", "No money left", "Add funds"),
+        (402, "key_limit_reached", "The key is used up", "Only a workspace owner"),
         (403, "CONTENT_POLICY_BLOCKED", "Not allowed", "/undo"),
-        (403, "key_model_not_allowed", "Not this model", "whoever made it"),
+        (403, "key_model_not_allowed", "Not this model", "whoever issued it"),
         (404, "model_not_found", "No such model", "/model"),
         (413, "PAYLOAD_TOO_LARGE", "Too large", "/compact"),
-        (429, "rate_limited", "Too many requests", "Wait a little"),
-        (500, "server_error", "It fell over", "The fault is at Blink"),
+        (429, "rate_limited", "Too many requests", "Wait a moment"),
+        (500, "server_error", "It fell over", "The problem is at Blink"),
         (503, "SERVER_BUSY", "Busy", "Another model may work"),
-        (529, "overloaded_error", "Overloaded", "The fault is at Blink"),
+        (529, "overloaded_error", "Overloaded", "The problem is at Blink"),
     ] {
         let stage = Stage::new([]).await;
         let reply = Reply::error(status, json!({"error": {"message": words, "code": code}}));
@@ -538,15 +538,8 @@ async fn effort_is_told_in_the_words_of_the_provider() {
     ]);
     type Case<'a> = (&'a str, &'a str, Reply, &'a str, &'a str, Option<&'a str>);
     let cases: Vec<Case> = vec![
-        (
-            "deepseek",
-            "deepseek-v4.1-flash",
-            Reply::text("a"),
-            "/reasoning_effort",
-            "high",
-            Some("works at high"),
-        ),
-        ("zai", "glm-5.4", Reply::text("a"), "/reasoning_effort", "low", Some("works at low")),
+        ("deepseek", "deepseek-v4.1-flash", Reply::text("a"), "/reasoning_effort", "high", Some("uses high")),
+        ("zai", "glm-5.4", Reply::text("a"), "/reasoning_effort", "low", Some("uses low")),
         ("moonshot", "kimi-k3.2-flash", Reply::text("a"), "/reasoning_effort", "medium", None),
         ("anthropic", "claude-opus-5-6", messages, "/output_config/effort", "medium", None),
         ("openai", "gpt-6.2-sol", responses, "/reasoning/effort", "medium", None),
