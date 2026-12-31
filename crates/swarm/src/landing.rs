@@ -6,7 +6,11 @@ use blinkcode_protocol::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Change, Claim, Crew, Home, Mode, Place, proof::Edited, tests_gone};
+use crate::{
+    Change, Claim, Crew, Home, Mode, Place,
+    proof::{Edited, steering},
+    tests_gone,
+};
 
 /// Files larger than this have no tests in them that anybody wrote.
 const LARGEST_TEST: usize = 2 << 20;
@@ -22,6 +26,8 @@ pub(crate) enum Landing {
         commit: Option<String>,
         files: FileCount,
         check: Option<Check>,
+        /// Files it changed that decide what the check runs, so the check proves nothing.
+        steers: Vec<String>,
     },
     /// The next in line tries, with this reason and what was printed.
     Returned {
@@ -41,6 +47,8 @@ pub(crate) struct Try<'a> {
     /// The copy with the work.
     pub copy: String,
     pub result: Place,
+    /// There is a check of the whole, which decides where the one of a task can't.
+    pub has_whole: bool,
     pub stop: &'a CancellationToken,
 }
 
@@ -78,6 +86,16 @@ impl Try<'_> {
                 return Ok(Landing::Returned { reason, output: String::new() });
             }
         }
+        let changed = work.changes.iter().map(|change| change.path.as_str());
+        let steers = self.task.check.as_deref().map(|check| steering(check, changed)).unwrap_or_default();
+        if !steers.is_empty() && !self.has_whole {
+            let reason = format!(
+                "it changed {}, which decides what its own check runs, so nothing proves the work. Put that back \
+                 as it was. If it is part of the task, say so in your last message",
+                listed(&steers)
+            );
+            return Ok(Landing::Returned { reason, output: String::new() });
+        }
         let Some(commit) = work.commit else { return self.prove(None, FileCount::default()).await };
         let copy = self.copy.clone();
         let brought = on_disk(self.home, move |home| {
@@ -95,7 +113,15 @@ impl Try<'_> {
         })
         .await?;
         match brought {
-            Ok((landed, files)) => self.prove(Some(landed), files).await,
+            Ok((landed, files)) => {
+                let mut end = self.prove(Some(landed), files).await?;
+                if let Landing::Landed { steers: found, check, .. } = &mut end
+                    && !steers.is_empty()
+                {
+                    (*found, *check) = (steers, None);
+                }
+                Ok(end)
+            }
             Err(conflict) => Ok(Landing::Returned {
                 reason: format!(
                     "it collides with work that landed before it, in {}. Both sides stand in the file now, \
@@ -191,7 +217,7 @@ impl Try<'_> {
             None => home.undo(),
         })
         .await?;
-        Ok(Landing::Landed { commit, files, check })
+        Ok(Landing::Landed { commit, files, check, steers: Vec::new() })
     }
 }
 

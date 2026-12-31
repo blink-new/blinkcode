@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use blinkcode_config::{Config, ModelSettings};
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::Client;
-use blinkcode_protocol::{Event, EventBody};
+use blinkcode_protocol::{Effort, Event, EventBody};
 use blinkcode_store::SessionWriter;
 
 use super::other_provider;
@@ -58,6 +58,11 @@ impl ModelCatalog for Models {
                 output: prices.base.output,
             }),
             compact_at: own.and_then(|own| own.compact_at).or(self.client.profile(model).compact_at),
+            has_low_effort: {
+                let chosen =
+                    self.client.profile(model).choose_effort(Some(Effort::Low), known.efforts.as_deref());
+                chosen.as_str() == Some("low")
+            },
         }
     }
 }

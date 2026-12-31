@@ -10,7 +10,7 @@ use std::{
 
 use blinkcode_api::{CommandRequest, FileChange};
 use blinkcode_protocol::{
-    Access, Effort, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
+    Access, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
     swarm::{SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_swarm::{
@@ -167,12 +167,13 @@ impl Team {
         rules.check(&PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd })
     }
 
-    fn kind(&self, role: Role, more: Vec<String>, effort: Option<Effort>, steps: u32) -> AgentDefinition {
+    fn kind(&self, order: &mut Hire) -> AgentDefinition {
+        let role = order.role;
         let mut tools: Vec<String> = READING.map(str::to_owned).into();
         if role == Role::Worker {
             tools.extend(WRITING.map(str::to_owned));
         }
-        tools.extend(more);
+        tools.append(&mut order.more);
         let name = match role {
             Role::Lead => "lead",
             Role::Worker => "worker",
@@ -181,13 +182,15 @@ impl Team {
         };
         // Never more than the person wants.
         let chosen = lock(&self.host.wanted).effort;
+        let can_think_little = self.host.shared.parts.catalog.info(&order.model).has_low_effort;
+        let effort = order.effort.filter(|_| can_think_little);
         let effort = effort.map(|most| chosen.map_or(most, |chosen| chosen.min(most)));
         AgentDefinition {
             name: name.into(),
             tools: Some(tools),
             effort,
             permission_mode: (role != Role::Worker).then_some(PermissionMode::Plan),
-            max_turns: Some(steps),
+            max_turns: Some(order.steps),
             ..AgentDefinition::default()
         }
     }
@@ -211,7 +214,8 @@ impl Team {
 
 #[async_trait::async_trait]
 impl Crew for Team {
-    fn hire(&self, order: Hire) -> Result<(String, Working), String> {
+    fn hire(&self, mut order: Hire) -> Result<(String, Working), String> {
+        let kind = self.kind(&mut order);
         let purse = lock(&self.purse).clone();
         // The lead reads the person's own folder; everybody else has a copy.
         let place = match order.place {
@@ -222,7 +226,7 @@ impl Crew for Team {
         let opening =
             (order.role != Role::Lead).then(|| self.host.shared.instructions.clone().unwrap_or_default());
         let (id, work) = self.host.start_order(Order {
-            kind: self.kind(order.role, order.more, order.effort, order.steps),
+            kind,
             prompt: order.words,
             shows: order.shows,
             last_word: order.last_word,

@@ -137,6 +137,13 @@ pub fn for_reviewer(swarm: &Swarm, patch: &str, check: Option<&(String, Option<i
             _ => "is missing",
         };
         let _ = write!(text, "\n## {} ({state})\n{}\n", task.name, task.goal);
+        if !progress.steers.is_empty() {
+            let files = progress.steers.join(", ");
+            let _ = writeln!(
+                text,
+                "It changed {files}, which decides what its own check runs. Look there first."
+            );
+        }
         if progress.state == TaskState::Landed && !progress.report.is_empty() {
             let _ = write!(text, "Its worker says:\n{}", quote("report", &progress.report, REPORT));
         }

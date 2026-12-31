@@ -703,6 +703,7 @@ fn write_of(name: &str, text: &str) -> (&'static str, Value) {
 async fn one_request_is_enough_for_a_part() {
     let mut world = World::new(&[("a.txt", "the old a"), ("type.txt", "the type")]);
     world.stage.more_tools.push(reader());
+    world.stage.info.has_low_effort = true;
     let land = |note: &str| ("Land", json!({"note": note}));
     world.worker("a", [step(&[write_of("a.txt", "ok"), land("a gives T2")])]);
     world.worker(

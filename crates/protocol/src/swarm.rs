@@ -31,6 +31,9 @@ pub struct SwarmPlan {
     pub readers: u32,
     /// The limit for everything together: planning, workers, retries and the review.
     pub budget_usd: f64,
+    /// Nobody looks at the whole at the end. The checks still run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_review: bool,
     /// A guess, from least to most. Absent when a price isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub likely_usd: Option<(f64, f64)>,
@@ -106,6 +109,8 @@ pub struct SwarmOptions {
     pub worker: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub without_review: bool,
 }
 
 /// What a person asks of a swarm. No tool of a model leads here: only a front end sends these.
@@ -247,6 +252,10 @@ pub enum SwarmStep {
         /// The worker's last words.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         report: String,
+        /// Files it changed that decide what its own check runs. That check proves nothing then, and
+        /// only the one of the whole counts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        steers: Vec<String>,
     },
     TaskFailed {
         task: String,
@@ -353,6 +362,8 @@ pub struct TaskProgress {
     pub commit: Option<String>,
     pub check: Option<Check>,
     pub report: String,
+    /// Files it changed that decide what its own check runs.
+    pub steers: Vec<String>,
     /// Everybody who worked on it, together.
     pub usd: f64,
 }
@@ -501,12 +512,13 @@ impl Swarm {
                 progress.returned += 1;
                 progress.problem = Some((reason.clone(), output.clone()));
             }
-            SwarmStep::TaskLanded { commit, files, check, report, .. } => {
+            SwarmStep::TaskLanded { commit, files, check, report, steers, .. } => {
                 progress.state = TaskState::Landed;
                 progress.commit.clone_from(commit);
                 progress.files = *files;
                 progress.check.clone_from(check);
                 progress.report.clone_from(report);
+                progress.steers.clone_from(steers);
             }
             SwarmStep::TaskFailed { reason, .. } => {
                 progress.state = TaskState::Failed;
@@ -605,6 +617,7 @@ mod tests {
             files: FileCount::default(),
             check: None,
             report: String::new(),
+            steers: vec![],
         })
     }
 

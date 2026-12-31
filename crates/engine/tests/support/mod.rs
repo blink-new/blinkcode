@@ -634,6 +634,7 @@ impl Stage {
                 max_output_tokens: Some(8_000),
                 price: Some(PRICE),
                 compact_at: None,
+                has_low_effort: false,
             },
             limits: Limits::default(),
             attended: true,

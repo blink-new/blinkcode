@@ -61,6 +61,10 @@ pub struct Arguments {
     #[arg(long, value_name = "COMMAND", value_parser = one_line)]
     check: Option<String>,
 
+    /// Leave out the look at the whole at the end. The checks still run
+    #[arg(long, requires = "job")]
+    no_review: bool,
+
     /// Put the result into this folder. With a job, once all of it has landed
     #[arg(long, conflicts_with = "discard")]
     apply: bool,
@@ -151,6 +155,7 @@ impl Arguments {
                     lead: None,
                     worker: self.worker_model.clone(),
                     check: self.check.clone(),
+                    without_review: self.no_review,
                 },
             },
             None if self.discard => SwarmOrder::Discard { sure: self.yes },
@@ -200,7 +205,7 @@ struct Run<'a> {
 /// What to do after an event.
 enum Then {
     Wait,
-    Send(SwarmOrder),
+    Send(Box<SwarmOrder>),
     End(Exit),
 }
 
@@ -225,7 +230,7 @@ impl Run<'_> {
             self.take(&event);
             match self.after(&event).await {
                 Then::Wait => {}
-                Then::Send(order) => drop(session.send(Command::Swarm(order)).await),
+                Then::Send(order) => drop(session.send(Command::Swarm(*order)).await),
                 Then::End(exit) => return exit,
             }
         }
@@ -269,7 +274,7 @@ impl Run<'_> {
             SwarmStep::NoPlan { .. } if self.interrupts > 0 => Then::End(Exit::Interrupted),
             SwarmStep::NoPlan { .. } => Then::End(Exit::Failed),
             SwarmStep::Finished { .. } if self.arguments.apply && self.is_whole() => {
-                Then::Send(SwarmOrder::Apply)
+                Then::Send(Box::new(SwarmOrder::Apply))
             }
             SwarmStep::Finished { .. } => Then::End(if self.is_whole() { Exit::Done } else { Exit::Failed }),
             SwarmStep::Paused { reason, .. } => match reason {
@@ -291,7 +296,7 @@ impl Run<'_> {
 
     /// Shows the plan and asks. A script that didn't say `--yes` gets the plan and nothing more.
     async fn confirm(&self, plan: &SwarmPlan) -> Then {
-        let start = SwarmOrder::Start { plan: plan.clone() };
+        let start = Box::new(SwarmOrder::Start { plan: plan.clone() });
         let is_all = !self.arguments.yes && !stdin().is_terminal();
         // The plan is the result when nothing comes after it.
         let show = if is_all && !self.arguments.json { out::line } else { out::note };
@@ -455,13 +460,21 @@ fn told(step: &SwarmStep, state: &Swarm) -> Option<String> {
         }
         SwarmStep::TaskChecking { task } => format!("{task}: done, and is checked"),
         SwarmStep::TaskReturned { task, reason, .. } => format!("{task}: did not land, because {reason}"),
-        SwarmStep::TaskLanded { task, files, .. } => format!(
-            "{task}: landed, +{} -{} ({} of {})",
-            files.lines_added,
-            files.lines_removed,
-            state.count(TaskState::Landed),
-            state.plan.tasks.len()
-        ),
+        SwarmStep::TaskLanded { task, files, steers, .. } => {
+            let unproven = match steers.join(", ") {
+                files if files.is_empty() => String::new(),
+                files => {
+                    format!(". Its check runs with {files}, which it changed, so only the whole proves it")
+                }
+            };
+            format!(
+                "{task}: landed, +{} -{} ({} of {}){unproven}",
+                files.lines_added,
+                files.lines_removed,
+                state.count(TaskState::Landed),
+                state.plan.tasks.len()
+            )
+        }
         SwarmStep::TaskFailed { task, reason } => format!("{task}: failed. {reason}"),
         SwarmStep::TaskStopped { task } => format!("{task}: stopped"),
         SwarmStep::Noted { note } => {

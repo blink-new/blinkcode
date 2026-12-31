@@ -71,11 +71,12 @@ fn estimate(plan: &SwarmPlan, lead: Price, worker: Price) -> SwarmEstimate {
     let planning =
         Work { calls: 5.0, context: START + 10.0 * all.min(2_000.0), written: 500.0 + 250.0 * count };
     let looking = Work { calls: 8.0, context: START + 12.0 * all, written: 5_000.0 };
+    let looks = if plan.without_review { 0.0 } else { 1.0 };
     let parts: f64 = plan.tasks.iter().map(|task| Work::part(lines(task)).usd(worker)).sum();
     SwarmEstimate {
-        swarm_seconds: SECONDS_TO_PLAN + side_by_side(plan) + SECONDS_TO_LOOK,
+        swarm_seconds: SECONDS_TO_PLAN + side_by_side(plan) + looks * SECONDS_TO_LOOK,
         alone_seconds: SECONDS_ALONE + SECONDS_A_LINE * all,
-        swarm_usd: planning.usd(lead) + parts + looking.usd(lead),
+        swarm_usd: planning.usd(lead) + parts + looks * looking.usd(lead),
         // One agent works on the model the person uses, which is the lead's.
         alone_usd: Work::alone(all).usd(lead),
     }

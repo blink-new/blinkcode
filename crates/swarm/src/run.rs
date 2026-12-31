@@ -300,6 +300,7 @@ impl Run {
             writers: options.workers.unwrap_or(self.settings.writers),
             readers: self.settings.readers,
             budget_usd: options.budget_usd.unwrap_or(self.settings.budget_usd),
+            without_review: options.without_review,
             ..SwarmPlan::default()
         };
         if !(frame.budget_usd.is_finite() && frame.budget_usd > 0.0) {
@@ -714,11 +715,13 @@ impl Run {
         let copy = Self::copy_of(&task, state.progress[at].attempt);
         let result = Self::place(&home, RESULT, &[]);
         let (crew, stop) = (Arc::clone(&self.crew), CancellationToken::new());
+        let has_whole = state.plan.check.is_some();
         self.at_work.insert(name.clone(), stop.clone());
         self.landing = Some(name.clone());
         self.proved = None;
         self.jobs.spawn(async move {
-            let attempt = Try { home: &home, crew: &*crew, task: &task, copy, result, stop: &stop };
+            let attempt =
+                Try { home: &home, crew: &*crew, task: &task, copy, result, has_whole, stop: &stop };
             Job::Tried { end: attempt.land().await, task: name, report }
         });
     }
@@ -727,12 +730,12 @@ impl Run {
         self.at_work.remove(&task);
         self.landing = None;
         match end {
-            Landing::Landed { commit, files, check } => {
+            Landing::Landed { commit, files, check, steers } => {
                 if let Some(said) = self.said.remove(&task) {
                     self.crew
                         .say(format!("{task} landed before it could read your words: {}", said.join(" ")));
                 }
-                self.record(SwarmStep::TaskLanded { task, commit, files, check, report });
+                self.record(SwarmStep::TaskLanded { task, commit, files, check, report, steers });
             }
             Landing::Returned { reason, output } => self.give_back(task, reason, output),
             Landing::Stopped if self.stopping.remove(&task) => self.stopped(task),
@@ -824,6 +827,10 @@ impl Run {
             (Err(why), _) | (_, Err(why)) => return self.pause(PauseReason::Trouble, why),
         };
         let Some((state, home)) = self.state.clone().zip(self.home.clone()) else { return };
+        if state.plan.without_review {
+            let summary = "Nobody has looked at the whole, as you wanted.".into();
+            return self.conclude(ran, false, Findings { summary, list: Vec::new() });
+        }
         let stop = self.begin_closing();
         let slot = Slot::new();
         let check = state.plan.check.clone().zip(ran.clone());
@@ -868,7 +875,7 @@ impl Run {
         // One that looked for so long and has nothing to show found nothing.
         let is_over = done.outcome == TurnOutcome::TurnLimit;
         let is_reviewed = found.is_some() || is_over;
-        let Findings { summary, mut list } = found.unwrap_or_else(|| {
+        let found = found.unwrap_or_else(|| {
             if is_over {
                 let summary = format!("Nothing found in {STEPS_TO_LOOK} steps.");
                 return Findings { summary, list: Vec::new() };
@@ -876,6 +883,12 @@ impl Run {
             let why = done.error.unwrap_or_else(|| "the reviewer ended without a result".into());
             Findings { summary: format!("Nobody has reviewed it: {why}."), list: Vec::new() }
         });
+        self.conclude(ran, is_reviewed, found);
+    }
+
+    /// What was found becomes work, and so does a check of the whole that fails.
+    fn conclude(&mut self, ran: Option<Ran>, is_reviewed: bool, found: Findings) {
+        let Findings { summary, mut list } = found;
         let command = self.state.as_ref().and_then(|state| state.plan.check.clone()).unwrap_or_default();
         self.proved = ran.map(|ran| Self::check_of(&command, &ran));
         if let Some(check) = self.proved.as_ref().filter(|check| check.exit_code != 0) {
@@ -1084,7 +1097,8 @@ impl Run {
             let command = state.plan.tasks[at].check.clone();
             let check = command.map(|command| Check { command, exit_code: 0, summary: None });
             let report = String::new();
-            self.record(SwarmStep::TaskLanded { task, commit: Some(commit), files, check, report });
+            let steers = Vec::new();
+            self.record(SwarmStep::TaskLanded { task, commit: Some(commit), files, check, report, steers });
         }
         Ok(())
     }

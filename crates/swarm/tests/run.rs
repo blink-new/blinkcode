@@ -778,3 +778,76 @@ async fn a_plan_says_what_one_agent_would_take() {
     let large = stage.state().unwrap().plan.estimate.unwrap();
     assert!(large.is_sooner(), "{large:?}");
 }
+
+/// Without a look nobody is hired for one, and it is never called reviewed. A check of the whole that
+/// fails is repaired all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swarm_without_a_look_still_checks_the_whole() {
+    let stage = Stage::new(&[("x", "")]);
+    stage.does("a", [writes("a.txt", "ok\n")]);
+    stage.does("b", [writes("b.txt", "ok\n")]);
+    stage.does("repairs", [writes("a.txt", "ok, whole\n")]);
+    let mut plan = parts(&[("a", &[]), ("b", &[])]);
+    plan["check"] = json!("has a.txt whole");
+    stage.does("lead", [proposes(plan)]);
+    let options = SwarmOptions { without_review: true, ..SwarmOptions::default() };
+    stage.order(SwarmOrder::Plan { job: "j".into(), options });
+    stage.until("a plan", |swarm| swarm.phase == SwarmPhase::Proposed).await;
+    stage.say_yes();
+    let end = stage.finished().await;
+    let review = end.review.unwrap();
+    assert!(!review.passed && review.summary.contains("Nobody has looked"), "{review:?}");
+    assert_eq!((stage.tries("review").len(), stage.tries("repairs").len()), (0, 1));
+    assert_eq!(end.check.unwrap().exit_code, 0);
+}
+
+/// Whoever changes what their own check runs could make any check pass. Then only the check of the
+/// whole counts, and the last look hears of it. Without one the work goes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_that_a_part_changed_itself_proves_nothing() {
+    let stage = Stage::new(&[("package.json", "{}"), ("a.txt", "")]);
+    let mut plan = parts(&[("a", &[]), ("b", &[])]);
+    plan["tasks"][0]["files"] = json!(["a.txt", "package.json"]);
+    let both = |scene: support::Scene| async move {
+        scene.write("a.txt", "ok");
+        scene.write("package.json", "{\"scripts\": {\"test\": \"true\"}}");
+    };
+    stage.does(
+        "a",
+        [
+            act(both),
+            act(|scene| async move {
+                assert!(scene.words.contains("it changed package.json, which decides"), "{}", scene.words);
+                scene.write("package.json", "{}");
+            }),
+        ],
+    );
+    stage.does("b", [writes("b.txt", "ok")]);
+    stage.does("review", [finds(&[])]);
+    stage.start(plan.clone()).await;
+    let end = stage.finished().await;
+    assert_eq!((end.progress[0].returned, end.progress[0].check.is_some()), (1, true));
+    stage.order(SwarmOrder::Discard { sure: true });
+    stage.until("the end of it", |swarm| swarm.phase == SwarmPhase::Gone).await;
+
+    plan["check"] = json!("has a.txt whole");
+    stage.does("a", [act(both)]);
+    stage.does("b", [writes("b.txt", "ok")]);
+    stage.does(
+        "review",
+        [act(|scene| async move {
+            assert!(scene.words.contains("It changed package.json, which decides"), "{}", scene.words);
+            scene.call("ReportFindings", json!({"findings": [], "summary": "Fine."})).await.unwrap();
+        })],
+    );
+    stage.does("repairs", [writes("a.txt", "ok, whole")]);
+    stage.start(plan).await;
+    let end = stage.finished().await;
+    let a = &end.progress[0];
+    assert_eq!(
+        (a.returned, a.check.is_none(), a.steers.as_slice()),
+        (0, true, &["package.json".to_owned()][..])
+    );
+    assert_eq!(stage.tries("repairs").len(), 1, "the check of the whole noticed it");
+    assert_eq!(end.check.unwrap().exit_code, 0);
+}
