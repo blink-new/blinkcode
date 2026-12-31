@@ -491,10 +491,18 @@ async fn a_session_that_ended_leaves_nothing_open() {
     clear();
     let (_, files) = count();
     (0..6).for_each(|_| clear());
-    let after = count();
-    assert_eq!(after.0, 1, "one thread reads the keyboard");
-    // A connection or a file of the moment comes and goes.
-    assert!(after.1 <= files + 2, "{files} files were open, and now {}", after.1);
+    assert_eq!(count().0, 1, "one thread reads the keyboard");
+    // A connection or a file of the moment comes and goes, on a busy computer several at once. What stays is a leak.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while count().1 > files + 2 {
+        if std::time::Instant::now() > until {
+            let open = std::fs::read_dir(format!("{process}/fd")).unwrap().flatten();
+            let mut open: Vec<_> = open.filter_map(|file| std::fs::read_link(file.path()).ok()).collect();
+            open.sort();
+            panic!("{files} files were open, and now {}: {open:#?}", open.len());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// `/agents` shows the agents that the person has written, before any of them has worked.
