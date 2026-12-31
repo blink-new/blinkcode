@@ -53,10 +53,11 @@ pub struct Ground<'a> {
 impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
-        let Request { args: cli, attended, has_screen } = request;
+        let Request { args: cli, attended, has_screen, folder } = request;
+        let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
-        let cwd =
-            std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
+        let cwd = folder.map_or_else(std::env::current_dir, Ok);
+        let cwd = cwd.map_err(|error| usage(format!("This folder can't be read: {error}")))?;
         let paths = Paths::from_env().map_err(usage)?;
         let trial = Trial::start(&paths.data, !cli.no_session_persistence);
         let Loaded { config, found, instructions } =
@@ -70,7 +71,8 @@ impl<'a> Ground<'a> {
         let outputs = saved.writer.output_folder();
         let roots = roots(&config, &cwd);
         let found = Arc::new(found);
-        let live = Live::new(config.clone(), has_screen);
+        // A program gets each note in its own words: `/doctor` is a page of the screen.
+        let live = Live::new(config.clone(), has_screen && !is_for_program);
         Ok(Self {
             cli,
             attended,
@@ -115,7 +117,7 @@ async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Pr
     Ok(provider)
 }
 
-fn roots(config: &Config, cwd: &Path) -> Vec<PathBuf> {
+pub fn roots(config: &Config, cwd: &Path) -> Vec<PathBuf> {
     let added = config.settings().permissions.additional_directories.iter();
     let added = added.map(|folder| config.paths().resolve(cwd, folder));
     [config.project().root.clone(), cwd.to_owned()].into_iter().chain(added).collect()
