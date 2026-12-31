@@ -117,6 +117,10 @@ impl App {
                 let rows = server.rows(*selected, *scroll, armed, place.width, height);
                 frame::card(screen, place, bottom, rows, (*selected, count))
             }
+            Some(Panel { what: What::Planned(list), selected, .. }) => {
+                let rows = goals::rows(list, *selected, armed, self.now, (place.width, height));
+                frame::card(screen, place, bottom, rows, (*selected, count))
+            }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, place, bottom),
             _ => self.draw_prompt(screen, place, bottom, false),
@@ -126,6 +130,7 @@ impl App {
             bottom = self.draw_queue(screen, place, bottom.saturating_sub(1));
         }
         bottom = self.draw_steps(screen, place, bottom);
+        bottom = self.draw_goal(screen, place, bottom);
         bottom = self.draw_waiting(screen, place, bottom);
         bottom = self.draw_now(screen, place, bottom);
         let first = self.draw_header(screen, place);
@@ -637,6 +642,16 @@ impl App {
             end = screen.put(after, row, place.right, does, SOFT);
             screen.areas.push(Area::new(row, from..end, Hit::Key(key)));
         }
+        row
+    }
+
+    /// What goes on round after round, for as long as it does or could.
+    fn draw_goal(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let air = usize::from(screen.rows() >= LOW);
+        let Some(row) = bottom.checked_sub(1 + air).filter(|row| *row > 2) else { return bottom };
+        let goal = self.goals.row(self.now, place.width).filter(|_| self.shown_agent.is_none());
+        let Some(goal) = goal else { return bottom };
+        screen.put_line(place.left, row, place.right, &goal);
         row
     }
 

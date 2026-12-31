@@ -218,6 +218,7 @@ impl App {
                 ),
                 (false, _) if !self.own.is_empty() => "stops your command and leaves".to_owned(),
                 (false, _) if !self.queue.is_empty() => "leaves, and drops what is queued".to_owned(),
+                (false, _) if self.goals.has_loop() => "ends the loop and leaves".to_owned(),
                 (false, _) => "leaves".to_owned(),
             };
             self.say(&format!("{key} again {what}. The session can be opened again"));
@@ -319,6 +320,10 @@ impl App {
             Code::Escape if self.own.iter().any(|own| !own.is_stopping) => self.stop_own(),
             // From an agent the way back is to the main conversation, not to stop its work.
             Code::Escape if self.turn.is_some() => self.stop(),
+            // Between two rounds a loop is what goes on.
+            Code::Escape if self.draft.is_empty() && self.goals.has_loop() => {
+                self.commands.push(Command::Interrupt);
+            }
             Code::Escape => self.escape(),
             Code::Char('u')
                 if is_plain && !key.burst && self.draft.is_empty() && self.transcript.offers_undo() =>
@@ -595,7 +600,7 @@ impl App {
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
-        if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
+        if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo | Asked::Goal) {
             self.say(&format!("/{name} is for the main conversation. esc goes there"));
             return true;
         }
@@ -625,8 +630,18 @@ impl App {
                 self.say("This mode isn't allowed here. /status says by whom");
             }
             Asked::Engine(command) => self.commands.push(command),
+            Asked::Goal => {
+                let words = self.goals.in_words(self.now);
+                self.transcript.note(&words, TEXT);
+                self.transcript.go_to_end();
+            }
             // Asks once more only when something would be lost.
-            Asked::Exit if self.turn.is_some() || !self.queue.is_empty() || !self.own.is_empty() => {
+            Asked::Exit
+                if self.turn.is_some()
+                    || !self.queue.is_empty()
+                    || !self.own.is_empty()
+                    || self.goals.has_loop() =>
+            {
                 self.leave("ctrl+c");
             }
             Asked::Exit => {
@@ -1360,7 +1375,7 @@ impl App {
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
             let what = self.panel.take().map(|panel| panel.what);
-            if matches!(what, Some(What::Server(..))) {
+            if matches!(what, Some(What::Server(..) | What::Planned(_))) {
                 return;
             }
             if self.asked_with_u {
@@ -1407,6 +1422,7 @@ impl App {
             What::Payer(question) => (question.leaves(), false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
+            What::Planned(_) => (0, false),
             What::Server(server, _) => {
                 let leaves = server.choices().1;
                 (leaves, leaves == 0)
@@ -1460,6 +1476,10 @@ impl App {
                 if let Some(order) = server.order(choice) {
                     self.effects.push(Effect::Server { name: server.name, order });
                 }
+            }
+            (What::Planned(list), choice) => {
+                let words = goals::order(&list, choice);
+                self.commands.extend(words.map(|words| Command::Schedule { words }));
             }
             (What::Undo(plan), choice) => match undo::answers(&plan).get(choice).map(|(_, act)| *act) {
                 Some(undo::Act::Go { files, conversation, overwrite }) => {

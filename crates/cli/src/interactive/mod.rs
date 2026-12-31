@@ -434,7 +434,13 @@ async fn relay(
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
-                now.was_used |= matches!(command, Command::Prompt { .. });
+                let begins_work = match &command {
+                    Command::Prompt { .. } | Command::Goal { .. } | Command::Loop { .. } => true,
+                    // Without words it only asks what is planned.
+                    Command::Schedule { words } => !words.is_empty(),
+                    _ => false,
+                };
+                now.was_used |= begins_work;
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
@@ -452,7 +458,7 @@ async fn relay(
                     Command::DeclineTakeover { id } => takeover.decline(&id, &inbox),
                     command => {
                         // Work in this session, also a command of the person's own, isn't left behind.
-                        if matches!(command, Command::Prompt { .. } | Command::RunOwn(_)) {
+                        if begins_work || matches!(command, Command::RunOwn(_)) {
                             takeover.too_late();
                         }
                         now.started.session.send(command).await;
@@ -479,7 +485,13 @@ struct Current {
 impl Current {
     fn show(mut started: Started, inbox: &Inbox, waiting: &Waiting) -> Self {
         let before = std::mem::take(&mut started.before);
-        let was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
+        let is_use = |body: &EventBody| {
+            matches!(
+                body,
+                EventBody::MessageAdded { .. } | EventBody::Goal { .. } | EventBody::Scheduled { .. }
+            )
+        };
+        let was_used = before.iter().any(|event| is_use(&event.body));
         before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();

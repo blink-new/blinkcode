@@ -79,6 +79,9 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
     builtin("plan", &[], "", "The plan of the agent, as you approved it"),
+    builtin("goal", &[], "for 2h max $3 what", "Work on it, round after round, until a command proves it"),
+    builtin("loop", &["proactive"], "5m what", "Send a prompt again and again, or stop it"),
+    builtin("schedule", &[], "17:30 what", "Send a prompt later or every day, and see what is planned"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
@@ -174,6 +177,8 @@ pub enum Asked {
     Agents,
     Steps,
     View(View),
+    /// How far the goal is.
+    Goal,
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
@@ -233,6 +238,10 @@ pub fn read(line: &str) -> Asked {
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
         "resume" => Asked::Switch(Some(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
+        "goal" if rest.is_empty() => Asked::Goal,
+        "goal" => Asked::Engine(Command::Goal { words: goal_words(rest).to_owned() }),
+        "loop" => Asked::Engine(Command::Loop { words: rest.to_owned() }),
+        "schedule" => Asked::Engine(Command::Schedule { words: rest.to_owned() }),
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })
         }
@@ -248,6 +257,15 @@ pub fn read(line: &str) -> Asked {
             Some(mode) => Asked::Engine(Command::SetPermissionMode { mode }),
         },
         _ => Asked::Unknown,
+    }
+}
+
+/// Words that end a goal or go on with it in other agents. As a goal such a word would begin paid work.
+fn goal_words(words: &str) -> &str {
+    match words {
+        "clear" | "off" | "cancel" | "none" | "reset" | "pause" | "end" => "stop",
+        "resume" | "continue" | "go" => "go on",
+        words => words,
     }
 }
 
@@ -278,6 +296,18 @@ mod tests {
         assert!(matches!(read("/mode bypass"), Asked::Wrong(_)), "TUI-275");
         assert!(matches!(read("/effort"), Asked::Wrong(_)));
         assert_eq!(read("/etc/hosts is wrong"), Asked::Unknown, "TUI-240");
+    }
+
+    /// The words go to the engine as they are typed, so they mean the same as with `-p`.
+    #[test]
+    fn goals_loops_and_plans_are_read_by_the_engine() {
+        let goal = |words: &str| Asked::Engine(Command::Goal { words: words.into() });
+        assert_eq!(read("/goal for 2h max $3 all  tests pass"), goal("for 2h max $3 all  tests pass"));
+        assert_eq!((read("/goal"), read("/goal stop")), (Asked::Goal, goal("stop")));
+        assert_eq!((read("/goal clear"), read("/goal resume")), (goal("stop"), goal("go on")));
+        assert_eq!(read("/goal clear the queue"), goal("clear the queue"));
+        assert_eq!(read("/loop 5m look"), Asked::Engine(Command::Loop { words: "5m look".into() }));
+        assert_eq!(read("/schedule"), Asked::Engine(Command::Schedule { words: String::new() }));
     }
 
     #[test]

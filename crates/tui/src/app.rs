@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_protocol::{
     Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
-    Takeover, event::TurnOutcome,
+    Schedule, Takeover, event::TurnOutcome,
 };
 use serde::Deserialize;
 
@@ -32,6 +32,7 @@ use crate::{
     composer::{Composer, Kept},
     diff::Diff,
     format, fuzzy,
+    goals::{self, Goals},
     input::{Code, Input, Key},
     look::{foot, frame::Place, signs},
     menu::Menu,
@@ -156,6 +157,7 @@ pub struct App {
     meter: Meter,
     turn: Option<Turn>,
     agents: Agents,
+    goals: Goals,
     /// The list of agents is on screen.
     agent_list: Option<AgentList>,
     /// The agent whose conversation is on screen. `transcript` is then its, and the main
@@ -409,6 +411,8 @@ enum What {
     Payer(payer::Question),
     /// One server, and how far its tools are scrolled.
     Server(Box<Server>, usize),
+    /// The prompts that will come by themselves.
+    Planned(Vec<Schedule>),
 }
 
 impl What {
@@ -420,6 +424,7 @@ impl What {
             Self::Trust(question) => question.choices().len(),
             Self::Payer(question) => question.answers().len(),
             Self::Server(server, _) => server.choices().0.len(),
+            Self::Planned(list) => goals::answers(list),
         }
     }
 }
@@ -440,6 +445,7 @@ impl App {
             meter,
             turn: None,
             agents: Agents::default(),
+            goals: Goals::default(),
             agent_list: None,
             shown_agent: None,
             parked: Default::default(),
@@ -545,7 +551,15 @@ impl App {
         }
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
+        if let Some(said) = self.goals.hear(&event) {
+            self.transcript_of(None).note(&said.text, said.style);
+            if matches!(event.body, EventBody::GoalEnded { .. }) {
+                self.notify(said.text);
+            }
+        }
         match event.body {
+            EventBody::Schedules { list } if list.is_empty() => self.say(goals::NOTHING_PLANNED),
+            EventBody::Schedules { list } => self.open(What::Planned(goals::sorted(list))),
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
@@ -868,7 +882,9 @@ impl App {
     }
 
     fn notify_about_turn(&mut self, outcome: TurnOutcome, ms: u64) {
-        if outcome == TurnOutcome::Done && self.queue.is_empty() {
+        if self.goals.is_round() {
+            // The end of the goal is told, and not that of each round.
+        } else if outcome == TurnOutcome::Done && self.queue.is_empty() {
             let more = match self.agents.running() {
                 0 => String::new(),
                 1 => ". 1 agent still works".to_owned(),
