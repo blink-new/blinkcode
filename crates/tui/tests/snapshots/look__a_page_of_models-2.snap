@@ -1,0 +1,27 @@
+---
+source: crates/tui/tests/look.rs
+expression: "screen_after(\"receipt\", (60, 24), ask_for_a_model)"
+---
+
+    B   orders   on main   2 files changed  +40 −2   /undo
+
+
+        Choose a model
+
+    ›    Type a model or its maker
+
+        Model                    Context    Cost to switch
+        ──────────────────────────────────────────────────
+        Kimi K3.2 Flash               1M           $0.0134
+    ›   DeepSeek V4.1 Flash  Current  1M           $0.0000
+        GLM 5.4                       1M           $0.0624
+
+        ──────────────────────────────────────────────────
+        DeepSeek V4.1 Flash   ·   sees pictures
+        $0.25 in   $0.005 cached   $1.00 out, per million
+        This session runs on it
+        Thinks   no thinking  low  high  max
+
+        ← → thinks    enter switch    esc cancel
+
+        V4.1 Flash  high  ▸▸ Ask first on       5% context

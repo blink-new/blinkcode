@@ -29,9 +29,7 @@ fn put(folder: &Path, name: &str, text: &str) {
     fs::write(file, text).unwrap();
 }
 
-/// Skills made for several agents, hooks that talk and one that fails, long instructions, a server
-/// that is gone, a mistake in the settings, and the sign-in of another program of ours.
-fn live_in(home: &Path) {
+fn skills_of_others(home: &Path) {
     for number in 0..SKILLS {
         let foreign = FOREIGN[number % FOREIGN.len()];
         let folder = if number % 2 == 0 { ".agents" } else { ".claude" };
@@ -43,6 +41,12 @@ fn live_in(home: &Path) {
             ),
         );
     }
+}
+
+/// Skills made for several agents, hooks that talk and one that fails, long instructions, a server
+/// that is gone, a mistake in the settings, and the sign-in of another program of ours.
+fn live_in(home: &Path) {
+    skills_of_others(home);
     let hook = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
     let settings = json!({
         "$schema": "https://example.com/settings.json",
@@ -68,10 +72,14 @@ fn live_in(home: &Path) {
 }
 
 /// What stands on the screen in a home folder with nothing in it, too, is ours by design. So are the
-/// folder and the line that shows how full the window is.
+/// folder, how long the turn took, and the line that shows how full the window is.
 fn more_than(lived_in: &str, empty: &str) -> Vec<String> {
     let known: Vec<&str> = empty.lines().map(str::trim).collect();
-    let rows = lived_in.lines().map(str::trim).filter(|row| !known.contains(row));
+    let is_time = |row: &str| {
+        row.ends_with('s') && row.starts_with(|first: char| first.is_ascii_digit()) && !row.contains(' ')
+    };
+    let rows = lived_in.lines().map(str::trim);
+    let rows = rows.filter(|row| !known.contains(row) && !is_time(row) && !row.ends_with("% context"));
     rows.filter(|row| {
         !row.contains('$') && !row.contains('─') && !row.contains('/') || row.contains("/doctor")
     })
@@ -106,7 +114,9 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     let terminals = [empty, stage].map(|stage| {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
-        terminal.wait_for("Asks first").unwrap();
+        terminal.wait_for("Ask first").unwrap();
+        // Who is paid for the model comes a moment later.
+        terminal.wait_for("model   Blink").unwrap();
         terminal
     });
     let [first, terminal] = &terminals;
@@ -147,11 +157,34 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     say(terminal, "/doctor");
     let screen = terminal.wait_for("no such notifier").unwrap();
     let text = in_one_line(&screen);
-    for words in ["modle isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
+    for words in
+        ["`modle` isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
     {
         assert!(text.contains(words), "{words}: {screen}");
     }
     assert!(!screen.contains("inputs") && !screen.contains(home), "{screen}");
+}
+
+/// Skills, agents and commands of other programs are no mistake, so there is nothing at all to say about them.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_made_for_other_programs_add_no_line() {
+    let stages = [Stage::new([]).await, Stage::new([]).await];
+    let home = stages[1].home.path();
+    skills_of_others(home);
+    for (number, foreign) in FOREIGN.iter().enumerate() {
+        let text = format!("---\nname: other-{number}\ndescription: Does it.\n{foreign}\n---\nDo it.\n");
+        put(home, &format!(".claude/agents/other-{number}.md"), &text);
+        put(home, &format!(".claude/commands/do-{number}.md"), &text);
+    }
+    let [empty, full] = &stages.each_ref().map(|stage| {
+        stage.model.push(good_morning());
+        let terminal = open(stage, ASKS, &[]);
+        terminal.wait_for("Ask first").unwrap();
+        // The answer comes after all files were read.
+        ask(&terminal)
+    });
+    assert_eq!(more_than(full, empty), [""; 0], "{full}");
+    assert!(!full.contains("isn't a") && !full.contains("/doctor"), "{full}");
 }
 
 /// The same for somebody who hears the screen, and in `blinkcode doctor`, which also says that keys

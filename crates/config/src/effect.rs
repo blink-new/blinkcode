@@ -7,7 +7,7 @@ use crate::{Config, Settings};
 /// A setting without effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Idle {
-    /// Such as `screen.view`. A group stands for all in it.
+    /// Such as `screen.editorMode`. A group stands for all in it.
     pub path: &'static str,
     /// The value that says what happens anyway, so there is nothing to tell about it.
     usual: Option<&'static str>,
@@ -49,7 +49,6 @@ pub const IDLE: &[Idle] = &[
     idle("worktree.only"),
     idle("commands.maxOutput"),
     Idle { usual: Some("normal"), ..idle("screen.editorMode") },
-    Idle { usual: Some("normal"), ..idle("screen.view") },
 ];
 
 impl Idle {
@@ -90,12 +89,14 @@ mod tests {
         let named = |text: Value| -> Vec<String> {
             idle_in(&serde_json::from_value(text).unwrap()).iter().map(|idle| idle.says()).collect()
         };
-        assert!(named(json!({"model": "a/b", "screen": {"view": "normal", "theme": "dark"}})).is_empty());
+        assert!(
+            named(json!({"model": "a/b", "screen": {"editorMode": "normal", "theme": "dark"}})).is_empty()
+        );
         assert_eq!(
-            named(json!({"screen": {"view": "focus"}, "telemetry": {"endpoint": "https://a.example"}})),
+            named(json!({"screen": {"editorMode": "vim"}, "telemetry": {"endpoint": "https://a.example"}})),
             [
                 "Blink Code sends no records to anybody, so `telemetry` has no effect.",
-                "`screen.view` has no effect in this version."
+                "`screen.editorMode` has no effect in this version."
             ]
         );
     }

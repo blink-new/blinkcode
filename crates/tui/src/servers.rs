@@ -5,10 +5,13 @@ use serde::Deserialize;
 use crate::{
     choices::{self, Choice},
     format,
+    look::{
+        frame::{self, ledger},
+        signs::VERBS,
+    },
     question::fold,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
-    text::{self, Line, wrap},
-    transcript::{VERBS, ledger},
+    text::{self, Line},
     trust::{Held, HeldFile},
 };
 
@@ -57,6 +60,12 @@ pub enum ServerState {
     Blocked(String),
     /// The project brings it, and the person hasn't said yes to it as it is now.
     Held(Box<Held>),
+}
+
+impl Server {
+    pub fn works(&self) -> bool {
+        matches!(self.state, ServerState::Works { .. } | ServerState::Ready)
+    }
 }
 
 /// What the person wants with a server.
@@ -159,20 +168,21 @@ impl Server {
             ledger("Server", SOFT, &text::exact(&self.name), TEXT.bold(), &Line::new(&state, style), width);
         let mut out = vec![head, Line::default()];
         let (choices, _) = self.choices();
-        let room = height.saturating_sub(out.len() + 1 + choices.len()).max(1);
+        let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
+        let room = height.saturating_sub(out.len() + 1 + choices.len() + keys).max(1);
         out.extend(fold(self.body(width), room, scroll, width));
         out.push(Line::default());
         let mark = out.len() + selected;
         out.extend(choices::rows(&choices, selected, armed, width));
+        choices::end(&mut out, choices::keys("choose", "leave as it is", armed, width), height);
         (out, mark)
     }
 
     fn body(&self, width: usize) -> Vec<Line> {
         let mut out = Vec::new();
         let fact = |name: &str, words: &str, style: Style, out: &mut Vec<Line>| {
-            let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
-            let indent = Line::new(&" ".repeat(VERBS), TEXT);
-            wrap(&Line::new(&text::exact(words).replace('\n', " "), style), width, &label, &indent, out);
+            let words = Line::new(&text::exact(words).replace('\n', " "), style);
+            frame::fact(name, SOFT, &words, width, out);
         };
         if let ServerState::Held(held) = &self.state {
             // The whole command and the script behind it, as in the question about trust.
@@ -273,7 +283,7 @@ mod tests {
         };
         let shown = text(&changed.rows(0, 0, true, 80, 30).0);
         for part in
-            ["1 tool changed", "mcp__orders__echo", "− Repeats a text", "id_rsa", "Use the changed tools"]
+            ["1 tool changed", "mcp__orders__echo", "−  Repeats a text", "id_rsa", "Use the changed tools"]
         {
             assert!(shown.contains(part), "{part} is missing in\n{shown}");
         }

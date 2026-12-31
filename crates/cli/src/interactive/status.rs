@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use blinkcode_config::{Behavior, Config, Level};
+use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
 use serde_json::Value;
 
 use crate::{
     out,
-    session::{Live, problems, spent_in_words},
+    session::{Live, problems, refuses, spent_in_words},
 };
 
 /// What a session knows about itself.
@@ -30,6 +30,10 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
         ("Session".to_owned(), text("session_id")),
         ("Sign-in".to_owned(), format!("{}, {}", text("provider"), text("key_source"))),
     ];
+    let read = Instructions::load(config, &refuses(config));
+    let read = read.files().iter().filter(|file| file.state == InstructionState::Loaded);
+    let read: Vec<_> = read.map(|file| out::short(&file.origin.file.display().to_string())).collect();
+    out.push(("Instructions".to_owned(), read.join(", ")));
     for (name, key) in [("Model set in", "model"), ("Thinking set in", "effort")] {
         // Without an origin it is our own choice, and that goes without saying.
         let origin = config.origin(key).filter(|origin| origin.level != Level::BuiltIn);

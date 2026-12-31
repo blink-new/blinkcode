@@ -5,9 +5,13 @@ use blinkcode_protocol::{Receipt, report::FileCount};
 
 use crate::{
     format,
-    style::{BAD, FAINT, GOOD, SOFT, TEXT, WARN},
-    text::{self, Line, wrap},
-    transcript::{VERBS, ledger, one_line},
+    look::{
+        frame,
+        signs::{self, GAP, VERBS},
+    },
+    style::{ACCENT, BAD, GOOD, Paper, SOFT, Style, TEXT, WARN},
+    text::{self, Line},
+    transcript::one_line,
 };
 
 /// Several checks that passed are one row until somebody opens it. What failed or was not proved is
@@ -16,50 +20,109 @@ pub fn hides(receipt: &Receipt) -> bool {
     receipt.checks.iter().filter(|check| check.exit_code == 0).count() > 2
 }
 
-pub fn rows(receipt: &Receipt, ms: u64, is_open: bool, width: usize, out: &mut Vec<Line>) {
+/// When the head of the window says what changed (`is_told`), the receipt doesn't say it again.
+pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width: usize, out: &mut Vec<Line>) {
     let has_work = receipt.files != FileCount::default();
     let has_proof = !receipt.checks.is_empty() || !receipt.unproved.is_empty() || receipt.review.is_some();
-    if has_work || has_proof {
-        // A turn with nothing left open is seen from its line alone.
-        let style = if is_all_proved(receipt) { GOOD } else { FAINT };
-        out.push(Line::new(&"─".repeat(width), style));
+    if !(has_work || has_proof) {
+        return out.push(files(receipt, facts(receipt, ms), width));
     }
+    let first = out.len();
     let folds = !is_open && hides(receipt);
     for check in receipt.checks.iter().filter(|check| !folds || check.exit_code != 0) {
         let passed = check.exit_code == 0;
-        let mut result = Line::default();
-        if let Some(summary) = &check.summary {
-            result.push(&format!("{}  ", one_line(summary)), SOFT);
+        let summary = check.summary.as_deref().map(one_line).unwrap_or_default();
+        // A result that says it in a word or two stands where the word would.
+        let is_short = !summary.is_empty() && text::width(&summary) < VERBS;
+        let (word, style) = if passed { ("Passed", GOOD) } else { ("Failed", BAD) };
+        let word = if is_short { &summary } else { word };
+        let mut end = Line::default();
+        if !passed {
+            end.push(&format!("exit {}", check.exit_code), BAD);
         }
-        result.push(&format!("exit {}", check.exit_code), if passed { SOFT } else { BAD });
-        let (verb, style) = if passed { ("Proved", GOOD) } else { ("Failed", BAD) };
-        out.push(ledger(verb, style, &one_line(&check.command), TEXT, &result, width));
+        if !is_short && !summary.is_empty() {
+            end.push(if end.is_empty() { "" } else { GAP }, TEXT);
+            end.push(&summary, SOFT);
+        }
+        out.push(proof(word, style, &one_line(&check.command), &end, width));
     }
     if folds {
         let passed: Vec<_> = receipt.checks.iter().filter(|check| check.exit_code == 0).collect();
         // The last one saw the most of the work.
         let last = passed.last().map(|check| one_line(&check.command)).unwrap_or_default();
-        let result = Line::new(&format!("and {} more", passed.len() - 1), SOFT);
-        out.push(ledger("Proved", GOOD, &last, TEXT, &result, width));
+        let more = Line::new(&format!("and {} more", passed.len() - 1), SOFT);
+        out.push(proof("Passed", GOOD, &last, &more, width));
     }
-    let mut say = |verb: &str, style, words: &str| {
-        let label = Line::new(&format!("{verb:<VERBS$}"), style);
-        let indent = Line::new(&" ".repeat(VERBS), TEXT);
-        wrap(&Line::new(&text::prose(words).replace('\n', " "), TEXT), width, &label, &indent, out);
+    let mut say = |verb: &str, style: Style, words: &str| {
+        // What a reviewer is content with can be passed over.
+        let words =
+            Line::new(&text::prose(words).replace('\n', " "), if style == SOFT { SOFT } else { TEXT });
+        frame::fact(verb, style, &words, width, out);
     };
     if let Some(review) = &receipt.review {
-        say("Review", if review.passed { GOOD } else { WARN }, &review.summary);
+        say("Review", if review.passed { SOFT } else { WARN.bold() }, &review.summary);
     }
     for claim in &receipt.unproved {
-        say("Unproved", WARN, claim);
+        say("Unchecked", WARN, claim);
     }
     if has_work && receipt.checks.is_empty() && receipt.unproved.is_empty() {
-        say("Unproved", WARN, "Nothing was run to check this");
+        say("Unchecked", WARN, "Nothing was run to check this");
     }
-    if has_proof || has_work {
-        out.push(Line::default());
+    let has_failed = receipt.checks.iter().any(|check| check.exit_code != 0);
+    out[first].sign = Some(match receipt.checks.is_empty() {
+        _ if has_failed => signs::NOT_PROVED,
+        true => signs::UNCHECKED,
+        false => signs::PROVED,
+    });
+    // How long it took and what it cost stand beside what was proved, or else in the last row.
+    let mut facts = facts(receipt, ms);
+    let fits = |facts: &Line| out[first].width() + facts.width() + 4 <= width;
+    if !fits(&facts) {
+        let price = receipt.cost.map(|cost| format!("  ·  {}", format::dollars(cost.usd)));
+        let brief = Line::new(&format!("{}{}", format::took(ms), price.unwrap_or_default()), SOFT);
+        facts = if fits(&brief) { brief } else { facts };
     }
-    out.push(total(receipt, ms, width));
+    if fits(&facts) {
+        push_right(&mut out[first], &std::mem::take(&mut facts), width - 1);
+    }
+    if !receipt.checks.is_empty() {
+        // The proof is a row of its color, which one finds without reading.
+        let paper = if has_failed { Paper::Removed } else { Paper::Passed };
+        let first = &mut out[first];
+        first.restyle(0, first.text.len(), |style| style.on(paper));
+        first.fill = TEXT.on(paper);
+    }
+    if !(is_told && facts.is_empty()) {
+        let receipt =
+            if is_told { &Receipt { files: FileCount::default(), ..receipt.clone() } } else { receipt };
+        out.push(files(receipt, facts, width));
+    }
+}
+
+/// `5 passed   pytest -q`
+fn proof(word: &str, style: Style, command: &str, end: &Line, width: usize) -> Line {
+    let mut line = frame::label(word, if style == BAD { style.bold() } else { style });
+    let room = width.saturating_sub(line.width() + end.width() + GAP.len());
+    line.push(&text::shorten(command, room), TEXT);
+    if !end.is_empty() {
+        line.push(GAP, TEXT);
+        line.push_line(end);
+    }
+    line
+}
+
+fn push_right(line: &mut Line, end: &Line, width: usize) {
+    line.push(&" ".repeat(width.saturating_sub(line.width() + end.width()).max(1)), TEXT);
+    line.push_line(end);
+}
+
+/// `1m 12s   ·   $0.006 this turn`
+fn facts(receipt: &Receipt, ms: u64) -> Line {
+    let mut line = Line::new(&format::took(ms), SOFT);
+    if let Some(cost) = receipt.cost {
+        line.push(&format!("   ·   {} this turn", format::dollars(cost.usd)), SOFT);
+    }
+    line
 }
 
 /// Checked, every check passed, the reviewer is satisfied, and nothing is left to say.
@@ -70,8 +133,26 @@ pub fn is_all_proved(receipt: &Receipt) -> bool {
         && receipt.review.as_ref().is_none_or(|review| review.passed)
 }
 
-/// The key that takes the turn back, and what it does.
-pub const UNDO: &str = "u undo";
+/// What takes the turn back. A click on it does, and so does `u` in an empty prompt.
+pub const UNDO: &str = "/undo";
+
+/// `3 files changed  +40  −2`, for the head of the window.
+pub fn total(files: &FileCount, is_short: bool) -> Line {
+    let count = format::plural((files.changed + files.created + files.deleted) as usize, "file", "files");
+    let mut line = Line::new(&if is_short { count } else { format!("{count} changed") }, SOFT);
+    push_lines(&mut line, files);
+    line
+}
+
+fn push_lines(line: &mut Line, files: &FileCount) {
+    let mut gap = "  ";
+    for (count, sign, style) in [(files.lines_added, '+', GOOD), (files.lines_removed, '−', BAD)] {
+        if count > 0 {
+            line.push(&format!("{gap}{sign}{}", format::count(count)), style);
+            gap = " ";
+        }
+    }
+}
 
 /// `3 changed, 1 deleted  +40 −2`, or nothing when nothing changed.
 pub fn in_short(files: &FileCount) -> String {
@@ -88,8 +169,8 @@ pub fn in_short(files: &FileCount) -> String {
     out.join(", ")
 }
 
-/// `3 changed, 1 deleted  +40 −2   u undo` on the left, the price on the right.
-fn total(receipt: &Receipt, ms: u64, width: usize) -> Line {
+/// `3 changed, 1 deleted   +40  −2   /undo` on the left, and `facts` on the right.
+fn files(receipt: &Receipt, mut facts: Line, width: usize) -> Line {
     let files = &receipt.files;
     let mut line = Line::default();
     let counts = [(files.changed, "changed"), (files.created, "new"), (files.deleted, "deleted")];
@@ -98,26 +179,17 @@ fn total(receipt: &Receipt, ms: u64, width: usize) -> Line {
         line.push(&format!("{} {name}", format::count(*count)), TEXT);
     }
     if !line.is_empty() {
-        if files.lines_added > 0 {
-            line.push(&format!("  +{}", format::count(files.lines_added)), GOOD);
-        }
-        if files.lines_removed > 0 {
-            line.push(&format!("  −{}", format::count(files.lines_removed)), BAD);
-        }
-        line.push("   ", TEXT);
-        line.push(UNDO, SOFT);
+        line.push(" ", TEXT);
+        push_lines(&mut line, files);
+        line.push(GAP, TEXT);
+        line.push(UNDO, ACCENT.bold());
     }
-    let mut right = Line::new(&format::took(ms), SOFT);
-    if let Some(rate) = receipt.usage.cache_hit_rate() {
-        right.push(&format!("   {:.0}% cached", rate * 100.0), SOFT);
-    }
-    let price = receipt.cost.map(|cost| format!("   {}", format::dollars(cost.usd))).unwrap_or_default();
-    if line.width() + right.width() + price.len() + 2 > width {
+    if line.width() + facts.width() + GAP.len() > width {
         // The price is what a receipt is for; the rest makes room.
-        right = Line::default();
+        facts = Line::new(&receipt.cost.map(|cost| format::dollars(cost.usd)).unwrap_or_default(), SOFT);
     }
-    right.push(&price, TEXT.bold());
-    line.push(&" ".repeat(width.saturating_sub(line.width() + right.width()).max(1)), TEXT);
-    line.push_line(&right);
+    if !facts.is_empty() {
+        push_right(&mut line, &facts, width);
+    }
     line
 }

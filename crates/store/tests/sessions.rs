@@ -69,6 +69,8 @@ fn resuming_goes_on_where_it_stopped() {
         name: name.into(),
         model: "model-c".into(),
         task: "help".into(),
+        kind: Some("general".into()),
+        folder: None,
     };
     add(&session, helper("helper"));
     let agent = session.append(Some("helper"), spent("model-c", 7, None)).unwrap();
@@ -947,7 +949,7 @@ fn a_session_remembers_its_swarm_and_a_fork_has_none() {
     step(SwarmStep::Started { plan, home: "/copies".into(), base: "b0".into(), left_out: vec![] });
     let (task, model) = ("a".to_owned(), "m".to_owned());
     step(SwarmStep::TaskStarted { task: task.clone(), agent: "a2".into(), model, attempt: Attempt::First });
-    let cost = Some(Cost { usd: 0.25, reported: true });
+    let cost = Some(Cost::reported(0.25));
     let paid =
         EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 };
     assert!(session.append(Some("a2"), paid).unwrap().unsaved.is_none());

@@ -32,6 +32,8 @@ pub struct Limits {
 pub struct Spent {
     pub usage: Usage,
     pub usd: f64,
+    /// Of a plan. They paid for a part of `usd`, or for all of it.
+    pub credits: f64,
     /// Some calls had no price, so the real sum is higher.
     pub incomplete: bool,
     pub calls: u64,
@@ -46,6 +48,8 @@ pub(crate) struct Reading {
     /// Calls whose price we worked out ourselves, and calls without any.
     pub estimated: u64,
     pub unpriced: u64,
+    /// Calls that something else than the credits of a plan paid for.
+    pub in_dollars: u64,
 }
 
 pub(crate) struct Meter {
@@ -59,6 +63,7 @@ struct State {
     spent: Spent,
     estimated: u64,
     unpriced: u64,
+    in_dollars: u64,
     /// In billionths of a dollar, because ten thousand small sums must add up exactly.
     spent_nano: u64,
     reserved_nano: u64,
@@ -186,7 +191,12 @@ impl Meter {
 
     pub fn read(&self) -> Reading {
         let state = lock(&self.state);
-        Reading { spent: state.spent, estimated: state.estimated, unpriced: state.unpriced }
+        Reading {
+            spent: state.spent,
+            estimated: state.estimated,
+            unpriced: state.unpriced,
+            in_dollars: state.in_dollars,
+        }
     }
 
     pub fn spent(&self) -> Spent {
@@ -236,7 +246,7 @@ impl Reservation {
     pub fn settle(self, usage: Usage, reported: Option<Cost>, price: Option<Price>) -> Option<Cost> {
         let cost = reported.or_else(|| {
             let usd = price_of(&price?, usage.input, usage.cache_read, usage.output) as f64 / 1e9;
-            Some(Cost { usd, reported: false })
+            Some(Cost::estimated(usd))
         });
         let mut state = lock(&self.meter.state);
         state.spent.usage += usage;
@@ -246,6 +256,9 @@ impl Reservation {
             Some(cost) => {
                 state.spent_nano += nano(cost.usd);
                 state.estimated += u64::from(!cost.reported);
+                state.spent.credits += cost.paid.map_or(0.0, |paid| paid.credits);
+                let is_in_dollars = cost.usd > 0.0 && !cost.paid.is_some_and(|paid| paid.whole);
+                state.in_dollars += u64::from(is_in_dollars);
             }
             None => {
                 state.spent.incomplete = true;
@@ -311,7 +324,7 @@ mod tests {
     }
 
     fn reported(usd: f64) -> Option<Cost> {
-        Some(Cost { usd, reported: true })
+        Some(Cost::reported(usd))
     }
 
     fn dollars_limit(usd: f64) -> Limits {

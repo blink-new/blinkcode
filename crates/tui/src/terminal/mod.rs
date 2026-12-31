@@ -1,6 +1,7 @@
 //! The real terminal: its modes, its keys, and the loop between it and the screen.
 
 mod clipboard;
+mod door;
 mod editor;
 mod finder;
 mod inbox;
@@ -19,7 +20,10 @@ use std::{
     collections::VecDeque,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -27,6 +31,7 @@ use std::{
 use blinkcode_protocol::Command;
 
 pub use clipboard::{Copied, base64};
+pub use door::{Door, Entrance};
 use finder::Finder;
 pub use finder::Host;
 use inbox::{Batch, Message};
@@ -41,7 +46,7 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, history,
+    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
     input::Input, own, shortcuts, small, theme::Wish, words::Words,
 };
 
@@ -50,6 +55,8 @@ use crate::{
 const FRAME: Duration = Duration::from_millis(14);
 /// How long the first frame waits for the terminal to say its colors.
 const PATIENCE: Duration = Duration::from_millis(30);
+/// A line that takes longer for a frame is a slow one.
+const SLOW: Duration = Duration::from_millis(60);
 /// Events are handled in pieces of this length, so that a key never waits for long.
 const SLICE: Duration = Duration::from_millis(6);
 
@@ -125,11 +132,11 @@ impl Setup {
 pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
-    /// The person wants to go on with that session, or to begin a new one.
-    Switched(Option<String>),
+    /// The person wants to go on with that session, or to begin a new one. What they wrote since comes along.
+    Switched { session: Option<String>, draft: Words },
     /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
     /// the last prompt still waits for its answer.
-    Elsewhere { draft: String, goes_on: bool },
+    Elsewhere { draft: Words, goes_on: bool },
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
@@ -140,6 +147,12 @@ fn elsewhere(app: &App) -> Ended {
     let (draft, goes_on) = app.left_behind();
     Ended::Elsewhere { draft, goes_on }
 }
+
+/// The large name of the first screen has moved.
+static HAS_MOVED: AtomicBool = AtomicBool::new(false);
+
+/// Typed while one session ended, and not read yet by the next.
+static TYPED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// End the program the way this signal would have.
 pub fn end_by(signal: i32) -> ! {
@@ -158,8 +171,15 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         kind => kind,
     };
     modes::leave_out_mouse(setup.no_mouse);
+    let typed = std::mem::take(&mut *TYPED.lock().unwrap_or_else(PoisonError::into_inner));
+    if !typed.is_empty() {
+        inbox.bytes(&typed);
+    }
     let system = system::System::open(kind, setup.log.as_deref(), inbox)?;
     let (cols, rows) = system.size();
+    if kind == Kind::Inline {
+        app.set_inline();
+    }
     let mut window = Window {
         system: &system,
         writer: Writer::start(inbox)?,
@@ -200,6 +220,11 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
             models.system(Message::Models(known, more_come));
         });
     });
+    let (host, ideas) = (Arc::clone(&setup.host), inbox.clone());
+    thread::spawn(move || host.idea().into_iter().for_each(|idea| ideas.system(Message::Idea(idea))));
+    // Once in the life of the program, where there are colors for it.
+    let is_first = !HAS_MOVED.swap(true, Ordering::SeqCst);
+    app.let_name_move(is_first && kind == Kind::Modern && matches!(setup.depth, Depth::Many | Depth::True));
     let result = window.run(&mut app, &mut send);
     if let Some(inline) = window.inline.take() {
         // Everything stays where it can be read, and the shell goes on below it.
@@ -212,7 +237,12 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         let _ = system::write_all(small::FORGET_ALL);
     }
     window.writer.stop();
-    system.close(inbox);
+    let goes_on = matches!(result, Ok(Ended::Switched { .. } | Ended::Elsewhere { .. }));
+    let mut typed = window.parser.take_rest();
+    typed.extend(system.close(inbox, goes_on));
+    if goes_on {
+        *TYPED.lock().unwrap_or_else(PoisonError::into_inner) = typed;
+    }
     window.saver.finish();
     result
 }
@@ -365,7 +395,10 @@ impl Window<'_> {
             for effect in app.take_effects() {
                 match effect {
                     Effect::Quit => return Ok(Ended::Left),
-                    Effect::Switch(session) => return Ok(Ended::Switched(session)),
+                    Effect::Switch(session) => {
+                        let (draft, _) = app.left_behind();
+                        return Ok(Ended::Switched { session, draft });
+                    }
                     Effect::FindSessions { asked, query } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -387,6 +420,13 @@ impl Window<'_> {
                         });
                     }
                     Effect::Remember { words, is_own } => self.remember(app, words, is_own),
+                    Effect::KeepDraft { name, draft } => {
+                        let folder = app.folder().to_owned();
+                        self.write_beside_history(move |path| drafts::keep(path, &folder, &name, draft));
+                    }
+                    Effect::DropDraft(name) => {
+                        self.write_beside_history(move |path| drafts::drop_one(path, &name));
+                    }
                     Effect::Copy { text, what } => self.copy(text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
@@ -464,6 +504,16 @@ impl Window<'_> {
                         thread::spawn(move || {
                             let said = host.server(&name, order).unwrap_or_else(|why| why);
                             inbox.system(Message::Said(said));
+                        });
+                    }
+                    Effect::Usage { days } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
+                    }
+                    Effect::Changelog => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::Show("What is new".to_owned(), host.changelog()));
                         });
                     }
                     Effect::Status => {
@@ -576,8 +626,15 @@ impl Window<'_> {
         for message in system {
             match message {
                 // When the terminal answers, that says more than that we wrote it.
+                Message::Written if self.drawn_at.is_some_and(|at| at.elapsed() > SLOW) => {
+                    // Over such a line movement would only get in the way of what is typed.
+                    app.let_name_move(false);
+                    if !self.answers {
+                        app.shown();
+                    }
+                }
                 Message::Written if !self.answers => app.shown(),
-                Message::Written => {}
+                Message::Written | Message::Page(..) => {}
                 Message::Resized => self.is_dirty = true,
                 Message::Continued => {
                     self.screen.forget();
@@ -614,12 +671,32 @@ impl Window<'_> {
                     app.set_models(models, more_come);
                     self.is_dirty = true;
                 }
+                Message::Payer(payer) => {
+                    app.set_payer(payer);
+                    self.is_dirty = true;
+                }
+                Message::Idea(idea) => {
+                    app.suggest(&idea);
+                    self.is_dirty = true;
+                }
+                Message::News(news) => {
+                    app.set_news(&news);
+                    self.is_dirty = true;
+                }
+                Message::Show(title, words) => {
+                    app.open_words(&title, &words);
+                    self.is_dirty = true;
+                }
                 Message::Look(look) => {
                     app.set_look(look);
                     self.is_dirty = true;
                 }
-                Message::WithoutSandbox => {
-                    app.without_sandbox();
+                Message::PullRequest(pull) => {
+                    app.set_pull_request(pull);
+                    self.is_dirty = true;
+                }
+                Message::Sandbox(holds) => {
+                    app.set_sandbox(holds);
                     self.is_dirty = true;
                 }
                 Message::Preview { request_id, path, change } => {
@@ -656,7 +733,11 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Status(more) => {
-                    app.show_status(&more);
+                    app.show_status(more);
+                    self.is_dirty = true;
+                }
+                Message::Usage(news) => {
+                    app.learn_usage(news);
                     self.is_dirty = true;
                 }
                 Message::Hooks(hooks) => {
@@ -910,10 +991,15 @@ impl Window<'_> {
     }
 
     fn remember(&self, app: &App, words: Words, is_own: bool) {
-        let Some(path) = self.history.clone() else { return };
         let folder = app.folder().to_owned();
-        // A full disk costs the history, not the work.
-        self.saver.add(move || drop(history::add(&path, &folder, &words, is_own)));
+        self.write_beside_history(move |path| history::add(path, &folder, &words, is_own));
+    }
+
+    /// A full disk costs the history, not the work.
+    fn write_beside_history(&self, write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static) {
+        if let Some(path) = self.history.clone() {
+            self.saver.add(move || drop(write(&path)));
+        }
     }
 
     fn read_dropped(&self, text: String, paths: Vec<String>) {

@@ -37,7 +37,7 @@ impl Places {
         let col = match mouse.row {
             above if above < self.transcript.0 => 0,
             _ if row > last => usize::MAX - 1,
-            _ => mouse.col.saturating_sub(self.left),
+            _ => (mouse.col + self.spots[row.min(last)].col).saturating_sub(self.left),
         };
         Some(Point { col, ..self.spots[row.min(last)] })
     }

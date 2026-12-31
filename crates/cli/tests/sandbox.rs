@@ -9,7 +9,10 @@ mod support;
 
 use std::{path::Path, time::Duration};
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal, TerminalOptions,
+    look::{is_chosen, is_idle},
+};
 use serde_json::{Value, json};
 use support::{calls::*, *};
 
@@ -399,9 +402,9 @@ async fn a_run_says_what_holds_its_commands() {
         say(&terminal, "hi");
         terminal.wait_for("Hello.").unwrap();
         if is_shown {
-            terminal.wait_for("no sandbox").unwrap();
+            terminal.wait_for("No sandbox").unwrap();
         }
-        assert_eq!(terminal.screen().contains("no sandbox"), is_shown, "{}", terminal.screen());
+        assert_eq!(terminal.screen().contains("No sandbox"), is_shown, "{}", terminal.screen());
     }
 }
 
@@ -494,11 +497,11 @@ async fn a_remembered_sandbox_that_is_gone_is_noticed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_shows_the_mode_it_starts_in() {
     let stage = Stage::apart().await;
-    for (args, mode) in [(&[][..], "Edits freely"), (ASKS, "Asks first"), (GO_ON, "No questions")] {
+    for (args, mode) in [(&[][..], "Accept edits"), (ASKS, "Ask first"), (GO_ON, "Full access")] {
         let terminal = open(&stage, args);
         terminal.wait_for(mode).unwrap();
         let drawn = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
-        assert!(mode == "Asks first" || !drawn.contains("Asks first"), "{args:?}");
+        assert!(mode == "Ask first" || !drawn.contains("Ask first"), "{args:?}");
     }
 }
 
@@ -720,7 +723,7 @@ async fn a_stop_ends_everything_a_command_started() {
                 }
             }
         };
-        let silent = tokio::time::timeout(Duration::from_secs(20), silent).await;
+        let silent = tokio::time::timeout(HANGS, silent).await;
         assert!(silent.is_ok(), "something still runs: {args:?}");
     }
 }
@@ -1114,6 +1117,31 @@ async fn single_places_are_opened_and_closed_for_commands() {
     assert!(ended.stderr.contains(told), "{}", ended.stderr);
 }
 
+/// F-0471: a file with keys is a question, and here nobody can answer it. Who names the file has answered it,
+/// and who names the folder around it hasn't.
+#[tokio::test]
+async fn a_file_with_keys_that_is_named_itself_can_be_read() {
+    let stage = Stage::apart().await;
+    stage.write("named.pem", "KEY=named\n");
+    stage.write("other.pem", "KEY=other\n");
+    let settings = json!({"sandbox": {"readable": [stage.project.path(), "named.pem"]}});
+    at_home(&stage, "blinkcode/settings.json", &settings.to_string());
+    let read = |name: &str| ("Read", json!({"file_path": stage.project.path().join(name)}));
+    let calls = [
+        read("named.pem"),
+        run("cat named.pem"),
+        ("Grep", json!({"pattern": "KEY=", "output_mode": "content"})),
+        read("other.pem"),
+        run("cat other.pem"),
+        ("Write", json!({"file_path": stage.project.path().join("named.pem"), "content": "changed"})),
+    ];
+    let got = call_with(&stage, &["-p", "go", "--permission-mode", "default"], &calls).await;
+    assert!(got[..3].iter().all(|text| text.contains("KEY=named")), "{got:#?}");
+    assert!(!got.concat().contains("KEY=other"), "{got:#?}");
+    assert!(got[3].contains("can hold keys") && got[4].contains("can hold keys"), "{got:#?}");
+    assert_eq!(stage.read("named.pem"), "KEY=named\n", "{got:#?}");
+}
+
 /// F-0471: who opens a folder around a place with keys doesn't open that place. It has to be named itself.
 #[tokio::test]
 async fn a_home_that_is_readable_keeps_its_keys() {
@@ -1191,15 +1219,14 @@ fn open(stage: &Stage, args: &[&str]) -> Terminal {
 
 /// A question takes no key before the person had a moment to see it.
 fn say_yes(terminal: &Terminal) {
-    let is_ready = |line: &str| line.contains("1  Yes") && line.trim_end().ends_with(" y");
-    terminal.wait_until("a question that takes a key", |screen| screen.lines().any(is_ready)).unwrap();
+    terminal.wait_until("a question that takes a key", |screen| is_chosen(screen, "1 Yes")).unwrap();
     terminal.type_text("y").unwrap();
 }
 
 fn say(terminal: &Terminal, text: &str) {
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
+    terminal.wait_for_marked(text).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
 

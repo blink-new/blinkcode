@@ -2,7 +2,8 @@
 //! after `/`, earlier prompts after Ctrl+R.
 
 use crate::{
-    style::{ACCENT, SOFT, TEXT},
+    look::signs::GAP,
+    style::{SOFT, TEXT},
     text::{self, Line},
 };
 
@@ -15,6 +16,8 @@ pub enum Kind {
     Command,
     /// What may follow a command.
     Argument,
+    /// A command or skill of the person's own in the middle of a prompt.
+    Skill,
     History,
     /// Prompts of this session, to go back to.
     Turn,
@@ -30,6 +33,8 @@ pub struct Item {
     pub detail: String,
     /// More has to follow it, so choosing it doesn't send anything yet.
     pub wants_more: bool,
+    /// The label together with another name that it is found by.
+    pub also: Option<String>,
 }
 
 #[derive(Debug)]
@@ -47,18 +52,35 @@ pub struct Menu {
     pub is_searching: bool,
     /// Stays the same while the list is open, so that nothing jumps while it changes.
     height: usize,
-    /// More items are on their way. The row that says so stays, empty, when they are there.
-    grows: Option<bool>,
+    /// More items are on their way.
+    grows: bool,
+    /// A row below the others says what isn't shown. It stays, empty, when everything is.
+    has_foot: bool,
 }
 
 impl Item {
     pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { label: label.into(), value: None, detail: detail.into(), wants_more: false }
+        Self { label: label.into(), value: None, detail: detail.into(), wants_more: false, also: None }
     }
 
     /// Choosing it doesn't send anything yet.
     pub fn that_wants_more(self, wants_more: bool) -> Self {
         Self { wants_more, ..self }
+    }
+
+    /// It is found by this name, too.
+    pub fn that_is(self, other: &str) -> Self {
+        let also = (!other.is_empty() && other != self.label).then(|| format!("{} {other}", self.label));
+        Self { also, ..self }
+    }
+
+    /// Of a command, without its slash.
+    pub fn sought_name(&self) -> &str {
+        self.label.trim_start_matches('/')
+    }
+
+    pub fn sought(&self) -> &str {
+        self.also.as_deref().unwrap_or(&self.label).trim_start_matches('/')
     }
 }
 
@@ -74,7 +96,8 @@ impl Menu {
             asked: 0,
             is_searching: false,
             height: HEIGHT,
-            grows: None,
+            grows: false,
+            has_foot: false,
         }
     }
 
@@ -89,7 +112,8 @@ impl Menu {
     }
 
     pub fn grows(&mut self, more_come: bool) {
-        self.grows = (more_come || self.grows.is_some()).then_some(more_come);
+        self.grows = more_come;
+        self.has_foot |= more_come;
     }
 
     pub fn has_moved(&self) -> bool {
@@ -115,6 +139,7 @@ impl Menu {
     pub fn show(&mut self, items: Vec<Item>, is_new_query: bool) {
         let marked = self.marked().filter(|_| self.has_moved && !is_new_query).map(|item| item.label.clone());
         self.items = items;
+        self.has_foot |= self.items.len() > self.height;
         self.selected =
             marked.and_then(|label| self.items.iter().position(|item| item.label == label)).unwrap_or(0);
         self.has_moved &= !is_new_query;
@@ -152,16 +177,24 @@ impl Menu {
                 (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
                 (false, Kind::History) => "Nothing like this in the history",
                 (false, Kind::Turn) => "No prompt of this session fits",
+                (false, Kind::Skill) => "No skill fits",
                 (false, Kind::Own) => "Nothing begins like this",
             };
             rows.push(Line::new(what, SOFT));
         }
         rows.resize(self.height, Line::default());
-        let more = |more_come| if more_come { "The models of your account are still coming" } else { "" };
-        rows.extend(self.grows.map(|more_come| Line::new(more(more_come), SOFT)));
+        rows.extend(self.has_foot.then(|| self.foot(first)));
         let mark = (!self.items.is_empty()).then(|| self.selected - first);
         (rows, mark)
     }
-}
 
-pub const MARK: (&str, crate::style::Style) = ("›", ACCENT);
+    /// `12 more ↓`, counted from the first one that is shown.
+    fn foot(&self, first: usize) -> Line {
+        let below = self.items.len().saturating_sub(first + self.height);
+        let mut parts = Vec::new();
+        parts.extend((first > 0).then(|| format!("{first} more ↑")));
+        parts.extend((below > 0).then(|| format!("{below} more ↓")));
+        parts.extend(self.grows.then(|| "The models of your account are still coming".to_owned()));
+        Line::new(&parts.join(GAP), SOFT)
+    }
+}

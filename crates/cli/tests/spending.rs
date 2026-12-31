@@ -5,7 +5,7 @@ mod support;
 
 use std::{path::PathBuf, sync::Arc};
 
-use blinkcode_testkit::{RecordedRequest, Reply};
+use blinkcode_testkit::{RecordedRequest, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 use tokio::sync::Barrier;
@@ -152,7 +152,7 @@ async fn only_a_limit_of_ones_own_can_be_lifted() {
     let company = stage.home.path().join("company");
     let more = [("BLINKCODE_TEST_SYSTEM_FOLDER", company.to_str().unwrap())];
     let terminal = open(&stage, &[], &more);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "read it");
     terminal.wait_for("Stopped at the budget").unwrap();
     assert!(terminal.screen().contains("is reached"), "{}", terminal.screen());

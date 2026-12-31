@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{changes::Since, shortcuts, theme};
+use crate::{changes::Since, shortcuts, theme, transcript::View};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,9 +44,12 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
+    builtin("steps", &["todos", "todo"], "", "The steps of the work above the prompt, or away"),
+    builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
     builtin("context", &[], "", "What fills the window of the model, and what your own set-up adds"),
+    builtin("changelog", &["release-notes", "news"], "", "What is new in this version and those before"),
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
     builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
     builtin("model", &["models"], "name", "Go on with another model"),
@@ -87,7 +90,7 @@ pub const BUILTINS: &[Builtin] = &[
 ];
 
 /// A choice that may follow a command.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Choice {
     pub value: String,
     /// What the person reads, when that isn't the value itself.
@@ -95,6 +98,36 @@ pub struct Choice {
     pub detail: String,
     /// A model that can't be shown pictures. False also when nobody says.
     pub is_blind: bool,
+    /// What it is, when it is a model.
+    pub model: Option<Model>,
+}
+
+/// What is known about a model, for the page to choose one on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Model {
+    /// `Kimi K3.2 Flash`
+    pub name: String,
+    /// What requests call it. A short name may stand for it.
+    pub id: String,
+    pub window: Option<u64>,
+    pub price: Option<Price>,
+    /// The levels it knows, the lowest first.
+    pub efforts: Vec<Effort>,
+    /// In a few words, such as what it can look at.
+    pub about: String,
+    /// The computer that gets what is sent to it.
+    pub host: String,
+    /// Why it can't be used right now.
+    pub unavailable: Option<String>,
+}
+
+/// Dollars for a million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Price {
+    pub read: f64,
+    /// For what it has read before.
+    pub cached: f64,
+    pub written: f64,
 }
 
 /// The ready parts of the line under the prompt.
@@ -117,6 +150,11 @@ pub const LINE_PARTS: &[(&str, &str)] = &[
 pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     match find(name).map(|builtin| builtin.name) {
         Some("theme") => theme::THEMES,
+        Some("view") => &[
+            ("normal", "Each call is a row, with changes and failures open"),
+            ("verbose", "The whole output of every call, and what the model thought"),
+            ("focus", "Only prompts and what came of them"),
+        ],
         Some("statusline") => LINE_PARTS,
         Some("diff") => &[
             ("commit", "Since the last commit, with new files"),
@@ -137,7 +175,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
             ("accept-edits", "Edits inside the project go through, the rest asks"),
             ("plan", "Reads and thinks, and ends with a plan"),
             ("auto", "Works in the sandbox by itself, asks to leave it"),
-            ("dont-ask", "Never asks, and refuses what no rule allows"),
+            ("dont-ask", "Runs what your rules allow, and refuses the rest"),
         ],
         _ => &[],
     }
@@ -148,6 +186,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
 pub enum Asked {
     Help,
     Status,
+    Changelog,
     Usage,
     Login,
     Logout,
@@ -168,6 +207,8 @@ pub enum Asked {
     Redo,
     Plan,
     Agents,
+    Steps,
+    View(View),
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
@@ -197,11 +238,17 @@ pub fn read(line: &str) -> Asked {
         "logout" => Asked::Logout,
         "plan" => Asked::Plan,
         "status" => Asked::Status,
+        "changelog" => Asked::Changelog,
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
         "statusline" => Asked::Line(rest.to_owned()),
         "agents" => Asked::Agents,
+        "steps" => Asked::Steps,
+        // Its other names are the views themselves.
+        "view" => {
+            View::named(if rest.is_empty() { name } else { rest }).map_or_else(|| wrong(builtin), Asked::View)
+        }
         "trust" => Asked::Trust,
         "hooks" => Asked::Hooks,
         "context" => Asked::Engine(Command::Context),

@@ -75,6 +75,7 @@ Add a row when you add a crate. Dependencies point one way: front ends → engin
 
 ## Pull requests
 
+- What people notice gets its lines in a file of its own in [changes](changes/README.md), and never in `CHANGELOG.md`.
 - One feature or fix, with its test. Branch names describe the change: `feat/session-resume`, `fix/sse-split-utf8`.
 - The title says what a user gets, in the form `feat(tui): …` or `fix(models): …`.
 - The body says what changed, how it was proved, and what is left out. A change to the screen shows it.

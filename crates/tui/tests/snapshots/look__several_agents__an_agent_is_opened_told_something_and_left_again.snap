@@ -3,25 +3,25 @@ source: crates/tui/tests/look.rs
 expression: "press(&mut app, Code::Char('t'), true)"
 ---
 
-    3 agents   2 working   1 done
-
-    Working
-  ▸ orders            I read orders.rs                                     7s    $0.00
-  ▸ invoices          I read invoices.rs                                   5s    $0.00
-
-    Done
-  ✓ users             Moved it                                             2s    $0.00
+      B   Blink Code
 
 
+          3 agents   2 working   1 done
+
+          Working
+      ▸   orders      I read orders.rs                                              7s
+      ▸   invoices    I read invoices.rs                                            5s
+
+          Done
+      ✓   users       Moved it                                                      2s
 
 
 
 
+     ▂▄▆  Thinking    9s    esc to stop
 
-  ▍ Thinking  9s                                                           esc to stop
 
-  ────────────────────────────────────────────────────────────────────────────────────
+      ›    Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back
 
-  › Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back
 
-    Asks first      2 agents                                                     $0.00
+          ▸▸ Ask first on    2 agents                                       0% context

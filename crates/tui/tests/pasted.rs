@@ -134,7 +134,7 @@ fn the_mark_survives_cutting() {
         person.types("why ");
         person.app.input(Input::Paste(long.clone()));
         person.ctrl('u');
-        assert!(person.screen().contains("Ask for anything"));
+        assert!(person.screen().contains("What should we work on?"));
         person.ctrl(if undoes { '_' } else { 'y' });
         person.press(Code::Backspace);
         person.press(Code::Enter);
@@ -215,7 +215,7 @@ fn a_message_to_an_agent_is_marked_whole() {
 #[test]
 fn what_came_through_a_pipe_is_marked() {
     let mut person = Person::new();
-    person.app.begin_with("yes");
+    person.app.begin_with(&Words::brought("yes"));
     person.types(" what is that?");
     person.press(Code::Enter);
     assert_eq!(sent(&mut person), [("yes".into(), true), (" what is that?".into(), false)]);

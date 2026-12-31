@@ -1,0 +1,39 @@
+---
+source: crates/tui/tests/look.rs
+expression: "screen_after(\"receipt\", (120, 36), ask_for_a_model)"
+---
+
+      B   Blink Code   ~/code/orders   on main                           2 files changed  +40 −2   /diff turn  /undo
+
+
+          Choose a model
+
+
+      ›    Type a model or its maker
+
+
+                                                                   USD per million tokens
+          Model                            Context        Input         Cached        Output        Cost to switch
+          ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+          Kimi K3.2 Flash                       1M        $0.30         $0.006         $1.20               $0.0134
+
+      ›   DeepSeek V4.1 Flash  Current          1M        $0.25         $0.005         $1.00               $0.0000
+
+          GLM 5.4                               1M        $1.40          $0.18         $4.40               $0.0624
+
+
+
+
+          ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+          DeepSeek V4.1 Flash   ·   deepseek/deepseek-v4.1-flash   ·   sees pictures
+
+          This session runs on it
+
+          Thinks   no thinking  low  high  max
+
+
+          ↑↓ move    ← → thinks    enter switch    esc cancel
+
+          DeepSeek V4.1 Flash  high    ▸▸ Ask first on    1 agent                                         5% context

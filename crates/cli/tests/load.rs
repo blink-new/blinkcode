@@ -43,7 +43,18 @@ fn repository(stage: &Stage) {
     stage.write("AGENTS.md", &"Use four spaces.\n".repeat(200));
 }
 
-/// From the start of the program until the model has the first request.
+/// The limit is for a machine that starts the smallest program in this time. GitHub's differ by half, and a
+/// slower one gets as much more as it is slower: so what fails here is our code and not the machine.
+const BARE: Duration = Duration::from_micros(600);
+
+fn bare_start() -> Duration {
+    let start = Instant::now();
+    assert!(Command::new("true").status().unwrap().success());
+    start.elapsed()
+}
+
+/// From the start of the program until the model has the first request. The best of many counts, and
+/// before each of them the smallest program is started, so that both meet the same machine.
 #[tokio::test]
 #[ignore = "a limit: run with --release"]
 async fn the_first_request_leaves_within_30_ms() {
@@ -51,9 +62,10 @@ async fn the_first_request_leaves_within_30_ms() {
     repository(&stage);
     // The mode depends on the sandbox, which is tried out beside the rest and remembered.
     for args in [&["-p", "hi"][..], &["-p", "hi", "--permission-mode", "default"]] {
-        let mut times = Vec::new();
-        for _ in 0..21 {
+        let (mut times, mut bare) = (Vec::new(), Vec::new());
+        for _ in 0..41 {
             stage.model.push(Reply::text("Hi."));
+            bare.push(bare_start());
             let start = Instant::now();
             let ended = stage.run(args).await;
             assert_eq!(ended.code, Some(0), "{}", ended.stderr);
@@ -61,9 +73,15 @@ async fn the_first_request_leaves_within_30_ms() {
                 stage.model.requests().into_iter().rfind(|request| request.path.ends_with("completions"));
             times.push(asked.unwrap().at - start);
         }
-        let middle = middle(times);
-        println!("start to first request with {args:?}: {middle:?} in the middle");
-        assert!(middle < Duration::from_millis(30), "{middle:?}");
+        let (best, bare_best) = (*times.iter().min().unwrap(), *bare.iter().min().unwrap());
+        let limit =
+            Duration::from_millis(30).mul_f64((bare_best.as_secs_f64() / BARE.as_secs_f64()).max(1.0));
+        println!("start to first request with {args:?}: {best:?} at best, {:?} in the middle", middle(times));
+        println!(
+            "the smallest program: {bare_best:?} at best, {:?} in the middle, so the limit is {limit:?}",
+            middle(bare)
+        );
+        assert!(best < limit, "{best:?}");
     }
 }
 
@@ -113,7 +131,7 @@ async fn a_tool_call_takes_10_ms() {
 #[cfg(unix)]
 #[ignore = "a limit: run with --release"]
 fn the_first_frame_is_there_within_50_ms() {
-    use blinkcode_testkit::{Answers, Terminal, TerminalOptions};
+    use blinkcode_testkit::{Answers, Terminal, TerminalOptions, look::is_idle};
     let home = tempfile::tempdir().unwrap();
     // Somebody who is signed in, and a network that swallows everything, as on a train. One that
     // refuses at once would bring the card about it in place of the prompt.
@@ -141,7 +159,7 @@ fn the_first_frame_is_there_within_50_ms() {
                     cols: 120,
                 };
                 let terminal = Terminal::start_with(options, answers.clone()).unwrap();
-                terminal.wait_for("Ask for anything").unwrap();
+                terminal.wait_until("an empty prompt", is_idle).unwrap();
                 terminal.elapsed()
             })
             .collect();
@@ -161,20 +179,20 @@ mod typing {
         thread,
     };
 
-    use blinkcode_testkit::{Key, Terminal};
+    use blinkcode_testkit::{Key, Terminal, look::is_idle};
 
     use super::{support::person::*, *};
 
     /// How long each key of a word takes to its letter on the screen. The word is taken away
     /// again. The terminal of the test looks every 5 ms, so up to that much is the test.
     fn keys(terminal: &Terminal, what: &str, word: &str) {
-        let mut typed = String::from("› ");
+        let mut typed = String::new();
         let mut times = Vec::new();
         for letter in word.chars() {
             typed.push(letter);
             let begun = Instant::now();
             terminal.type_text(&letter.to_string()).unwrap();
-            terminal.wait_for(&typed).unwrap();
+            terminal.wait_for_marked(&typed).unwrap();
             times.push(begun.elapsed());
             thread::sleep(Duration::from_millis(15));
         }
@@ -262,15 +280,15 @@ mod typing {
         });
         stage.write("d42/f0850/needle_in_the_hay.rs", "");
         let terminal = open(&stage, &[], &[]);
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         keys(&terminal, "while a million files are looked through", "@needleinthehay");
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         terminal.type_text("@needleinthehay").unwrap();
         terminal.wait_for("d42/f0850/needle_in_the_hay.rs").unwrap();
         let took = terminal.elapsed();
         println!("found among a million files after another {took:?}");
         terminal.press(Key::Ctrl('u')).unwrap();
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         keys(&terminal, "with all of them known", "@m999rs");
     }
 
@@ -298,7 +316,7 @@ mod typing {
         let words: String = (0..20_000).map(|n| format!("word{n} ")).collect();
         stage.model.push(Reply::text(&words).split_every(40).with_pause(Duration::from_millis(1)));
         let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         say(&terminal, "change it");
         terminal.wait_for("esc to stop").unwrap();
         keys(&terminal, "while they are read and changed", WORD);

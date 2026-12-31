@@ -21,6 +21,7 @@ use crate::{
     payer::{Help, SignedIn},
     servers::ServerOrder,
     trust::{HeldBack, Trusted},
+    usage::News,
 };
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
@@ -62,6 +63,10 @@ pub trait Host: Send + Sync {
     fn status(&self) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// Tell who pays and what the account says, and with `days` what was spent in the last ones. Each part as
+    /// soon as it is known. It may wait for the network.
+    fn usage(&self, _days: bool, _tell: &(dyn Fn(News) + Sync)) {}
 
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}
@@ -134,6 +139,16 @@ pub trait Host: Send + Sync {
     /// that is given back meanwhile. `true` when the session has to begin again with it.
     fn other_model(&self, _is_local: bool) -> Result<bool, String> {
         Err("There is no other model here".into())
+    }
+
+    /// What the empty prompt can suggest at the start. It may take a moment.
+    fn idea(&self) -> Option<String> {
+        None
+    }
+
+    /// For `/changelog`, in Markdown.
+    fn changelog(&self) -> String {
+        String::new()
     }
 
     /// What of the project waits for a yes right now. `None` when nothing new is known.

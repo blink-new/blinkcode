@@ -4,7 +4,10 @@
 
 mod support;
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal, TerminalOptions,
+    look::{has_choice, is_chosen, is_idle},
+};
 use serde_json::{Value, json};
 use support::*;
 
@@ -25,16 +28,16 @@ fn open(stage: &Stage) -> Terminal {
 }
 
 fn say(terminal: &Terminal, text: &str) {
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
+    terminal.wait_for_marked(text).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
 
 /// A question takes no key before the person had a moment to see it. Then its first choice is
 /// marked.
 fn wait_for_question(terminal: &Terminal, text: &str) -> String {
-    terminal.wait_until(text, |screen| screen.contains(text) && screen.contains("› 1  ")).unwrap()
+    terminal.wait_until(text, |screen| screen.contains(text) && is_chosen(screen, "1 ")).unwrap()
 }
 
 fn call(stage: &Stage, id: &str, name: &str, input: Value) {
@@ -93,13 +96,42 @@ async fn a_question_takes_a_choice_several_or_own_words() {
     terminal.press(Key::Enter).unwrap();
     wait_for_question(&terminal, "Until when?");
     terminal.type_text("before the party").unwrap();
-    terminal.wait_for("3  before the party").unwrap();
+    terminal.wait_until("the choice", |screen| has_choice(screen, "3 before the party")).unwrap();
     terminal.press(Key::Enter).unwrap();
     // All answers are shown once more before they go out.
-    terminal.wait_for("› 4  Send these answers").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "4   Send these answers")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Thank you.").unwrap();
 
     let told = "Which color?\n→ Blue\nWhich sizes?\n→ Small, Large\nUntil when?\n→ before the party";
     assert_eq!(last_text(&stage.asked()[1]), told);
+}
+
+/// Edits of one answer are made in order, each on what the one before left, also several calls for
+/// one file and a list in one call. One that doesn't fit changes nothing and holds up no other.
+#[tokio::test]
+async fn several_edits_of_one_answer_are_made_in_order() {
+    let stage = Stage::new([]).await;
+    let (a, b) = (stage.write("a.txt", "one\ntwo\nthree\n"), stage.write("b.txt", "one\n"));
+    let edit = |path: &std::path::Path, old: &str, new: &str| json!({"file_path": path, "old_string": old, "new_string": new});
+    let read = |path: &std::path::Path| json!({"file_path": path});
+    stage.model.push(Reply::tool_calls(&[("r1", "Read", read(&a)), ("r2", "Read", read(&b))]));
+    let list = json!({"file_path": a, "edits": [
+        {"old_string": "4\n", "new_string": "4\nfive\n"}, {"old_string": "five", "new_string": "5"}]});
+    stage.model.push(Reply::tool_calls(&[
+        ("e1", "Edit", edit(&a, "one\ntwo", "1\n2")),
+        ("e2", "Edit", edit(&a, "2\nthree\n", "2\n3\n4\n")),
+        ("e3", "Edit", edit(&a, "nowhere", "x")),
+        ("e4", "Edit", edit(&b, "one", "1")),
+        ("e5", "Edit", list),
+    ]));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--permission-mode", "acceptEdits"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!((stage.read("a.txt"), stage.read("b.txt")), ("1\n2\n3\n4\n5\n".into(), "1\n".into()));
+    let asked = stage.asked().pop().unwrap();
+    let results = asked["messages"].as_array().unwrap().iter().filter(|one| one["role"] == "tool");
+    let results: Vec<String> = results.map(text_of).collect();
+    assert!(results[4].contains("old_string is not in"), "{results:?}");
+    assert_eq!(results[2..].iter().filter(|text| text.starts_with("Edited ")).count(), 4, "{results:?}");
 }

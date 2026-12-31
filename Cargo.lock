@@ -431,6 +431,7 @@ dependencies = [
  "blinkcode-config",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-testkit",
  "http",
  "process-wrap",
  "rmcp",
@@ -5196,6 +5197,7 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "proc-macro2",
+ "tempfile",
 ]
 
 [[package]]

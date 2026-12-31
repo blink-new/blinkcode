@@ -7,10 +7,13 @@ use crate::{
     choices::{self, Choice},
     diff::Diff,
     format,
+    look::{
+        frame::{self, ledger},
+        signs::VERBS,
+    },
     question::fold,
     style::{SOFT, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::{VERBS, ledger},
 };
 
 /// Something a project brings that runs, opens or pays for something.
@@ -170,11 +173,13 @@ impl Question {
             thing.rows(width, &mut body);
         }
         let choices = self.choices();
-        let room = height.saturating_sub(out.len() + 1 + choices.len()).max(1);
+        let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
+        let room = height.saturating_sub(out.len() + 1 + choices.len() + keys).max(1);
         out.extend(fold(body, room, self.scroll, width));
         out.push(Line::default());
         let mark = out.len() + selected;
         out.extend(choices::rows(&choices, selected, armed, width));
+        choices::end(&mut out, choices::keys("choose", "leave off", armed, width), height);
         (out, mark)
     }
 }
@@ -182,7 +187,7 @@ impl Question {
 impl Held {
     pub fn rows(&self, width: usize, out: &mut Vec<Line>) {
         let name = Line::new(&text::shorten(&text::exact(&self.name), width / 3), SOFT);
-        let indent = Line::new(&" ".repeat(VERBS), TEXT);
+        let indent = frame::indent();
         // The whole command, however long: what is cut off is what could hurt.
         let one_line = text::exact(&self.what).replace('\n', " ");
         let room = width.saturating_sub(VERBS + name.width() + 2);
@@ -269,8 +274,9 @@ mod tests {
                 assert!(rows[mark].text.contains("Leave them off"));
                 seen += &text(&rows);
             }
-            for at in 0..6 {
-                assert!(seen.contains(&format!("format-{at}.sh")), "{at} at {width}x{height}");
+            let (all, _) = Question::new(held(6)).rows(0, true, width, 10_000);
+            for row in all.iter().filter(|row| !row.text.contains("enter choose")) {
+                assert!(seen.contains(row.text.trim_end()), "{} at {width}x{height}", row.text);
             }
         }
     }

@@ -73,7 +73,7 @@ async fn until(what: &str, is_so: impl Fn() -> bool) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), wait).await.unwrap_or_else(|_| panic!("{what}"));
+    tokio::time::timeout(HANGS, wait).await.unwrap_or_else(|_| panic!("{what}"));
 }
 
 /// A server that the task asks for has to be there when the agent is done: whoever checks the work

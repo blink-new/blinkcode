@@ -13,7 +13,9 @@ mod agent_keys;
 mod clicking;
 mod draw;
 mod keys;
+mod models;
 mod own_keys;
+mod pages;
 mod paying;
 mod reading;
 mod selecting;
@@ -29,14 +31,16 @@ use crate::{
     attach::{self, Dropped},
     changes::{self, Since},
     commands::{self, CustomCommand},
-    composer::Composer,
+    composer::{Composer, Kept},
     diff::Diff,
     format, fuzzy,
     input::{Code, Input, Key},
-    menu::{self, Menu},
+    look::{foot, frame::Place, signs, wordmark},
+    menu::Menu,
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
-    pages, payer,
+    page::{About, Page},
+    payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
@@ -44,21 +48,17 @@ use crate::{
     servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
-    style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{Doing, Point, Transcript, VERBS},
+    transcript::{self, Doing, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
     words::Words,
 };
 
-/// Text wider than this is tiring to read.
-const MAX_TEXT: usize = 100;
-/// The margin that holds the marks: what is yours, what is alive, what is chosen.
-const MARGIN: usize = 4;
 /// After this long without a sign from the model, say so.
 const SILENCE_MS: u64 = 10_000;
 
@@ -117,6 +117,19 @@ pub struct Look {
     /// The window keeps the name it has.
     pub leaves_title: bool,
     pub attention: Attention,
+    /// What each answer and the session cost stands on the screen all the time.
+    pub cost: bool,
+    pub view: View,
+}
+
+/// The pull request of the branch, with its checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub passed: usize,
+    pub failed: usize,
+    pub running: usize,
 }
 
 /// How somebody who looks elsewhere is told that they are needed.
@@ -197,12 +210,32 @@ pub struct App {
     panels: u64,
     /// How many notices.
     notices: u64,
+    /// Until then the same key stops all agents.
+    stopping_all_until: u64,
+    /// The steps of the work stand above the prompt.
+    shows_steps: bool,
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
+    /// unless somebody has set them otherwise.
+    has_alt: bool,
+    /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
+    payer: String,
+    is_signed_out: bool,
+    /// What the empty prompt suggests at the start.
+    idea: Option<String>,
+    /// What came with the version that runs for the first time.
+    news: String,
+    /// The large name may move, and since when it does.
+    may_move: bool,
+    began_to_move: Option<u64>,
+    /// How long the next model is to think, while one is chosen.
+    level: Option<Effort>,
     /// What the project would run, and may not yet.
     held: HeldBack,
-    has_no_sandbox: bool,
+    /// Unknown until somebody has looked.
+    sandbox: Option<bool>,
     look: Look,
     /// Themes from files, and what was read in each.
     themes: Vec<(ThemeFile, Result<Arc<OwnTheme>, String>)>,
@@ -228,8 +261,11 @@ pub struct App {
     rekeying: Option<&'static str>,
     /// `u` was pressed for undo. When letters follow it was the beginning of a word.
     asked_with_u: bool,
-    /// Drafts put aside for later, the newest last.
-    aside: Vec<Composer>,
+    pull_request: Option<PullRequest>,
+    /// The session stands in the terminal's own scrollback.
+    is_inline: bool,
+    /// Drafts put aside for later with the names of their files, the newest last.
+    aside: Vec<(String, Composer)>,
     /// A second Esc until then does more.
     escaping_until: u64,
     /// The mode that was asked for last, until the engine says which one holds.
@@ -240,7 +276,8 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
-    tokens_this_turn: u64,
+    /// Something to look at, over the conversation.
+    page: Option<Page>,
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
@@ -293,6 +330,13 @@ pub enum Effect {
         words: Words,
         is_own: bool,
     },
+    /// Keep a prompt that was put aside, under this name.
+    KeepDraft {
+        name: String,
+        draft: Kept,
+    },
+    /// It was taken back.
+    DropDraft(String),
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
     Edit(String),
     /// Tell somebody who looks elsewhere, in the way of [`Look::attention`].
@@ -324,6 +368,13 @@ pub enum Effect {
     WriteLine(String),
     /// Read the themes from files; answer with [`App::set_themes`].
     FindThemes,
+    /// Ask who pays, how much is left and what was spent; answer with [`App::learn_usage`].
+    Usage {
+        /// Also what was spent in the last days.
+        days: bool,
+    },
+    /// Show what is new.
+    Changelog,
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
@@ -374,6 +425,10 @@ struct Places {
     spots: Vec<Point>,
     /// What can be clicked in the last frame.
     areas: Vec<Area>,
+    /// The page to choose a model on.
+    has_models: bool,
+    /// Agents stand side by side.
+    has_columns: bool,
     left: usize,
     width: usize,
 }
@@ -457,10 +512,20 @@ impl App {
             asked_for_older: false,
             panels: 0,
             notices: 0,
+            stopping_all_until: 0,
+            shows_steps: false,
             models: Vec::new(),
             more_models_come: false,
+            has_alt: !cfg!(target_os = "macos"),
+            payer: String::new(),
+            is_signed_out: false,
+            idea: None,
+            news: String::new(),
+            may_move: false,
+            began_to_move: None,
+            level: None,
             held: HeldBack::default(),
-            has_no_sandbox: false,
+            sandbox: None,
             look: Look::default(),
             themes: Vec::new(),
             servers: Vec::new(),
@@ -476,6 +541,8 @@ impl App {
             shortcuts: Shortcuts::default(),
             rekeying: None,
             asked_with_u: false,
+            pull_request: None,
+            is_inline: false,
             aside: Vec::new(),
             escaping_until: 0,
             wanted_mode: None,
@@ -483,7 +550,7 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
-            tokens_this_turn: 0,
+            page: None,
             receipt: None,
             redo: None,
             panel: None,
@@ -516,6 +583,9 @@ impl App {
         if let Some(panel) = &mut self.panel {
             panel.quiet.settle(at);
         }
+        if let Some(page) = &mut self.page {
+            page.quiet.settle(at);
+        }
     }
 
     /// The same when keys are waiting. Nobody knows how long ago they were pressed, so they never
@@ -528,7 +598,8 @@ impl App {
     /// When a question can take an answer, if nothing is pressed before. `None` when none waits for that.
     pub fn arms_at(&self) -> Option<u64> {
         let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_at());
-        [self.questions.arms_at(), panel].into_iter().flatten().min()
+        let page = self.page.as_ref().and_then(|page| page.quiet.arms_at());
+        [self.questions.arms_at(), panel, page].into_iter().flatten().min()
     }
 
     pub fn event(&mut self, event: Event) {
@@ -547,7 +618,6 @@ impl App {
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
                 self.meter.add(name.as_deref(), &model, usage, cost);
-                self.tokens_this_turn += usage.output;
                 if is_main {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
@@ -602,7 +672,7 @@ impl App {
                 self.proposed = Some(plan);
             }
             EventBody::PlanAnswered { request_id, approved, plan } => {
-                self.questions.withdraw(&request_id);
+                self.withdraw(&request_id);
                 let proposed = self.proposed.take();
                 if approved {
                     self.plan = plan.or(proposed);
@@ -610,11 +680,13 @@ impl App {
                 }
             }
             EventBody::PermissionResolved { request_id, .. }
-            | EventBody::QuestionAnswered { request_id, .. } => self.questions.withdraw(&request_id),
-            EventBody::AgentStarted { id, name, model, task } => {
-                self.agents.add(Agent::new(id, name, model, task, self.now));
+            | EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
+            EventBody::AgentStarted { id, name, model, task, .. } => {
+                let mut agent = Agent::new(id, name, model, task, self.now);
+                agent.transcript.set_folder(&self.folder);
+                self.agents.add(agent);
             }
-            EventBody::AgentFinished { id, ok, summary } => {
+            EventBody::AgentFinished { id, ok, summary, .. } => {
                 let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
                     agent.ended = Some((now, ok, summary));
@@ -699,9 +771,12 @@ impl App {
                 }
                 self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
-                self.tokens_this_turn = 0;
             }
-            EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
+            EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.meter.prompts += 1;
+                self.meter.worked_ms += duration_ms;
+                self.end_turn(outcome, duration_ms)
+            }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => self.transcript_of(None).message(&message, now),
             EventBody::PromptsReturned { prompts } => {
@@ -714,7 +789,8 @@ impl App {
                     self.draft.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
                 }
                 if let Some(command) = command {
-                    self.aside.push(std::mem::replace(&mut self.draft, command));
+                    let waited = std::mem::replace(&mut self.draft, command);
+                    self.keep_aside(waited);
                     self.say(
                         "What waited was not sent and is put aside. ctrl+s on an empty prompt brings it back",
                     );
@@ -766,10 +842,15 @@ impl App {
             EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
+                if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {
+                    self.say(
+                        "Full access: edits and commands go ahead without asking, also outside the sandbox",
+                    );
+                }
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
             }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
-            EventBody::Context { report } => self.transcript.page(&pages::context(&report)),
+            EventBody::Context { report } => self.open_words("Context", &crate::pages::context(&report)),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
             }
@@ -798,6 +879,15 @@ impl App {
         self.transcript_of(None).files_are_back(files, now);
     }
 
+    /// Words that somebody was writing to a question that is gone now stand in the prompt again.
+    fn withdraw(&mut self, request_id: &str) {
+        if let Some(words) = self.questions.withdraw(request_id)
+            && self.draft.is_empty()
+        {
+            self.draft.take_from_editor(&words);
+        }
+    }
+
     fn end_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         self.notify_about_turn(outcome, ms);
         (self.turn, self.goes_behind) = (None, None);
@@ -807,15 +897,27 @@ impl App {
         if let Some(receipt) = self.receipt.take() {
             {
                 let now = self.now;
-                self.transcript_of(None).receipt(receipt, ms, now)
+                let cost = receipt.cost.filter(|_| self.look.cost);
+                self.transcript_of(None).receipt(Receipt { cost, ..receipt }, ms, now)
             };
         }
+        self.transcript_of(None).fold_changes();
         if outcome == TurnOutcome::Failed {
             self.ask_what_helps();
         }
         match outcome {
             TurnOutcome::Done => {}
-            TurnOutcome::Interrupted => self.transcript_of(None).note(&format!("Stopped after {took}"), WARN),
+            TurnOutcome::Interrupted => {
+                // Whoever works in the background isn't part of the turn.
+                let go_on = match self.agents.running() {
+                    0 => String::new(),
+                    1 if self.has_alt => ". 1 agent goes on, alt+x twice stops it".to_owned(),
+                    1 => ". 1 agent goes on, ctrl+t shows it".to_owned(),
+                    count if self.has_alt => format!(". {count} agents go on, alt+x twice stops them"),
+                    count => format!(". {count} agents go on, ctrl+t shows them"),
+                };
+                self.transcript_of(None).note(&format!("Stopped after {took}{go_on}"), WARN);
+            }
             TurnOutcome::Failed => self.transcript_of(None).note(&format!("Failed after {took}"), BAD),
             TurnOutcome::TurnLimit => self.transcript_of(None).note("Stopped at the turn limit", WARN),
             TurnOutcome::BudgetLimit => self.transcript_of(None).note("Stopped at the budget", WARN),
@@ -955,8 +1057,8 @@ impl App {
 
     /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also
     /// with a `!` in front.
-    pub fn begin_with(&mut self, text: &str) {
-        self.draft.put(&Words::brought(text));
+    pub fn begin_with(&mut self, words: &Words) {
+        self.draft.put(words);
     }
 
     /// What the dropped files turned out to be. `None` when they don't exist, so it was text.
@@ -979,9 +1081,9 @@ impl App {
         }
     }
 
-    /// Commands run without walls. The status line says so for as long as the session lasts.
-    pub fn without_sandbox(&mut self) {
-        self.has_no_sandbox = true;
+    /// Whether commands run inside walls. The last line says so for as long as the session lasts.
+    pub fn set_sandbox(&mut self, holds: bool) {
+        self.sandbox = Some(holds);
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.
@@ -1005,7 +1107,39 @@ impl App {
             self.say(&why);
         }
         self.options.still |= look.still;
+        self.agents.has_cost = look.cost;
         self.look = look;
+        self.transcript.set_view(self.look.view);
+    }
+
+    /// Who is paid for the model. `None` when nobody is signed in.
+    pub fn set_payer(&mut self, payer: Option<String>) {
+        self.is_signed_out = payer.is_none();
+        self.payer = payer.map(|name| text::exact(&name).into_owned()).unwrap_or_default();
+    }
+
+    /// What the empty prompt suggests, from what is in the folder. Not when somebody has begun already.
+    pub fn suggest(&mut self, idea: &str) {
+        self.idea = Some(format!("Try \"{}\"", text::exact(idea)));
+    }
+
+    /// What is new since the version that ran last, in a few words.
+    pub fn set_news(&mut self, news: &str) {
+        self.news = text::exact(news).into_owned();
+    }
+
+    /// Let the large name of the first screen light up, once. A key ends it, and so does a slow line.
+    pub fn let_name_move(&mut self, may: bool) {
+        self.may_move = may;
+    }
+
+    /// The session stands in the terminal's own scrollback, and not in a window of its own.
+    pub fn set_inline(&mut self) {
+        self.is_inline = true;
+    }
+
+    pub fn set_pull_request(&mut self, pull: Option<PullRequest>) {
+        self.pull_request = pull;
     }
 
     /// What the person's own status command printed. Nothing takes its lines away.
@@ -1027,6 +1161,9 @@ impl App {
         self.servers = servers;
         if self.is_choosing_server() {
             self.list_again();
+        } else if self.menu.is_none() {
+            // They come a moment after the start, and somebody may be waiting.
+            self.offer_what_follows("mcp");
         }
         let Some(panel) = &mut self.panel else { return };
         let What::Server(shown, _) = &mut panel.what else { return };
@@ -1090,48 +1227,29 @@ impl App {
             let title = since.title();
             return self.say(&format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
         }
-        let first = self.transcript.changes(&since.title(), files);
-        // Open, close, copy and search work here as they do everywhere.
-        self.read_from(first);
-    }
-
-    /// What the session runs on, together with what only the outside knows.
-    pub fn show_status(&mut self, more: &[(String, String)]) {
-        let mut page = String::from("**This session**\n\n| | |\n|---|---|\n");
-        let mut row = |name: &str, value: &str| {
-            if !value.is_empty() {
-                page.push_str(&format!("| {name} | {} |\n", pages::cell(value)));
-            }
-        };
-        row("Version", env!("CARGO_PKG_VERSION"));
-        row("Folder", &self.options.folder);
-        row("Branch", self.options.branch.as_deref().unwrap_or(""));
-        row("Model", &self.model);
-        row("Thinking", self.effort.map_or("", draw::effort_name));
-        row("Mode", draw::mode_name(self.mode));
-        more.iter().for_each(|(name, value)| row(name, value));
-        self.transcript.page(&page);
+        let (title, files) = transcript::changes(&since.title(), files);
+        self.open_page(Page::new(&title, About::Changes(files)));
     }
 
     /// The hooks that count, and all that the model was told beside the words of the person.
     pub fn show_hooks(&mut self, hooks: &[(String, String)]) {
-        let mut page = String::from("**Hooks**\n\n");
+        let mut page = String::new();
         if hooks.is_empty() {
             page.push_str("No hook runs in this session.\n");
         } else {
             page.push_str("| | |\n|---|---|\n");
         }
         for (event, what) in hooks {
-            let [event, what] = [event, what].map(|text| pages::cell(text));
+            let [event, what] = [event, what].map(|text| crate::pages::cell(text));
             page.push_str(&format!("| {event} | {what} |\n"));
         }
         for (at, told) in self.transcript.told().enumerate() {
             if at == 0 {
                 page.push_str("\n**What the model was told beside your words**\n");
             }
-            page.push_str(&format!("\n{}\n", pages::block(told)));
+            page.push_str(&format!("\n{}\n", crate::pages::block(told)));
         }
-        self.transcript.page(&page);
+        self.open_words("Hooks", &page);
     }
 
     /// Asks about what waits right now. `None` when nobody looked, and then it is what was known.
@@ -1197,6 +1315,12 @@ impl App {
         }
         if self.is_searching() {
             times.push(Some(self.now));
+        }
+        if self.page.as_ref().is_some_and(|page| page.moves) {
+            times.push(after(self.now + 1_000 - self.now % 1_000));
+        }
+        if self.may_move && self.began_to_move.is_some() {
+            times.push(after(self.now + wordmark::FRAME_MS));
         }
         if !self.options.still && self.transcript.has_moment(self.now) {
             times.push(after(self.now + 16));

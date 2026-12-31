@@ -5,7 +5,7 @@
 
 use std::{
     io::{self, BufRead, Write},
-    sync::mpsc,
+    sync::{Mutex, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -19,7 +19,9 @@ use blinkcode_protocol::{
 
 use crate::{
     commands::{self, Asked, BUILTINS},
-    format::{self, Spent},
+    format,
+    look::usage::read_out,
+    meter::Meter,
     pages, plan,
     question::{Asker, Permission},
     takeover,
@@ -27,6 +29,7 @@ use crate::{
     text,
     transcript::{describe, one_line},
     trust,
+    usage::Usage,
 };
 
 /// An answer that was begun before the question could be read isn't one.
@@ -58,7 +61,7 @@ pub struct Plain {
     titles: Vec<(String, String)>,
     out: Vec<String>,
     commands: Vec<Command>,
-    spent: Spent,
+    meter: Meter,
     last_answer: String,
     is_done: bool,
     /// A list that only the program around it has.
@@ -152,14 +155,19 @@ impl Plain {
                     self.ask_first(now, self.waiting.len());
                 }
             }
-            EventBody::UsageUpdated { cost, .. } => self.spent.add(*cost),
+            EventBody::UsageUpdated { model, usage, cost, context_window } => {
+                self.meter.add(event.agent_id.as_deref(), model, *usage, *cost);
+                if event.agent_id.is_none() {
+                    (self.meter.context, self.meter.window) = (usage.context(), *context_window);
+                }
+            }
             EventBody::Retrying { attempt, max_attempts, reason, .. } => {
                 self.say(format!("Trying again, {attempt} of {max_attempts}: {}", text::exact(reason)));
             }
             EventBody::AgentStarted { name, task, .. } => {
                 self.say(format!("Agent {} starts: {}", text::exact(name), text::prose(task)));
             }
-            EventBody::AgentFinished { id, ok, summary } => {
+            EventBody::AgentFinished { id, ok, summary, .. } => {
                 let how = if *ok { "is done" } else { "failed" };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
@@ -208,6 +216,8 @@ impl Plain {
                 }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.meter.prompts += 1;
+                self.meter.worked_ms += duration_ms;
                 let how = match outcome {
                     TurnOutcome::Done => "Finished",
                     TurnOutcome::Interrupted => "Stopped",
@@ -215,8 +225,7 @@ impl Plain {
                     TurnOutcome::TurnLimit => "Stopped at the turn limit",
                     TurnOutcome::BudgetLimit => "Stopped at the budget",
                 };
-                let (took, spent) = (format::took(*duration_ms), self.spent.text());
-                self.say(format!("{how} after {took}. {spent} so far. Your turn."));
+                self.say(format!("{how} after {}. Your turn.", format::took(*duration_ms)));
             }
             _ => {}
         }
@@ -395,11 +404,10 @@ impl Plain {
                     }
                     return;
                 }
-                asked @ (Asked::Status | Asked::Hooks) => {
+                asked @ (Asked::Status | Asked::Hooks | Asked::Usage) => {
                     self.wants = Some(asked);
                     return;
                 }
-                Asked::Usage => return self.say(format!("{} so far.", self.spent.text())),
                 Asked::Wrong(why) => return self.say(why),
                 Asked::Login | Asked::Logout => {
                     return self.say("Leave with /exit and run blinkcode login or blinkcode logout. blinkcode --continue comes back here.");
@@ -408,9 +416,12 @@ impl Plain {
                 | Asked::Redo
                 | Asked::Plan
                 | Asked::Agents
+                | Asked::Steps
+                | Asked::View(_)
                 | Asked::Trust
                 | Asked::Switch(_)
                 | Asked::Theme(_)
+                | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
                 | Asked::Line(_)
@@ -458,7 +469,7 @@ impl Permission {
         self.subject(100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
-        self.facts(100_000, &mut facts);
+        self.facts(None, 100_000, &mut facts);
         lines.extend(facts.iter().map(|line| line.text.clone()));
         lines.push(self.how_to_answer());
         lines
@@ -520,6 +531,13 @@ pub fn run_plain(
         let rows = match plain.wants.take() {
             Some(Asked::Status) => host.status(),
             Some(Asked::Hooks) => host.hooks(),
+            Some(Asked::Usage) => {
+                let usage = Mutex::new(Usage::default());
+                let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);
+                host.usage(true, &|news| lock().learn(news));
+                read_out(&lock(), &plain.meter).into_iter().for_each(|line| plain.say(line));
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         rows.into_iter().for_each(|(name, value)| plain.say(text::prose(&format!("{name}: {value}"))));
@@ -542,7 +560,7 @@ pub fn run_plain(
         for message in batch.system {
             match message {
                 Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
-                Arrived::WithoutSandbox => plain.say("There is no sandbox here."),
+                Arrived::Sandbox(false) => plain.say("There is no sandbox here."),
                 _ => {}
             }
         }

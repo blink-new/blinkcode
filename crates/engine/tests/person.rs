@@ -171,10 +171,13 @@ async fn always_answers_the_other_open_questions_too() {
 
 #[tokio::test]
 async fn a_new_mode_settles_an_open_question() {
-    let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+    let mut stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
         .with(FakeTool::echo("Bash"))
         .asks_about("Bash");
+    // Only a session that began without limits can go back to that.
+    stage.mode = PermissionMode::Bypass;
     let session = stage.start();
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
     session.send(prompt_of("go")).await;
     wait_for(&session, "the question", is_question).await;
     session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;
@@ -431,7 +434,7 @@ async fn an_error_that_can_not_get_better_is_not_repeated() {
     let errors = [
         ModelError::SignIn { message: "sign in".into() },
         ModelError::Payment { message: "no money".into(), url: None },
-        ModelError::Refused { message: "no".into() },
+        ModelError::Refused { message: "no".into(), about_content: false },
         ModelError::BadRequest { message: "bad".into() },
     ];
     for error in errors {
@@ -500,7 +503,7 @@ async fn an_answer_is_done_soon_after_its_reason_even_if_the_line_stays_open() {
 async fn a_price_that_comes_twice_counts_once() {
     let usage = |usd| ModelEvent::Usage {
         usage: blinkcode_protocol::Usage { input: 10, output: 5, ..Default::default() },
-        cost: Some(blinkcode_protocol::Cost { usd, reported: true }),
+        cost: Some(blinkcode_protocol::Cost::reported(usd)),
     };
     let twice = Script::raw([
         words("ok"),

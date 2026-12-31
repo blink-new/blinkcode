@@ -1,0 +1,211 @@
+//! What stands in the conversation: a prompt, a thought, a call with what it printed, steps, notes.
+
+use blinkcode_protocol::event::{Todo, TodoStatus};
+
+use super::{
+    frame::{self, ledger},
+    signs::{self, VERBS},
+};
+use crate::{
+    format, receipt,
+    style::{ACCENT, BAD, Paper, SOFT, Style, TEXT},
+    text::{self, Line, wrap},
+    transcript::{Body, Calls, Detail, State, Tool},
+};
+
+/// Rows of a change that are shown before it has to be opened.
+pub const DIFF_PREVIEW: usize = 24;
+/// Rows of a failed command that are shown without opening it.
+pub const FAILURE_PREVIEW: usize = 6;
+/// Rows of what a running command prints that are shown under it.
+pub const LIVE_PREVIEW: usize = 3;
+/// Of a command that the person ran.
+pub const OWN_PREVIEW: usize = 16;
+/// Rows of an opened block. Longer output has its own view.
+pub const MAX_OPEN: usize = 400;
+
+/// Blank rows between two things. Calls stand together, unless one is open.
+pub fn gap(before: &Body, height: usize, next: &Body) -> usize {
+    match (before, next) {
+        (Body::Tool(_) | Body::Thinking { .. }, Body::Tool(_) | Body::Thinking { .. }) => {
+            usize::from(height > 1)
+        }
+        _ => 1,
+    }
+}
+
+/// Behind what the person has said.
+const BAND: Style = TEXT.on(Paper::Field);
+
+impl Body {
+    /// An answer draws itself, because it grows while one looks.
+    pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
+        match self {
+            Self::Prompt { text, images, told, open, .. } => {
+                let text = text::prose(text);
+                let (first, none) = (out.len(), Line::default());
+                for line in text.trim_end().split('\n') {
+                    wrap(&Line::new(line, TEXT.bold()).with_fill(BAND), width, &none, &none, out);
+                }
+                if *images > 0 {
+                    let images = format::plural(*images, "image", "images");
+                    out.push(Line::new(&images, SOFT).with_fill(BAND));
+                }
+                out[first].sign = Some(signs::SAID);
+                for told in told.iter().filter(|_| *open) {
+                    out.push(Line::new("Told the model:", SOFT));
+                    let indent = Line::new("  ", TEXT);
+                    for line in text::prose(told).split('\n') {
+                        wrap(&Line::new(line, SOFT), width, &indent, &indent, out);
+                    }
+                }
+            }
+            Self::Answer(_) => {}
+            Self::Thinking { text, took, open, .. } => {
+                let is_open = open.unwrap_or(all);
+                let gist = text::prose(text);
+                let gist = gist.trim().rsplit(". ").next().unwrap_or("").replace('\n', " ");
+                let verb = if took.is_some() { "Thought" } else { "Thinking" };
+                let mut result = Line::default();
+                if let Some(ms) = took.filter(|ms| *ms > 0) {
+                    result.push(&format::took(ms), SOFT);
+                }
+                out.push(ledger(verb, SOFT, if is_open { "" } else { &gist }, SOFT.italic(), &result, width));
+                if is_open {
+                    let indent = frame::indent();
+                    for line in text::prose(text.trim()).split('\n') {
+                        wrap(&Line::new(line, SOFT.italic()), width, &indent, &indent, out);
+                    }
+                }
+            }
+            Self::Tool(tool) => tool.rows(width, all, out),
+            Self::Receipt { receipt, ms, open, is_told, .. } => {
+                receipt::rows(receipt, *ms, (open.unwrap_or(all), *is_told), width, out)
+            }
+            Self::Counted { count, .. } => out.push(counted(*count)),
+            Self::Todos(todos) => todos.iter().for_each(|todo| step_rows(todo, width, out)),
+            Self::Note { text, style } => {
+                for line in text::prose(text).split('\n') {
+                    wrap(&Line::new(line, *style), width, &Line::default(), &Line::default(), out);
+                }
+            }
+        }
+    }
+}
+
+impl Tool {
+    /// How many rows are shown until somebody opens it all the way.
+    fn limit(&self, usual: usize, all: bool) -> usize {
+        match self.open {
+            _ if all => usize::MAX,
+            Some(true) => MAX_OPEN,
+            _ if self.is_own => OWN_PREVIEW,
+            _ => usual,
+        }
+    }
+
+    pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
+        let verb_style = match self.state {
+            State::Running { .. } => ACCENT.bold(),
+            State::Failed => BAD,
+            State::Waiting | State::Done => SOFT,
+        };
+        if self.is_own {
+            // The person's own words, as a prompt is.
+            let room = width.saturating_sub(self.result.width() + 2);
+            let mut line = Line::new(&text::shorten(&self.object, room), TEXT.bold());
+            line.push(&" ".repeat(width.saturating_sub(line.width() + self.result.width())), TEXT);
+            line.push_line(&self.result);
+            out.push(line.with_fill(BAND).with_sign(signs::OWN_COMMAND));
+        } else {
+            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
+            let is_cut = VERBS + text::width(&self.object) + self.result.width() + 2 > width;
+            if is_cut && (all || self.open == Some(true)) {
+                let whole = Line::new(&text::exact(&self.object), SOFT);
+                wrap(&whole, width, &frame::indent(), &frame::indent(), out);
+            }
+        }
+        if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
+            let limit = self.limit(LIVE_PREVIEW, all);
+            return output_rows(text, *lines, width, limit, false, out);
+        }
+        if !self.is_open(all) {
+            return;
+        }
+        match &self.detail {
+            Detail::None => {}
+            Detail::Diff(diff) => {
+                let limit = self.limit(DIFF_PREVIEW, all);
+                diff.rows(width, limit, out);
+            }
+            Detail::Output { text, lines } => {
+                let limit = self.limit(FAILURE_PREVIEW, all);
+                output_rows(text, *lines, width, limit, true, out);
+            }
+        }
+    }
+}
+
+impl Calls {
+    pub fn row(self, width: usize) -> Line {
+        let (verb, style) = if self.is_running { ("Working", ACCENT) } else { ("Worked", SOFT) };
+        let result = match self.failed {
+            0 => Line::default(),
+            failed => Line::new(&format!("{failed} failed"), BAD),
+        };
+        ledger(verb, style, &format::plural(self.all, "call", "calls"), TEXT, &result, width)
+    }
+}
+
+/// One step with its state.
+pub fn step_rows(todo: &Todo, width: usize, out: &mut Vec<Line>) {
+    let ((mark, mark_style), style) = match todo.status {
+        TodoStatus::Done => (signs::DONE, SOFT),
+        TodoStatus::InProgress => (signs::DOING, TEXT),
+        TodoStatus::Pending => (signs::TO_DO, TEXT),
+    };
+    let text = Line::new(&text::prose(&todo.text).replace('\n', " "), style);
+    wrap(&text, width, &Line::new(&format!("{mark} "), mark_style), &Line::new("  ", TEXT), out);
+}
+
+/// `12 more lines    ctrl+o to read them`
+pub fn more_lines(count: usize, width: usize) -> Line {
+    let mut line = Line::new(&format!("{count} more lines"), SOFT);
+    if line.width() + 24 <= width {
+        line.push("    ctrl+o", ACCENT.bold());
+        line.push(" to read them", SOFT);
+    }
+    line
+}
+
+/// The end of what a command printed: that is where it says what went wrong.
+fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
+    let indent = frame::indent();
+    // Instead of saying that one line is hidden, it can stand there itself.
+    let limit = if lines - 1 == limit { lines } else { limit };
+    let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
+    if say_more && lines > kept.len() {
+        let mut line = indent.clone();
+        line.push_line(&more_lines(lines - kept.len(), width.saturating_sub(VERBS)));
+        out.push(line);
+    }
+    for line in kept.into_iter().rev() {
+        let mut line = line;
+        // No row shows more of a line than this, whatever is hidden in it.
+        let most = width * 16;
+        if line.len() > most {
+            line = &line[..(0..=most).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0)];
+        }
+        let line = text::output(line);
+        let line = Line::new(&text::shorten(&line, width.saturating_sub(VERBS)), SOFT);
+        wrap(&line, width, &indent, &indent, out);
+    }
+}
+
+/// `41,208 files are back`
+pub fn counted(count: u64) -> Line {
+    let mut line = Line::new(&format::thousands(count), TEXT.bold());
+    line.push(if count == 1 { " file is back" } else { " files are back" }, TEXT);
+    line.push("   /redo returns to where you were", SOFT);
+    line
+}

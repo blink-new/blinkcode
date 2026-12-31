@@ -108,7 +108,7 @@ impl DecisionRequest {
             Value::String(text) => text.parse::<f64>().ok(),
             value => value.as_f64(),
         });
-        let cost = usd.filter(|usd| usd.is_finite() && *usd >= 0.0).map(|usd| Cost { usd, reported: true });
+        let cost = usd.filter(|usd| usd.is_finite() && *usd >= 0.0).map(Cost::reported);
         Ok(Decided { answers, usage, cost })
     }
 }
@@ -169,7 +169,7 @@ mod tests {
         let decided = request().read(answer).unwrap();
         assert_eq!(decided.answers[0], Answer { name: "red".into(), yes: Some(0.25) });
         assert_eq!(decided.answers[1].yes, None);
-        assert_eq!(decided.cost, Some(Cost { usd: 0.0000096, reported: true }));
+        assert_eq!(decided.cost, Some(Cost::reported(0.0000096)));
         assert_eq!(decided.usage.input, 96);
     }
 

@@ -12,4 +12,5 @@
 ### Fixed
 
 - An agent, a command or a rule in a file named `reader.md` was left out without a word, because the name is close to `README.md`.
+- Started in the home folder, your own hooks, skills and servers were off, as if a project had brought them.
 - While a command ran in the sandbox, a session could say that `.mcp.json` is a folder.

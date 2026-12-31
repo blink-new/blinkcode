@@ -6,12 +6,22 @@ use std::sync::atomic::Ordering;
 
 use blinkcode_api::{ModelError, ToolOutput};
 use blinkcode_models::estimate_request;
-use blinkcode_protocol::{Command, Decision, EventBody, ModelRequest, Part, PermissionMode, TurnOutcome};
+use blinkcode_protocol::{
+    Command, Decision, EventBody, ModelRequest, Part, PermissionMode, ToolContent, TurnOutcome,
+};
 use support::*;
 
 fn pictures(request: &ModelRequest) -> usize {
     let parts = request.messages.iter().flat_map(|message| &message.parts);
-    parts.filter(|part| matches!(part, Part::Image { .. })).count()
+    parts
+        .map(|part| match part {
+            Part::Image { .. } => 1,
+            Part::ToolResult(result) => {
+                result.content.iter().filter(|content| matches!(content, ToolContent::Image { .. })).count()
+            }
+            _ => 0,
+        })
+        .sum()
 }
 
 fn with_picture(text: &str) -> Command {
@@ -40,6 +50,77 @@ async fn a_picture_that_is_refused_is_left_out() {
     assert_eq!(asked.iter().map(pictures).collect::<Vec<_>>(), [1, 2, 1, 1]);
     assert!(asked[2].messages.last().unwrap().plain_text().contains("The provider could not read it"));
     assert_eq!(asked[1].messages[0], asked[2].messages[0], "what was accepted is sent as it was");
+}
+
+/// MODEL-232: more pictures than a provider reads. The older half goes at once, so that not every
+/// new one changes the start, and the newest is always there.
+#[tokio::test]
+async fn old_pictures_make_room_for_new_ones() {
+    let looks: Vec<Script> = (0..90).map(|n| call(&[("p", "Read", &format!("{{\"n\":{n}}}"))])).collect();
+    let picture = |size: usize| {
+        FakeTool::new("Read", move |_, _| {
+            let image = ToolContent::Image { media_type: "image/png".into(), data: "A".repeat(size) };
+            Ok(ToolOutput { content: vec![image], ..ToolOutput::text("") })
+        })
+        .reads()
+    };
+    let mut stage = Stage::new([looks, vec![say("Seen.")]].concat()).with(picture(100));
+    stage.info.context_window = 10_000_000;
+    let events = stage.play("look at all").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let sent: Vec<usize> = stage.requests().iter().map(pictures).collect();
+    assert_eq!((sent[80], sent[81], sent[90]), (80, 40, 49));
+    let said =
+        |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("more pictures"));
+    assert_eq!(count(&events, said), 1);
+
+    // By their size, too. One that is too large alone is still sent: the provider says so itself.
+    let three = (0..3).map(|n| call(&[("p", "Read", &format!("{{\"n\":{n}}}"))]));
+    let mut stage = Stage::new(three.chain([say("Seen.")])).with(picture(10 << 20));
+    stage.info.context_window = 100_000_000;
+    stage.play("look at all").await;
+    assert_eq!(stage.requests().iter().map(pictures).collect::<Vec<_>>(), [0, 1, 2, 1]);
+}
+
+/// MODEL-160: what a tool read is taken out when a provider refuses it. When that wasn't it, it
+/// comes back, and a refusal of whoever asks takes nothing out.
+#[tokio::test]
+async fn a_result_that_is_refused_does_not_block_the_session() {
+    let no =
+        |about_content: bool| refuse(ModelError::Refused { message: "403: not this".into(), about_content });
+    let log = || call(&[("log", "Read", r#"{"file":"exploit.log"}"#)]);
+    let read = || FakeTool::new("Read", |_, _| Ok(ToolOutput::text("shell code"))).reads();
+    let sent = |stage: &Stage| -> Vec<bool> {
+        let has = |request: &blinkcode_protocol::ModelRequest| {
+            format!("{:?}", request.messages).contains("shell code")
+        };
+        stage.requests().iter().map(has).collect()
+    };
+    let is_said = |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("what Read had returned"));
+
+    let stage = Stage::new([log(), no(true), say("I can't read it."), say("Hello.")]).with(read());
+    let session = stage.start();
+    session.send(prompt_of("look")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!((outcome(&events), count(&events, is_said)), (TurnOutcome::Done, 1));
+    session.send(prompt_of("hello")).await;
+    until_turn_ends(&session).await;
+    assert_eq!(sent(&stage), [false, true, false, false]);
+    let told = format!("{:?}", stage.requests()[2].messages.last());
+    assert!(told.contains("The provider refused to pass this result on to you"), "{told}");
+
+    for (about_content, asked) in [(true, vec![false, true, false, true]), (false, vec![false, true, true])] {
+        let mut scripts = vec![log(), no(about_content)];
+        scripts.extend(about_content.then(|| no(true)));
+        let stage = Stage::new([scripts, vec![say("Hello.")]].concat()).with(read());
+        let session = stage.start();
+        session.send(prompt_of("look")).await;
+        let events = until_turn_ends(&session).await;
+        assert_eq!((outcome(&events), count(&events, is_said)), (TurnOutcome::Failed, 0));
+        session.send(prompt_of("hello")).await;
+        until_turn_ends(&session).await;
+        assert_eq!(sent(&stage), asked, "about content: {about_content}");
+    }
 }
 
 /// MODEL-049: the connection breaks after a call was complete, and the next answer has the same

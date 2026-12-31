@@ -38,6 +38,8 @@ pub use profiles::{Profile, Profiles};
 pub use provider_keys::{ProviderKey, ProviderKeyError, ProviderKeySource, ProviderKeys, usual_variable};
 pub use service::Account;
 pub use sign_in::{KeyLife, PasteError, PasteField, Place, SignIn, SignInError, SignInKind, SignedIn};
-pub use standing::{Credits, Dollars, KeyInfo, NextStep, PlanCredits, Standing, WaitFor, Workspace};
+pub use standing::{
+    Credits, Dollars, Every, KeyInfo, NextStep, Plan, PlanCredits, Standing, WaitFor, Workspace,
+};
 
 pub use blinkcode_config::SECRET_VARIABLES;

@@ -7,7 +7,7 @@ use std::{
 
 use blinkcode_config::{Config, Edit, Level, Notify, Options, Paths};
 use blinkcode_protocol::PermissionMode;
-use blinkcode_tui::{Attention, Look, ThemeFile};
+use blinkcode_tui::{Attention, Look, ThemeFile, View};
 
 /// The modes that the company or the settings don't allow, so that nobody is offered one.
 pub fn forbidden_modes(config: &Config) -> Vec<PermissionMode> {
@@ -32,7 +32,13 @@ pub fn of(config: &Config) -> Look {
             Notify::Desktop => Attention::Desktop,
             Notify::Off => Attention::Off,
         },
+        cost: screen.cost == Some(true),
         text_width: screen.prose_width.and_then(|width| usize::try_from(width).ok()),
+        view: match screen.view {
+            Some(blinkcode_config::View::Verbose) => View::Verbose,
+            Some(blinkcode_config::View::Focus) => View::Focus,
+            Some(blinkcode_config::View::Normal) | None => View::Normal,
+        },
     }
 }
 

@@ -1,6 +1,6 @@
 //! `blinkcode usage`: plan, balance, limits, and what was spent.
 
-mod spent;
+pub mod spent;
 
 use blinkcode_account::{AccountError, KeyInfo, KeyRequest, Standing, choose_key};
 use blinkcode_store::{SessionSummary, Store};

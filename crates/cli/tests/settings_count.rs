@@ -29,7 +29,7 @@ async fn somebody_who_hears_the_screen_gets_plain_lines() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("/help lists the commands").unwrap();
     drop(terminal);
-    open(&stage, &["--inline"], &[]).wait_for("Ask for anything").unwrap();
+    open(&stage, &["--inline"], &[]).wait_for("/ commands").unwrap();
 }
 
 /// `screen.terminalTitle` off leaves the window its name, and `screen.respectGitignore` off shows what
@@ -45,7 +45,7 @@ async fn the_window_keeps_its_name_and_ignored_files_are_offered() {
             set(&stage, &json!({"screen": {"terminalTitle": false, "respectGitignore": false}}));
         }
         let terminal = open(&stage, ASKS, &[]);
-        terminal.wait_for("Asks first").unwrap();
+        terminal.wait_for("Ask first").unwrap();
         terminal.type_text("@plans").unwrap();
         let screen = terminal.wait_for("open-plans.txt").unwrap();
         let screen = if is_usual { screen } else { terminal.wait_for("secret-plans.txt").unwrap() };
@@ -112,7 +112,7 @@ async fn a_command_of_the_person_runs_in_their_shell() {
     set(&stage, &json!({"commands": {"shell": shell}}));
     stage.write("inside/there.txt", "x");
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     terminal.type_text("!cd inside && echo \"a 'b' $((1 + 2))\"").unwrap();
     terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("a 'b' 3").unwrap();
@@ -134,15 +134,15 @@ async fn a_setting_without_effect_says_so() {
     let stage = Stage::new([]).await;
     set(
         &stage,
-        &json!({"screen": {"view": "focus", "editorMode": "normal"}, "telemetry": {"endpoint": "https://a.example"},
+        &json!({"screen": {"editorMode": "normal"}, "worktree": {"base": "main"}, "telemetry": {"endpoint": "https://a.example"},
             "sessions": {"keepDays": 30}, "plansDirectory": "plans"}),
     );
     let terminal = open(&stage, ASKS, &[]);
     let screen = terminal.wait_for("3 notes about your set-up · /doctor").unwrap();
     assert!(screen.contains("sessions.keepDays"), "{screen}");
-    assert!(!screen.contains("telemetry") && !screen.contains("screen.view"), "{screen}");
+    assert!(!screen.contains("telemetry") && !screen.contains("worktree.base"), "{screen}");
     say(&terminal, "/doctor");
     terminal.wait_for("sends no records to anybody").unwrap();
-    let screen = terminal.wait_for("screen.view has no effect in this version").unwrap();
+    let screen = terminal.wait_for("`worktree.base` has no effect in this version").unwrap();
     assert!(!screen.contains("editorMode") && screen.contains("plansDirectory"), "{screen}");
 }

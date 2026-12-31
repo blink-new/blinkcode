@@ -16,10 +16,10 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_protocol::{Command, Event};
+use blinkcode_protocol::{Command, Effort, Event};
 use blinkcode_tui::{
-    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, ServerOrder,
-    Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
+    App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Model, Options,
+    Price, Screen, ServerOrder, Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
@@ -37,6 +37,8 @@ struct Arguments {
     agents: bool,
     /// Type this before drawing the picture.
     typed: String,
+    /// Draw the page before the first session instead, from this file.
+    page: Option<String>,
     /// What the project would run, from a file.
     held: Option<String>,
     /// What `/diff` shows in a picture, from a file.
@@ -55,6 +57,9 @@ struct Arguments {
 
 fn main() -> ExitCode {
     let result = arguments().and_then(|arguments| {
+        if let Some(page) = &arguments.page {
+            return draw_page(&read(page)?, &arguments).map(|()| ExitCode::SUCCESS);
+        }
         let events = read_events(&arguments.session)?;
         let mut app = App::new(read_options(arguments.options.as_deref())?);
         if let Some(path) = &arguments.servers {
@@ -87,6 +92,7 @@ fn arguments() -> Result<Arguments, String> {
         commands: None,
         agents: false,
         typed: String::new(),
+        page: None,
         held: None,
         changes: None,
         servers: None,
@@ -106,6 +112,7 @@ fn arguments() -> Result<Arguments, String> {
             "--inline" => out.inline = true,
             "--agents" => out.agents = true,
             "--servers" => out.servers = Some(value()?),
+            "--page" => out.page = Some(value()?),
             "--held" => out.held = Some(value()?),
             "--changes" => out.changes = Some(value()?),
             "--type" => out.typed = value()?,
@@ -126,7 +133,11 @@ fn arguments() -> Result<Arguments, String> {
             _ => out.session = argument,
         }
     }
-    if out.session.is_empty() { Err("Which session? blinkcode-play session.jsonl".into()) } else { Ok(out) }
+    if out.session.is_empty() && out.page.is_none() {
+        Err("Which session? blinkcode-play session.jsonl".into())
+    } else {
+        Ok(out)
+    }
 }
 
 fn read(path: &str) -> Result<String, String> {
@@ -164,9 +175,25 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     }
     let mut screen = Screen::new(arguments.size.0, arguments.size.1);
     app.settle_for_picture(&mut screen);
+    write_picture(&screen, arguments)
+}
+
+/// The page before the first session.
+fn draw_page(page: &str, arguments: &Arguments) -> Result<(), String> {
+    let mut connect = Connect::new("~/code/orders", Some("main"), false);
+    connect.set(serde_json::from_str(page).map_err(|error| error.to_string())?);
+    for (at, letter) in arguments.typed.chars().enumerate() {
+        connect.input(Input::Key(Key::new(Code::Char(letter))), at as u64);
+    }
+    let mut screen = Screen::new(arguments.size.0, arguments.size.1);
+    connect.draw(&mut screen);
+    write_picture(&screen, arguments)
+}
+
+fn write_picture(screen: &Screen, arguments: &Arguments) -> Result<(), String> {
     let theme = Theme::new(Depth::True, Some(arguments.ground));
     let written = match &arguments.svg {
-        Some(path) => fs::write(path, picture::svg(&screen, &theme)),
+        Some(path) => fs::write(path, picture::svg(screen, &theme)),
         None => std::io::stdout().write_all(screen.text().as_bytes()),
     };
     written.map_err(|error| error.to_string())
@@ -216,7 +243,7 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
     };
     match ended.map_err(|error| error.to_string())? {
         Ended::Left => Ok(ExitCode::SUCCESS),
-        Ended::Switched(session) => {
+        Ended::Switched { session, .. } => {
             // Nothing is left to do when even this can't be written.
             let _ = writeln!(std::io::stdout(), "switched to {}", session.as_deref().unwrap_or("a new one"));
             Ok(ExitCode::SUCCESS)
@@ -244,7 +271,7 @@ impl Host for ThisFolder {
             value: value.into(),
             label: Some(title.into()),
             detail: detail.into(),
-            is_blind: false,
+            ..Choice::default()
         };
         let all = [
             session("0198f0a0", "Retry payments that time out", "2 hours ago   $0.41"),
@@ -259,16 +286,32 @@ impl Host for ThisFolder {
     }
 
     fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
-        let model = |value: &str, detail: &str| Choice {
+        let model = |value: &str, name: &str, price: [f64; 3], efforts: &[Effort]| Choice {
             value: value.into(),
-            label: None,
-            detail: detail.into(),
-            is_blind: false,
+            detail: format!("1M context   ${:.2} in, ${:.2} out", price[0], price[2]),
+            model: Some(Model {
+                name: name.into(),
+                id: value.into(),
+                window: Some(1_000_000),
+                price: Some(Price { read: price[0], cached: price[1], written: price[2] }),
+                efforts: efforts.into(),
+                about: "sees pictures".into(),
+                host: "core.blink.new".into(),
+                unavailable: None,
+            }),
+            ..Choice::default()
         };
+        use Effort::{High, Low, Max, Off};
         let known = vec![
-            model("deepseek/deepseek-v4.1-flash", "1M context   $0.25 in, $1.00 out"),
-            model("moonshotai/kimi-k3.2-flash", "1M context   $0.30 in, $1.20 out"),
-            model("zai/glm-5.4", "1M context   $1.40 in, $4.40 out"),
+            model(
+                "deepseek/deepseek-v4.1-flash",
+                "DeepSeek V4.1 Flash",
+                [0.25, 0.005, 1.0],
+                &[Off, Low, High, Max],
+            ),
+            model("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", [0.3, 0.006, 1.2], &[Low, High, Max]),
+            model("moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro", [2.0, 0.2, 10.0], &[Low, High, Max]),
+            model("zai/glm-5.4", "GLM 5.4", [1.4, 0.18, 4.4], &[Off, High, Max]),
         ];
         show(known, false);
     }
