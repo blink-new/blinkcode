@@ -12,13 +12,14 @@ use blinkcode_protocol::{
 use crate::{agent::Agent, record::server_of};
 
 /// Our own marks around texts of a kind, and where the name of the text stands.
-const MARKS: [(&str, &str, ContextKind); 6] = [
+const MARKS: [(&str, &str, ContextKind); 7] = [
     ("<instructions file=\"", "</instructions>", ContextKind::Instructions),
     ("<skill name=\"", "</skill>", ContextKind::Skill),
     ("<skills>", "</skills>", ContextKind::Skills),
     ("<notes>", "</notes>", ContextKind::Notes),
     ("<attached ", "</attached>", ContextKind::Attachment),
     ("<earlier-work>", "</earlier-work>", ContextKind::Summary),
+    ("<own-command>", "</own-command>", ContextKind::Result),
 ];
 /// A picture costs about this much with most models.
 const PICTURE: u64 = 1_500;
@@ -56,7 +57,9 @@ impl Filling {
             let Some(end) = inside.find(close).map(|end| end + close.len()) else { break };
             self.add(rest, "", estimate_tokens(&text[..at]));
             let head = inside[open.len()..].lines().next().unwrap_or_default();
+            let command = || inside.lines().find_map(|line| line.strip_prefix("$ ")).unwrap_or_default();
             let name = match kind {
+                ContextKind::Result => command(),
                 ContextKind::Attachment => head.split('"').nth(1).unwrap_or_default(),
                 ContextKind::Summary | ContextKind::Skills | ContextKind::Notes => "",
                 _ => head.split('"').next().unwrap_or_default(),
