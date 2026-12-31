@@ -12,7 +12,7 @@ use blinkcode_api::Tool;
 use blinkcode_protocol::{
     Effort, Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask, TurnOutcome,
     report::{Check, FileCount, Review},
-    swarm::{Attempt, PauseReason, SwarmNote, SwarmOptions, SwarmPhase, TaskProgress, TaskState},
+    swarm::{Attempt, PauseReason, REPAIRS, SwarmNote, SwarmOptions, SwarmPhase, TaskState},
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -32,8 +32,6 @@ use crate::{
     words,
 };
 
-/// The one task that is not part of the plan: it repairs what the review found.
-pub const REPAIRS: &str = "repairs";
 /// Copies that belong to no task.
 const RESULT: &str = "result";
 const READERS: &str = "readers";
@@ -257,23 +255,23 @@ impl Run {
 
     async fn plan(&mut self, job: String, options: SwarmOptions) {
         match self.phase() {
-            Some(SwarmPhase::Planning) => return self.say("The lead is still working on the last plan."),
-            Some(SwarmPhase::Proposed) if self.is_starting => return self.say("The swarm is starting."),
+            Some(SwarmPhase::Planning) => return self.refuse("The lead is still working on the last plan."),
+            Some(SwarmPhase::Proposed) if self.is_starting => return self.refuse("The swarm is starting."),
             Some(SwarmPhase::Proposed) => self.record(SwarmStep::Dismissed),
             Some(SwarmPhase::Gone | SwarmPhase::Applied) | None => {}
             Some(_) => {
-                return self.say(
+                return self.refuse(
                     "There is a swarm already. Take its result with /swarm apply or throw it away with \
                      /swarm discard first.",
                 );
             }
         }
         if job.trim().is_empty() {
-            return self.say("Say what the swarm should do: /swarm <the job>.");
+            return self.refuse("Say what the swarm should do: /swarm <the job>.");
         }
         // Every part is proved by a command. Without one there is nothing to plan or to pay for.
         if let Some(why) = self.crew.forbids("true") {
-            return self.crew.say(format!(
+            return self.crew.refuse(format!(
                 "A swarm proves each part with a command, and this session can't run any: {why}"
             ));
         }
@@ -285,10 +283,10 @@ impl Run {
             .and_then(|lead| Ok((lead, wanted(options.worker, &self.settings.worker)?)));
         let (lead, worker) = match models {
             Ok(models) => models,
-            Err(why) => return self.crew.say(why),
+            Err(why) => return self.crew.refuse(why),
         };
         if let Some(name) = [&lead, &worker].into_iter().find(|name| self.crew.price(name).is_none()) {
-            return self.crew.say(format!(
+            return self.crew.refuse(format!(
                 "The price of {name} isn't known, so the limit of a swarm can't be kept. Choose a model with a price."
             ));
         }
@@ -304,13 +302,13 @@ impl Run {
             ..SwarmPlan::default()
         };
         if !(frame.budget_usd.is_finite() && frame.budget_usd > 0.0) {
-            return self.say("The limit in dollars must be above zero.");
+            return self.refuse("The limit in dollars must be above zero.");
         }
         let cwd = self.settings.cwd.clone();
         let root = tokio::task::spawn_blocking(move || Home::root_of(&cwd)).await;
         let root = match root.unwrap_or_else(|_| Err("The project could not be read.".into())) {
             Ok(root) => root,
-            Err(why) => return self.crew.say(why),
+            Err(why) => return self.crew.refuse(why),
         };
         self.home = None;
         self.crew.open_purse(frame.budget_usd, 0.0);
@@ -341,7 +339,7 @@ impl Run {
         });
         let (agent, work) = match hired {
             Ok(hired) => hired,
-            Err(why) => return self.crew.say(format!("There is no plan: {why}")),
+            Err(why) => return self.crew.refuse(format!("There is no plan: {why}")),
         };
         self.planning = stop;
         self.root = root;
@@ -384,13 +382,14 @@ impl Run {
         match self.phase() {
             Some(SwarmPhase::Planning) => self.planning.cancel(),
             Some(SwarmPhase::Proposed) if !self.is_starting => self.record(SwarmStep::Dismissed),
-            _ => self.say("There is no plan to leave."),
+            _ => self.refuse("There is no plan to leave."),
         }
     }
 
     fn start(&mut self, mut plan: SwarmPlan) {
         if self.phase() != Some(SwarmPhase::Proposed) || self.is_starting {
-            return self.say("There is no plan that waits for a start. Ask for one with /swarm <the job>.");
+            return self
+                .refuse("There is no plan that waits for a start. Ask for one with /swarm <the job>.");
         }
         tidy(&mut plan, &self.root);
         let mut faults = match judge(&plan) {
@@ -406,7 +405,7 @@ impl Run {
             }
         }
         if !faults.is_empty() {
-            return self.crew.say(format!("The plan can't start like this:\n- {}", faults.join("\n- ")));
+            return self.crew.refuse(format!("The plan can't start like this:\n- {}", faults.join("\n- ")));
         }
         self.limit_to(plan.budget_usd);
         self.is_starting = true;
@@ -431,7 +430,9 @@ impl Run {
                 self.forget_the_last();
                 self.record(SwarmStep::Started { plan, home, base: made.base, left_out: made.left_out });
             }
-            Err(why) => self.crew.say(format!("The swarm could not start, and nothing was changed: {why}")),
+            Err(why) => {
+                self.crew.refuse(format!("The swarm could not start, and nothing was changed: {why}"))
+            }
         }
     }
 
@@ -954,7 +955,7 @@ impl Run {
     fn tell(&mut self, name: &str, text: &str) {
         let Some(state) = self.state.as_ref().filter(|state| state.is_open() && !state.progress.is_empty())
         else {
-            return self.say("There is no swarm to speak to.");
+            return self.refuse("There is no swarm to speak to.");
         };
         let names: Vec<String> = match name {
             "all" => state.plan.tasks.iter().map(|task| task.name.clone()).collect(),
@@ -968,7 +969,7 @@ impl Run {
                     .flat_map(|state| &state.plan.tasks)
                     .map(|task| task.name.as_str())
                     .collect();
-                return self.crew.say(format!("No task is named {name}. There are: {}.", all.join(", ")));
+                return self.crew.refuse(format!("No task is named {name}. There are: {}.", all.join(", ")));
             };
             match now.state {
                 TaskState::Working if self.at_work.contains_key(&name) => {
@@ -977,7 +978,7 @@ impl Run {
                     }
                 }
                 TaskState::Landed => {
-                    self.crew.say(format!("{name} has landed already, so nobody works on it any more."));
+                    self.crew.refuse(format!("{name} has landed already, so nobody works on it any more."));
                 }
                 // Whoever starts on it, or goes on with it, reads them first.
                 _ => self.said.entry(name).or_default().push(text.to_owned()),
@@ -987,11 +988,11 @@ impl Run {
 
     fn stop(&mut self, name: &str) {
         let Some(now) = self.state.as_ref().and_then(|state| state.progress_of(name)) else {
-            return self.crew.say(format!("There is no task {name} to stop."));
+            return self.crew.refuse(format!("There is no task {name} to stop."));
         };
         let is_over = matches!(now.state, TaskState::Landed | TaskState::Failed | TaskState::Stopped);
         if is_over {
-            return self.crew.say(format!("{name} doesn't run any more."));
+            return self.crew.refuse(format!("{name} doesn't run any more."));
         }
         if let Some(stop) = self.at_work.get(name) {
             self.stopping.insert(name.to_owned());
@@ -1013,7 +1014,7 @@ impl Run {
             Some(SwarmPhase::Paused) if !self.at_work.is_empty() => {
                 self.at_work.values().for_each(CancellationToken::cancel);
             }
-            _ => self.say("No swarm is running."),
+            _ => self.refuse("No swarm is running."),
         }
     }
 
@@ -1024,7 +1025,7 @@ impl Run {
     }
 
     async fn go_on(&mut self, budget_usd: Option<f64>) {
-        let Some(state) = self.state.clone() else { return self.say("There is no swarm to go on with.") };
+        let Some(state) = self.state.clone() else { return self.refuse("There is no swarm to go on with.") };
         let stopped: Vec<String> = state
             .tasks()
             .filter(|(_, now)| now.state == TaskState::Stopped)
@@ -1036,7 +1037,7 @@ impl Run {
             _ => false,
         };
         if !may {
-            return self.say("There is nothing to go on with.");
+            return self.refuse("There is nothing to go on with.");
         }
         let limit = budget_usd.unwrap_or(state.plan.budget_usd);
         let spent = self.crew.spent().max(state.usd);
@@ -1044,14 +1045,14 @@ impl Run {
         let is_full = self.crew.is_at_limit() || spent >= LAST_START * state.plan.budget_usd;
         let needs_more = is_full && matches!(state.paused, Some((PauseReason::Budget, _)));
         if !limit.is_finite() || limit <= spent || needs_more && limit <= state.plan.budget_usd {
-            return self.crew.say(format!(
+            return self.crew.refuse(format!(
                 "${spent:.2} of ${:.2} is spent. Name a higher limit to go on: /swarm go on {:.0}",
                 state.plan.budget_usd,
                 (state.plan.budget_usd * 2.0).ceil()
             ));
         }
         if let Err(why) = self.open_home(&state).await {
-            return self.crew.say(format!("The swarm can't go on: {why}"));
+            return self.crew.refuse(format!("The swarm can't go on: {why}"));
         }
         self.limit_to(limit);
         for task in stopped {
@@ -1106,9 +1107,9 @@ impl Run {
     }
 
     async fn apply(&mut self) {
-        let Some(state) = self.state.clone() else { return self.say("There is no result to take.") };
+        let Some(state) = self.state.clone() else { return self.refuse("There is no result to take.") };
         if !matches!(state.phase, SwarmPhase::Finished | SwarmPhase::Paused) {
-            return self.say(match state.phase {
+            return self.refuse(match state.phase {
                 SwarmPhase::Applied => "The result is in your folder already.",
                 SwarmPhase::Running | SwarmPhase::Reviewing => {
                     "The swarm is still running. Wait for its end, or stop it with /swarm stop first."
@@ -1117,10 +1118,10 @@ impl Run {
             });
         }
         if !self.at_work.is_empty() || !self.preparing.is_empty() {
-            return self.say("Some workers still finish a step. Try again in a moment.");
+            return self.refuse("Some workers still finish a step. Try again in a moment.");
         }
         if let Err(why) = self.open_home(&state).await {
-            return self.crew.say(format!("The result can't be read: {why}"));
+            return self.crew.refuse(format!("The result can't be read: {why}"));
         }
         let Some(home) = self.home.clone() else { return };
         let look = || {
@@ -1129,12 +1130,12 @@ impl Run {
         };
         let delivery = match look().await {
             Ok(delivery) => delivery,
-            Err(why) => return self.crew.say(format!("The result can't be read: {why}")),
+            Err(why) => return self.crew.refuse(format!("The result can't be read: {why}")),
         };
         let place = home.place(RESULT).0.display().to_string();
         if !delivery.conflicts.is_empty() {
             let reason = format!(
-                "These files changed in your folder since the swarm started, so nothing was written. Put yours aside                  and try again, or join them by hand: the result is in {place}."
+                "These files changed in your folder since the swarm started, so nothing was written. Put yours aside and try again, or join them by hand: the result is in {place}."
             );
             return self.record(SwarmStep::NotApplied { reason, files: delivery.conflicts });
         }
@@ -1189,17 +1190,17 @@ impl Run {
     }
 
     async fn discard(&mut self, sure: bool) {
-        let Some(state) = self.state.clone() else { return self.say("There is no swarm to throw away.") };
+        let Some(state) = self.state.clone() else { return self.refuse("There is no swarm to throw away.") };
         match state.phase {
             SwarmPhase::Planning | SwarmPhase::Proposed => return self.dismiss(),
-            SwarmPhase::Gone => return self.say("There is no swarm to throw away."),
+            SwarmPhase::Gone => return self.refuse("There is no swarm to throw away."),
             _ => {}
         }
         if self.home.is_none() && !PathBuf::from(&state.home).exists() {
             return self.record(SwarmStep::Discarded);
         }
         if let Err(why) = self.open_home(&state).await {
-            return self.crew.say(format!("Its folder {} can't be read: {why}", state.home));
+            return self.crew.refuse(format!("Its folder {} can't be read: {why}", state.home));
         }
         let Some(home) = self.home.clone() else { return };
         if !sure {
@@ -1238,8 +1239,8 @@ impl Run {
         }
     }
 
-    fn say(&self, text: &str) {
-        self.crew.say(text.to_owned());
+    fn refuse(&self, why: &str) {
+        self.crew.refuse(why.to_owned());
     }
 }
 
@@ -1255,18 +1256,11 @@ async fn check_whole(
     ran.map_err(|why| format!("The check of the whole, `{command}`, can't run: {why}"))
 }
 
-/// What the look or the check of the whole found and nobody could repair. Empty while somebody may
-/// still do it.
-pub fn unrepaired(state: &Swarm) -> &[String] {
-    let is_over = |now: &TaskProgress| matches!(now.state, TaskState::Failed | TaskState::Stopped);
-    if state.progress_of(REPAIRS).is_some_and(is_over) { &state.findings } else { &[] }
-}
-
 /// What became of a swarm, in one line: what landed, what didn't and why, and what it cost.
 pub fn summary(state: &Swarm) -> String {
     let landed = state.count(TaskState::Landed);
     let mut text = format!("{landed} of {} landed", state.plan.tasks.len());
-    if !unrepaired(state).is_empty() {
+    if !state.unrepaired().is_empty() {
         text.insert_str(0, "Not finished: ");
     }
     let named = |wanted: TaskState| -> Vec<String> {

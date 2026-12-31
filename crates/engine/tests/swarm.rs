@@ -630,8 +630,8 @@ async fn a_hook_can_stop_the_check_of_a_part() {
     assert!(ran.iter().all(|command| !command.contains("b.txt")), "{ran:?}");
 }
 
-/// The person talks with the main agent while the swarm runs. It knows how things stand, and no
-/// worker reads what was said to it. AGENT-069
+/// The person talks with the main agent while the swarm runs. It knows how things stand, also when
+/// they ask in the moment they see it, and no worker reads what was said to it. AGENT-069
 #[tokio::test(flavor = "multi_thread")]
 async fn the_main_agent_knows_the_state_and_no_worker_pauses() {
     let gate = Arc::new(tokio::sync::Notify::new());
@@ -640,11 +640,18 @@ async fn the_main_agent_knows_the_state_and_no_worker_pauses() {
     world.worker("a", [writes("w1", "a.txt", "ok"), say("Did a.")]);
     world.worker("b", [call(&[("w2", "Bash", "{}")]), writes("w3", "b.txt", "ok"), say("Did b.")]);
     world.reviewer_finds_nothing();
+    world.stage.disk.is_slow.store(true, Ordering::SeqCst);
     let session = world.stage.start();
     world.start(&session, &two_parts()).await;
     world.stage.model.answer_for("Working folder", [say("One of two has landed.")]);
     let stands = |swarm: &Swarm| [TaskState::Landed, TaskState::Working].map(|state| swarm.count(state));
-    world.until(&session, |swarm| stands(swarm) == [1, 1]).await;
+    // The file has it before anybody hears of it.
+    let on_disk = async {
+        while world.state().is_none_or(|swarm| stands(&swarm) != [1, 1]) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), on_disk).await.expect("a lands");
     session.send(prompt_of("How is it going? The word is hunter2.")).await;
     session.idle().await;
     let main = world.requests_of("Working folder").pop().unwrap();
@@ -702,7 +709,7 @@ async fn only_a_person_starts_one_and_never_in_plan_mode() {
     let (state, _) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Proposed).await;
     session.send(Command::Swarm(SwarmOrder::Start { plan: state.plan })).await;
     support::wait_for(&session, "the no", |body| {
-        matches!(body, EventBody::Notice { text } if text.contains("In plan mode nobody changes a file"))
+        matches!(body, EventBody::Error { message, .. } if message.contains("In plan mode nobody changes a file"))
     })
     .await;
     assert_eq!(world.state().unwrap().phase, SwarmPhase::Proposed);

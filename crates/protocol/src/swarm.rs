@@ -60,6 +60,34 @@ impl SwarmEstimate {
     pub fn is_sooner(&self) -> bool {
         self.swarm_seconds * 3.0 <= self.alone_seconds * 2.0
     }
+
+    /// What a person has to know to choose between a swarm and one agent.
+    pub fn advice(&self) -> String {
+        let (swarm, alone) = (in_words(self.swarm_seconds), in_words(self.alone_seconds));
+        let price = times(self.swarm_usd / self.alone_usd.max(1e-9));
+        let begin = if self.is_sooner() {
+            format!("The swarm probably takes {swarm}, and one agent alone {alone}")
+        } else {
+            format!("One agent does this about as soon: it probably takes {alone}, and the swarm {swarm}")
+        };
+        format!("{begin}. The swarm costs about {price} (${:.2} and ${:.2}).", self.swarm_usd, self.alone_usd)
+    }
+}
+
+fn times(share: f64) -> String {
+    match share {
+        share if share < 0.75 => format!("{:.0}% of the price", share * 100.0),
+        share if share < 1.5 => "the same".into(),
+        share => format!("{share:.0} times the price"),
+    }
+}
+
+fn in_words(seconds: f64) -> String {
+    match (seconds / 60.0).round() {
+        minutes if minutes < 1.0 => "less than a minute".into(),
+        1.0 => "about a minute".into(),
+        minutes => format!("about {minutes:.0} minutes"),
+    }
 }
 
 /// One part of the job, for one agent.
@@ -396,7 +424,17 @@ pub struct Swarm {
     agents: BTreeMap<String, Option<usize>>,
 }
 
+/// The one task that is not part of the plan: it repairs what the review found.
+pub const REPAIRS: &str = "repairs";
+
 impl Swarm {
+    /// What the look or the check of the whole found and nobody could repair. Empty while somebody
+    /// may still do it.
+    pub fn unrepaired(&self) -> &[String] {
+        let is_over = |now: &TaskProgress| matches!(now.state, TaskState::Failed | TaskState::Stopped);
+        if self.progress_of(REPAIRS).is_some_and(is_over) { &self.findings } else { &[] }
+    }
+
     /// The last swarm of a session.
     pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<Self> {
         let mut swarm = None;

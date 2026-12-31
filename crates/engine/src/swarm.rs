@@ -10,12 +10,12 @@ use std::{
 
 use blinkcode_api::{CommandRequest, FileChange};
 use blinkcode_protocol::{
-    Access, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
+    Access, ErrorKind, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
     swarm::{SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_swarm::{
     Crew, Delivered, Done, Hire, Kept, Place as Copy, Price, Ran, Role, Settings, Words, Working, run_to_end,
-    summary, unrepaired,
+    summary,
 };
 use serde_json::json;
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -99,10 +99,10 @@ impl SwarmDesk {
     }
 
     pub fn order(&mut self, host: &Arc<AgentHost>, mut order: SwarmOrder) {
-        let say = |text: &str| host.emit(EventBody::Notice { text: text.into() });
         let starts = matches!(order, SwarmOrder::Start { .. } | SwarmOrder::GoOn { .. });
         if starts && host.mode() == PermissionMode::Plan {
-            return say("In plan mode nobody changes a file, not even in a copy. Choose another mode first.");
+            let why = "In plan mode nobody changes a file, not even in a copy. Choose another mode first.";
+            return refuse(host, why.into());
         }
         if let SwarmOrder::Plan { options, .. } = &mut order {
             // The model the person uses now, which may have changed since the last swarm.
@@ -110,7 +110,7 @@ impl SwarmDesk {
         }
         match self.open(host) {
             Some(orders) => drop(orders.send(order)),
-            None => say("This session can't have a swarm."),
+            None => refuse(host, "This session can't have a swarm.".into()),
         }
     }
 
@@ -150,6 +150,11 @@ impl SwarmDesk {
         }
         Some(text)
     }
+}
+
+/// Tells the person, or their script, that an order isn't followed.
+fn refuse(host: &AgentHost, why: String) {
+    host.emit(EventBody::Error { kind: ErrorKind::BadRequest, message: why, url: None });
 }
 
 struct Team {
@@ -287,21 +292,22 @@ impl Crew for Team {
     fn record(&self, step: SwarmStep) -> Event {
         let step = self.masked(step);
         let body = EventBody::Swarm(step.clone());
-        let seq = self.host.record(body.clone());
-        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-        let event = Event { seq, at, agent_id: None, body };
-        let state = {
+        let (event, state) = {
+            // Held while the step is saved and shown: who asks right after it hears of it, too.
             let mut state = lock(&self.state);
+            let seq = self.host.record(body.clone());
+            let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+            let event = Event { seq, at, agent_id: None, body };
             Swarm::follow(&mut state, &event);
             if let Some(state) = &mut *state {
                 state.usd = self.spent().max(state.usd);
             }
-            state.clone()
+            (event, state.clone())
         };
         // Nobody is woken for this. It goes with the person's next message.
         match (&step, state) {
             (SwarmStep::Finished { .. }, Some(state)) => {
-                let open = match unrepaired(&state) {
+                let open = match state.unrepaired() {
                     [] => String::new(),
                     open => format!(" This is still wrong, and no agent could repair it:\n- {}\n", open.join("\n- ")),
                 };
@@ -323,6 +329,10 @@ impl Crew for Team {
 
     fn say(&self, text: String) {
         self.host.emit(EventBody::Notice { text });
+    }
+
+    fn refuse(&self, why: String) {
+        refuse(&self.host, why);
     }
 
     fn model(&self, name: &str) -> Result<String, String> {

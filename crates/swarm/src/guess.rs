@@ -123,34 +123,6 @@ fn side_by_side(plan: &SwarmPlan) -> f64 {
     done.into_iter().flatten().fold(0.0, f64::max)
 }
 
-/// What a person has to know to choose between a swarm and one agent.
-pub fn advice(both: &SwarmEstimate) -> String {
-    let (swarm, alone) = (in_words(both.swarm_seconds), in_words(both.alone_seconds));
-    let price = times(both.swarm_usd / both.alone_usd.max(1e-9));
-    let begin = if both.is_sooner() {
-        format!("The swarm probably takes {swarm}, and one agent alone {alone}")
-    } else {
-        format!("One agent does this about as soon: it probably takes {alone}, and the swarm {swarm}")
-    };
-    format!("{begin}. The swarm costs about {price} (${:.2} and ${:.2}).", both.swarm_usd, both.alone_usd)
-}
-
-fn times(share: f64) -> String {
-    match share {
-        share if share < 0.75 => format!("{:.0}% of the price", share * 100.0),
-        share if share < 1.5 => "the same".into(),
-        share => format!("{share:.0} times the price"),
-    }
-}
-
-fn in_words(seconds: f64) -> String {
-    match (seconds / 60.0).round() {
-        minutes if minutes < 1.0 => "less than a minute".into(),
-        1.0 => "about a minute".into(),
-        minutes => format!("about {minutes:.0} minutes"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,7 +217,7 @@ mod tests {
         guess(&mut mixed, |name| Some(if name == "lead" { LARGE } else { SMALL }));
         let both = mixed.estimate.unwrap();
         assert!(both.swarm_usd < both.alone_usd, "{both:?}");
-        assert!(advice(&both).contains("% of the price"), "{}", advice(&both));
+        assert!(both.advice().contains("% of the price"), "{}", both.advice());
         guess(&mut mixed, |name| (name == "lead").then_some(LARGE));
         assert_eq!((mixed.estimate, mixed.likely_usd), (None, None), "nothing is said without a price");
     }
@@ -255,11 +227,11 @@ mod tests {
         let both =
             SwarmEstimate { swarm_seconds: 240.0, alone_seconds: 540.0, swarm_usd: 0.3, alone_usd: 0.1 };
         assert_eq!(
-            advice(&both),
+            both.advice(),
             "The swarm probably takes about 4 minutes, and one agent alone about 9 minutes. The swarm costs \
              about 3 times the price ($0.30 and $0.10)."
         );
         let small = SwarmEstimate { alone_seconds: 50.0, swarm_seconds: 75.0, ..both };
-        assert!(advice(&small).starts_with("One agent does this about as soon: it probably takes about a"));
+        assert!(small.advice().starts_with("One agent does this about as soon: it probably takes about a"));
     }
 }

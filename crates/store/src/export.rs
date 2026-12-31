@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use blinkcode_protocol::{Event, EventBody, Message, Part, Role, ToolContent};
+use blinkcode_protocol::{Event, EventBody, Message, Part, Role, ToolContent, message::as_brought};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -228,7 +228,7 @@ fn markdown_message(
             // The program's own notes beside a prompt are for the model.
             Part::Text { text }
                 if message.role == Role::User && !message.words_of_person().any(|words| words == text) => {}
-            Part::Text { text } => writeln!(to, "\n{}", plain(text))?,
+            Part::Text { text } => writeln!(to, "\n{}", plain(as_brought(text).unwrap_or(text)))?,
             Part::Reasoning { text, .. } if options.reasoning && !text.is_empty() => {
                 writeln!(to, "\n> *Thinking*\n>\n> {}", plain(text).replace('\n', "\n> "))?;
             }

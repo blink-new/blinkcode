@@ -4,7 +4,7 @@
 use std::io::{IsTerminal, stdin};
 
 use blinkcode_protocol::{
-    Command, Event, EventBody, PermissionMode, Swarm, SwarmOrder, SwarmPlan, SwarmStep,
+    Command, ErrorKind, Event, EventBody, PermissionMode, Swarm, SwarmOrder, SwarmPlan, SwarmStep,
     swarm::{Attempt, NoteKind, PauseReason, SwarmOptions, SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_tui::prose;
@@ -177,7 +177,7 @@ async fn work(arguments: &Arguments) -> Exit {
     let mut run = Run {
         arguments,
         state: assembled.swarm.clone(),
-        said: None,
+        problem: None,
         applied: Vec::new(),
         interrupts: 0,
         has_begun: false,
@@ -194,8 +194,8 @@ async fn work(arguments: &Arguments) -> Exit {
 struct Run<'a> {
     arguments: &'a Arguments,
     state: Option<Swarm>,
-    /// The last thing the program said that is no step. It says why nothing happened.
-    said: Option<String>,
+    /// Why an order wasn't followed, or what else went wrong beside the agents.
+    problem: Option<String>,
     applied: Vec<String>,
     interrupts: u32,
     /// Workers were started, or let go on, by this very run.
@@ -249,7 +249,11 @@ impl Run<'_> {
                     note(&line);
                 }
             }
-            EventBody::Notice { text } => self.said = Some(text.clone()),
+            // What an agent hears for itself is in the steps when it matters.
+            EventBody::Notice { text } if event.agent_id.is_none() => note(text),
+            EventBody::Error { message, .. } if event.agent_id.is_none() => {
+                self.problem = Some(message.clone());
+            }
             EventBody::PermissionDenied { call, reason, .. } => {
                 note(&format!("{} was refused {}. {reason}", self.who(event), call.name));
             }
@@ -265,8 +269,10 @@ impl Run<'_> {
     async fn after(&mut self, event: &Event) -> Then {
         let step = match &event.body {
             EventBody::Swarm(step) => step,
-            // An order that can't be followed is answered in words.
-            EventBody::Notice { .. } if !self.is_running() => return Then::End(Exit::Failed),
+            // Nothing comes after an order that isn't followed.
+            EventBody::Error { kind: ErrorKind::BadRequest, .. } if event.agent_id.is_none() => {
+                return Then::End(if self.interrupts > 0 { Exit::Interrupted } else { Exit::Failed });
+            }
             _ => return Then::Wait,
         };
         match step {
@@ -331,12 +337,6 @@ impl Run<'_> {
         if matches!(answer, Ok(Ok(true))) { Then::Send(start) } else { Then::End(Exit::Interrupted) }
     }
 
-    fn is_running(&self) -> bool {
-        self.state.as_ref().is_some_and(|state| {
-            matches!(state.phase, SwarmPhase::Planning | SwarmPhase::Running | SwarmPhase::Reviewing)
-        })
-    }
-
     /// Everything landed, and the check of the whole passed.
     fn is_whole(&self) -> bool {
         self.state.as_ref().is_some_and(|state| {
@@ -350,11 +350,11 @@ impl Run<'_> {
             return out::line(&self.result(assembled, exit).to_string());
         }
         let Some(state) = self.state.as_ref().filter(|state| !state.progress.is_empty()) else {
-            return self.said.iter().for_each(|text| out::error(&prose(text)));
+            return self.problem.iter().for_each(|text| out::error(&prose(text)));
         };
         out::line(&prose(&blinkcode_swarm::summary(state)));
         state.tasks().for_each(|(task, now)| out::line(&cost_line(&task.name, now)));
-        let open = blinkcode_swarm::unrepaired(state);
+        let open = state.unrepaired();
         if !open.is_empty() {
             out::line(&prose(&format!(
                 "\nThis is still wrong, and no agent could repair it:\n- {}\n\nThe parts that landed passed their own \
@@ -371,7 +371,7 @@ impl Run<'_> {
             ));
         }
         if exit != Exit::Done {
-            self.said.iter().for_each(|text| out::error(&prose(text)));
+            self.problem.iter().for_each(|text| out::error(&prose(text)));
         }
     }
 
@@ -400,11 +400,11 @@ impl Run<'_> {
             "tasks": tasks,
             "check": state.and_then(|state| state.check.clone()),
             "review": state.and_then(|state| state.review.clone()),
-            "unrepaired": state.map(blinkcode_swarm::unrepaired).unwrap_or_default(),
+            "unrepaired": state.map(Swarm::unrepaired).unwrap_or_default(),
             "cost_usd": state.map_or(0.0, |state| state.usd),
             "budget_usd": state.map(|state| state.plan.budget_usd),
             "applied": self.applied,
-            "message": self.said,
+            "message": self.problem,
         })
     }
 }
@@ -445,7 +445,7 @@ fn described(plan: &SwarmPlan) -> String {
         plan.lead, plan.worker, plan.writers, plan.budget_usd
     ));
     if let Some(both) = &plan.estimate {
-        text.push_str(&format!("\n  Roughly: {}", blinkcode_swarm::advice(both)));
+        text.push_str(&format!("\n  Roughly: {}", both.advice()));
     }
     text
 }

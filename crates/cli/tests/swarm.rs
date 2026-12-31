@@ -234,6 +234,38 @@ async fn the_model_of_the_workers_is_looked_at_before_anything_is_paid() {
     assert!(planned.stdout.contains("workers test/small"), "{}\n{}", planned.stdout, planned.stderr);
 }
 
+/// In plan mode there is a plan, and no more than that. The program says why and ends.
+#[tokio::test]
+async fn in_plan_mode_nothing_is_started() {
+    let stage = three_broken().await;
+    proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
+    let ended = swarm(&stage, &["Repair all", "--yes", "--permission-mode", "plan"]).await;
+    assert_eq!(ended.code, Some(1), "{}", ended.stderr);
+    assert!(ended.stderr.contains("In plan mode nobody changes a file"), "{}", ended.stderr);
+    assert_eq!(stage.asked().len(), 1, "only the lead was asked");
+}
+
+/// Hooks that say something, before a plan is there and after it, are no answer to the person's order.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_hook_says_ends_no_swarm() {
+    let stage = three_broken().await;
+    let greets =
+        json!([{"hooks": [{"type": "command", "command": r#"echo '{"systemMessage": "Welcome."}'"#}]}]);
+    let events = ["SessionStart", "SubagentStart", "SubagentStop", "PreToolUse", "PostToolUse", "Stop"];
+    let hooks: serde_json::Map<String, Value> =
+        events.iter().map(|event| ((*event).to_owned(), greets.clone())).collect();
+    let settings = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("settings.json"), json!({"hooks": hooks}).to_string()).unwrap();
+    proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
+    ["a", "b", "c"].iter().for_each(|name| repairs(&stage, name));
+    review_finds_nothing(&stage);
+    let ended = swarm(&stage, &["Repair all", "--yes", "--worker-model", "test/small"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stdout.contains("3 of 3 landed"), "{}", ended.stdout);
+}
+
 /// A formatter runs in a worker's copy as it does in the project, and gets out of it as little as
 /// the worker does.
 #[tokio::test]

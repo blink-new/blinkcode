@@ -10,7 +10,7 @@ use blinkcode_api::{Confinement, ToolContext, ToolError};
 
 use crate::{
     place::{Folder, Place},
-    tool::{CallName, Shared, lock},
+    tool::{CallOfAgent, Shared, lock},
 };
 
 /// Looking for a similar name must not take longer than being told that there is none.
@@ -49,7 +49,7 @@ impl Shared {
         if asked.len() > 1000 {
             asked.clear();
         }
-        asked.insert(name_of(context), places);
+        asked.insert(call_of(context), places);
         Ok(paths)
     }
 
@@ -63,7 +63,7 @@ impl Shared {
     pub(crate) fn claim_all(&self, given: &[&str], context: &ToolContext) -> Result<Vec<Place>, ToolError> {
         let now = self.places(given, context)?;
         // The very ones that were judged. Looking again only shows whether the person would still mean them.
-        let places = lock(&self.asked).remove(&name_of(context)).unwrap_or_default();
+        let places = lock(&self.asked).remove(&call_of(context)).unwrap_or_default();
         for (index, path) in now.iter().enumerate() {
             if places.get(index) != Some(path) {
                 let path = path.display();
@@ -97,7 +97,7 @@ impl Shared {
     }
 }
 
-fn name_of(context: &ToolContext) -> CallName {
+fn call_of(context: &ToolContext) -> CallOfAgent {
     (context.agent_id.clone(), context.call_id.clone())
 }
 
