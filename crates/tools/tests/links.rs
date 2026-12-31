@@ -133,9 +133,15 @@ fn the_place_behind_a_link_is_judged_too() {
     let root = bench.root();
     symlink(private.path(), root.join("link")).unwrap();
     let real = private.path().canonicalize().unwrap().join("notes.txt");
-    let paths = |name: &str, path: &str| match bench.access(name, json!({"file_path": path, "path": path})) {
-        Ok(Access::Read { paths }) => paths,
-        other => panic!("{other:?}"),
+    let paths = |name: &str, path: &str| {
+        let input = match name {
+            "Read" => json!({"file_path": path}),
+            _ => json!({"pattern": "x", "path": path}),
+        };
+        match bench.access(name, input) {
+            Ok(Access::Read { paths }) => paths,
+            other => panic!("{other:?}"),
+        }
     };
     for name in ["Read", "Grep"] {
         assert_eq!(paths(name, "link/notes.txt"), [root.join("link/notes.txt"), real.clone()]);
