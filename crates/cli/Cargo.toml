@@ -52,5 +52,9 @@ tar = { version = "0.4", default-features = false }
 tokio-util.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 
+[features]
+# Only for `tests/mistakes.rs` in a build like the released one.
+breaks-for-tests = ["blinkcode-api/breaks-for-tests"]
+
 [lints]
 workspace = true

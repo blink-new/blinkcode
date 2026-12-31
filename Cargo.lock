@@ -580,6 +580,7 @@ name = "blinkcode-tui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blinkcode-api",
  "blinkcode-protocol",
  "blinkcode-testkit",
  "insta",

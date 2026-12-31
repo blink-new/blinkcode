@@ -17,15 +17,13 @@ use blinkcode_protocol::{
     report::{ContextKind, UsageReport},
 };
 use serde_json::Value;
-use tokio::{
-    sync::{Notify, oneshot},
-    task::spawn_blocking,
-};
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
     asides::RunLimits,
+    contained::blocking,
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
@@ -132,7 +130,7 @@ impl Shared {
     ) -> Option<Result<SkillText, String>> {
         let around = Arc::clone(&self.parts.surroundings);
         let (name, arguments) = (name.to_owned(), arguments.to_owned());
-        spawn_blocking(move || around.skill(&name, &arguments, by_person)).await.ok().flatten()
+        blocking(move || around.skill(&name, &arguments, by_person)).await
     }
 
     fn open_request(&self, request: OpenRequest) -> u64 {

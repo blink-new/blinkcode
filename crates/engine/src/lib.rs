@@ -21,6 +21,7 @@ mod calls;
 mod change;
 mod checks;
 mod compaction;
+mod contained;
 mod crew;
 mod filling;
 mod goal;

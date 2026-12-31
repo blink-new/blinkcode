@@ -8,7 +8,7 @@ use std::{
 use blinkcode_protocol::{Cost, Usage};
 use tokio::sync::Notify;
 
-use crate::{ModelInfo, Price, lock};
+use crate::{ModelInfo, Price, contained::whose_mistake, lock};
 
 /// What is set aside for the answer of a call before its real price is known.
 const OUTPUT_SHARE: u64 = 2_000;
@@ -180,6 +180,13 @@ impl Meter {
 
     /// True when the money was set aside, false when a running call has to end first.
     fn try_reserve(&self, nano_usd: u64) -> Result<bool, String> {
+        // Whoever broke while counting may have left out a call.
+        if self.state.is_poisoned() {
+            return Err(format!(
+                "Nobody knows any more what was spent, so nothing more is. {}",
+                whose_mistake()
+            ));
+        }
         let mut state = lock(&self.state);
         if let Some(limit) = state.limits.tokens {
             let used = state.spent.usage.input + state.spent.usage.output;

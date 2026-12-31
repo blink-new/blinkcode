@@ -936,7 +936,14 @@ impl Core {
 
     /// Nobody else changes files through a journal while this is held.
     fn alone(&self) -> Result<(MutexGuard<'_, ()>, Lock)> {
-        let here = locked(&self.changing);
+        // Somebody broke in the middle of a change. The next program puts that right when it opens
+        // the journal, and until then nothing is written on top of it.
+        let here = self.changing.lock().map_err(|_| {
+            StoreError::Changes(
+                "a mistake in Blink Code broke off a change of files, so no other is made until a new start"
+                    .into(),
+            )
+        })?;
         Ok((here, Lock::wait(&self.dir.join("change.lock"))?))
     }
 

@@ -9,7 +9,7 @@ use blinkcode_protocol::{
     report::{ContextKind, ContextPart, ContextReport},
 };
 
-use crate::{agent::Agent, record::server_of};
+use crate::{agent::Agent, contained::blocking, record::server_of};
 
 /// Our own marks around texts of a kind, and where the name of the text stands.
 const MARKS: [(&str, &str, ContextKind); 7] = [
@@ -138,7 +138,7 @@ impl Agent {
             return;
         }
         let around = std::sync::Arc::clone(&self.host.shared.parts.surroundings);
-        if tokio::task::spawn_blocking(move || around.tells_setup(tokens)).await.unwrap_or_default() {
+        if blocking(move || around.tells_setup(tokens)).await {
             self.host.emit(EventBody::Notice { text: setup_line(tokens, &parts) });
         }
     }

@@ -13,7 +13,7 @@ use blinkcode_protocol::{
 use serde_json::{Value, json};
 use tokio::{
     sync::{Semaphore, mpsc},
-    task::{JoinSet, spawn_blocking},
+    task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -21,6 +21,7 @@ use crate::{
     PermissionCheck, Verdict, Watch,
     agent::from_program,
     arguments::parse_arguments,
+    contained::{self, blocking},
     crew::TASK,
     hooks::{Moment, Permission, Said},
     host::{AgentHost, PermissionQuestion},
@@ -148,15 +149,17 @@ impl AgentHost {
             let Plan::Run(ready) = plan else { continue };
             let (host, ready, cancel) = (Arc::clone(self), ready.clone(), cancel.clone());
             let places = Arc::clone(&places);
-            running.spawn(async move {
+            running.spawn(contained::task(async move {
                 // Agents have a limit of their own, for all of them together.
                 let _place = if ready.call.name == TASK { None } else { places.acquire().await.ok() };
                 (at, host.run_one(ready, cancel).await)
-            });
+            }));
         }
         while let Some(done) = running.join_next().await {
-            if let Ok((at, result)) = done {
-                results[at] = Some(result);
+            match done {
+                Ok((at, result)) => results[at] = Some(result),
+                // A mistake in one of them is one of the agent that made them all.
+                Err(error) => contained::gone(error).await,
             }
         }
     }
@@ -195,6 +198,7 @@ impl AgentHost {
                 }
             }
         }
+        contained::break_for_a_test("check", self.id.as_deref());
         match self.permit(&ready, &access, before.permission, &cancel).await {
             Ok(confinement) => context.confinement = confinement,
             Err(refusal) => return self.finish(&id, refusal, Duration::ZERO, None),
@@ -240,7 +244,7 @@ impl AgentHost {
         }
         let around = Arc::clone(&self.shared.parts.surroundings);
         let (agent, touched) = (self.id.clone(), touched.to_vec());
-        spawn_blocking(move || around.touched(agent.as_deref(), &touched)).await.ok().flatten()
+        blocking(move || around.touched(agent.as_deref(), &touched)).await
     }
 
     /// For a tool that runs without a call of the model.
@@ -259,7 +263,7 @@ impl AgentHost {
             return None;
         }
         let (files, agent, id) = (Arc::clone(&self.shared.parts.files), self.id.clone(), id.to_owned());
-        spawn_blocking(move || files.watch(agent.as_deref(), &id)).await.ok().flatten()
+        blocking(move || files.watch(agent.as_deref(), &id)).await
     }
 
     /// Keeps what a call proves or changes, for the receipt.
@@ -279,7 +283,7 @@ impl AgentHost {
             (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
             (Access::Execute { command, .. }, outcome) => {
                 let changed = match watch {
-                    Some(watch) => spawn_blocking(move || watch.finish()).await.unwrap_or_default(),
+                    Some(watch) => blocking(move || watch.finish()).await,
                     None => 0,
                 };
                 match outcome {
@@ -547,6 +551,7 @@ impl AgentHost {
 
     /// Every call ends here, once, whether it ran or not.
     fn finish(&self, id: &str, mut result: ToolResult, took: Duration, display: Option<Value>) -> ToolResult {
+        contained::break_for_a_test("mask", self.id.as_deref());
         clean(&mut result, &self.shared.masker);
         self.emit(EventBody::ToolFinished {
             call_id: id.to_owned(),

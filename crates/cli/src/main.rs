@@ -11,6 +11,7 @@ mod headless;
 mod interactive;
 mod login;
 mod logout;
+mod mistakes;
 mod models;
 mod out;
 mod plugin;
@@ -84,6 +85,7 @@ enum Command {
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
+    mistakes::write_them_down();
     let given: Vec<_> = std::env::args_os().skip(1).collect();
     let is_plain = given.first().is_some_and(|first| !first.to_string_lossy().starts_with('-'));
     if is_plain

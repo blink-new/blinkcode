@@ -18,7 +18,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::{Effort, EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use tokio::task::{JoinSet, spawn_blocking};
+use tokio::task::JoinSet;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use answer::read;
@@ -26,6 +26,7 @@ pub(crate) use answer::{Permission, Said};
 pub use run::Started;
 
 use crate::{
+    contained::{self, blocking},
     host::{AgentHost, Input},
     lock,
 };
@@ -268,9 +269,12 @@ impl AgentHost {
         for (place, hook) in hooks.into_iter().enumerate() {
             let (host, input) = (Arc::clone(self), Arc::clone(&input));
             if hook.in_background || hook.wakes {
-                tokio::spawn(async move { host.run_in_background(hook, &input).await });
+                tokio::spawn(contained::task(async move { host.run_in_background(hook, &input).await }));
             } else {
-                running.spawn(async move { (place, host.run_hook(&hook, &input).await) });
+                running.spawn(contained::task(async move {
+                    contained::break_for_a_test("hook", host.id.as_deref());
+                    (place, host.run_hook(&hook, &input).await)
+                }));
             }
         }
         let mut answers = Vec::new();
@@ -280,7 +284,8 @@ impl AgentHost {
                 () = cancel.cancelled() => break,
                 done = running.join_next() => match done {
                     Some(Ok(answer)) => answers.push(answer),
-                    Some(Err(_)) => {}
+                    // A hook that nobody heard may have said no.
+                    Some(Err(error)) => contained::gone(error).await,
                     None => break,
                 },
             }
@@ -302,7 +307,7 @@ impl AgentHost {
     /// Takes over hooks of changed settings.
     pub async fn hear_of_hooks(&self) {
         let around = Arc::clone(&self.shared.parts.surroundings);
-        let Ok(Some(now)) = spawn_blocking(move || around.hooks()).await else { return };
+        let Some(now) = blocking(move || around.hooks()).await else { return };
         self.shared.hooks.replace(now.list);
         for text in now.notes {
             self.shared.outbox.emit(None, EventBody::Notice { text });
@@ -312,9 +317,9 @@ impl AgentHost {
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
-            self.shared.hooks.aside.spawn(async move {
+            self.shared.hooks.aside.spawn(contained::task(async move {
                 host.hooks(Moment::new(event, &subject, fields), &CancellationToken::new()).await;
-            });
+            }));
         }
     }
 

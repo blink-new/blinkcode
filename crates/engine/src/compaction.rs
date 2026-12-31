@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ModelInfo, RetryPolicy,
     agent::{Agent, MARGIN, NO_TOOLS, Stop, from_program, writes_a_call},
+    contained,
     hooks::Moment,
     host::AgentHost,
     listen::{Call, Heard},
@@ -292,7 +293,8 @@ impl Agent {
         request.messages.push(Arc::new(Message::user(text)));
         let host = Arc::clone(&self.host);
         let (info, input) = (info.clone(), self.context_tokens().min(info.context_window));
-        let task = tokio::spawn(async move { ask_beside(&host, &info, request, input).await });
+        let task =
+            tokio::spawn(contained::task(async move { ask_beside(&host, &info, request, input).await }));
         Job { upto: self.history.len(), task }
     }
 

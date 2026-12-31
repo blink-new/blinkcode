@@ -97,6 +97,8 @@ struct State {
 #[derive(Clone, Copy)]
 enum Ended {
     WrittenByOther,
+    /// Somebody broke while an event was written.
+    Broken,
 }
 
 struct Files {
@@ -333,10 +335,13 @@ impl SessionWriter {
     }
 }
 
+const BROKEN: &str = "a mistake in Blink Code broke it off";
+
 impl From<Ended> for StoreError {
     fn from(ended: Ended) -> Self {
         match ended {
             Ended::WrittenByOther => Self::WrittenByOther,
+            Ended::Broken => Self::Changes(BROKEN.into()),
         }
     }
 }
@@ -392,6 +397,9 @@ impl State {
     }
 
     fn unsaved(&self) -> Option<SaveProblem> {
+        if matches!(self.ended, Some(Ended::Broken)) {
+            return Some(SaveProblem { events: self.held.len(), reason: BROKEN.into() });
+        }
         let (_, reason) = self.problem.as_ref()?;
         Some(SaveProblem { events: self.held.len(), reason: reason.clone() })
     }
@@ -569,7 +577,12 @@ fn write_all_offsets(paths: &Paths, reader: &SessionReader) -> Option<File> {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(|broken| {
+            let mut state = broken.into_inner();
+            // Half an event may be in there, so nothing is written behind it.
+            state.ended = state.ended.or(Some(Ended::Broken));
+            state
+        })
     }
 
     fn ask_for_sync(&self, state: &mut State, within: Duration) {

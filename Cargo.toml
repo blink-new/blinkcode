@@ -56,7 +56,6 @@ print_stderr = "deny"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = "symbols"
 
 # What the limits of docs/performance.md are measured with: as fast, but quicker to build.
