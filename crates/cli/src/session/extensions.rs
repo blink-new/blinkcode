@@ -8,7 +8,9 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Severity, Start};
+use blinkcode_config::{
+    Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Severity, Skill, Start,
+};
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
     Started,
@@ -86,40 +88,68 @@ pub fn hooks(
         env.push((name.into(), project.clone()));
     }
     let mut list = Vec::new();
-    let (current, folder) = (Arc::new(config.clone()), folder.to_owned());
+    let current = Arc::new(config.clone());
     for found in config.hooks(extensions) {
         if bare && found.origin.level != Level::Company {
             continue;
         }
-        if !EVENTS.contains(&found.event.as_str()) {
-            notes.add(format!("Hooks for {} never run in this version.", found.event));
-            continue;
-        }
-        let mut own = Variables::new();
-        if let Some((id, folder)) = &found.plugin {
-            own.push(("CLAUDE_PLUGIN_ROOT".into(), folder.display().to_string()));
-            let data = extensions.plugins().iter().find(|plugin| plugin.id == *id).map(|plugin| &plugin.data);
-            own.extend(data.map(|data| ("CLAUDE_PLUGIN_DATA".into(), data.display().to_string())));
-        }
-        let places: Variables =
-            own.iter().cloned().chain([("CLAUDE_PROJECT_DIR".into(), project.clone())]).collect();
-        let handler = found.handler();
-        let action = match handler.kind {
-            HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
-                config: Arc::clone(&current),
-                hook: found.clone(),
-                shell: handler.shell.clone(),
-                places,
-                folder: folder.clone(),
-            }))),
-            _ => action(&handler, &everything),
-        };
-        match action {
-            Ok(action) => list.push(hook(found.event, found.matcher, handler, action, own)),
-            Err(problem) => notes.add(format!("A hook for {} is left out: {problem}", found.event)),
+        match ready(&current, extensions, folder, found, Variables::new()) {
+            Ok(hook) => list.push(hook),
+            Err(problem) => notes.add(problem),
         }
     }
     Hooks { list, env, net: Some(net), ..Hooks::default() }
+}
+
+/// The hooks a skill brings, and what is to be said about those that can't run.
+pub fn hooks_of_skill(
+    config: &Arc<Config>,
+    extensions: &Extensions,
+    folder: &Path,
+    skill: &Skill,
+) -> (Vec<Hook>, Vec<String>) {
+    let (mut list, mut problems) = (Vec::new(), Vec::new());
+    for found in config.hooks_of_skill(skill) {
+        let own = vec![("CLAUDE_SKILL_DIR".into(), skill.folder.display().to_string())];
+        match ready(config, extensions, folder, found, own) {
+            Ok(hook) => list.push(hook),
+            Err(problem) => problems.push(format!("{}: {problem}", skill.entry.name)),
+        }
+    }
+    (list, problems)
+}
+
+/// One hook in the form the engine takes. `own` are its variables beside those of its plugin.
+fn ready(
+    config: &Arc<Config>,
+    extensions: &Extensions,
+    folder: &Path,
+    found: blinkcode_config::Hook,
+    mut own: Variables,
+) -> Result<Hook, String> {
+    if !EVENTS.contains(&found.event.as_str()) {
+        return Err(format!("Hooks for {} never run in this version.", found.event));
+    }
+    if let Some((id, folder)) = &found.plugin {
+        own.push(("CLAUDE_PLUGIN_ROOT".into(), folder.display().to_string()));
+        let data = extensions.plugins().iter().find(|plugin| plugin.id == *id).map(|plugin| &plugin.data);
+        own.extend(data.map(|data| ("CLAUDE_PLUGIN_DATA".into(), data.display().to_string())));
+    }
+    let project = ("CLAUDE_PROJECT_DIR".into(), config.project().root.display().to_string());
+    let places: Variables = own.iter().cloned().chain([project]).collect();
+    let handler = found.handler();
+    let action = match handler.kind {
+        HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
+            config: Arc::clone(config),
+            hook: found.clone(),
+            shell: handler.shell.clone(),
+            places,
+            folder: folder.to_owned(),
+        }))),
+        _ => action(&handler, &environment()),
+    };
+    let action = action.map_err(|problem| format!("A hook for {} is left out: {problem}", found.event))?;
+    Ok(hook(found.event, found.matcher, handler, action, own))
 }
 
 fn hook(
@@ -309,7 +339,7 @@ fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Resu
 
 /// Files written for Claude Code name its models by a short word. Here such an agent runs on
 /// the model of the session, because the person chose that one and pays for it.
-fn own_model(name: String) -> Option<String> {
+pub fn own_model(name: String) -> Option<String> {
     let elsewhere = ["inherit", "sonnet", "opus", "haiku", "fable", "default"];
     (!name.is_empty() && !elsewhere.iter().any(|word| name.eq_ignore_ascii_case(word))).then_some(name)
 }

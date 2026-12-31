@@ -6,6 +6,8 @@
 //! `.blinkcode` before `.agents` before `.claude`. A skill wins over a command. What a plugin
 //! brings is always called `plugin:name`, so it can't hide anything. Commands that come with
 //! the program can't be replaced.
+//!
+//! A skill is called like its folder. The name in its head works too, where no other skill has it.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -57,6 +59,8 @@ pub struct Skill {
     pub is_command: bool,
     /// The folder with its other files.
     pub folder: PathBuf,
+    /// The name in its head, where that is another one than the folder's. It works too.
+    pub called: Option<String>,
     pub when_to_use: Option<String>,
     /// What to type after the name, such as `[file]`.
     pub argument_hint: Option<String>,

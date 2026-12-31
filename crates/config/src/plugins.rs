@@ -223,12 +223,27 @@ impl Config {
         let mut seen: Vec<Hook> = Vec::with_capacity(hooks.len());
         for hook in hooks {
             if !seen.iter().any(|there| {
-                there.event == hook.event && there.matcher == hook.matcher && there.handler == hook.handler
+                // The same line in two plugins names two files.
+                let is_same_place = there.plugin == hook.plugin;
+                is_same_place
+                    && there.event == hook.event
+                    && there.matcher == hook.matcher
+                    && there.handler == hook.handler
             }) {
                 seen.push(hook);
             }
         }
         seen
+    }
+
+    /// Those of a skill that count when it is used: none when hooks are off, and only those of a
+    /// source the company lets through.
+    pub fn hooks_of_skill(&self, skill: &crate::Skill) -> Vec<Hook> {
+        let of_company = skill.entry.origin.level == Level::Company;
+        let may_bring =
+            skill.entry.plugin.is_some() || self.policy().may_customize(crate::Customization::Hooks);
+        let counts = !self.settings().disable_all_hooks && !self.policy().company_hooks_only() && may_bring;
+        if of_company || counts { skill.hooks.clone() } else { Vec::new() }
     }
 
     /// Every MCP server, also those that are off, refused or wait for a yes. Start only those

@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, Effort, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -222,13 +222,39 @@ pub trait ToolSource: Send + Sync {
     fn find(&self, query: &str) -> Vec<ToolSpec>;
 }
 
-/// A skill, ready for the model.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A skill, ready for the model, and what it changes while it is in use.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SkillText {
     /// Begins with `<skill name="…"` and ends with `</skill>`, so that it outlives a summary.
     pub text: String,
+    /// Files it names with `@`.
+    pub files: Vec<String>,
     /// It wants an agent of its own, of this kind.
     pub fork: Option<Option<String>>,
+    /// The model for this turn. It counts when the person started the skill, or for its own agent.
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    /// Hooks that count from now on.
+    pub hooks: Vec<Hook>,
+    /// Rules until the turn is over: what needs no question, and what is refused.
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    /// What the person should know about it.
+    pub says: Vec<String>,
+}
+
+/// Rules that hold until this is dropped, so that no turn can leave them behind, however it ends.
+pub struct Loan {
+    /// Rules that can't be read, in words for the person.
+    pub problems: Vec<String>,
+    #[expect(dead_code, reason = "it is only dropped")]
+    ends: Box<dyn Send + Sync>,
+}
+
+impl Loan {
+    pub fn new(ends_when_dropped: impl Send + Sync + 'static, problems: Vec<String>) -> Self {
+        Self { problems, ends: Box::new(ends_when_dropped) }
+    }
 }
 
 /// No skills and no files.
@@ -263,6 +289,12 @@ pub trait Permissions: Send + Sync {
         true
     }
 
+    /// Rules of a skill for one agent, from its next call until the loan is dropped. They never
+    /// beat a rule that says no. `None` when they can't be given.
+    fn lend(&self, _agent_id: Option<&str>, _allow: &[String], _deny: &[String]) -> Option<Loan> {
+        None
+    }
+
     /// Keep a rule the person chose with "always allow".
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String>;
 }
@@ -274,6 +306,8 @@ pub struct PermissionCheck<'a> {
     pub access: &'a Access,
     pub mode: PermissionMode,
     pub cwd: &'a Path,
+    /// Whose call it is. `None` is the main agent.
+    pub agent_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

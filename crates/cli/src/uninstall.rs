@@ -30,7 +30,7 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 14] = [
+const DATA: [&str; 16] = [
     "sessions",
     "changes",
     "outputs",
@@ -46,6 +46,8 @@ const DATA: [&str; 14] = [
     // The base branch, while a pull request is built.
     "base",
     "profile",
+    "setup-told.json",
+    "skill-uses.json",
     ".blinkcode.lock",
 ];
 

@@ -17,6 +17,7 @@ use crate::{
     agent::from_program,
     crew::{TASK, defang},
     host::AgentHost,
+    record::SKILL,
 };
 
 /// More things than this in one prompt are no mentions any more, but a pasted list.
@@ -175,7 +176,8 @@ impl AgentHost {
     /// the person, and the prompt goes on without it.
     pub async fn attach_mentions(self: &Arc<Self>, parts: &[Part]) -> Vec<Part> {
         let texts = parts.iter().filter_map(|part| match part {
-            Part::Text { text } => Some(text.as_str()),
+            // Words of a skill aren't the person's.
+            Part::Text { text } if !text.starts_with(SKILL) => Some(text.as_str()),
             _ => None,
         });
         let mut seen = HashSet::new();
@@ -193,6 +195,33 @@ impl AgentHost {
             }
         }
         attached
+    }
+
+    /// The files a skill or a command names. Whoever wrote it isn't the person, so only what needs
+    /// no question is attached. Of the rest the model hears, and can ask to read it.
+    pub async fn attach_for_skill(self: &Arc<Self>, files: &[String]) -> Vec<Part> {
+        let mut attached = Vec::new();
+        for name in files.iter().take(MOST) {
+            let mention = Mention { name: name.clone(), whole: name.clone(), lines: None, quoted: true };
+            let (cwd, home) = (self.place.cwd.clone(), std::env::home_dir());
+            let place = spawn_blocking(move || look(&cwd, home.as_deref(), &mention)).await.ok().flatten();
+            let parts = match place {
+                Some((Place::File(path), _)) if self.is_free(&path) => self.attach_file(&path, None).await,
+                Some((Place::File(_) | Place::Folder(_), _)) => Err("Read it if you need it.".into()),
+                _ => Err("It isn't there.".into()),
+            };
+            attached.extend(parts.unwrap_or_else(|why| {
+                vec![Part::Text { text: from_program(&format!("The skill names the file {name}. {why}")) }]
+            }));
+        }
+        attached
+    }
+
+    /// Whether reading it needs nobody's yes.
+    fn is_free(&self, path: &Path) -> bool {
+        let access = blinkcode_protocol::Access::Read { paths: vec![path.to_path_buf()] };
+        let input = json!({"file_path": path});
+        matches!(self.verdict(&self.check("Read", &input, &access)), Verdict::Allow { .. })
     }
 
     async fn attach(self: &Arc<Self>, mention: &Mention) -> Result<Vec<Part>, String> {

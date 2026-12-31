@@ -24,6 +24,7 @@ mod saved;
 mod servers;
 mod settings;
 mod setup;
+mod skills;
 mod stand_ins;
 mod start;
 mod tools;

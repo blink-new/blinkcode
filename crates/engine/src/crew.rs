@@ -27,6 +27,7 @@ use crate::{
     host::{AgentHost, Input, Wanted},
     lock,
     place::Place,
+    ports::SkillText,
     review::{self, REVIEW},
     toolbox::Toolbox,
 };
@@ -173,6 +174,8 @@ pub(crate) struct Order {
     pub tools: Vec<Arc<dyn Tool>>,
     /// Told when its first answer begins, or when it ends without one.
     pub heard: Option<Arc<Notify>>,
+    /// The skill it was started for: what that brings counts for this agent alone.
+    pub skill: Option<SkillText>,
     /// Whether it takes one of the places and counts towards the limit of a session.
     pub counted: bool,
     pub stop: CancellationToken,
@@ -361,6 +364,7 @@ impl AgentHost {
     pub(crate) async fn start_agent(
         self: &Arc<Self>,
         request: AgentRequest,
+        skill: Option<SkillText>,
     ) -> Result<ToolOutput, ToolError> {
         let failed = ToolError::Failed;
         if request.prompt.trim().is_empty() {
@@ -377,7 +381,7 @@ impl AgentHost {
         }
         let id = match &request.resume {
             Some(id) => self.wake_agent(id, &request.prompt, CancellationToken::new()).map_err(failed)?,
-            None => self.make_agent(&request).map_err(failed)?,
+            None => self.make_agent(&request, skill).map_err(failed)?,
         };
         let background = request.background || self.is_background(&id);
         if background {
@@ -400,8 +404,9 @@ impl AgentHost {
     }
 
     /// The order for a skill or command that wants an agent of its own.
-    pub(crate) fn order_for(&self, title: &str, kind: Option<&str>, prompt: String) -> Result<Order, String> {
+    pub(crate) fn order_for(&self, title: &str, skill: SkillText) -> Result<Order, String> {
         let crew = &self.shared.crew;
+        let kind = skill.fork.as_ref().and_then(Option::as_deref);
         let kind = match crew.definition(kind) {
             Ok(kind) => kind.clone(),
             Err(_) if kind == Some(REVIEW) => review::kind(self.shared.reviewer.clone()),
@@ -409,13 +414,14 @@ impl AgentHost {
         };
         Ok(Order {
             kind,
-            prompt,
+            prompt: skill.text.clone(),
             title: title.to_owned(),
             model: None,
             place: None,
             opening: None,
             tools: Vec::new(),
             heard: None,
+            skill: Some(skill),
             counted: true,
             stop: lock(&self.turn).clone(),
         })
@@ -430,7 +436,11 @@ impl AgentHost {
         lock(&self.shared.crew.members).get(id).is_some_and(|member| member.host.always_background)
     }
 
-    fn make_agent(self: &Arc<Self>, request: &AgentRequest) -> Result<String, String> {
+    fn make_agent(
+        self: &Arc<Self>,
+        request: &AgentRequest,
+        skill: Option<SkillText>,
+    ) -> Result<String, String> {
         let crew = &self.shared.crew;
         if self.depth >= crew.limits.depth {
             return Err(self.too_deep());
@@ -454,6 +464,7 @@ impl AgentHost {
             opening: None,
             tools: Vec::new(),
             heard: None,
+            skill,
             counted: true,
             stop: CancellationToken::new(),
         };
@@ -467,7 +478,8 @@ impl AgentHost {
     fn enlist(self: &Arc<Self>, order: Order) -> Result<String, String> {
         let crew = &self.shared.crew;
         let task = order.task();
-        let Order { kind, prompt: words, title, model, place, opening, tools, heard, counted, stop } = order;
+        let Order { kind, prompt: words, title, model, place, opening, tools, heard, skill, counted, stop } =
+            order;
         let using = lock(&self.wanted).clone();
         let model = match model {
             Some(name) => self.shared.parts.catalog.find(&name)?,
@@ -512,6 +524,11 @@ impl AgentHost {
             host.own_mode = kind.permission_mode;
             host.always_background = kind.background;
         });
+        // What is taken away from the one who starts it is taken away from it too.
+        host.borrow_rules("Your skill", &[], lock(&self.in_use).denied());
+        if let Some(skill) = &skill {
+            host.take_in(&title, skill, true);
+        }
         let own_words = !kind.prompt.trim().is_empty();
         let prompt = SystemPrompt {
             replace: own_words.then(|| kind.prompt.clone()),
@@ -641,6 +658,7 @@ impl AgentHost {
         if !member.begin(stop) {
             return Err(format!("Agent {id} is still at work. It reads your words before its next step."));
         }
+        member.host.borrow_rules("Your skill", &[], lock(&self.in_use).denied());
         self.emit(EventBody::AgentStarted {
             id: id.to_owned(),
             name: format!("{id}, continued"),

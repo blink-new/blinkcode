@@ -9,7 +9,7 @@ use std::{
 };
 
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
@@ -22,6 +22,7 @@ use crate::{
     jsonc::{Kind, Node},
     runs::{Line, lines_of_hook, lines_of_server},
     shape::{Shaped, settings},
+    start::Hashes,
     text,
     trust::fingerprint,
 };
@@ -174,7 +175,55 @@ impl Extensions {
     /// The skill or command a typed or called name means, if it is on. A plugin's `p:name` is
     /// also found as `name` when nothing else has that name.
     pub fn skill(&self, name: &str) -> Option<&Skill> {
-        pick(&self.skills, name.trim_start_matches('/'), |skill| &skill.entry)
+        let name = name.trim_start_matches('/');
+        let by_folder = pick(&self.skills, name, |skill| &skill.entry);
+        // A name somebody has isn't free for others, also when that one is off.
+        let is_taken = self.skills.iter().any(|skill| key_of(&skill.entry.name) == key_of(name));
+        by_folder.or_else(|| self.called(name).next().filter(|_| !is_taken))
+    }
+
+    /// Skills with this name in their head, the one that counts first. With and without the plugin.
+    fn called(&self, name: &str) -> impl Iterator<Item = &Skill> {
+        let key = key_of(name);
+        let mut found: Vec<&Skill> = self
+            .skills
+            .iter()
+            .filter(|skill| skill.entry.state.is_on())
+            .filter(|skill| {
+                skill.called.as_deref().is_some_and(|called| {
+                    let before = skill.entry.name.rsplit_once(':').map(|(before, _)| before);
+                    key_of(called) == key
+                        || before.is_some_and(|before| key_of(&format!("{before}:{called}")) == key)
+                })
+            })
+            .collect();
+        found.sort_by_key(|skill| std::cmp::Reverse(skill.entry.origin.level));
+        found.into_iter()
+    }
+
+    /// Two skills that say they have the same name. Their folders' names still work.
+    fn say_claimed_twice(&mut self) {
+        let mut problems = Vec::new();
+        let names: std::collections::BTreeSet<String> =
+            self.skills.iter().filter_map(|skill| skill.called.as_deref().map(key_of)).collect();
+        for name in names {
+            let claims: Vec<&Skill> = self.called(&name).collect();
+            let folder = self.skills.iter().find(|skill| key_of(&skill.entry.name) == name);
+            let counts = folder.or(claims.first().copied());
+            for other in claims.iter().filter(|other| counts.is_some_and(|one| !std::ptr::eq(one, **other))) {
+                let message = format!(
+                    "`/{name}` starts {}. This one says it has that name too; type `/{}`.",
+                    counts.map(|one| one.entry.origin.file.display().to_string()).unwrap_or_default(),
+                    other.entry.name
+                );
+                problems.push(Problem {
+                    severity: Severity::Warning,
+                    origin: other.entry.origin.clone(),
+                    message,
+                });
+            }
+        }
+        self.problems.append(&mut problems);
     }
 
     pub fn agent(&self, name: &str) -> Option<&Agent> {
@@ -188,39 +237,6 @@ impl Extensions {
     /// Whether a file changed, came or went since these were found.
     pub fn is_current(&self) -> bool {
         self.stamps.iter().all(|(path, stamp)| Stamp::of(path) == *stamp)
-    }
-
-    /// The list of skills for the model: what may start by itself, with descriptions as long as
-    /// `room` bytes allow. Every name is always in it. Also says how many were shortened.
-    pub fn skill_list(&self, room: usize) -> (String, usize) {
-        let skills: Vec<&Skill> = self
-            .skills
-            .iter()
-            .filter(|skill| {
-                skill.for_model
-                    && skill.paths.is_empty()
-                    && matches!(skill.entry.state, State::On | State::NameOnly)
-            })
-            .collect();
-        let names: usize = skills.iter().map(|skill| skill.entry.name.len() + 5).sum();
-        let about = |skill: &Skill| {
-            let when = skill.when_to_use.as_deref().map(|when| format!(" {when}")).unwrap_or_default();
-            format!("{}{when}", skill.entry.description).replace('\n', " ")
-        };
-        let most = 1536.min(room.saturating_sub(names) / skills.len().max(1));
-        let mut shortened = 0;
-        let mut out = String::new();
-        for skill in skills {
-            let mut about = if skill.entry.state == State::NameOnly { String::new() } else { about(skill) };
-            if about.len() > most {
-                shortened += 1;
-                let end = (0..=most).rev().find(|at| about.is_char_boundary(*at)).unwrap_or(0);
-                about.truncate(if most < 24 { 0 } else { end });
-            }
-            let joint = if about.is_empty() { "" } else { ": " };
-            out.push_str(&format!("- {}{joint}{about}\n", skill.entry.name));
-        }
-        (out, shortened)
     }
 }
 
@@ -252,6 +268,8 @@ struct Place {
     level: Level,
     /// The plugin's id and short name.
     plugin: Option<(String, String)>,
+    /// Its files as they were installed.
+    hashes: Hashes,
     /// A larger number wins inside one level.
     rank: usize,
     /// The folder inside the project, for skills of a package.
@@ -267,6 +285,7 @@ impl Place {
             folder: plugin.folder.clone(),
             level: Level::Plugin,
             plugin: Some((plugin.id.clone(), name)),
+            hashes: plugin.hashes.clone(),
             rank: 0,
             package: None,
             more: crate::plugins::more_places(&plugin.folder),
@@ -347,6 +366,7 @@ impl Config {
         out.agents = settle(agents, |agent| &mut agent.entry, |_| 0, &mut out.problems);
         out.styles = settle(styles, |style| &mut style.entry, |_| 0, &mut out.problems);
         out.plugins = plugins;
+        out.say_claimed_twice();
         out.count_parts();
         self.hold_changed(&mut out);
         self.say_missing_here(&mut out);
@@ -392,9 +412,18 @@ impl Config {
             let own = entry.plugin.is_none() && !level.is_project() && !skill.is_command;
             own && entry.state.is_on() && on(Thing::Skill, &entry.name)
         });
-        let folders = plugins.chain(skills.map(|skill| &skill.folder));
-        let mut real: Vec<PathBuf> = folders.filter_map(|folder| files::canonical(folder).ok()).collect();
-        real.retain(|folder| self.is_harmless(folder));
+        let folders: Vec<&PathBuf> = plugins.chain(skills.map(|skill| &skill.folder)).collect();
+        // Side by side, because each asks the disk several times and a start waits for all.
+        let look = |folders: &[&PathBuf]| -> Vec<PathBuf> {
+            let real = folders.iter().filter_map(|folder| files::canonical(folder).ok());
+            real.filter(|folder| self.is_harmless(folder)).collect()
+        };
+        let mut real: Vec<PathBuf> = std::thread::scope(|scope| {
+            let shares: Vec<_> =
+                folders.chunks(share(folders.len())).map(|share| scope.spawn(|| look(share))).collect();
+            // A folder whose look fell over isn't readable.
+            shares.into_iter().filter_map(|share| share.join().ok()).flatten().collect()
+        });
         real.sort();
         real.dedup();
         real
@@ -451,6 +480,7 @@ impl Config {
                 folder,
                 level,
                 plugin: None,
+                hashes: Hashes::default(),
                 rank,
                 package: package.map(str::to_owned),
                 more: Vec::new(),
@@ -561,10 +591,15 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
     }
 }
 
+/// How many of them one thread takes.
+fn share(count: usize) -> usize {
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get()).min(8);
+    count.div_ceil(threads).max(32)
+}
+
 /// Reads the tops of all files, side by side when there are many.
 fn read_all(found: &mut [Found]) {
-    let threads = std::thread::available_parallelism().map_or(4, |count| count.get()).min(8);
-    let share = found.len().div_ceil(threads).max(32);
+    let share = share(found.len());
     std::thread::scope(|scope| {
         let mut shares = found.chunks_mut(share);
         let own = shares.next();
@@ -788,6 +823,7 @@ impl Builder<'_> {
         let kind = found.kind;
         let folder = found.file.parent().unwrap_or(Path::new("")).to_owned();
         let place_name = found.name.clone();
+        let place = &self.places[found.place];
         let Read { mut entry, header, body } = self.read::<SkillHeader>(found, |_| None)?;
         if entry.plugin.is_none() && reserved.iter().any(|name| key_of(name) == key_of(&entry.name)) {
             let origin = entry.origin.clone();
@@ -802,32 +838,39 @@ impl Builder<'_> {
             );
             return None;
         }
-        if let Some(name) =
-            header.name.as_deref().filter(|name| kind == Thing::Skill && key_of(name) != key_of(&place_name))
-        {
+        let called = header.name.filter(|name| kind == Thing::Skill && key_of(name) != key_of(&place_name));
+        if let Some(name) = &called {
             let origin = entry.origin.clone();
-            self.problem(
-                &origin,
-                Severity::Hint,
-                0,
-                format!(
-                    "Its folder is `{place_name}` and its name `{}`. The folder's name counts: type `/{}`.",
-                    clean(name),
-                    entry.name
-                ),
-            );
+            let both = match check_name(name, kind) {
+                Ok(()) => "Both work.".to_owned(),
+                Err(why) => format!("Only the folder's name works. The other one can't be typed: {why}."),
+            };
+            let message = format!("Its folder is `{place_name}` and its name `{}`. {both}", clean(name));
+            self.problem(&origin, Severity::Hint, 0, message);
         }
+        let called = called.filter(|name| check_name(name, kind).is_ok());
         entry.description = shown(header.description.unwrap_or_else(|| summary(&body)));
-        let allowed = serde_json::to_value(&header.allowed_tools).unwrap_or_default();
+        let (allowed_tools, disallowed_tools) = (rules(header.allowed_tools), rules(header.disallowed_tools));
+        let allowed = serde_json::to_value(&allowed_tools).unwrap_or_default();
         let hooks = serde_json::to_value(&header.hooks).unwrap_or_default();
+        // Another model or more thinking can cost the person more.
+        let model = header.model.filter(|model| model != "inherit");
+        let effort = header.effort.map(|effort| json!(effort).as_str().unwrap_or_default().to_owned());
+        let costs: Vec<String> = [("model", model.clone()), ("effort", effort)]
+            .into_iter()
+            .filter_map(|(what, value)| Some(format!("{what} {}", value?)))
+            .collect();
+        let may_cost = self.may_have(&entry, "model", &json!(costs));
         let on = entry.state.is_on();
-        let allowed_tools = if self.may_have(&entry, "allowed-tools", &allowed) && on {
-            header.allowed_tools
-        } else {
-            Vec::new()
-        };
+        let allowed_tools =
+            if self.may_have(&entry, "allowed-tools", &allowed) && on { allowed_tools } else { Vec::new() };
         let hooks = if self.may_have(&entry, "hooks", &hooks) && on {
-            hooks_of(header.hooks, &entry)
+            let plugin = place.plugin.as_ref().map(|(id, _)| (id.clone(), place.folder.clone()));
+            let mut hooks = hooks_of(header.hooks, &entry);
+            for hook in &mut hooks {
+                (hook.plugin, hook.hashes) = (plugin.clone(), place.hashes.clone());
+            }
+            hooks
         } else {
             Vec::new()
         };
@@ -835,15 +878,16 @@ impl Builder<'_> {
         Some(Skill {
             is_command,
             folder,
+            called,
             when_to_use: header.when_to_use.map(shown),
             argument_hint: header.argument_hint.map(shown),
-            argument_names: header.arguments,
+            argument_names: rules(header.arguments),
             for_person: header.user_invocable != Some(false),
             for_model,
             allowed_tools,
-            disallowed_tools: header.disallowed_tools,
-            model: header.model.filter(|model| model != "inherit"),
-            effort: header.effort,
+            disallowed_tools,
+            model: model.filter(|_| may_cost),
+            effort: header.effort.filter(|_| may_cost),
             fork: header.context.as_deref() == Some("fork"),
             agent: header.agent,
             background: header.background,
@@ -936,6 +980,25 @@ impl Builder<'_> {
             text: text::show_hidden(&body).0,
         })
     }
+}
+
+/// `Read Bash(git add *)` is two rules, also without a comma: the open format writes them so.
+fn rules(listed: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for text in listed {
+        let (mut depth, mut rule) = (0i32, String::new());
+        for letter in text.chars() {
+            depth += i32::from(letter == '(') - i32::from(letter == ')');
+            if letter.is_whitespace() && depth <= 0 {
+                out.push(std::mem::take(&mut rule));
+            } else {
+                rule.push(letter);
+            }
+        }
+        out.push(rule);
+    }
+    out.retain(|rule| !rule.is_empty());
+    out
 }
 
 /// Keys of other tools that mean the same.

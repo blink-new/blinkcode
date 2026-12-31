@@ -2,7 +2,7 @@
 //! asks for.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -17,13 +17,10 @@ use blinkcode_net::Net;
 use super::{
     Draft, Ground, Live, Notes, changes, extensions,
     facts::{self, Beginning},
-    setup,
+    setup, skills,
 };
 
 const REVIEW: &str = "review";
-
-/// A wrong name is no reason to fill the context.
-const MOST_NAMES: usize = 100;
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if !ground.cli.bare {
@@ -43,6 +40,10 @@ struct Around {
     day: Mutex<String>,
     /// What each agent was told. The main agent has no name.
     told: Mutex<HashMap<Option<String>, Instructions>>,
+    /// Whether anything may be written down about this session.
+    remembers: bool,
+    /// What the person has heard about skills.
+    said: Mutex<HashSet<String>>,
 }
 
 impl Around {
@@ -57,6 +58,8 @@ impl Around {
             day: Mutex::new(beginning.opening.date.clone()),
             beginning,
             told: Mutex::new([(None, ground.instructions.clone())].into()),
+            remembers: !ground.cli.no_session_persistence,
+            said: Mutex::default(),
         }
     }
 
@@ -84,21 +87,15 @@ impl Around {
         let find = changes::to_review(&self.cwd, asked, self.config().trust().trusted);
         // The engine asks on a thread that may wait.
         let text = tokio::runtime::Handle::current().block_on(find)?;
-        Ok(SkillText { text, fork: Some(Some(REVIEW.into())) })
-    }
-
-    fn no_skill(&self, name: &str) -> String {
-        let skills = self.found.skills().iter();
-        let usable = skills.filter(|skill| skill.for_model && skill.entry.state != State::PersonOnly);
-        let names: Vec<&str> = usable.map(|skill| skill.entry.name.as_str()).take(MOST_NAMES).collect();
-        format!("There is no skill named {name}. There are: {}.", names.join(", "))
+        Ok(SkillText { text, fork: Some(Some(REVIEW.into())), ..SkillText::default() })
     }
 
     fn fill(&self, skill: &Skill, arguments: &str) -> Result<SkillText, String> {
         let plugin = skill.entry.plugin.as_ref();
         let plugin = plugin.and_then(|id| self.found.plugins().iter().find(|plugin| plugin.id == *id));
         let context = FillContext { args: arguments, session_id: &self.session_id, effort: "" };
-        let filled = self.config().fill(skill, plugin, context).map_err(|error| error.to_string())?;
+        let config = self.config();
+        let filled = config.fill(skill, plugin, context).map_err(|error| error.to_string())?;
         let name = skill.entry.name.replace('"', "'");
         let mut text = format!("<skill name=\"{name}\" folder=\"{}\">\n", skill.folder.display());
         for part in &filled.parts {
@@ -112,10 +109,38 @@ impl Around {
             }
         }
         text.push_str("\n</skill>");
-        if !filled.files.is_empty() {
-            text.push_str(&format!("\nIt names these files. Read them first: {}", filled.files.join(", ")));
+        // One beside the skill is meant before one of the project.
+        let beside = |name: String| {
+            let path = skill.folder.join(&name);
+            if path.is_file() { path.display().to_string() } else { name }
+        };
+        let files = filled.files.into_iter().map(beside).collect();
+        if self.remembers {
+            // It only decides which descriptions stay whole.
+            config.skill_was_used(skill).ok();
         }
-        Ok(SkillText { text, fork: skill.fork.then(|| skill.agent.clone()) })
+        let (hooks, mut says) = extensions::hooks_of_skill(&config, &self.found, &self.cwd, skill);
+        let model = skill.model.clone().and_then(extensions::own_model);
+        if let (Some(asked), None) = (&skill.model, &model) {
+            says.push(format!(
+                "{} asks for the model {asked}, which isn't here. It gets yours.",
+                skill.entry.name
+            ));
+        }
+        // The first time is enough.
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        says.retain(|text| said.insert(text.clone()));
+        Ok(SkillText {
+            text,
+            files,
+            fork: skill.fork.then(|| skill.agent.clone()),
+            model,
+            effort: skill.effort,
+            hooks,
+            allow: filled.allow,
+            deny: filled.deny,
+            says,
+        })
     }
 }
 
@@ -126,7 +151,7 @@ impl Surroundings for Around {
                 return Some(self.review(arguments));
             }
             // What a person types after a slash may be a path, or anything else.
-            return (!by_person).then(|| Err(self.no_skill(name)));
+            return (!by_person).then(|| Err(skills::not_there(&self.found, name)));
         };
         let name = &skill.entry.name;
         if by_person && !skill.for_person {

@@ -194,7 +194,8 @@ mod tests {
     fn decide(mode: PermissionMode, access: Access, root: &Path, cautious: bool) -> bool {
         let permissions = careful(root, walls(), cautious);
         let input = json!({});
-        let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: root };
+        let check =
+            PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: root, agent_id: None };
         matches!(permissions.check(&check), Verdict::Allow { .. })
     }
 
@@ -265,8 +266,14 @@ mod tests {
             let input = json!({});
             let unconfined_reason = leaves.then(|| "it needs the network".to_owned());
             let access = Access::Execute { command: "ls".into(), cwd: "/".into(), unconfined_reason };
-            let check =
-                PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd: Path::new("/") };
+            let check = PermissionCheck {
+                tool: "Bash",
+                input: &input,
+                access: &access,
+                mode,
+                cwd: Path::new("/"),
+                agent_id: None,
+            };
             match careful(Path::new("/"), walls.clone(), cautious).check(&check) {
                 Verdict::Allow { confinement, .. } => (Runs, confinement != Confinement::None),
                 Verdict::Ask { confinement, .. } => (Asks, confinement != Confinement::None),

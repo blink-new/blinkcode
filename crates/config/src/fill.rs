@@ -34,6 +34,9 @@ pub struct Filled {
     pub parts: Vec<FilledPart>,
     /// Files the text names with `@`, to attach like those in a prompt.
     pub files: Vec<String>,
+    /// Its rules for tools, with the folders they name filled in.
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,8 +97,19 @@ impl Config {
             variables.push(("PLUGIN_ROOT", path(&plugin.folder)));
             variables.push(("PLUGIN_DATA", path(&plugin.data)));
         }
-        Ok(fill(&body, skill, context.args, &variables))
+        let rules = |rules: &[String]| rules.iter().map(|rule| with_folders(rule, &variables)).collect();
+        let (allow, deny) = (rules(&skill.allowed_tools), rules(&skill.disallowed_tools));
+        Ok(Filled { allow, deny, ..fill(&body, skill, context.args, &variables) })
     }
+}
+
+/// A rule can name the skill's own script. Arguments never get into a rule.
+fn with_folders(rule: &str, variables: &[(&'static str, String)]) -> String {
+    variables.iter().fold(rule.to_owned(), |rule, (name, value)| {
+        ["CLAUDE", "BLINKCODE"]
+            .iter()
+            .fold(rule, |rule, prefix| rule.replace(&format!("${{{prefix}_{name}}}"), value))
+    })
 }
 
 struct Filler<'a> {
@@ -147,7 +161,7 @@ fn fill(body: &str, skill: &Skill, raw: &str, variables: &[(&'static str, String
     }
     parts.push(FilledPart::Text(end));
     parts.retain(|part| !matches!(part, FilledPart::Text(text) if text.is_empty()));
-    Filled { parts, files: files_in(body) }
+    Filled { parts, files: files_in(body), ..Filled::default() }
 }
 
 impl Filler<'_> {

@@ -114,17 +114,37 @@ fn names_are_checked_and_compared() {
     assert_eq!(found.agents().len(), 2, "{told}");
     assert_eq!(names(&found), ["café", "pdf-tools", "한글"]);
     assert!(found.skill("cafe\u{301}").is_some(), "the same name with a separate accent");
+    assert_eq!(found.skill("/pdf").unwrap().entry.name, "pdf-tools");
     for part in [
         "is here twice",
         "it is a path",
         "longer than 64",
         "starts with a dash",
         "two alphabets",
-        "The folder's name counts",
+        "Its folder is `pdf-tools` and its name `pdf`. Both work.",
         "it has a space",
     ] {
         assert!(told.contains(part), "{part}\n{told}");
     }
+}
+
+/// AGENT-361: a name that two claim is said, and one that is taken isn't given away.
+#[test]
+fn a_name_in_the_head_belongs_to_one() {
+    let world = World::new();
+    for (folder, name) in [("one", "same"), ("two", "same"), ("three", "one"), ("four", "off")] {
+        world.write(&format!("config/skills/{folder}/SKILL.md"), format!("---\nname: {name}\n---\n{folder}"));
+    }
+    world.write("config/skills/off/SKILL.md", "x");
+    world.write("project/.claude/skills/five/SKILL.md", "---\nname: same\n---\nx");
+    let config = world.load().set_switch(Kind::Skill, "off", Switch::Off, Level::User).unwrap();
+    let config = config.trust_project(true).unwrap();
+    let found = config.find_extensions(&[]);
+    let name = |typed: &str| found.skill(typed).map(|skill| skill.entry.name.as_str());
+    assert_eq!((name("same"), name("one"), name("three")), (Some("five"), Some("one"), Some("three")));
+    assert_eq!(name("off"), None, "one that is off keeps its name");
+    let told = told(&found);
+    assert_eq!(told.matches("This one says it has that name too").count(), 4, "{told}");
 }
 
 /// AGENT-346, AGENT-350, AGENT-351, AGENT-353, AGENT-356, AGENT-357: a broken file is named
@@ -300,12 +320,22 @@ fn the_list_for_the_model_has_every_name() {
     let config = config.set_switch(Kind::Skill, "s002", Switch::Off, Level::User).unwrap();
     let config = config.set_switch(Kind::Skill, "s003", Switch::PersonOnly, Level::User).unwrap();
     let found = config.find_extensions(&[]);
-    let (list, shortened) = found.skill_list(8000);
-    assert!(list.len() <= 9000 && shortened == 297, "{} {shortened}", list.len());
-    assert_eq!(list.lines().count(), 298);
-    assert!(!list.contains("BODY") && !list.contains("deploy") && list.contains("- s001\n"));
+    let (list, uses) = (found.skill_list(2_000, &Default::default()), Default::default());
+    assert_eq!((list.all, list.text.lines().count()), (298, 298));
+    // One is on by its name only, so it isn't cut.
+    assert_eq!(list.shortened + list.names_only, 297);
+    assert!(list.text.len() <= 8_000 && list.shortened > 50, "{} {}", list.text.len(), list.shortened);
+    assert!(!list.text.contains("BODY") && !list.text.contains("deploy") && list.text.contains("- s001\n"));
     assert!(found.skill("deploy").is_some() && found.skill("s003").is_some());
-    assert_eq!(found.skill_list(8000).0, list);
+    assert_eq!(found.skill_list(2_000, &uses), list);
+
+    // What was used counts in the next session.
+    let used = found.skill("s299").unwrap();
+    config.skill_was_used(used).unwrap();
+    config.skill_was_used(used).unwrap();
+    let uses = config.skill_uses();
+    assert_eq!(uses.values().map(|one| one.count).collect::<Vec<_>>(), [2]);
+    assert!(found.skill_list(2_000, &uses).text.contains(&format!("- s299: {}\n", "é".repeat(500))));
 }
 
 /// AGENT-393: off is off, with the file and line that say so.

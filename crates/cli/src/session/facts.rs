@@ -1,13 +1,18 @@
 //! What is true when a session starts: the date, the system and the state of the repository.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::Path,
+    process::Stdio,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::{Attribution, Config, Instructions};
 use blinkcode_engine::Opening;
 use tokio::process::Command;
 
-use super::{Draft, Ground};
+use super::{Draft, Ground, skills};
 
 /// A repository on a slow disk must not hold up the start.
 const GIT_TIME: Duration = Duration::from_secs(1);
@@ -24,7 +29,12 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     }
     draft.options.opening = Some(Beginning::of(ground).text(&ground.instructions, &ground.config));
     let (folder, attribution) = (ground.cwd.clone(), ground.config.settings().attribution.clone());
-    draft.options.opening_rest = Some(Box::pin(async move { repository(&folder, &attribution).await }));
+    let list = skills::later(ground);
+    draft.options.opening_rest = Some(Box::pin(async move {
+        let (repository, list) = tokio::join!(repository(&folder, &attribution), list);
+        let parts: Vec<String> = [repository, list].into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }));
 }
 
 fn opening(cwd: &Path, attended: bool) -> Opening {
@@ -41,36 +51,36 @@ fn opening(cwd: &Path, attended: bool) -> Opening {
 /// What a conversation begins with, and begins with again after a summary.
 pub struct Beginning {
     pub opening: Opening,
-    /// The names of all skills. They stay as they were at the start of the session.
-    pub skills: String,
+    /// The names of all skills. They stay as they were at the start of the session, so that
+    /// everything after them stays in the provider's cache. Empty until the window is known.
+    pub skills: Arc<OnceLock<String>>,
 }
 
 impl Beginning {
     pub fn of(ground: &Ground<'_>) -> Self {
         let mut opening = opening(&ground.cwd, ground.attended);
         opening.added_folders = ground.roots[2..].iter().map(|root| root.display().to_string()).collect();
-        // Two of a hundred tokens for the list, however many skills there are.
-        let window = ground.provider.client.model(&ground.provider.model).window().0;
-        let room = usize::try_from(window / 50 * 4).unwrap_or(usize::MAX);
-        Self { opening, skills: ground.found.skill_list(room).0 }
+        Self { opening, skills: Arc::clone(&ground.skills) }
     }
 
     pub fn text(&self, instructions: &Instructions, config: &Config) -> String {
-        let within = |mark: &str, text: &str| match text.trim() {
-            "" => String::new(),
-            text => format!("<{mark}>\n{text}\n</{mark}>"),
-        };
-        let skills = if self.skills.is_empty() { "" } else { "Load one with Skill:\n" };
         Opening {
             date: today(),
             more: vec![
                 instructions.prompt(),
                 within("notes", &config.memory_prompt()),
-                within("skills", &format!("{skills}{}", self.skills)),
+                self.skills.get().map(|list| skills::shown(list)).unwrap_or_default(),
             ],
             ..self.opening.clone()
         }
         .text()
+    }
+}
+
+pub fn within(mark: &str, text: &str) -> String {
+    match text.trim() {
+        "" => String::new(),
+        text => format!("<{mark}>\n{text}\n</{mark}>"),
     }
 }
 

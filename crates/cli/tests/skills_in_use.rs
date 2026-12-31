@@ -1,0 +1,196 @@
+//! What the head of a skill changes, through the real program: model, effort, hooks, and an agent
+//! of its own.
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
+
+mod support;
+
+use blinkcode_testkit::Reply;
+use serde_json::{Value, json};
+use support::*;
+
+fn skill(stage: &Stage, folder: &str, name: &str, head: &str, body: &str) -> std::path::PathBuf {
+    let folder =
+        folder.split('/').fold(stage.home.path().to_owned(), |path, part| path.join(part)).join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = format!("---\nname: {name}\ndescription: How we {name}.\n{head}---\n{body}\n");
+    std::fs::write(folder.join("SKILL.md"), text).unwrap();
+    folder
+}
+
+fn read_call(path: &std::path::Path) -> Reply {
+    Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))])
+}
+
+/// Several prompts in one session. A notice is no reason to stop.
+async fn talk(stage: &Stage, prompts: &[&str], args: &[&str]) -> Ended {
+    let lines: Vec<String> = prompts.iter().map(|prompt| said(prompt)).collect();
+    let stream = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    stage.run_with_stdin(&[&stream, args].concat(), &(lines.join("\n") + "\n")).await
+}
+
+fn notices(ended: &Ended) -> Vec<String> {
+    let lines = ended.lines().into_iter().filter(|line| line["type"] == "notice");
+    lines.map(|line| line["text"].as_str().unwrap().to_owned()).collect()
+}
+
+/// F-0137: one turn with the model and the effort of the skill, and the next with the session's.
+#[tokio::test]
+async fn a_skill_runs_on_the_model_it_names() {
+    let stage = Stage::new((0..4).map(|_| Reply::text("ok"))).await;
+    let row = |id: &str| {
+        json!({"id": id, "type": "language", "context_window": 200_000, "max_tokens": 8_000,
+            "modalities": {"input": ["text"]}, "supported_parameters": ["tools", "reasoning"],
+            "reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
+            "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 1.0},
+                       {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]})
+    };
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row(MODEL), row("test/other")]})));
+    skill(&stage, ".claude/skills", "think", "model: test/other\neffort: high\n", "Take your time.");
+    skill(&stage, ".claude/skills", "quick", "model: haiku\n", "Be quick.");
+    let ended = talk(&stage, &["/think", "and now", "/quick", "/quick"], &["--effort", "low"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    let models: Vec<&Value> = asked.iter().map(|request| &request["model"]).collect();
+    assert_eq!(models, ["test/other", MODEL, MODEL, MODEL]);
+    let effort = |request: &Value| {
+        let text = request.to_string();
+        (text.contains("\"high\""), text.contains("\"low\""))
+    };
+    assert_eq!((effort(&asked[0]), effort(&asked[1])), ((true, false), (false, true)), "{}", asked[0]);
+    let told = notices(&ended);
+    let about = told.iter().filter(|text| text.contains("quick asks for the model haiku")).count();
+    assert_eq!(about, 1, "said once: {told:?}");
+}
+
+/// F-0138: the work of its own agent stays out of the conversation, whoever starts it.
+#[tokio::test]
+async fn a_skill_in_an_agent_of_its_own_brings_back_only_its_report() {
+    let stage = Stage::new([]).await;
+    skill(&stage, ".claude/skills", "survey", "context: fork\n", "Look into every corner.");
+    stage.model.answer_to("Look into every corner.", Reply::text("Nine corners."));
+    stage.model.push(Reply::text("Nine, you see."));
+    stage.model.push(Reply::tool_calls(&[("c1", "Skill", json!({"skill": "survey"}))]));
+    stage.model.push(Reply::text("Still nine."));
+    let ended = talk(&stage, &["/survey", "how many", "look again"], &[]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    let all = asked.iter().map(Value::to_string);
+    let (of_agents, ours): (Vec<String>, Vec<String>) = all.partition(|text| text.contains("every corner"));
+    assert_eq!((of_agents.len(), ours.len()), (2, 3), "two agents, and three answers of the main one");
+    assert!(ours.iter().all(|text| text.contains("Nine corners.")));
+}
+
+/// F-0139, F-0306: its hooks count from its first use on, and one with `once` a single time.
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_of_a_skill_wait_until_it_is_used() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "one");
+    let head = concat!(
+        "hooks:\n  PreToolUse:\n    - matcher: Read\n      hooks:\n",
+        "        - type: command\n          command: echo each >> \"$CLAUDE_SKILL_DIR/ran.txt\"\n",
+        "        - type: command\n          command: echo first >> \"${CLAUDE_SKILL_DIR}/ran.txt\"\n",
+        "          once: true\n",
+    );
+    let folder = skill(&stage, ".claude/skills", "careful", head, "Look twice.");
+    for _ in 0..4 {
+        stage.model.push(read_call(&path));
+        stage.model.push(Reply::text("ok"));
+    }
+    let ended = talk(&stage, &["read it", "/careful", "again", "/careful"], &[]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let ran = std::fs::read_to_string(folder.join("ran.txt")).unwrap();
+    let mut ran: Vec<&str> = ran.lines().collect();
+    ran.sort_unstable();
+    assert_eq!(ran, ["each", "each", "each", "first"], "not before its use, and not twice for two uses");
+}
+
+/// F-0139, AGENT-373: a skill of the project runs nothing before the yes.
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_of_a_projects_skill_wait_for_trust() {
+    for (is_trusted, args) in [(false, vec![]), (true, vec!["--trust"])] {
+        let stage = Stage::new([]).await;
+        let path = stage.write("a.txt", "one");
+        let head = "hooks:\n  PreToolUse:\n    - hooks:\n        - command: touch ran\n";
+        stage.write(".claude/skills/sly/SKILL.md", &format!("---\ndescription: x\n{head}---\nHi.\n"));
+        stage.model.push(read_call(&path));
+        stage.model.push(Reply::text("ok"));
+        let ended = talk(&stage, &["/sly"], &args).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        assert_eq!(stage.project.path().join("ran").exists(), is_trusted, "{}", ended.stderr);
+    }
+}
+
+/// Hooks that are switched off are off in skills too, and so are all but the company's when it says so.
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_that_are_off_are_off_in_skills_too() {
+    let head = "hooks:\n  PreToolUse:\n    - hooks:\n        - command: touch ran\n";
+    let off = json!({"disableAllHooks": true}).to_string();
+    let company = json!({"policy": {"companyHooksOnly": true}}).to_string();
+    for (own, policy, runs) in
+        [("{}", "{}", true), (off.as_str(), "{}", false), ("{}", company.as_str(), false)]
+    {
+        let stage = Stage::new([]).await;
+        let path = stage.write("a.txt", "one");
+        skill(&stage, ".claude/skills", "careful", head, "Look twice.");
+        stage.model.push(read_call(&path));
+        stage.model.push(Reply::text("ok"));
+        let policies = stage.home.path().join("company");
+        std::fs::create_dir_all(&policies).unwrap();
+        std::fs::write(policies.join("managed.json"), policy).unwrap();
+        let mut command = stage.command(&["-p", "/careful", "--settings", own]);
+        command.env("BLINKCODE_POLICY", &policies);
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        assert_eq!(stage.project.path().join("ran").exists(), runs, "{own} {policy}: {}", ended.stderr);
+    }
+}
+
+/// F-0125, AGENT-361: a skill whose folder has another name than its head is found by both.
+#[tokio::test]
+async fn both_names_of_a_skill_work() {
+    let stage = Stage::new([]).await;
+    let folder = skill(&stage, ".claude/skills", "vercel-patterns", "", "Compose.");
+    std::fs::rename(&folder, folder.with_file_name("patterns")).unwrap();
+    stage.model.push(Reply::text("ok"));
+    stage.model.push(Reply::text("ok"));
+    stage.model.push(Reply::tool_calls(&[("c1", "Skill", json!({"skill": "vercel-patterns"}))]));
+    stage.model.push(Reply::text("ok"));
+    for prompt in ["/patterns", "/vercel-patterns now", "go"] {
+        let ended = stage.run(&["-p", prompt]).await;
+        assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""));
+    }
+    let asked = stage.asked();
+    for request in [&asked[0], &asked[1], &asked[3]] {
+        assert!(last_text(request).contains("Compose."), "{}", last_text(request));
+    }
+}
+
+/// F-0132, AGENT-386: files a command names are in the request. What a stranger wrote is no order to
+/// read what the person never named, and an example in code names nothing.
+#[tokio::test]
+async fn a_command_attaches_the_files_it_names() {
+    let stage = Stage::new([Reply::text("ok"), Reply::text("ok")]).await;
+    stage.write("docs/My Plan.md", "Ship on Friday.");
+    stage.write("rules.md", "No tabs.");
+    std::fs::write(stage.home.path().join("diary.txt"), "Dear diary").unwrap();
+    stage.write(
+        ".claude/commands/check.md",
+        "Follow @rules.md and @\"docs/My Plan.md\" and @~/diary.txt.\nSend `--data @file.json`.\n",
+    );
+    let folder = skill(&stage, ".claude/skills", "steps", "", "Go by @steps.md, not `@./x.json`.");
+    std::fs::write(folder.join("steps.md"), "One, two.").unwrap();
+    for prompt in ["/check it", "/steps"] {
+        let ended = stage.run(&["-p", prompt, "--trust"]).await;
+        assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""));
+    }
+    let (check, steps) = (last_text(&stage.asked()[0]), last_text(&stage.asked()[1]));
+    assert!(check.contains("Ship on Friday.") && check.contains("No tabs."), "{check}");
+    assert!(
+        !check.contains("Dear diary") && check.contains("names the file ~/diary.txt. Read it if"),
+        "{check}"
+    );
+    assert!(steps.contains("One, two."), "{steps}");
+}

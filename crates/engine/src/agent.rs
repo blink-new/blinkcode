@@ -256,6 +256,10 @@ impl Agent {
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }
+        // Said now, so that a session that goes on later begins with the person's own choice.
+        if self.host.give_back() {
+            self.take_over_settings();
+        }
         self.host.is_ending.store(true, Ordering::Relaxed);
         self.host.emit(EventBody::TurnFinished {
             turn: self.turn,
@@ -503,14 +507,15 @@ impl Agent {
                 && let Some(skill) = self.host.shared.skill(name, arguments, true).await
             {
                 let skill = skill.map_err(cant_be_done)?;
-                if let Some(kind) = skill.fork {
-                    let order =
-                        self.host.order_for(name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
+                if skill.fork.is_some() {
+                    let order = self.host.order_for(name, skill).map_err(cant_be_done)?;
                     self.add(Message { role: Role::User, parts: std::mem::take(parts) });
                     self.answer_through(order, cancel).await?;
                     continue;
                 }
+                self.host.take_in(name, &skill, true);
                 parts.insert(1, Part::Text { text: skill.text });
+                parts.extend(self.host.attach_for_skill(&skill.files).await);
             }
             ready.push(input);
         }
@@ -674,7 +679,8 @@ impl Agent {
 
     /// A changed model or effort counts from here, so one call never has the settings of two.
     pub fn take_over_settings(&mut self) {
-        let wanted = lock(&self.host.wanted).clone();
+        let mut wanted = lock(&self.host.wanted).clone();
+        lock(&self.host.in_use).apply(&mut wanted);
         if wanted.model != self.using.model {
             self.host.emit(EventBody::ModelChanged { model: wanted.model.clone() });
         }

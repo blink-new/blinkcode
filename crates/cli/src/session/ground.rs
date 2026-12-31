@@ -3,7 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -15,6 +15,7 @@ use super::{
     provider::{Provider, connect},
     saved::{Saved, open_session},
     settings::{Loaded, load, load_config},
+    skills,
     trial::Trial,
     usage,
 };
@@ -37,6 +38,8 @@ pub struct Ground<'a> {
     pub live: Arc<Live>,
     pub found: Arc<Extensions>,
     pub instructions: Instructions,
+    /// The list of skills for the model, once the size of its window is known.
+    pub skills: Arc<OnceLock<String>>,
     /// What the project brings and the person has not said yes to. It is off.
     pub waits: Vec<HeldBack>,
     pub provider: Provider,
@@ -69,6 +72,7 @@ impl<'a> Ground<'a> {
         let outputs = saved.writer.output_folder();
         let roots = roots(&config, &cwd);
         let found = Arc::new(found);
+        let skills = skills::begin(&config, &found, &provider, &notes);
         let live = Live::new(config.clone());
         Ok(Self {
             cli,
@@ -79,6 +83,7 @@ impl<'a> Ground<'a> {
             live,
             found,
             instructions,
+            skills,
             waits,
             provider,
             saved,

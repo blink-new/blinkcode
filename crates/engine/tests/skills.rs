@@ -1,0 +1,211 @@
+//! What a skill changes while it is in use, and that it ends with the turn.
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
+
+mod support;
+
+use std::{path::PathBuf, sync::Arc};
+
+use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_engine::{AgentDefinition, Session, SkillText, Surroundings};
+use blinkcode_protocol::{Access, Command, EventBody, ToolSpec, TurnOutcome};
+use serde_json::{Value, json};
+use support::*;
+
+/// Lets the model use a skill.
+struct LoadSkill(ToolSpec);
+
+impl LoadSkill {
+    fn new() -> Self {
+        Self(ToolSpec { name: "Skill".into(), ..FakeTool::echo("Skill").spec().clone() })
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for LoadSkill {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    fn access(&self, _: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+        Ok(Access::None)
+    }
+    fn title(&self, input: &Value) -> String {
+        input.to_string()
+    }
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        context.session.load_skill(input["skill"].as_str().unwrap(), "").await
+    }
+}
+
+/// Skills by name.
+struct Skills(Vec<(&'static str, SkillText)>);
+
+impl Surroundings for Skills {
+    fn skill(&self, name: &str, _: &str, _: bool) -> Option<Result<SkillText, String>> {
+        self.0.iter().find(|(known, _)| *known == name).map(|(_, skill)| Ok(skill.clone()))
+    }
+    fn touched(&self, _: Option<&str>, _: &[PathBuf]) -> Option<String> {
+        None
+    }
+    fn changed(&self, _: Option<&str>) -> Option<String> {
+        None
+    }
+    fn forgotten(&self, _: Option<&str>) {}
+}
+
+fn skill(allow: &[&str], deny: &[&str]) -> SkillText {
+    let list = |rules: &[&str]| rules.iter().map(|rule| (*rule).to_owned()).collect();
+    SkillText {
+        text: "<skill name=\"fix\" folder=\"/s\">\nBe careful.\n</skill>".into(),
+        allow: list(allow),
+        deny: list(deny),
+        ..SkillText::default()
+    }
+}
+
+fn stage(scripts: impl IntoIterator<Item = Script>, skills: Vec<(&'static str, SkillText)>) -> Stage {
+    let mut stage = Stage::new(scripts).with(FakeTool::echo("Edit").writes()).with(FakeTool::echo("Look"));
+    stage.surroundings = Arc::new(Skills(skills));
+    stage.more_tools = vec![Arc::new(LoadSkill::new()), Arc::new(Task::new())];
+    stage.asks_about("Edit")
+}
+
+fn holds_now(stage: &Stage) -> usize {
+    stage.rules.lent.now.lock().unwrap().len()
+}
+
+async fn go(session: &Session, prompt: &str) -> Vec<blinkcode_protocol::Event> {
+    session.send(prompt_of(prompt)).await;
+    until_turn_ends(session).await
+}
+
+fn edit(id: &str) -> Script {
+    call(&[(id, "Edit", "{}")])
+}
+
+/// CC-668: what it allows needs no question in this turn, and one in the next.
+#[tokio::test]
+async fn what_a_skill_allows_ends_with_the_turn() {
+    let mut stage =
+        stage([edit("a"), say("Done."), edit("b"), say("No.")], vec![("fix", skill(&["Edit", "?!"], &[]))]);
+    stage.attended = false;
+    let session = stage.start();
+    let events = go(&session, "/fix it").await;
+    assert!(!results(&stage.requests()[1])[0].is_error, "{events:?}");
+    let told =
+        |event: &EventBody| matches!(event, EventBody::Notice { text } if text == "fix: ?! is no rule.");
+    assert_eq!(count(&events, told), 1);
+    assert_eq!(holds_now(&stage), 0);
+    go(&session, "and again").await;
+    assert!(results(&stage.requests()[3])[0].is_error);
+}
+
+/// An end of any kind takes the rights away: an interrupt, and a provider that fails.
+#[tokio::test]
+async fn no_end_of_a_turn_leaves_rights_behind() {
+    let failing = refuse(blinkcode_api::ModelError::BadRequest { message: "no".into() });
+    let stage = stage([say("a").without_end().then_hang(), failing], vec![("fix", skill(&["Edit"], &[]))]);
+    let session = stage.start();
+    session.send(prompt_of("/fix it")).await;
+    wait_for(&session, "the answer", |body| matches!(body, EventBody::TextDelta { .. })).await;
+    assert_eq!(holds_now(&stage), 1);
+    session.send(Command::Interrupt).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Interrupted);
+    assert_eq!(holds_now(&stage), 0);
+    assert_eq!(outcome(&go(&session, "/fix it").await), TurnOutcome::Failed);
+    assert_eq!((holds_now(&stage), stage.rules.lent.ever.lock().unwrap().len()), (0, 2));
+}
+
+/// What is taken away is taken from an agent too, and what is allowed isn't passed on.
+#[tokio::test]
+async fn an_agent_gets_the_refusals_and_not_the_rights() {
+    let task = json!({"description": "part", "prompt": "Do a part.", "subagent_type": "worker"}).to_string();
+    let load = json!({"skill": "fix"}).to_string();
+    let scripts = [
+        call(&[("s", "Skill", &load)]),
+        call(&[("t", "Task", &task)]),
+        call(&[("x", "Edit", "{}"), ("y", "Look", "{}")]),
+        say("Both refused."),
+        say("Done."),
+    ];
+    let mut stage = stage(scripts, vec![("fix", skill(&["Edit"], &["Look"]))]);
+    stage.attended = false;
+    stage.agents.definitions = vec![AgentDefinition { name: "worker".into(), ..AgentDefinition::default() }];
+    stage.play("go").await;
+    let ever = stage.rules.lent.ever.lock().unwrap().clone();
+    let (edit, look) = (vec!["Edit".to_owned()], vec!["Look".to_owned()]);
+    assert_eq!(ever, [(None, edit, look.clone()), (Some("a1".into()), vec![], look)]);
+    let of_agent = results(&stage.requests()[3]);
+    assert!(of_agent.iter().all(|result| result.is_error), "{of_agent:?}");
+    assert_eq!(holds_now(&stage), 0);
+}
+
+/// One that is woken again while a skill is in use hears of its refusals too.
+#[tokio::test]
+async fn an_agent_that_goes_on_gets_the_refusals_too() {
+    let task = json!({"description": "part", "prompt": "Do a part.", "subagent_type": "worker"}).to_string();
+    let more = json!({"description": "part", "prompt": "Go on.", "resume": "a1"}).to_string();
+    let load = json!({"skill": "fix"}).to_string();
+    let scripts = [
+        call(&[("t", "Task", &task)]),
+        say("A part."),
+        call(&[("s", "Skill", &load)]),
+        call(&[("u", "Task", &more)]),
+        call(&[("y", "Look", "{}")]),
+        say("Refused."),
+        say("Done."),
+    ];
+    let mut stage = stage(scripts, vec![("fix", skill(&[], &["Look"]))]);
+    stage.agents.definitions = vec![AgentDefinition { name: "worker".into(), ..AgentDefinition::default() }];
+    stage.play("go").await;
+    assert!(results(&stage.requests()[5])[0].is_error, "{:?}", results(&stage.requests()[5]));
+    assert_eq!(holds_now(&stage), 0);
+}
+
+/// A skill with an agent of its own gives that one its rights, whoever started it.
+#[tokio::test]
+async fn an_agent_of_its_own_has_the_rights_of_its_skill() {
+    let load = json!({"skill": "fix"}).to_string();
+    let scripts = [
+        edit("a"),
+        say("By the person."),
+        call(&[("s", "Skill", &load)]),
+        edit("b"),
+        say("By the model."),
+        edit("c"),
+        say("Done."),
+    ];
+    let forked = SkillText { fork: Some(Some("worker".into())), ..skill(&["Edit"], &[]) };
+    let mut stage = stage(scripts, vec![("fix", forked)]);
+    stage.attended = false;
+    stage.agents.definitions = vec![AgentDefinition { name: "worker".into(), ..AgentDefinition::default() }];
+    let session = stage.start();
+    go(&session, "/fix it").await;
+    go(&session, "now you").await;
+    let failed = |request: usize| results(&stage.requests()[request])[0].is_error;
+    assert_eq!((failed(1), failed(4), failed(6)), (false, false, true), "only the main agent is refused");
+    let whose: Vec<_> = stage.rules.lent.ever.lock().unwrap().iter().map(|loan| loan.0.clone()).collect();
+    assert_eq!(whose, [Some("a1".to_owned()), Some("a2".to_owned())]);
+}
+
+/// CC-669: the model and the effort of its turn, and then those of the session again.
+#[tokio::test]
+async fn a_skill_chooses_the_model_of_its_turn() {
+    let load = json!({"skill": "think"}).to_string();
+    let think = SkillText {
+        model: Some("other".into()),
+        effort: Some(blinkcode_protocol::Effort::High),
+        ..skill(&[], &[])
+    };
+    let scripts = [say("a"), say("b"), call(&[("s", "Skill", &load)]), say("c"), say("d")];
+    let stage = stage(scripts, vec![("think", think)]);
+    let session = stage.start();
+    for prompt in ["/think hard", "and now", "use it yourself", "the end"] {
+        go(&session, prompt).await;
+    }
+    let sent: Vec<_> =
+        stage.requests().iter().map(|request| (request.model.clone(), request.effort.is_some())).collect();
+    let (main, other) = ("main".to_owned(), "other".to_owned());
+    let wanted =
+        [(other, true), (main.clone(), false), (main.clone(), false), (main.clone(), true), (main, false)];
+    assert_eq!(sent, wanted, "a model can't move its own turn to another one");
+}

@@ -326,3 +326,35 @@ async fn a_marketplace_can_be_anywhere() {
         assert_eq!(ended.code, Some(2), "{wrong}: {}", ended.stderr);
     }
 }
+
+/// F-0170: the same words in two plugins are two commands, because each names a file of its own.
+/// Both an ordinary hook and one of a skill get the folder of their plugin.
+#[cfg(unix)]
+#[tokio::test]
+async fn two_plugins_with_the_same_line_both_run() {
+    let shop = Shop::new().await;
+    let line = "sh \"${CLAUDE_PLUGIN_ROOT}/say.sh\"";
+    let hook = json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": line}]}]}});
+    shop.put("greet/.mcp.json", "{}");
+    for name in ["greet", "helper"] {
+        shop.put(&format!("{name}/hooks/hooks.json"), &hook.to_string());
+        shop.put(&format!("{name}/say.sh"), &format!("echo I am {name}"));
+        let head = "hooks:\n  Stop:\n    - hooks:\n        - command: sh $CLAUDE_PLUGIN_ROOT/end.sh\n";
+        let text = format!("---\ndescription: Ends.\n{head}---\nEnd well.\n");
+        shop.put(&format!("{name}/skills/end/SKILL.md"), &text);
+        shop.put(&format!("{name}/end.sh"), &format!("echo {name} >> \"$HOME/ended.txt\""));
+    }
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    for name in ["greet@shop", "helper@shop"] {
+        shop.ok(&["install", name, "--yes"]).await;
+    }
+    (0..2).for_each(|_| shop.stage.model.push(Reply::text("ok")));
+    for prompt in ["/greet:end", "/helper:end"] {
+        let ended = shop.stage.run(&["-p", prompt]).await;
+        assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""));
+    }
+    let sent = shop.stage.asked()[0].to_string();
+    assert!(sent.contains("I am greet") && sent.contains("I am helper"), "{sent}");
+    let ended = std::fs::read_to_string(shop.stage.home.path().join("ended.txt")).unwrap();
+    assert_eq!(ended, "greet\nhelper\n");
+}

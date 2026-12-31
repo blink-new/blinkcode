@@ -20,9 +20,10 @@ use blinkcode_api::{
     ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo, Nothing,
-    Parts, PermissionCheck, Permissions, Price, Resume, RetryPolicy, ReviewOptions, Servers, Session,
-    SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded, Verdict, Watch,
+    Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Limits, Loan, ModelCatalog, ModelInfo,
+    Nothing, Parts, PermissionCheck, Permissions, Price, Resume, RetryPolicy, ReviewOptions, Servers,
+    Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded, Verdict,
+    Watch,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
@@ -386,6 +387,25 @@ pub struct Rules {
     /// The mode of each check, in order.
     pub modes: Mutex<Vec<PermissionMode>>,
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
+    pub lent: Arc<Lent>,
+}
+
+/// Rules of skills: what holds now, and all that was ever lent.
+#[derive(Default)]
+pub struct Lent {
+    pub now: Mutex<Vec<(usize, Loaned)>>,
+    pub ever: Mutex<Vec<Loaned>>,
+}
+
+/// Who it was lent to, what it allows, and what it refuses.
+pub type Loaned = (Option<String>, Vec<String>, Vec<String>);
+
+struct GiveBack(Arc<Lent>, usize);
+
+impl Drop for GiveBack {
+    fn drop(&mut self) {
+        self.0.now.lock().unwrap().retain(|(number, _)| *number != self.1);
+    }
 }
 
 impl Permissions for Rules {
@@ -394,6 +414,14 @@ impl Permissions for Rules {
         self.modes.lock().unwrap().push(request.mode);
         if self.denies.contains(&tool) {
             return Verdict::Deny { reason: format!("A rule forbids {tool}.") };
+        }
+        let lent = self.lent.now.lock().unwrap().clone();
+        let ours = |loan: &&(usize, Loaned)| loan.1.0.as_deref() == request.agent_id;
+        if lent.iter().filter(ours).any(|(_, (_, _, deny))| deny.contains(&tool)) {
+            return Verdict::Deny { reason: format!("A skill takes {tool} away.") };
+        }
+        if lent.iter().filter(ours).any(|(_, (_, allow, _))| allow.contains(&tool)) {
+            return Verdict::Allow { by: "a skill".into(), confinement: Confinement::None };
         }
         if self.asks.lock().unwrap().contains(&tool) && request.mode != PermissionMode::Bypass {
             return Verdict::Ask {
@@ -404,6 +432,16 @@ impl Permissions for Rules {
             };
         }
         Verdict::Allow { by: "test".into(), confinement: Confinement::None }
+    }
+
+    fn lend(&self, agent_id: Option<&str>, allow: &[String], deny: &[String]) -> Option<Loan> {
+        let mut ever = self.lent.ever.lock().unwrap();
+        let loan = (agent_id.map(str::to_owned), allow.to_vec(), deny.to_vec());
+        ever.push(loan.clone());
+        self.lent.now.lock().unwrap().push((ever.len(), loan));
+        let problems =
+            allow.iter().filter(|rule| rule.contains('?')).map(|rule| format!("{rule} is no rule."));
+        Some(Loan::new(GiveBack(Arc::clone(&self.lent), ever.len()), problems.collect()))
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
