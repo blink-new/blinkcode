@@ -54,6 +54,8 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 
 **Plugins** use the public format of Claude Code: `.claude-plugin/plugin.json` and `marketplace.json`. They come from a folder, a Git repository or a marketplace of either. Installing copies files and runs nothing. The question before it shows every hook, server and right. The commit and a hash of all files are kept, and changed files are not loaded. At project level both are written into the shared settings, so everybody gets the same files. An update gets a folder of its own, and a running session keeps the version it has.
 
+**The list of skills in a request** has at most 4,000 tokens, and at most two of a hundred that the model can read at once. Few skills are all described there. With more, every name is in it, with whole descriptions for those used last (`skills-used.json` in the data folder; a session with `--no-session-persistence` isn't counted). `Skill` with words instead of a name describes the five that fit best.
+
 **On and off:** each skill, command, agent, output style, MCP server and plugin has a switch under `enabled` in the settings of the level you pick. `*` stands for all others.
 
 ## Parts
