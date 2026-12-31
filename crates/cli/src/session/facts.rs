@@ -2,15 +2,13 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
-use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Attribution, Config, Instructions};
+use blinkcode_config::{Attribution, Config, Instructions, git};
 use blinkcode_engine::Opening;
 use blinkcode_protocol::cut::cut;
-use tokio::process::Command;
+use tokio::task::spawn_blocking;
 
 use super::{Draft, Ground};
 
@@ -130,8 +128,7 @@ pub async fn repository(cwd: &Path, attribution: &Attribution) -> Option<String>
 }
 
 async fn latest_commits(cwd: &Path) -> Option<String> {
-    // Checking signatures would start a program the repository names.
-    let log = ["log", "--no-show-signature", "--no-merges", "--format=%s", "-n", "5"];
+    let log = ["log", "--no-merges", "--format=%s", "-n", "5"];
     let subjects = run_git(cwd, &log, git_time()).await?;
     let lines: Vec<String> = subjects
         .lines()
@@ -143,20 +140,19 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    if brings_filters(cwd).await {
+    if brings_filters(cwd, git_time()).await {
         // `git status` would run them, and they came with the folder.
         let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
     }
-    let status = ["status", "--porcelain=v1", "--branch", "--ignore-submodules=all"];
-    run_git(cwd, &status, git_time()).await.map(|status| shorten(&status))
+    run_git(cwd, &git::STATUS, git_time()).await.map(|status| shorten(&status))
 }
 
-/// Whether the repository's own configuration names programs that Git runs on its files.
-pub async fn brings_filters(cwd: &Path) -> bool {
-    let filters = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
-    let filters = run_git(cwd, &filters, git_time()).await.unwrap_or_default();
-    filters.lines().any(|line| line.starts_with("local") || line.starts_with("worktree"))
+/// Whether the repository's own settings name programs that Git runs on its files. A yes also when
+/// nobody can tell.
+pub async fn brings_filters(cwd: &Path, time: Duration) -> bool {
+    let cwd = cwd.to_owned();
+    spawn_blocking(move || git::brings_programs(&cwd, time)).await.unwrap_or(true)
 }
 
 /// A repository on a slow disk must not hold up the start.
@@ -166,23 +162,12 @@ fn git_time() -> Duration {
     Duration::from_secs(if waits { 60 } else { 1 })
 }
 
-/// The configuration of a repository can name programs to run. None of them may run just
-/// because a folder was opened.
+/// What Git says about a folder that can come from anybody. `None` when it fails or is too slow.
 pub async fn run_git(cwd: &Path, arguments: &[&str], time: Duration) -> Option<String> {
-    let mut command = Command::new("git");
-    command
-        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks"])
-        .args(arguments)
-        .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    for name in SECRET_VARIABLES {
-        command.env_remove(name);
-    }
-    let output = tokio::time::timeout(time, command.output()).await.ok()?.ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let (cwd, arguments) = (cwd.to_owned(), arguments.iter().map(|word| (*word).to_owned()));
+    let arguments: Vec<String> = arguments.collect();
+    let ask = move || git::ask(&cwd, &arguments.iter().map(String::as_str).collect::<Vec<_>>(), time);
+    spawn_blocking(ask).await.ok()?.ok()
 }
 
 fn shorten(status: &str) -> String {
