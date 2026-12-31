@@ -7,11 +7,7 @@ use blinkcode_config::Config;
 use blinkcode_engine::PersonShell;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
-<<<<<<< HEAD
-use super::{Draft, Ground, Notes, company, notes};
-=======
-use super::{Draft, Ground, Notes, extensions, notes, outputs};
->>>>>>> ff7e731a
+use super::{Draft, Ground, Notes, company, extensions, notes, outputs};
 use crate::headless::args::RunArgs;
 
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.

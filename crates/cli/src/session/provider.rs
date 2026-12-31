@@ -12,13 +12,8 @@ use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
-<<<<<<< HEAD
-use super::{Failure, Notes, company, usage};
-use crate::{exit::Exit, headless::args::RunArgs};
-=======
-use super::{Failure, Notes, own_models, usage};
+use super::{Failure, Notes, company, own_models, usage};
 use crate::{exit::Exit, headless::args::RunArgs, provider_key};
->>>>>>> ff7e731a
 
 pub struct Provider {
     pub name: String,
@@ -51,12 +46,8 @@ pub async fn connect(
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
-<<<<<<< HEAD
         company::keeps_nothing(config, &endpoint, model).map_err(usage)?;
-        let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
-=======
         let (key, key_source) = key_of(config, &environment, &endpoint, notes).await?;
->>>>>>> ff7e731a
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
