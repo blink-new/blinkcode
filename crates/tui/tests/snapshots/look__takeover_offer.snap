@@ -12,9 +12,9 @@ expression: "screen(\"takeover\", 80, 24)"
 
     Done     4 of 7 steps, 5 files changed
     Failing  webhook retry test: expected 1 refund, got 2
-    Reads    142k tokens, sent to core.blink.new and only after your yes
+    Reads    142k tokens, about $0.04, to core.blink.new only after your yes
 
-  › 1  Go on with deepseek-v4.1-flash for about $0.04                  enter
+  › 1  Go on with deepseek-v4.1-flash                                  enter
     2  See what would be sent                                              v
     3  Start fresh                                                       esc
 

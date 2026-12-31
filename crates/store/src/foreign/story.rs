@@ -22,6 +22,8 @@ pub(super) struct Story {
     pub model: Option<String>,
     pub cwd: Option<PathBuf>,
     pub steps: Vec<(u64, Step)>,
+    /// Files that changed by a way the messages don't show, such as a patch inside a command.
+    pub changed: Vec<PathBuf>,
     /// Pieces nobody here knows.
     pub unknown: usize,
     /// How it ended, when the file says so. Whoever adds a later step clears it.
@@ -80,6 +82,36 @@ impl Story {
         }
     }
 
+    /// Run every text through `hide`, also those inside the arguments of calls.
+    pub fn hide(&mut self, hide: &dyn Fn(&str) -> String) {
+        for (_, step) in &mut self.steps {
+            let message = match step {
+                Step::Summary(text) | Step::Note(text) => {
+                    *text = hide(text);
+                    continue;
+                }
+                Step::Message(message) => message,
+            };
+            for part in &mut message.parts {
+                match part {
+                    Part::Text { text } | Part::Reasoning { text, .. } => *text = hide(text),
+                    Part::ToolCall(call) => call.arguments = hide_in_json(&call.arguments, hide),
+                    Part::ToolResult(result) => {
+                        for content in &mut result.content {
+                            if let ToolContent::Text { text } = content {
+                                *text = hide(text);
+                            }
+                        }
+                    }
+                    Part::Image { .. } => {}
+                }
+            }
+        }
+        if let Some(Stopped::Error(said)) = &mut self.stopped {
+            *said = hide(said);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         !self.steps.iter().any(|(_, step)| matches!(step, Step::Message(_)))
     }
@@ -110,6 +142,7 @@ impl Story {
         calls
             .filter(|call| answered.contains(call.id.as_str()) && !failed.contains(call.id.as_str()))
             .flat_map(changed_files)
+            .chain(self.changed.iter().cloned())
             .filter(|path| seen.insert(path.clone()))
             .collect()
     }
@@ -173,10 +206,11 @@ impl Story {
             open.remove(call.name.as_str());
             if result.is_error {
                 let said = result.content.iter().find_map(|c| match c {
-                    ToolContent::Text { text } => Some(meta::one_line(text)),
+                    ToolContent::Text { text } => Some(why_it_failed(text)),
                     ToolContent::Image { .. } => None,
                 });
-                open.insert(&call.name, (i, format!("{}: {}", title_of(call), said.unwrap_or_default())));
+                let said = said.filter(|said| !said.is_empty()).map(|said| format!(": {said}"));
+                open.insert(&call.name, (i, title_of(call) + &said.unwrap_or_default()));
             }
         }
         open.into_values().max().map(|(_, what)| what)
@@ -208,6 +242,7 @@ impl Story {
         ForeignSummary {
             task,
             prompts,
+            answers: self.messages().filter(|message| message.role == Role::Assistant).count(),
             steps: self.todos(),
             edited: self.edited(),
             last_failure: self.last_failure(),
@@ -270,18 +305,20 @@ impl Story {
             forked_from: None,
         };
         builder.add(begin, None, started)?;
-        let mut turn = 0;
+        let (mut turn, mut turn_began) = (0, begin);
         let mut at = begin;
-        let end_turn = |builder: &mut Builder, at: u64, turn: u64, outcome: TurnOutcome| -> Result<()> {
-            if turn > 0 {
-                builder.add(at, None, EventBody::TurnFinished { turn, outcome, duration_ms: 0 })?;
-            }
-            Ok(())
-        };
+        let end_turn =
+            |builder: &mut Builder, at: u64, (turn, began): (u64, u64), outcome: TurnOutcome| -> Result<()> {
+                if turn > 0 {
+                    let duration_ms = at.saturating_sub(began);
+                    builder.add(at, None, EventBody::TurnFinished { turn, outcome, duration_ms })?;
+                }
+                Ok(())
+            };
         for (when, step) in self.steps {
             if is_prompt(&step) {
-                end_turn(builder, at, turn, TurnOutcome::Done)?;
-                turn += 1;
+                end_turn(builder, at, (turn, turn_began), TurnOutcome::Done)?;
+                (turn, turn_began) = (turn + 1, when);
                 builder.add(when, None, EventBody::TurnStarted { turn })?;
             }
             at = at.max(when);
@@ -325,10 +362,49 @@ impl Story {
             Stopped::Interrupted | Stopped::Unknown => TurnOutcome::Interrupted,
             Stopped::UsageLimit | Stopped::Error(_) => TurnOutcome::Failed,
         };
-        end_turn(builder, at, turn, outcome)?;
+        end_turn(builder, at, (turn, turn_began), outcome)?;
         let text = format!("Brought in from {}. The original is unchanged.", from.agent);
         builder.add(at, None, EventBody::Notice { text })?;
         Ok(())
+    }
+}
+
+/// Programs say at the end what went wrong, below the steps that led to it.
+fn why_it_failed(output: &str) -> String {
+    let numbers = ["exit code", "process exited with code"];
+    let says_more = |line: &&str| {
+        let line = line.trim().to_lowercase();
+        !line.is_empty() && !numbers.iter().any(|start| line.starts_with(start))
+    };
+    let said: Vec<&str> = output.lines().filter(says_more).collect();
+    let all = meta::one_line(&said.join(" "));
+    if all.chars().count() <= 100 { all } else { meta::one_line(said.last().unwrap_or(&output)) }
+}
+
+/// Between quotes that JSON has escaped, a key is not found. So each text by itself.
+fn hide_in_json(written: &str, hide: &dyn Fn(&str) -> String) -> String {
+    fn each(value: &mut Value, name: &str, hide: &dyn Fn(&str) -> String) {
+        match value {
+            Value::String(text) => {
+                // `{"password": "…"}`: the name says what the value alone doesn't.
+                let with_name = format!("{name}: \"{text}\"");
+                let hidden = hide(&with_name);
+                *text = match hidden.strip_prefix(&format!("{name}: \"")).and_then(|h| h.strip_suffix('"')) {
+                    Some(inside) if hidden != with_name => inside.to_owned(),
+                    _ => hide(text),
+                };
+            }
+            Value::Array(values) => values.iter_mut().for_each(|value| each(value, name, hide)),
+            Value::Object(fields) => fields.iter_mut().for_each(|(name, value)| each(value, name, hide)),
+            _ => {}
+        }
+    }
+    match serde_json::from_str::<Value>(written) {
+        Ok(mut value) => {
+            each(&mut value, "", hide);
+            value.to_string()
+        }
+        Err(_) => hide(written),
     }
 }
 
@@ -371,6 +447,7 @@ pub(super) fn our_call(id: &str, name: &str, input: Value) -> ToolCall {
         "read" | "edit" | "write" | "multiedit" => {
             for (from, to) in [
                 ("filePath", "file_path"),
+                ("path", "file_path"),
                 ("oldString", "old_string"),
                 ("newString", "new_string"),
                 ("replaceAll", "replace_all"),

@@ -89,9 +89,15 @@ fn is_part(letter: char) -> bool {
 
 fn find(text: &str) -> Vec<Range<usize>> {
     let mut found: Vec<Range<usize>> = Vec::new();
-    if let Some(start) = text.find("-----BEGIN ").filter(|at| text[*at..].contains("PRIVATE KEY")) {
+    let mut from = 0;
+    while let Some(start) = text[from..].find("-----BEGIN ").map(|at| from + at) {
         let end = text[start..].find("-----END ").map_or(text.len(), |at| start + at);
-        found.push(start..text[end..].find('\n').map_or(text.len(), |at| end + at));
+        let end = text[end..].find('\n').map_or(text.len(), |at| end + at);
+        let title = text[start..].lines().next().unwrap_or_default();
+        if title.contains("PRIVATE KEY") {
+            found.push(start..end);
+        }
+        from = end;
     }
     let mut at = 0;
     while at < text.len() {
@@ -202,6 +208,14 @@ mod tests {
             assert_eq!(hide_secrets(text), hidden);
             assert!(has_secret(text));
         }
+    }
+
+    /// SAFE-141: a certificate may stand before the key, and there may be more than one.
+    #[test]
+    fn every_private_key_is_hidden_and_a_certificate_is_not() {
+        let block = |kind: &str| format!("-----BEGIN {kind}-----\nMIIE\n-----END {kind}-----\n");
+        let text = block("CERTIFICATE") + &block("PRIVATE KEY") + "x\n" + &block("RSA PRIVATE KEY");
+        assert_eq!(hide_secrets(&text), block("CERTIFICATE") + "[hidden]\nx\n[hidden]\n");
     }
 
     #[test]

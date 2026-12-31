@@ -8,6 +8,35 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 - Where a company lets only its own rules allow anything (`companyRulesOnly`), a "don't ask again" and the yes of a person's, a project's or a plugin's hook no longer count. Until now they let such a call run without a question.
 
+## [0.1.1] - 2026-12-31
+
+`npm install -g blinkcode` is all it takes now. Who has it as `@blinkdotnew/blinkcode` gets the same versions there.
+
+### Security
+
+- A command in the background could swap a file for a link while the agent read or changed it, and the agent then used a file from elsewhere. Only the place that was allowed is opened now. A question about a file behind a link says where it leads.
+- Looking at a repository starts no program that its settings name, whatever version of Git you have.
+- On a line that hangs, a key could answer a question that was not on your screen yet. Now an answer counts only when your terminal has shown the question.
+- `sandbox.readOnly` and `sandbox.unreadable` close these places to every command in the sandbox, also to one that hides the name in a script.
+
+### Added
+
+- The package `blinkcode`.
+- A provider of your own can be described in full in the settings, with its models, windows and prices.
+
+### Changed
+
+- Fewer questions for commands in the sandbox: `uv run`, `go mod tidy` and `npx` with a program of the project, deleting a cache that Git ignores, and what a session made itself in `/tmp`.
+- Commands that end with a run are gone when the run is.
+
+### Fixed
+
+- A session goes on when something in it is larger than the window of the model: a message, a picture, a result or an instruction file. Rules such as "never push" stay in it word for word.
+- What a stopped command had printed is not lost.
+- Two sessions in one project leave no empty folder behind.
+- On Windows, a status line whose command has quotes in it works, and a command that was let go can go on printing.
+- An installation that npm could not complete yet says so, and how to repair it.
+
 ## [0.1.0] - 2026-12-31
 
 The first release, an early preview.
