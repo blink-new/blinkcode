@@ -8,6 +8,7 @@
 //! can mean only one thing (see [`args`]); otherwise the error says how to do it right.
 
 pub mod args;
+pub mod compare;
 mod files;
 mod options;
 mod paths;

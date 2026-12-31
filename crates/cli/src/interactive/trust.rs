@@ -9,7 +9,6 @@ use std::{
 use blinkcode_config::{Config, HeldBack, Instructions, RunFile};
 use blinkcode_protocol::Masker;
 use blinkcode_tui::{self as tui, Trusted};
-use similar::TextDiff;
 use tokio::sync::Notify;
 
 use super::{
@@ -213,10 +212,8 @@ pub fn thing(held: &HeldBack, root: &Path) -> tui::Held {
 fn changed(file: &RunFile, root: &Path) -> tui::HeldFile {
     let path = file.path.strip_prefix(root).unwrap_or(&file.path).display().to_string();
     let before = file.before.as_deref();
-    let change = file
-        .now
-        .as_deref()
-        .map(|now| TextDiff::from_lines(before.unwrap_or(""), now).unified_diff().to_string());
+    let change =
+        file.now.as_deref().map(|now| blinkcode_tools::compare::unified(before.unwrap_or(""), now, 3, None));
     tui::HeldFile { path, is_new: before.is_none(), change }
 }
 

@@ -7,7 +7,6 @@ use blinkcode_mcp::{Elsewhere, Found, Imported, Kept, Scope, ServerState, Server
 use blinkcode_tui::{
     self as tui, HeldFile, Inbox, MoreServers, OtherServer, Server, ServerOrder, ServerTool,
 };
-use similar::TextDiff;
 use tokio::runtime::Handle;
 
 use super::trust;
@@ -255,7 +254,7 @@ pub fn view(status: ServerStatus, root: &Path) -> Server {
 }
 
 fn changed(tool: ToolChange) -> HeldFile {
-    let change = TextDiff::from_lines(&tool.before, &tool.after).unified_diff().to_string();
+    let change = blinkcode_tools::compare::unified(&tool.before, &tool.after, 3, None);
     HeldFile { path: tool.name, is_new: false, change: Some(change) }
 }
 
