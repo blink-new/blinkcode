@@ -113,7 +113,7 @@ impl Side<'_> {
                 put_row(screen, place, at + 4 + row, line.line);
             }
         }
-        let keys = [("← →", "select"), ("enter", "open"), ("ctrl+x", "stop this agent"), ("esc", "back")];
+        let keys = [("← →", "move"), ("enter", "open"), ("ctrl+x", "stop this agent"), ("esc", "back")];
         put_row(screen, place, first + height - 1, &choices::keys_of(&keys, place.width));
     }
 }

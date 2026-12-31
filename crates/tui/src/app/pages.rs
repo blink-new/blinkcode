@@ -108,7 +108,7 @@ impl App {
                 Sheet { rows: document.drawn().cloned().collect(), ..Sheet::default() }
             }
             About::Changes(files) => {
-                let mut sheet = Sheet { enter: "opens it", ..Sheet::default() };
+                let mut sheet = Sheet { enter: "open", ..Sheet::default() };
                 for file in files {
                     if sheet.rows.last().is_some_and(|line| !line.is_empty()) && file.open == Some(true) {
                         sheet.rows.push(Line::default());
@@ -126,7 +126,7 @@ impl App {
                 Sheet { rows, aside, moves, ..Sheet::default() }
             }
             About::Planned { only_loops } => {
-                let mut sheet = Sheet { enter: "takes it away", ..Sheet::default() };
+                let mut sheet = Sheet { enter: "remove", ..Sheet::default() };
                 for schedule in self.goals.plans(*only_loops) {
                     sheet.choices.push(sheet.rows.len());
                     goals::plan_rows(schedule, self.now, width, &mut sheet.rows);
@@ -289,7 +289,7 @@ impl App {
             let rest = format!("Everything else is in {}. Or type /config key=value", kept.file);
             text::wrap(&Line::new(&rest, SOFT), width, &Line::default(), &Line::default(), &mut rows);
         }
-        Sheet { rows, choices, enter: "changes it", ..Sheet::default() }
+        Sheet { rows, choices, enter: "change", ..Sheet::default() }
     }
 
     /// The marked setting: its list opens, or its next value is written.
@@ -465,13 +465,13 @@ impl App {
     }
 }
 
-/// `↑↓ choose    enter opens it    esc back`, and how much there is below.
+/// `↑↓ move    enter open    esc back`, in the words of every other list, and how much there is below.
 fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
     let letters: Vec<(String, &str)> =
         sheet.keys.iter().map(|(letter, does)| (letter.to_string(), *does)).collect();
     let mut keys = Vec::new();
     if page.choices > 0 {
-        keys.extend([("↑↓", "choose"), ("enter", sheet.enter)]);
+        keys.extend([("↑↓", "move"), ("enter", sheet.enter)]);
     } else if page.height > page.room {
         keys.push(("↑↓", "scroll"));
     }
