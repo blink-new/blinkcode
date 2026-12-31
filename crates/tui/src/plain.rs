@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Event, EventBody, Message, Part, PermissionMode, PlanAnswer, Role,
+    Command, Decision, Event, EventBody, Message, Part, PermissionMode, PlanAnswer, Role, Takeover,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
@@ -20,6 +20,7 @@ use crate::{
     format::{self, Spent},
     plan,
     question::{Asker, Permission},
+    takeover,
     terminal::{Arrived, Ended, Inbox},
     text,
     transcript::{describe, one_line},
@@ -32,8 +33,17 @@ const TOO_SOON_MS: u64 = 500;
 #[derive(Debug)]
 enum Waiting {
     Permission(Box<Permission>),
-    Questions { request_id: String, questions: Vec<Question>, answers: Vec<String> },
-    Plan { request_id: String, lines: Vec<String> },
+    Questions {
+        request_id: String,
+        questions: Vec<Question>,
+        answers: Vec<String>,
+    },
+    /// With the time of day it was made, because this clock starts with the program.
+    Takeover(Box<Takeover>, u64),
+    Plan {
+        request_id: String,
+        lines: Vec<String>,
+    },
 }
 
 /// What has been said, and what is waited for. No input or output of its own.
@@ -138,6 +148,18 @@ impl Plain {
             EventBody::Rewound { files, .. } => {
                 self.say(format!("{} back.", format::plural(files.len(), "file is", "files are")));
             }
+            EventBody::TakeoverFound { takeover } if self.waiting.is_empty() => {
+                self.waiting.push(Waiting::Takeover(Box::new(takeover.clone()), event.at));
+                self.ask_first(now, 1);
+            }
+            EventBody::TakeoverShown { shown } => {
+                self.say(format!("This would be sent to {}:", text::exact(&shown.host)));
+                self.say(text::exact(&shown.text));
+                self.say("That is all. Nothing has been sent. Type yes to go on, or no to start fresh.");
+            }
+            EventBody::TurnStarted { .. } => {
+                self.waiting.retain(|waiting| !matches!(waiting, Waiting::Takeover(..)));
+            }
             EventBody::RewindPlanned { plan } => {
                 self.say(format!(
                     "Undo would bring back {}. {} stay because you changed them, {} can't come back.",
@@ -193,6 +215,7 @@ impl Plain {
         let lines = match first {
             Waiting::Permission(permission) => permission.in_words(),
             Waiting::Questions { questions, answers, .. } => in_words(&questions[answers.len()]),
+            Waiting::Takeover(offer, at) => takeover::in_words(offer, *at),
             Waiting::Plan { lines, .. } => {
                 let mut lines = lines.clone();
                 lines.push(self.how_to_answer_a_plan());
@@ -211,6 +234,20 @@ impl Plain {
             return self.say("That came before the question. Please answer it now.");
         }
         match first {
+            Waiting::Takeover(offer, _) => {
+                let id = offer.id.clone();
+                match line.to_lowercase().as_str() {
+                    "" => return,
+                    "show" => return self.commands.push(Command::ShowTakeover { id }),
+                    "yes" => self.commands.push(Command::TakeOver { id }),
+                    "no" => self.commands.push(Command::DeclineTakeover { id }),
+                    // Something else to do. The offer is there again at the next start.
+                    _ => {
+                        self.waiting.remove(0);
+                        return self.prompt(line);
+                    }
+                }
+            }
             Waiting::Permission(permission) => {
                 let Some(decision) = permission.read_answer(line) else {
                     let how = permission.how_to_answer();
@@ -325,6 +362,7 @@ impl Waiting {
         match self {
             Self::Permission(permission) => &permission.request_id,
             Self::Questions { request_id, .. } | Self::Plan { request_id, .. } => request_id,
+            Self::Takeover(offer, _) => &offer.id,
         }
     }
 }
@@ -349,6 +387,7 @@ impl Permission {
     fn in_words(&self) -> Vec<String> {
         let mut lines = vec![format!("Permission needed: {}", self.title(400, 0).text.trim())];
         let mut subject = Vec::new();
+        self.places(100_000, &mut subject);
         self.subject(100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();

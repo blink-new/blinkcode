@@ -29,7 +29,7 @@ How to read this list: [parity.md](../parity.md).
 |---|---|---|---|---|
 | F-0216 | Tokens, dollars and the share read from the cache are always on screen, agents included | The numbers equal the sum of what the scripted server reported, to the cent | core | CC-1329 CX-222 OC-150 AG-065 |
 | F-0217 | See with `/usage` which agent, model, skill and server spent what | The parts add up to the total | core | CC-189 CC-820 |
-| F-0218 | Set a limit for a session, a day or a month; the work stops before it is crossed | With several agents at once the sum never passes the limit, everything finished is kept, and you are asked | core | ours |
+| F-0218 | Set a limit for a session, a day or a month; the work stops before it is crossed | With several agents or sessions at once the next call is not made, everything finished is kept, and you read until when the limit holds and how to go on; on a new day or with a higher limit the work goes on where it stopped | core | ours |
 
 ## Long conversations
 

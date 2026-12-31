@@ -3,13 +3,20 @@
 mod core;
 mod db;
 mod git;
+mod hand;
 mod path_text;
 mod place;
+mod project_copy;
+mod repository;
 mod text;
 mod walk;
 
+#[cfg(test)]
+pub(crate) use db::Db;
+
 use std::{
     collections::HashMap,
+    fs::File,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -20,7 +27,8 @@ use blinkcode_protocol::report;
 use serde::{Deserialize, Serialize};
 
 use self::core::Core;
-pub(crate) use self::place::open_file;
+pub(crate) use self::place::{open_file, put_new_file, read_some};
+pub use self::project_copy::{Fingerprint, ProjectCopy, copy_project, open_folders};
 pub use self::text::{Encoding, LineEnd, TextFormat};
 use crate::{Result, SessionWriter};
 
@@ -28,7 +36,7 @@ use crate::{Result, SessionWriter};
 pub const BEYOND_UNDO: [&str; 4] = [
     "requests sent over the network",
     "changes in databases and other services",
-    "commits that were pushed, and Git's own folder",
+    "what Git did: commits, also those that were pushed",
     "files outside the project",
 ];
 
@@ -101,8 +109,8 @@ impl Default for ChangeLimits {
 }
 
 impl FileJournal for ChangeJournal {
-    fn read(&self, path: &Path) -> Result<Vec<u8>, ToolError> {
-        self.core.read(&self.seen, path)
+    fn read(&self, real: &Path, file: &File) -> Result<Vec<u8>, ToolError> {
+        self.core.read(&self.seen, real, file)
     }
 
     fn apply(&self, call_id: &str, changes: Vec<FileChange>) -> Result<(), ToolError> {
@@ -135,14 +143,16 @@ impl ChangeJournal {
     /// The person allowed this one call to write these files outside the folders. Pass real
     /// paths: a symlink that leads elsewhere when the write happens is refused.
     pub fn allow(&self, call_id: &str, paths: Vec<PathBuf>) {
-        self.core.allow(call_id, paths);
+        self.core.allow(self.agent.as_deref(), call_id, paths);
     }
 
     /// Save the project as it is, so that the first command doesn't have to wait. Run it in
     /// the background after the first frame. [`baseline`](Self::baseline) says how far it is.
     pub fn prepare(&self) -> Result<()> {
         self.core.end_old_watches()?;
-        self.core.look(None, None).map(|_| ())
+        self.core.look(None, None)?;
+        self.core.save_repository();
+        Ok(())
     }
 
     /// Whether everything a command could destroy is saved.
@@ -162,11 +172,16 @@ impl ChangeJournal {
     /// Waits up to `wait` when the project is being saved for the first time. When that is
     /// not enough, the whole project is in [`CommandWatch::uncovered`], and the person has to
     /// be told before the command runs.
-    pub fn watch_command(&self, call_id: &str, wait: Duration) -> Result<CommandWatch> {
+    ///
+    /// `command` is its text. It helps to tell its work from what the person does meanwhile.
+    pub fn watch_command(&self, call_id: &str, command: &str, wait: Duration) -> Result<CommandWatch> {
         let origin = self.core.origin(call_id, self.agent.as_deref());
         let looked = self.core.look_within(wait)?;
         let (watch, uncovered) = match looked {
-            Some(looked) => (Some(self.core.start_watch(&origin)?), looked.uncovered),
+            Some(looked) => {
+                self.core.save_repository();
+                (Some(self.core.start_watch(&origin, command)?), looked.uncovered)
+            }
             None => {
                 let path = self.core.path("");
                 (None, vec![Uncovered { path, reason: UncoveredReason::NotReady, changed: false }])
@@ -199,7 +214,7 @@ impl ChangeJournal {
         self.core.rewind(plan, on_conflict)
     }
 
-    /// A plan in the words of the screen: what happens to each file, how many lines, and
+    /// A plan in the words of the screen: what goes back when conflicts are kept, what happens to each file, how many lines, and
     /// whether Git could have done it. At most `most` files are listed.
     pub fn describe(&self, plan: &RewindPlan, prompt: String, most: usize) -> report::RewindPlan {
         use report::RewindAction::{Remove, Restore, Revert};
@@ -217,30 +232,48 @@ impl ChangeJournal {
         let files = plan
             .files
             .iter()
-            .filter(|file| !matches!(file.after, FileState::Folder { .. }))
+            // A folder comes back with its files. One whose rights changed stands for itself.
+            .filter(|file| {
+                !matches!(file.after, FileState::Folder { .. })
+                    || matches!(file.before, FileState::Folder { .. })
+            })
+            .filter(|file| !plan.conflicts.iter().any(|conflict| conflict.path == file.path))
             .collect::<Vec<_>>();
+        let repository = plan.repository.iter().map(|path| report::FileRewind {
+            path: shown(path),
+            action: Restore,
+            lines: None,
+            not_in_git: false,
+        });
         report::RewindPlan {
             to_event: plan.to_event,
             prompt,
-            file_count: files.len() as u64,
-            files: files
-                .iter()
+            file_count: (files.len() + repository.len()) as u64,
+            files: repository
+                .chain(files.iter().map(|file| {
+                    report::FileRewind {
+                        path: shown(&file.path),
+                        action: match (&file.before, &file.after) {
+                            (FileState::Absent, _) => Restore,
+                            (_, FileState::Absent) => Remove,
+                            _ => Revert,
+                        },
+                        lines: text(&file.before)
+                            .zip(text(&file.after))
+                            .and_then(|(old, new)| git::lines(&old, &new)),
+                        not_in_git: file.after != FileState::Absent
+                            && tracked.as_ref().is_none_or(|tracked| !tracked.contains(&file.path)),
+                    }
+                }))
                 .take(most)
-                .map(|file| report::FileRewind {
-                    path: shown(&file.path),
-                    action: match (&file.before, &file.after) {
-                        (FileState::Absent, _) => Restore,
-                        (_, FileState::Absent) => Remove,
-                        _ => Revert,
-                    },
-                    lines: text(&file.before)
-                        .zip(text(&file.after))
-                        .and_then(|(old, new)| git::lines(&old, &new)),
-                    not_in_git: file.after != FileState::Absent
-                        && tracked.as_ref().is_none_or(|tracked| !tracked.contains(&file.path)),
-                })
                 .collect(),
             conflicts: plan.conflicts.iter().map(|conflict| shown(&conflict.path)).collect(),
+            maybe_yours: plan
+                .conflicts
+                .iter()
+                .filter(|conflict| conflict.during_command)
+                .map(|conflict| shown(&conflict.path))
+                .collect(),
             uncovered: plan
                 .uncovered
                 .iter()
@@ -286,6 +319,12 @@ impl CommandWatch {
     /// What undo won't cover for this command, known before it runs.
     pub fn uncovered(&self) -> &[Uncovered] {
         &self.uncovered
+    }
+
+    /// The person was at this terminal from the start of the command to its end. So no change is
+    /// theirs, and undo doesn't have to ask.
+    pub fn nobody_else(&self) -> Result<()> {
+        self.watch.map_or(Ok(()), |watch| self.core.nobody_else(watch))
     }
 
     /// Compare, save and record. Call it when the command has ended, however it ended.
@@ -389,15 +428,16 @@ pub enum ChangeSource {
     Rewind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum RewindScope {
+    #[default]
     Both,
     Files,
     Conversation,
 }
 
 /// What a rewind would do, to show before it happens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RewindPlan {
     pub to_event: u64,
     pub scope: RewindScope,
@@ -407,6 +447,8 @@ pub struct RewindPlan {
     pub conflicts: Vec<Conflict>,
     /// Changes in this stretch that can't be taken back.
     pub uncovered: Vec<Uncovered>,
+    /// Git's own folder, when a command destroyed it. It comes back as it was before.
+    pub repository: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -416,6 +458,8 @@ pub struct Conflict {
     pub expected: FileState,
     /// What somebody else made of it.
     pub found: FileState,
+    /// It changed while a command ran, and nothing says that the command did it.
+    pub during_command: bool,
 }
 
 /// What to do with files somebody else changed since. There is no default on purpose: the

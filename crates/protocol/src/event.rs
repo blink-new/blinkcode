@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     Access, Cost, Goal, GoalEnd, JudgeRuling, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule,
-    SwarmStep, Takeover, ToolCall, ToolResult, Usage,
+    SwarmStep, Takeover, TakeoverText, ToolCall, ToolResult, Usage,
     model::Effort,
     report::{CarriedPart, ContextReport, UsageReport},
 };
@@ -279,6 +279,10 @@ pub enum EventBody {
     TakeoverFound {
         takeover: Takeover,
     },
+    /// The answer to `ShowTakeover`. Never written to the session file.
+    TakeoverShown {
+        shown: TakeoverText,
+    },
     /// The answer to `PlanRewind`. Never written to the session file.
     RewindPlanned {
         plan: RewindPlan,
@@ -366,6 +370,7 @@ impl EventBody {
                 | Self::ToolCallDelta { .. }
                 | Self::ToolOutputDelta { .. }
                 | Self::TakeoverFound { .. }
+                | Self::TakeoverShown { .. }
                 | Self::RewindPlanned { .. }
         )
     }

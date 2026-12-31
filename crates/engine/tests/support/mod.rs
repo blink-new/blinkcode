@@ -541,7 +541,7 @@ impl Files for FakeFiles {
         Arc::new(NoFiles)
     }
 
-    fn watch(&self, _: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
+    fn watch(&self, _: Option<&str>, call_id: &str, _: &str) -> Option<Box<dyn Watch>> {
         let changes =
             self.changing.lock().unwrap().as_ref().is_some_and(|mark| call_id.contains(mark.as_str()));
         self.changed.fetch_add(changes.into(), Ordering::SeqCst);
@@ -566,7 +566,7 @@ impl Files for FakeFiles {
 struct NoFiles;
 
 impl FileJournal for NoFiles {
-    fn read(&self, _: &Path) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, _: &Path, _: &std::fs::File) -> Result<Vec<u8>, ToolError> {
         Err(ToolError::Failed("no files in this test".into()))
     }
 
@@ -696,6 +696,7 @@ impl Stage {
             surroundings: Arc::clone(&self.surroundings),
             servers: self.servers.clone(),
             judge: self.judge.clone(),
+            till: None,
         };
         Session::start(
             parts,

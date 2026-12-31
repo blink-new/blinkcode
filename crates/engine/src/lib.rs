@@ -61,9 +61,9 @@ pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, St
 pub use meter::{Limits, Spent};
 pub use own::PersonShell;
 pub use ports::{
-    CallToJudge, Files, HooksNow, Judge, Judgement, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck,
-    Permissions, Price, RewindWish, Ruling, Servers, SessionLog, SkillText, Surroundings, ToolSource,
-    Unrecorded, Verdict, Watch, WentBack,
+    CallToJudge, Files, FromTill, HooksNow, Judge, Judgement, ModelCatalog, ModelInfo, Nothing, Parts,
+    PermissionCheck, Permissions, Price, RewindWish, Room, Ruling, Servers, SessionLog, SkillText,
+    Surroundings, Till, ToolSource, Unrecorded, Verdict, Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;

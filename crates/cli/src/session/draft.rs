@@ -14,7 +14,7 @@ use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
 use super::{
-    Failure, Ground, around, extensions, facts, failed,
+    Failure, Ground, around, cash_desk, extensions, facts, failed,
     files::ProjectFiles,
     judge, own_models,
     parts::{Log, Models},
@@ -47,7 +47,7 @@ pub struct Handles {
     #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub servers: Option<crate::servers::Servers>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
-    pub held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
+    pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// What still runs when the session is over.
     pub background: Background,
 }
@@ -56,6 +56,7 @@ pub struct Handles {
 /// its own with a function `add`, and one line here.
 pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     stand_ins::add(ground, draft).await;
+    cash_desk::add(ground, draft);
     servers::add(ground, draft);
     rules::add(ground, draft)?;
     judge::add(ground, draft);

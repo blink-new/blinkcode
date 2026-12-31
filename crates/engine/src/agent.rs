@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_api::ModelError;
-use blinkcode_models::estimate_tokens;
+use blinkcode_models::{estimate_message, estimate_tokens};
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
     ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, is_of_program,
@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Limits, ModelInfo, Resume,
+    Limits, ModelInfo, Resume, Unrecorded,
     answer::{Answer, Draft},
     asides::Told,
     change::is_small,
@@ -64,6 +64,8 @@ const PLAN_MODE_AS_ANSWER: &str = "Plan mode is on: look and think, and change n
 const PLAN_MODE_OF_AGENT: &str = "Plan mode is on: look and think, and change nothing.";
 /// How often in a row hooks may keep a turn from ending.
 const HOLD_AGAIN: u32 = 8;
+/// How long showing a request waits for facts and hooks of the start.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// Room for counting errors between our guess and the provider's count.
 pub(crate) fn margin(window: u64) -> u64 {
     (window / 16).min(2_000)
@@ -75,6 +77,8 @@ pub(crate) struct Agent {
     pub system: String,
     /// Facts that change from session to session, put in front of the first prompt.
     pub opening: Option<String>,
+    /// The conversation doesn't hold it yet.
+    pub opening_due: bool,
     /// What still has to be found out for it.
     pub opening_rest: Option<JoinHandle<Option<String>>>,
     pub conversation: Option<String>,
@@ -153,6 +157,7 @@ impl Agent {
             history: History::default(),
             system,
             opening: opening.map(marked),
+            opening_due: true,
             opening_rest: None,
             conversation: None,
             compaction: Compaction::default(),
@@ -209,6 +214,7 @@ impl Agent {
         let last = prompts.filter_map(|message| message.words_of_person().last()).next();
         self.task = last.or(words.last().map(String::as_str)).unwrap_or_default().to_owned();
         *lock(&self.host.words) = words;
+        self.opening_due = messages.is_empty();
         for message in messages {
             self.history.push(message, None);
         }
@@ -310,7 +316,7 @@ impl Agent {
         self.get_ready(cancel).await?;
         self.host.hear_of_hooks().await;
         self.notes.extend(self.host.tools.update());
-        if self.host.id.is_none() && self.history.is_empty() {
+        if self.host.id.is_none() && self.opening_due {
             self.tell_setup().await;
         }
         loop {
@@ -676,14 +682,9 @@ impl Agent {
     /// conversation smaller, each with its wishes.
     fn add_inputs(&mut self, inputs: Vec<Input>) -> Vec<Option<String>> {
         let mut compact = Vec::new();
-        let mut parts: Vec<Part> = Vec::new();
-        if self.history.is_empty()
-            && let Some(opening) = &self.opening
-        {
-            parts.push(Part::Text { text: opening.clone() });
-        }
-        let notes = std::mem::take(&mut self.notes);
-        parts.extend(notes.iter().map(|note| Part::Text { text: from_program(note) }));
+        let mut parts = self.before_the_words();
+        let still_due = self.opening_due && parts.is_empty();
+        self.notes.clear();
         for input in inputs {
             match input {
                 Input::Prompt(prompt) => parts.extend(prompt),
@@ -698,6 +699,7 @@ impl Agent {
         if !parts.is_empty() {
             let mut message = Message { role: Role::User, parts };
             self.fit_prompt(&mut message);
+            self.opening_due = still_due;
             let words: Vec<String> = message.words_of_person().map(str::to_owned).collect();
             if let Some(last) = words.last() {
                 self.task.clone_from(last);
@@ -708,10 +710,45 @@ impl Agent {
         compact
     }
 
+    /// What the program puts in front of what arrived.
+    fn before_the_words(&self) -> Vec<Part> {
+        let opening = self.opening.iter().filter(|_| self.opening_due).cloned();
+        let notes = self.notes.iter().map(|note| from_program(note));
+        opening.chain(notes).map(|text| Part::Text { text }).collect()
+    }
+
+    /// The request that this prompt would send now. Nothing is sent, and nothing changes.
+    pub async fn would_send(&mut self, prompt: Vec<Part>) -> Option<ModelRequest> {
+        let enough = CancellationToken::new();
+        // The session takes no orders meanwhile, and a hook can take minutes. What it says then
+        // still waits for the first turn.
+        let clock = enough.clone();
+        let clock = tokio::spawn(async move {
+            tokio::time::sleep(PATIENCE).await;
+            clock.cancel();
+        });
+        let is_ready = self.get_ready(&enough).await.is_ok();
+        clock.abort();
+        if !is_ready {
+            return None;
+        }
+        self.take_over_tools();
+        let parts = self.before_the_words().into_iter().chain(prompt).collect();
+        let mut message = Message { role: Role::User, parts };
+        let begins_with_ours = self.opening_due && self.opening.is_some();
+        // Nothing is saved for it either, so a text that is cut names no file.
+        fit_message(&mut message, begins_with_ours.into(), self.room_for_unread(), &Unrecorded::default());
+        let info = self.info();
+        let input = self.context_tokens() + estimate_message(&message);
+        let mut request = self.request(&info, input);
+        request.messages.push(Arc::new(message));
+        Some(request)
+    }
+
     /// A text or a picture can be larger than the window. The model gets the start and the end,
     /// and can open the file with all of it.
     fn fit_prompt(&self, message: &mut Message) {
-        let begins_with_ours = self.history.is_empty() && self.opening.is_some();
+        let begins_with_ours = self.opening_due && self.opening.is_some();
         let log = &*self.host.shared.parts.log;
         let lost = fit_message(message, usize::from(begins_with_ours), self.room_for_unread(), log);
         if lost > 0 && self.host.id.is_none() {

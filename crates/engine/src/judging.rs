@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CallToJudge, Ruling, Verdict,
+    CallToJudge, ModelInfo, Price, Ruling, Verdict,
     crew::TASK,
     host::{AgentHost, Input, PermissionQuestion},
     lock,
@@ -108,6 +108,20 @@ impl Held {
     }
 }
 
+/// What one call to each of them costs, as one model.
+fn together(models: &[ModelInfo]) -> ModelInfo {
+    let sum = |sum: Option<Price>, info: &ModelInfo| {
+        let (sum, price) = (sum?, info.price?);
+        Some(Price {
+            input: sum.input + price.input,
+            cached_input: sum.cached_input + price.cached_input,
+            output: sum.output + price.output,
+        })
+    };
+    let nothing = Some(Price { input: 0.0, cached_input: 0.0, output: 0.0 });
+    ModelInfo { price: models.iter().fold(nothing, sum), ..models.first().cloned().unwrap_or_default() }
+}
+
 impl AgentHost {
     /// The person lets a stopped call run once. Its agent has to make it again, because by now the
     /// work may be past it.
@@ -165,20 +179,20 @@ impl AgentHost {
         };
         let models = judge.models();
         let input = RULES + case.tokens();
-        let mut aside = Vec::with_capacity(models.len());
-        for model in &models {
-            let info = self.shared.parts.catalog.info(model);
-            // Every model is reckoned with, though the second one is seldom asked.
-            let reserved = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return None,
-                reserved = self.purses.reserve(&info, input, 0) => reserved,
-            };
-            match reserved {
-                Ok(reserved) => aside.push((model.clone(), info, reserved)),
-                Err(why) => return Some(self.unsure(question.call, why)),
-            }
-        }
+        let infos: Vec<ModelInfo> =
+            models.iter().map(|model| self.shared.parts.catalog.info(model)).collect();
+        let all = together(&infos);
+        // Every model is reckoned with, though the second one is seldom asked. And in one sum: who holds
+        // the money for one and waits for that of the other can wait for ever.
+        let reserved = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return None,
+            reserved = self.purses.reserve(&all, input, 0) => reserved,
+        };
+        let aside = match reserved {
+            Ok(aside) => aside,
+            Err(why) => return Some(self.unsure(question.call, why)),
+        };
         let answer = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
@@ -195,22 +209,20 @@ impl AgentHost {
             },
             |answer| answer.paid.clone(),
         );
-        for (model, usage, reported) in paid {
-            let known = aside.iter().position(|(name, ..)| *name == model);
-            let (info, reserved) = match known.map(|at| aside.remove(at)) {
-                Some((_, info, reserved)) => (info, Some(reserved)),
-                // The settings named another one in this very moment. It is paid all the same.
-                None => {
-                    let info = self.shared.parts.catalog.info(&model);
-                    let reserved = self.purses.reserve(&info, 0, 0).await.ok();
-                    (info, reserved)
-                }
-            };
-            let cost = reserved.map_or(reported, |reserved| reserved.settle(usage, reported, info.price));
+        // The settings can have named another one in this very moment, so each is looked up by its name.
+        let infos: Vec<ModelInfo> =
+            paid.iter().map(|(model, ..)| self.shared.parts.catalog.info(model)).collect();
+        let calls: Vec<_> = paid
+            .iter()
+            .zip(&infos)
+            .map(|((_, usage, reported), info)| (*usage, *reported, info.price))
+            .collect();
+        let (costs, news) = aside.settle_all(&calls);
+        for (((model, usage, _), info), cost) in paid.into_iter().zip(infos).zip(costs) {
             let context_window = info.context_window;
             self.emit(EventBody::UsageUpdated { model, usage, cost, context_window, judges: true });
         }
-        drop(aside);
+        news.into_iter().for_each(|text| self.emit(EventBody::Notice { text }));
         Some(self.follows(question.call, answer?.ruling))
     }
 

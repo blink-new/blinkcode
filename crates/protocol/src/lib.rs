@@ -28,7 +28,7 @@ pub use event::{
 pub use goal::{Goal, GoalEnd};
 pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult, is_of_program};
 pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
-pub use report::{Receipt, RewindPlan, Takeover};
+pub use report::{Receipt, RewindPlan, Takeover, TakeoverText};
 pub use schedule::{Schedule, When};
 pub use secret::{MaskStream, Masker, Secret};
 pub use swarm::{Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};

@@ -254,7 +254,8 @@ async fn an_interrupt_does_not_wait_for_the_judge() {
 /// that is no yes.
 #[tokio::test]
 async fn the_judge_keeps_to_the_limit_of_the_session() {
-    for (limit, asked) in [(10.0, 1), (0.05, 0)] {
+    // The third one has room for one of the two models. Nobody waits then for money that never comes.
+    for (limit, asked) in [(10.0, 1), (0.05, 0), (0.085, 0)] {
         let (mut stage, judge) =
             judged_by(bash([runs("a", "1").costs(0.01), say("done").costs(0.01)]), [Ruling::Run]);
         stage.attended = false;
