@@ -23,6 +23,17 @@ pub(crate) struct Said {
     pub updated_output: Option<String>,
     /// The hook itself did not work.
     pub trouble: Option<String>,
+    /// Each hook that did not work and stopped nothing.
+    pub faults: Vec<Fault>,
+}
+
+/// A hook that did not work, though the action went on.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Fault {
+    pub event: String,
+    pub name: String,
+    /// A sentence for the person.
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,6 +50,9 @@ impl Said {
         for text in one.chain(&mut self.context).chain(&mut self.messages) {
             *text = masker.mask(text).into_owned();
         }
+        for fault in &mut self.faults {
+            fault.text = masker.mask(&fault.text).into_owned();
+        }
     }
 
     /// Joins what another hook said. The stricter word wins: no before ask before yes.
@@ -47,6 +61,7 @@ impl Said {
         join(&mut self.stop, other.stop);
         self.context.extend(other.context);
         self.messages.extend(other.messages);
+        self.faults.extend(other.faults);
         self.permission = self.permission.max(other.permission);
         self.updated_input = other.updated_input.or(self.updated_input.take());
         self.updated_output = other.updated_output.or(self.updated_output.take());
@@ -100,7 +115,8 @@ pub(super) fn read(done: Done, hook: &Hook) -> Said {
         if hook.must_work {
             said.block = Some(format!("The hook `{name}` must work for this, and it failed: {trouble}"));
         } else {
-            said.messages.push(format!("The hook `{name}` for {} did not work: {trouble}", hook.event));
+            let text = format!("The hook `{name}` for {} did not work: {trouble}", hook.event);
+            said.faults.push(Fault { event: hook.event.clone(), name, text });
         }
         said.trouble = Some(trouble);
     }
@@ -182,7 +198,7 @@ mod tests {
         assert_eq!((no.block.as_deref(), no.trouble), (Some("use make"), None));
         let broken = read(ended(1, "", "line 3: oops\nmore"), &hook("PreToolUse"));
         assert_eq!(broken.block, None);
-        assert!(broken.messages[0].contains("exit code 1. line 3: oops"));
+        assert!(broken.faults[0].text.contains("exit code 1. line 3: oops"));
     }
 
     /// CC-623

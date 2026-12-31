@@ -112,9 +112,9 @@ async fn run(
         }
     };
     // `scratch` holds temporary files and must live as long as the session.
-    let Assembled { session, session_id, start, notes, scratch: _scratch, held, live, .. } = assembled;
+    let Assembled { session, session_id, start, scratch: _scratch, held, live, .. } = assembled;
     let waiting = held.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
-    let mut next = Some(HostEvent::Opened(opened(&name, session_id, &start, notes, waiting)));
+    let mut next = Some(HostEvent::Opened(opened(&name, session_id, &start, live.news(), waiting)));
     let mut is_ending = false;
     // Mistakes in the settings that came in while the session runs.
     let mut news = VecDeque::new();

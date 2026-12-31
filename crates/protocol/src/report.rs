@@ -154,6 +154,29 @@ pub enum ContextKind {
     Summary,
 }
 
+impl ContextKind {
+    /// What a person reads. A name can follow it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Program => "our instructions",
+            Self::Tool => "tool",
+            Self::Server => "tools of the MCP server",
+            Self::Instructions => "instructions",
+            Self::Skill => "skill",
+            Self::Skills => "names of your skills",
+            Self::Notes => "notes from earlier sessions",
+            Self::Facts => "facts, lists and notices",
+            Self::Attachment => "attached",
+            Self::Prompts => "your words",
+            Self::Answers => "answers",
+            Self::Thinking => "thinking",
+            Self::Result => "result of",
+            Self::Pictures => "pictures",
+            Self::Summary => "summary of earlier work",
+        }
+    }
+}
+
 /// Where the tokens and the money of a session went. Made from its events, so the numbers are the
 /// same on the screen, in a script and after a restart.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
