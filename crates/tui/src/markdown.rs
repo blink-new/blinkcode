@@ -11,7 +11,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, CowStr, Event, LinkType, Options,
 use crate::{
     code::{self, Language, Open},
     look::{frame, signs},
-    style::{FAINT, Ink, Paper, SOFT, Style, TEXT},
+    style::{FAINT, Ink, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
 };
 
@@ -39,6 +39,8 @@ pub struct Document {
     fence: Option<Fence>,
     finished: bool,
     dirty: bool,
+    /// A page of our own: its tables have columns of the same width, and emphasis is a warning.
+    is_in_columns: bool,
 }
 
 /// An open code block. It can grow for a long time, so each of its lines is read, colored
@@ -76,6 +78,10 @@ impl Document {
         document.push(source);
         document.finish();
         document
+    }
+
+    pub fn in_columns(source: &str) -> Self {
+        Self { is_in_columns: true, ..Self::new(source) }
     }
 
     pub fn push(&mut self, text: &str) {
@@ -140,6 +146,14 @@ impl Document {
             self.dirty = false;
         }
         let count = self.blocks.len();
+        let mut columns = self.is_in_columns.then(Vec::new);
+        if columns.is_some() {
+            // The first time only to see how wide they are.
+            for block in &self.blocks {
+                let source = text::prose(&self.source[block.source.clone()]);
+                render(&source, width, &self.links, columns.as_mut(), &mut Vec::new());
+            }
+        }
         for (index, block) in self.blocks.iter_mut().enumerate() {
             if let Some(fence) = self.fence.as_mut().filter(|_| index + 1 == count) {
                 fence.draw(&self.source, block, width);
@@ -155,7 +169,7 @@ impl Document {
             let source = text::prose(&self.source[block.source.clone()]);
             let is_open = !self.finished && index + 1 == count;
             let source = if is_open { close_marks(&source) } else { source.into_owned() };
-            render(&source, width, &self.links, &mut rows);
+            render(&source, width, &self.links, columns.as_mut(), &mut rows);
             block.rows = Some((width, rows));
         }
     }
@@ -451,9 +465,17 @@ struct Renderer<'a> {
     link: Option<(Arc<str>, usize)>,
     /// Blocks drawn so far in each open container.
     drawn: Vec<usize>,
+    /// How wide the columns of a page of our own are, as far as its tables have been seen.
+    columns: Option<&'a mut Vec<usize>>,
 }
 
-fn render(source: &str, width: usize, links: &HashMap<String, Arc<str>>, out: &mut Vec<Line>) {
+fn render(
+    source: &str,
+    width: usize,
+    links: &HashMap<String, Arc<str>>,
+    columns: Option<&mut Vec<usize>>,
+    out: &mut Vec<Line>,
+) {
     let mut find_link = |link: pulldown_cmark::BrokenLink<'_>| {
         let address = links.get(&link.reference.to_lowercase())?;
         Some((CowStr::from(address.to_string()), CowStr::from("")))
@@ -471,6 +493,7 @@ fn render(source: &str, width: usize, links: &HashMap<String, Arc<str>>, out: &m
         table: None,
         link: None,
         drawn: vec![0],
+        columns,
     };
     for (event, range) in parser.into_offset_iter() {
         renderer.event(event, range);
@@ -543,6 +566,7 @@ impl Renderer<'_> {
                     table.rows.push(Vec::new());
                 }
             }
+            Tag::Emphasis if self.columns.is_some() => self.style = WARN,
             Tag::Emphasis => self.style.italic = true,
             Tag::Strong => self.style.bold = true,
             // A single `~` is somebody's home folder or "about", not crossed-out text.
@@ -716,11 +740,18 @@ impl Renderer<'_> {
 
     fn end_table(&mut self, table: &Table) {
         let columns = table.alignments.len();
-        let natural: Vec<usize> = (0..columns)
+        let mut natural: Vec<usize> = (0..columns)
             .map(|column| {
                 table.rows.iter().filter_map(|row| row.get(column)).map(Line::width).max().unwrap_or(0)
             })
             .collect();
+        if let Some(widest) = &mut self.columns {
+            widest.resize(widest.len().max(columns), 0);
+            for (own, widest) in natural.iter_mut().zip(widest.iter_mut()) {
+                *widest = (*widest).max(*own);
+                *own = *widest;
+            }
+        }
         let room = self.room().saturating_sub(COLUMN_GAP * columns.saturating_sub(1));
         match share(&natural, room) {
             Some(widths) => self.put_grid(table, &widths),

@@ -1523,19 +1523,20 @@ impl App {
                 "\nAdd a file to `.claude/agents` or `.blinkcode/agents` to define a custom agent\n",
             );
         }
-        self.open_words("Agents", &page);
+        self.open_page(Page::in_columns("Agents", &page));
     }
 
-    /// The hooks that count, and all that the model was told beside the words of the person.
+    /// The hooks that count, and what they have told the model. Its instruction files are listed in `/context`.
     pub fn show_hooks(&mut self, rows: &[HookRow]) {
         let mut page = hooks::page(rows);
-        for (at, told) in self.transcript.told().enumerate() {
+        let of_hooks = self.transcript.told().filter(|told| told.starts_with(hooks::FROM_A_HOOK));
+        for (at, told) in of_hooks.enumerate() {
             if at == 0 {
                 page.push_str("\n**Additional context sent to the model**\n");
             }
             page.push_str(&format!("\n{}\n", crate::pages::block(told)));
         }
-        self.open_words("Hooks", &page);
+        self.open_page(Page::in_columns("Hooks", &page));
     }
 
     /// Asks about what waits right now. `None` when nobody looked, and then it is what was known.
