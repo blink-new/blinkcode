@@ -78,6 +78,30 @@ fn a_question_names_the_file_with_its_folder() {
     }
 }
 
+/// 3N4: only the program's own backticks are markup in an approval question.
+#[test]
+fn a_permission_reason_keeps_literal_backticks() {
+    for (access, reason, shown) in [
+        (
+            json!({"kind":"execute","command":"echo `date`","cwd":"/work"}),
+            "`echo `date`` runs",
+            "`echo `date`` runs",
+        ),
+        (json!({"kind":"write","paths":["a", "b`v1`"]}), "Changes b`v1`", "Changes b`v1`"),
+        (json!({"kind":"read","paths":["a`b"]}), "Reads `a`b`", "Reads `a`b`"),
+        (json!({"kind":"execute","command":"date","cwd":"/work"}), "`date` runs", "date runs"),
+    ] {
+        let mut person = Person::with_agents(0);
+        person.sees(
+            None,
+            json!({"type":"permission_requested", "request_id":"p", "reason":reason,
+                "call":{"id":"c", "name":"Bash", "arguments":"{}"}, "access":access}),
+        );
+        let screen = person.screen();
+        assert!(line_with(&screen, "Why").contains(shown), "{screen}");
+    }
+}
+
 /// While somebody is asked the time is theirs.
 #[test]
 fn the_clock_of_a_turn_rests_while_a_question_waits() {

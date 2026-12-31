@@ -742,6 +742,18 @@ mod tests {
         assert!(plain.out.iter().any(|line| line.contains("npm ci")), "then the next one");
     }
 
+    /// 3N4: a screen reader hears the same shell substitution in the command and the reason.
+    #[test]
+    fn a_permission_reason_keeps_literal_backticks() {
+        let reason = "`echo `date`` runs";
+        let event = serde_json::json!({"seq": 1, "at": 1, "type": "permission_requested", "request_id": "r",
+            "call": {"id": "c", "name": "Bash", "arguments": "{}"},
+            "access": {"kind": "execute", "command": "echo `date`", "cwd": "/work"}, "reason": reason});
+        let mut plain = Plain::default();
+        plain.event(&serde_json::from_value(event).unwrap(), 1);
+        assert!(plain.out.iter().any(|line| line.contains(reason)), "{:?}", plain.out);
+    }
+
     /// The agent may have read something hostile. Its words about a command stay in one row and in quotes, also when
     /// they turn text around or read like ours, and ours come after them.
     #[test]
