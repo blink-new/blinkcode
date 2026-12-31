@@ -35,6 +35,10 @@ Every start leads to a model now. With a sign-in that no longer worked, 0.1.0 an
 
 - That plan credits pay is said once, in one line. `blinkcode usage` has the numbers.
 
+### Changed
+
+- Whoever has many skills gets faster and cheaper answers: their list has at most 4,000 tokens in each request, where it could have 20,000. It has every name, and the descriptions of the skills used last. The model finds the others by words.
+
 ### Fixed
 
 - In Ghostty, WezTerm and GNOME Terminal, and in tmux with `focus-events on`, a question before a command took no answer: Enter did nothing, and `1` went into the prompt. The program and the terminal told each other about the focus without end, also while nothing happened.
