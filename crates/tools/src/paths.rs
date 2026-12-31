@@ -235,14 +235,15 @@ fn similar(path: &Place, folder: &Path, project: &Path, confinement: &Confinemen
     if found.is_empty() {
         let until = Instant::now() + TIME_TO_LOOK;
         let wanted = squeeze(name);
-        let mut elsewhere: Vec<PathBuf> = crate::walk::files(project, confinement)
-            .build()
-            .take_while(|_| Instant::now() < until)
-            .flatten()
-            .filter(|entry| squeeze(entry.file_name()) == wanted)
-            .map(ignore::DirEntry::into_path)
-            .take(200)
-            .collect();
+        let mut elsewhere: Vec<PathBuf> =
+            crate::walk::files(&Place::of(project.to_owned()), confinement, Box::new(|_| false))
+                .build()
+                .take_while(|_| Instant::now() < until)
+                .flatten()
+                .filter(|entry| squeeze(entry.file_name()) == wanted)
+                .map(ignore::DirEntry::into_path)
+                .take(200)
+                .collect();
         // The one that shares the most folders with the wrong path comes first.
         elsewhere.sort_by_cached_key(|found| (std::cmp::Reverse(shared_ending(found, path)), found.clone()));
         found.extend(elsewhere);

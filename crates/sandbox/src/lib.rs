@@ -21,6 +21,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as system;
 #[cfg(unix)]
+mod hello;
+#[cfg(unix)]
 mod neighbours;
 #[cfg(unix)]
 mod plan;
@@ -36,6 +38,8 @@ mod repository;
 mod running;
 #[cfg(unix)]
 mod spawn;
+#[cfg(unix)]
+mod upstream;
 
 /// Whether this is one of the empty folders, or files that say nothing, which the sandbox puts into
 /// a project on Linux while a command runs, also one of another session. Nobody has made it and it

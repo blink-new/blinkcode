@@ -168,7 +168,8 @@ impl Search {
         // A line end in the pattern can only mean that a match may span lines.
         let multiline = args.multiline || args.pattern.contains("\\n") || args.pattern.contains('\n');
         let (matcher, note) = matcher(&args.pattern, args.ignore_case, multiline, args.multiline)?;
-        let mut walk = crate::walk::files(root, shared.confinement(root.real(), context));
+        let skips = (shared.options.passes_over)(root.real(), true);
+        let mut walk = crate::walk::files(root, shared.confinement(root.real(), context), skips);
         if let Some(globs) = &args.glob {
             let mut only = OverrideBuilder::new(&**root);
             for glob in split_globs(globs) {

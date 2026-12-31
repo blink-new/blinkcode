@@ -133,13 +133,11 @@ fn find(
     glob: &Wanted,
     context: &ToolContext,
 ) -> Result<ToolOutput, ToolError> {
-    let found = look(
-        &crate::walk::files(root, shared.confinement(root.real(), context)),
-        root,
-        glob,
-        LONGEST,
-        context,
-    );
+    let files = || {
+        let skips = (shared.options.passes_over)(root.real(), false);
+        crate::walk::files(root, shared.confinement(root.real(), context), skips)
+    };
+    let found = look(&files(), root, glob, LONGEST, context);
     if context.cancel.is_cancelled() {
         return Err(ToolError::Interrupted("the search was stopped".into()));
     }
@@ -164,7 +162,7 @@ fn find(
         text = format!("No file, but these folders:\n{}", list(&found.folders));
     } else if found.count == 0 {
         text = "No file fits.".to_owned();
-        let mut all = crate::walk::files(root, shared.confinement(root.real(), context));
+        let mut all = files();
         all.ignore(false).git_ignore(false).git_global(false).git_exclude(false).parents(false);
         let ignored = look(&all, root, glob, Duration::from_secs(2), context);
         if ignored.count > 0 {
