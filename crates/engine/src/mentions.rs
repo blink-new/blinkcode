@@ -202,6 +202,12 @@ impl AgentHost {
         let wanted = std::mem::take(&mut *lock(&self.shows));
         let mut shown = Vec::new();
         for path in wanted {
+            // A model named it and no person, so nothing goes in that a rule would ask about.
+            let access = blinkcode_protocol::Access::Read { paths: vec![path.clone()] };
+            let input = json!({"file_path": path});
+            if !matches!(self.verdict(&self.check("Read", &input, &access)), Verdict::Allow { .. }) {
+                continue;
+            }
             let name = path.strip_prefix(&self.place.cwd).unwrap_or(&path);
             shown.extend(self.attach_file(&path, name, None).await.unwrap_or_default());
         }

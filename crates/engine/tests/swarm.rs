@@ -760,3 +760,23 @@ async fn the_look_at_the_whole_comes_to_an_end() {
     assert_eq!(requests.iter().filter(|request| hears(request)).count(), 1);
     assert!(hears(&requests[9]));
 }
+
+/// The program shows a worker its files of its own accord. A model wrote the plan that names them, so one
+/// that a rule asks about stays out, and nobody is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_a_rule_asks_about_is_not_shown() {
+    let mut world = World::new(&[("a.txt", "the old a"), ("type.txt", "the type")]);
+    world.stage.more_tools.push(reader());
+    world.stage.rules.asks.lock().unwrap().push("Read".into());
+    world.worker("a", [step(&[write_of("a.txt", "ok"), ("Land", json!({}))])]);
+    world.worker("b", [step(&[write_of("b.txt", "ok"), ("Land", json!({}))])]);
+    world.reviewer_finds_nothing();
+    let mut plan = two_parts();
+    plan["tasks"][0]["reads"] = json!(["type.txt"]);
+    let session = world.stage.start();
+    world.start(&session, &plan).await;
+    let (_, events) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
+    let all = format!("{:?}", world.requests_of("# Your part: a\n"));
+    assert!(!all.contains("the old a") && !all.contains("the type"), "{all}");
+    assert!(!events.iter().any(|event| matches!(event.body, EventBody::PermissionRequested { .. })));
+}
