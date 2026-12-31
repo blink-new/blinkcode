@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::{
-    Problem, Server,
+    Asked, Problem, Server,
     wire::{Reader, framed},
 };
 
@@ -35,7 +35,7 @@ pub struct Client {
     to_server: mpsc::UnboundedSender<Value>,
     /// Counts what the server told us.
     heard: watch::Receiver<u64>,
-    must_be_asked: bool,
+    asked: Asked,
 }
 
 #[derive(Default)]
@@ -48,6 +48,8 @@ struct State {
     /// Our questions for errors, with the file and the version they are about.
     asked: HashMap<u64, (PathBuf, i64)>,
     questions: u64,
+    /// Whether it can be asked for errors. Unknown until it has answered the greeting.
+    offers: Option<bool>,
 }
 
 #[derive(Default)]
@@ -90,7 +92,9 @@ impl Client {
             command: format!("exec {}", quoted.join(" ")),
             cwd: root.to_owned(),
             // The stand-in that rustup puts on PATH must not fetch a toolchain.
-            env: vec![("RUSTUP_AUTO_INSTALL".into(), "0".into())],
+            env: std::iter::once(("RUSTUP_AUTO_INSTALL".into(), "0".into()))
+                .chain(server.env.iter().cloned())
+                .collect(),
             confinement: confinement.clone(),
             terminal: None,
         };
@@ -120,6 +124,7 @@ impl Client {
             settings: server.settings.clone(),
             waiting: Vec::new(),
             refused: false,
+            asked: server.asked,
         };
         tokio::spawn(async move {
             tokio::select! {
@@ -127,7 +132,7 @@ impl Client {
                 () = stop.cancelled() => {}
             }
         });
-        Some(Self { name: server.name.clone(), state, to_server, heard, must_be_asked: server.must_be_asked })
+        Some(Self { name: server.name.clone(), state, to_server, heard, asked: server.asked })
     }
 
     pub fn has_ended(&self) -> bool {
@@ -194,10 +199,16 @@ impl Client {
 
     /// Ask for the errors of every file we know, because an edit in one can break another.
     fn ask(&self) {
-        if !self.must_be_asked {
+        let mut state = lock(&self.state);
+        // Before it has answered nobody knows what it offers, and the question waits with the rest.
+        let is_asked = match self.asked {
+            Asked::Never => false,
+            Asked::Always => true,
+            Asked::IfItOffers => state.offers != Some(false),
+        };
+        if !is_asked {
             return;
         }
-        let mut state = lock(&self.state);
         let files: Vec<(PathBuf, i64)> =
             state.files.iter().map(|(path, file)| (path.clone(), file.version)).collect();
         for (path, version) in files {
@@ -306,6 +317,7 @@ struct Driver {
     /// Nothing may be sent before the server has answered the greeting.
     waiting: Vec<Value>,
     refused: bool,
+    asked: Asked,
 }
 
 impl Driver {
@@ -357,7 +369,14 @@ impl Driver {
                     self.refused = true;
                     return Vec::new();
                 }
-                lock(&self.state).is_ready = true;
+                let offers = !message["result"]["capabilities"]["diagnosticProvider"].is_null();
+                {
+                    let mut state = lock(&self.state);
+                    (state.is_ready, state.offers) = (true, Some(offers));
+                }
+                if self.asked == Asked::IfItOffers && !offers {
+                    self.waiting.retain(|message| message["method"] != "textDocument/diagnostic");
+                }
                 self.hear.send_modify(|count| *count += 1);
                 let mut out = vec![json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})];
                 out.append(&mut self.waiting);

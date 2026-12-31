@@ -46,6 +46,10 @@ settings! {
         /// the text on its input and prints it laid out. `$FILE` is the path. Empty is off.
         formatters "formatters": BTreeMap<String, String> = Join, Person;
 
+        /// Language servers of your own, by name. The name of a built-in one, such as `gopls`, changes
+        /// that one or switches it off.
+        language_servers "languageServers": BTreeMap<String, LanguageServer> = Join, Person;
+
         /// MCP servers, by name.
         mcp_servers "mcpServers": BTreeMap<String, McpEntry> = Join, Trusted;
         /// What is switched on and off, by kind and name. The name `*` means all others.
@@ -242,6 +246,24 @@ settings! {
         max_output "maxOutput": Option<u64> = Replace, Anyone;
         /// The shell for commands you type.
         shell "shell": Option<String> = Replace, Person;
+    }
+
+    /// A program that finds errors in files, such as `rust-analyzer`. What it finds after an edit
+    /// is told to the model.
+    pub struct LanguageServer {
+        /// The program and its arguments. It talks over its input and output.
+        command "command": Vec<String> = Replace, Person;
+        /// The endings of the files it is for, such as `.nix`.
+        extensions "extensions": Vec<String> = Replace, Person;
+        /// Files that mark the folder it should look at, such as `flake.nix`. The nearest one above the
+        /// file counts, or else the project.
+        root_files "rootFiles": Vec<String> = Replace, Person;
+        /// Its environment variables.
+        env "env": BTreeMap<String, String> = Replace, Person;
+        /// Its own settings, in the form it wants them.
+        initialization "initialization": Option<Value> = Replace, Person;
+        /// Don't use it.
+        disabled "disabled": bool = Replace, Person;
     }
 
     /// An MCP server, in the form `.mcp.json` uses.

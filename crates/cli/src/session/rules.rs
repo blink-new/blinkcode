@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::{
     Draft, Ground,
     careful::CarefulPermissions,
+    language_servers,
     live::{self, LivePermissions},
     walls::{self, Walls},
 };
@@ -32,7 +33,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     (draft.options.permission_mode, draft.options.second_look) = (mode, second_look);
 
     draft.tools.output_folder = walls.outputs().to_owned();
-    draft.tools.language_servers = walls.language_servers();
+    draft.tools.language_servers = walls.language_servers(|| language_servers::known(config, &ground.notes));
     // Helpers run without a question, so they too hear of a rule that comes later.
     let (live, usual, careful) = (Arc::clone(&ground.live), build(false).helpers(), build(true).helpers());
     draft.tools.helpers =

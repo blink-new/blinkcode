@@ -424,6 +424,51 @@
       },
       "description": "What lays out a file after an edit, by its ending, such as `\"py\": \"black -q -\"`. It gets the text on its input and prints it laid out. `$FILE` is the path. Empty is off. Ignored in a project's file."
     },
+    "languageServers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The program and its arguments. It talks over its input and output. Ignored in a project's file."
+          },
+          "extensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The endings of the files it is for, such as `.nix`. Ignored in a project's file."
+          },
+          "rootFiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Files that mark the folder it should look at, such as `flake.nix`. The nearest one above the file counts, or else the project. Ignored in a project's file."
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Its environment variables. Ignored in a project's file."
+          },
+          "initialization": {
+            "description": "Its own settings, in the form it wants them. Ignored in a project's file."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Don't use it. Ignored in a project's file."
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "Language servers of your own, by name. The name of a built-in one, such as `gopls`, changes that one or switches it off. Ignored in a project's file."
+    },
     "mcpServers": {
       "type": "object",
       "additionalProperties": {
