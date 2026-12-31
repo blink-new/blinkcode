@@ -450,6 +450,8 @@ impl Permissions for Rules {
                         unix_sockets: Vec::new(),
                         network: false,
                         only_hosts: None,
+                        alone: false,
+                        local_ports: vec![],
                     },
                     None => Confinement::None,
                 },

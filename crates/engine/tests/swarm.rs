@@ -341,6 +341,8 @@ async fn a_closed_file_is_closed_in_every_copy() {
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         }),
         ..support::Rules::default()
     });
@@ -548,6 +550,8 @@ async fn a_check_is_held_to_its_copy_and_leaks_no_key() {
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         }),
         ..support::Rules::default()
     });

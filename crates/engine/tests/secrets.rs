@@ -580,6 +580,8 @@ fn held(writable: &[&str]) -> Confinement {
         unix_sockets: Vec::new(),
         network: true,
         only_hosts: None,
+        alone: false,
+        local_ports: vec![],
     }
 }
 

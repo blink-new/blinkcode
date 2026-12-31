@@ -572,6 +572,8 @@ mod tests {
             unix_sockets: Vec::new(),
             network,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         };
         let sandbox = |writable: &[&str], network| hiding(&["/home/.ssh"], writable, network);
         let command = Access::Execute {

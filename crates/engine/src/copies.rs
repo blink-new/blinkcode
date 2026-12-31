@@ -151,6 +151,8 @@ impl InCopy {
                 unix_sockets: Vec::new(),
                 network: false,
                 only_hosts: None,
+                alone: false,
+                local_ports: vec![],
             },
         }
     }
@@ -210,7 +212,7 @@ fn stricter(mut one: Verdict, other: Verdict) -> Verdict {
 /// needs for itself. No folder of the person is among it, not even one they opened for the session.
 /// Where it could write nothing of the project, as in plan mode, it can't write in the copy either.
 /// What it may not read or change in the project stays closed in the copy. And it reaches no program
-/// outside through a socket: that one has no walls, and could change the person's folder for it.
+/// outside, through a socket or a port: that one has no walls, and could change the person's folder for it.
 fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Path) -> Confinement {
     match confinement {
         Confinement::None => Confinement::None,
@@ -222,6 +224,8 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
             unix_sockets: _,
             network,
             only_hosts,
+            alone,
+            local_ports: _,
         } => {
             // Every path begins with an empty one.
             let has_ours = !ours.as_os_str().is_empty();
@@ -246,6 +250,8 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
                 network,
                 // It takes hosts away for this one command, here as in the project.
                 only_hosts,
+                alone,
+                local_ports: Vec::new(),
             }
         }
     }
@@ -273,6 +279,8 @@ mod tests {
             unix_sockets,
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         }
     }
 

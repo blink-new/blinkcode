@@ -70,6 +70,8 @@ impl Bench {
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         }
     }
 

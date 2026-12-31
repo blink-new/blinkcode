@@ -184,6 +184,8 @@ mod unix {
         pub session: &'a system::Session,
         /// The hosts it may reach, if it may reach any.
         pub network: Option<&'a Policy>,
+        /// It shares its network with nobody.
+        pub alone: bool,
     }
 
     impl Confined<'_> {
@@ -238,6 +240,8 @@ mod unix {
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         };
         let request = CommandRequest {
             command: "exit 7".into(),
@@ -275,6 +279,8 @@ mod unix {
                 unix_sockets,
                 network,
                 only_hosts,
+                alone,
+                local_ports: _,
             } = &request.confinement
             else {
                 return Err("it was to run without a sandbox".into());
@@ -293,7 +299,7 @@ mod unix {
             variables.push(("TMPPREFIX".into(), temporary.short.join("zsh").into_os_string()));
             // Whoever listens at a socket outside can send things on, and Docker anything.
             let none = std::collections::BTreeSet::new();
-            let is_for_one = *network && only_hosts.is_some();
+            let is_for_one = *alone || *network && only_hosts.is_some();
             let grants = if is_for_one { &none } else { &self.session.options.grants };
             let unix_sockets = if is_for_one { &[][..] } else { unix_sockets };
             let mut sockets = Vec::new();
@@ -353,6 +359,7 @@ mod unix {
                     temporary: &temporary,
                     session: &self.session.here,
                     network: network.then_some(own.as_ref().unwrap_or(hosts)),
+                    alone: *alone,
                 };
                 let (launch, setup) = system::launch(&mut confined).await?;
                 match enter(launch, setup, theirs).await {
