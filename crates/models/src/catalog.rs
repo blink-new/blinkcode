@@ -357,6 +357,10 @@ impl Catalog {
 
     /// The provider refused a request and named the real size. It holds until the program ends.
     pub fn learn_window(&self, id: &str, window: u64) {
+        // A refusal never makes a window larger. Its number can be that of a machine on the way.
+        if self.get(id).context_window.is_some_and(|known| known <= window) {
+            return;
+        }
         let learned = ModelInfo { id: id.to_owned(), context_window: Some(window), ..ModelInfo::default() };
         self.define(learned);
     }
@@ -651,6 +655,8 @@ mod tests {
         catalog.accept(&json!({"data": [blink_row()]})).unwrap();
         let model = catalog.get("openai/gpt-6.2-sol");
         assert_eq!((model.context_window, model.max_output), (Some(262_144), Some(128_000)));
+        catalog.learn_window("openai/gpt-6.2-sol", 500_000);
+        assert_eq!(catalog.get("openai/gpt-6.2-sol").context_window, Some(262_144), "never larger");
     }
 
     #[test]

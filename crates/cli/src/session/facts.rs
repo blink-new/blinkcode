@@ -1,16 +1,19 @@
 //! What is true when a session starts: the date, the system and the state of the repository.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::{Attribution, Config, Instructions};
 use blinkcode_engine::Opening;
+use blinkcode_protocol::cut::cut;
 use tokio::process::Command;
 
 use super::{Draft, Ground};
 
-/// A repository on a slow disk must not hold up the start.
-const GIT_TIME: Duration = Duration::from_secs(1);
 const GIT_LINES: usize = 20;
 /// A subject line that is longer is no example to follow.
 const SUBJECT: usize = 100;
@@ -22,7 +25,17 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if !ground.cli.bare {
         ground.instructions.problems().into_iter().for_each(|text| ground.notes.add(text));
     }
-    draft.options.opening = Some(Beginning::of(ground).text(&ground.instructions, &ground.config));
+    let model = &ground.provider.model;
+    let own = ground.config.settings().models.get(model).and_then(|own| own.context_window);
+    let window = own.unwrap_or(ground.provider.client.model(model).window().0);
+    let (opening, shortened) = Beginning::of(ground).text(&ground.instructions, &ground.config, window);
+    for file in shortened {
+        let file = file.display();
+        ground.notes.add(format!(
+            "{file} is too long for {model}. It gets the start and the end, and can open the file."
+        ));
+    }
+    draft.options.opening = Some(opening);
     let (folder, attribution) = (ground.cwd.clone(), ground.config.settings().attribution.clone());
     draft.options.opening_rest = Some(Box::pin(async move { repository(&folder, &attribution).await }));
 }
@@ -55,23 +68,38 @@ impl Beginning {
         Self { opening, skills: ground.found.skill_list(room).0 }
     }
 
-    pub fn text(&self, instructions: &Instructions, config: &Config) -> String {
+    /// For a model that reads `window` tokens at once. Also gives the instruction files that had
+    /// to be shortened for it.
+    pub fn text(&self, instructions: &Instructions, config: &Config, window: u64) -> (String, Vec<PathBuf>) {
+        let room = room_for_instructions(window);
+        let (instructions, shortened) = instructions.prompt_within(room);
+        let notes = config.memory_prompt();
+        let whole = "The whole list is MEMORY.md in the folder of notes.";
+        let notes = cut(&notes, room / 2, whole).unwrap_or(notes);
         let within = |mark: &str, text: &str| match text.trim() {
             "" => String::new(),
             text => format!("<{mark}>\n{text}\n</{mark}>"),
         };
         let skills = if self.skills.is_empty() { "" } else { "Load one with Skill:\n" };
-        Opening {
+        let text = Opening {
             date: today(),
             more: vec![
-                instructions.prompt(),
-                within("notes", &config.memory_prompt()),
+                instructions,
+                within("notes", &notes),
                 within("skills", &format!("{skills}{}", self.skills)),
             ],
             ..self.opening.clone()
         }
-        .text()
+        .text();
+        (text, shortened)
     }
+}
+
+/// A fifth of a window, and less of a small one, where the work itself hardly has room. The
+/// settings limit how much is read at all.
+fn room_for_instructions(window: u64) -> usize {
+    let tokens = if window < 32_000 { window / 8 } else { window / 5 };
+    usize::try_from(tokens * 4).unwrap_or(usize::MAX)
 }
 
 pub fn today() -> String {
@@ -104,7 +132,7 @@ pub async fn repository(cwd: &Path, attribution: &Attribution) -> Option<String>
 async fn latest_commits(cwd: &Path) -> Option<String> {
     // Checking signatures would start a program the repository names.
     let log = ["log", "--no-show-signature", "--no-merges", "--format=%s", "-n", "5"];
-    let subjects = run_git(cwd, &log, GIT_TIME).await?;
+    let subjects = run_git(cwd, &log, git_time()).await?;
     let lines: Vec<String> = subjects
         .lines()
         .map(|line| format!("- {}", line.chars().take(SUBJECT).collect::<String>()))
@@ -113,22 +141,29 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 }
 
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
-/// as [`GIT_TIME`], so nothing waits for it before the first prompt.
+/// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
     if brings_filters(cwd).await {
         // `git status` would run them, and they came with the folder.
-        let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], GIT_TIME).await?;
+        let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
     }
     let status = ["status", "--porcelain=v1", "--branch", "--ignore-submodules=all"];
-    run_git(cwd, &status, GIT_TIME).await.map(|status| shorten(&status))
+    run_git(cwd, &status, git_time()).await.map(|status| shorten(&status))
 }
 
 /// Whether the repository's own configuration names programs that Git runs on its files.
 pub async fn brings_filters(cwd: &Path) -> bool {
     let filters = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
-    let filters = run_git(cwd, &filters, GIT_TIME).await.unwrap_or_default();
+    let filters = run_git(cwd, &filters, git_time()).await.unwrap_or_default();
     filters.lines().any(|line| line.starts_with("local") || line.starts_with("worktree"))
+}
+
+/// A repository on a slow disk must not hold up the start.
+fn git_time() -> Duration {
+    // A test may not depend on how busy the machine is that runs it. No released program asks.
+    let waits = cfg!(debug_assertions) && std::env::var_os("BLINKCODE_TEST_WAITS_FOR_GIT").is_some();
+    Duration::from_secs(if waits { 60 } else { 1 })
 }
 
 /// The configuration of a repository can name programs to run. None of them may run just
