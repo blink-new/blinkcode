@@ -10,7 +10,7 @@
 //! | `core.hooksPath` and the folder `hooks` | [`careful`] sets another folder |
 //! | `hook.<name>.command`, since 2.54 | [`careful`] switches off the events our calls can raise |
 //! | `core.fsmonitor` | [`careful`] switches it off |
-//! | `filter.<name>.clean`, `smudge`, `process` | nothing. Only `status`, `diff` with the files as they are, `add` and `checkout-index` run them. Whoever wants one of these asks [`brings_programs`] first |
+//! | `filter.<name>.clean`, `smudge`, `process` | nothing. Only `status`, `diff` with the files as they are, `add` and `checkout-index` run them. Whoever wants one of these asks [`needs_trust`] first |
 //! | the same in a submodule, with settings of its own | [`DIFF`] and [`STATUS`] don't look into one |
 //! | `diff.submodule=diff`, which starts a second `git diff` in there | [`DIFF`] and [`careful`] |
 //! | `diff.external`, `diff.<name>.command`, `diff.<name>.textconv` | [`DIFF`]. `grep` and `cat-file` need an option for it that we don't give |
@@ -21,10 +21,14 @@
 //! | `alias.<name>` | can't stand in for a command that Git has |
 //! | `core.editor`, `sequence.editor`, `merge.<name>.driver`, `trailer.<name>.cmd`, `interactive.diffFilter`, `submodule.<name>.update`, `difftool`, `mergetool`, `browser`, `man`, `guitool`, `sendemail`, `imap` | commands we never call |
 //! | `uploadpack.packObjectsHook` | Git takes it only from the person's own settings |
-//! | `include.path`, `includeIf` | can bring each of the above, so it changes nothing here. [`brings_programs`] reads them too |
+//! | `include.path`, `includeIf` | can bring each of the above, so it changes nothing here. [`needs_trust`] reads them too |
+//!
+//! `core.worktree` starts nothing, but it can make any folder the one whose files `status` names and
+//! `diff` shows, the person's home too. [`needs_trust`] finds that as well.
 
 use std::{
     ffi::OsStr,
+    fs,
     io::{self, Read, Write},
     path::Path,
     process::{Command, Stdio},
@@ -38,7 +42,7 @@ const LONGEST: Duration = Duration::from_secs(120);
 /// What `git diff` and `git show` always get.
 pub const DIFF: [&str; 6] =
     ["--no-ext-diff", "--no-textconv", "--no-color", "-M", "--ignore-submodules=dirty", "--submodule=short"];
-/// The state of a repository. Ask [`brings_programs`] first.
+/// The state of a repository. Ask [`needs_trust`] first.
 pub const STATUS: [&str; 4] = ["status", "--porcelain=v1", "--branch", "--ignore-submodules=all"];
 
 /// Why there is no answer.
@@ -92,15 +96,21 @@ pub fn careful(folder: &Path) -> Command {
     command
 }
 
-/// Whether a repository's own settings name programs that Git would run on its files. Only a clear
-/// "no" of Git is a no: when it takes too long, fails or doesn't know what it was asked, it is a yes.
-pub fn brings_programs(folder: &Path, time: Duration) -> bool {
-    const PROGRAMS: &str = r"^filter\..*\.(clean|smudge|process)$";
+/// Whether Git may look at the files here only when the person trusts the folder: the repository's own
+/// settings name programs that Git would run on them, or make it look at the files of another folder.
+/// Only a clear "no" of Git is a no: when it takes too long, fails or doesn't know what it was asked,
+/// it is a yes.
+pub fn needs_trust(folder: &Path, time: Duration) -> bool {
     let until = Instant::now() + time;
+    let ask = |args: &[&str]| ask(folder, args, until.saturating_duration_since(Instant::now()));
+    brings_programs(ask) || is_its_own(ask) != Some(true)
+}
+
+fn brings_programs(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> bool {
+    const PROGRAMS: &str = r"^filter\..*\.(clean|smudge|process)$";
     let has_none = |question: &[&str]| {
         // For one file alone Git leaves out what it includes, unless it is told.
-        let args = [&["config", "--includes"], question].concat();
-        let answer = ask(folder, &args, until.saturating_duration_since(Instant::now()));
+        let answer = ask(&[&["config", "--includes"], question].concat());
         matches!(answer, Err(Failed { code: Some(1), is_silent: true, .. }))
     };
     let names = ["--name-only", "--get-regexp", PROGRAMS];
@@ -110,6 +120,16 @@ pub fn brings_programs(folder: &Path, time: Duration) -> bool {
     // A working tree can have settings of its own. Without this one Git doesn't read them.
     !has_none(&["--local", "--get", "extensions.worktreeConfig"])
         && !has_none(&[&["--worktree"], &names[..]].concat())
+}
+
+/// Whether the files Git would look at belong to this repository: the `.git` beside them leads back
+/// to it. In a worktree and in a submodule it does too. `None`: Git doesn't say.
+fn is_its_own(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> Option<bool> {
+    let places = ask(&["rev-parse", "--show-toplevel", "--absolute-git-dir"]).ok()?;
+    let (top, repository) = places.trim_end().split_once('\n')?;
+    let led_to = ask(&["rev-parse", "--resolve-git-dir", &format!("{top}/.git")]).ok()?;
+    let real = |path: &str| fs::canonicalize(path.trim_end()).ok();
+    Some(real(repository)? == real(&led_to)?)
 }
 
 /// What Git prints, as text, when it is done in time. It never goes online, see [`reading`].
@@ -225,7 +245,7 @@ pub fn finish(mut command: Command, input: Option<Vec<u8>>, time: Duration) -> R
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "a test may panic")]
 mod tests {
-    use std::{fs, path::PathBuf};
+    use std::path::PathBuf;
 
     use tempfile::TempDir;
 
@@ -315,9 +335,9 @@ mod tests {
         ];
         for (name, set) in ways {
             let repo = Repo::new();
-            assert!(!brings_programs(repo.path(), TIME), "{name}: before");
+            assert!(!needs_trust(repo.path(), TIME), "{name}: before");
             set(&repo);
-            assert!(brings_programs(repo.path(), TIME), "{name}");
+            assert!(needs_trust(repo.path(), TIME), "{name}");
             assert!(!repo.has_run(), "{name}: it was started while we looked for it");
             repo.write("a.txt", "six\n");
             repo.plain(&["status"]);
@@ -333,11 +353,57 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let other = other.path().join("other");
         repo.git(&["worktree", "add", "-q", other.to_str().unwrap()]);
-        assert!(!brings_programs(repo.path(), TIME) && !brings_programs(&other, TIME));
-        assert!(brings_programs(repo.path(), Duration::ZERO), "too slow");
-        assert!(brings_programs(tempfile::tempdir().unwrap().path(), TIME), "no repository");
+        assert!(!needs_trust(repo.path(), TIME) && !needs_trust(&other, TIME));
+        assert!(needs_trust(repo.path(), Duration::ZERO), "too slow");
+        assert!(needs_trust(tempfile::tempdir().unwrap().path(), TIME), "no repository");
         fs::write(repo.path().join(".git/config"), "[core\n").unwrap();
-        assert!(brings_programs(repo.path(), TIME), "settings nobody can read");
+        assert!(needs_trust(repo.path(), TIME), "settings nobody can read");
+    }
+
+    /// `core.worktree` can lead to the person's own files, which came with no repository.
+    #[test]
+    fn a_top_that_is_another_folder_needs_trust() {
+        let home = tempfile::tempdir().unwrap();
+        let downloaded = Repo::new();
+        fs::write(home.path().join("a.txt"), "private\n").unwrap();
+        let to_home = |repo: &Repo| {
+            repo.git(&["config", "core.bare", "false"]);
+            repo.git(&["config", "core.worktree", home.path().to_str().unwrap()]);
+        };
+        to_home(&downloaded);
+        assert!(needs_trust(downloaded.path(), TIME), "its settings name another folder");
+        let diff = ask(downloaded.path(), &["diff"], TIME).unwrap();
+        assert!(diff.contains("+private"), "Git doesn't look there, so this shows nothing: {diff}");
+
+        // A home folder can be a repository itself, and still it isn't this one's.
+        let own = Command::new("git").args(["init", "-q"]).current_dir(home.path()).status().unwrap();
+        assert!(own.success() && !needs_trust(home.path(), TIME));
+        assert!(needs_trust(downloaded.path(), TIME), "that folder has a repository of its own");
+
+        // Without a `.git`, a folder can still be a repository.
+        let bare = Repo::new();
+        for part in fs::read_dir(bare.path().join(".git")).unwrap() {
+            let part = part.unwrap();
+            fs::rename(part.path(), bare.path().join(part.file_name())).unwrap();
+        }
+        fs::remove_dir(bare.path().join(".git")).unwrap();
+        to_home(&bare);
+        assert!(needs_trust(bare.path(), TIME), "a folder that is a repository itself");
+    }
+
+    /// What people have: the files somewhere else than the repository, and both know each other.
+    #[test]
+    fn a_submodule_and_a_folder_with_its_repository_elsewhere_are_their_own() {
+        let (repo, inner) = (Repo::new(), Repo::new());
+        repo.git(&["submodule", "add", "-q", inner.path().to_str().unwrap(), "sub"]);
+        fs::create_dir(repo.path().join("sub/deep")).unwrap();
+        repo.git(&["init", "-q", "--separate-git-dir", "other.git", "other"]);
+        for folder in ["sub", "sub/deep", "other"] {
+            assert!(!needs_trust(&repo.path().join(folder), TIME), "{folder}");
+        }
+        let link = repo.path().join("link");
+        std::os::unix::fs::symlink(repo.path(), &link).unwrap();
+        assert!(!needs_trust(&link, TIME), "through a link");
     }
 
     /// Newer versions take hooks from the settings, and `core.hooksPath` doesn't stop those.

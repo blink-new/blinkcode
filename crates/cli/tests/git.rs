@@ -96,3 +96,20 @@ async fn a_review_starts_no_filter_of_a_folder_nobody_trusts() {
         assert!(ended.stderr.contains("Trust the folder first"), "{name}: {}", ended.stderr);
     }
 }
+
+/// The settings of a repository can lead Git to the files of another folder, such as the home of the
+/// person. Neither their names nor what is in them goes to a model before the folder is trusted.
+#[tokio::test]
+async fn a_repository_that_leads_to_the_home_folder_shows_nothing_of_it() {
+    let stage = stage(false).await;
+    let home = stage.home.path();
+    fs::write(home.join("a.txt"), "private words\n").unwrap();
+    fs::write(home.join("diary.txt"), "private words\n").unwrap();
+    git(stage.project.path(), &["config", "core.worktree", home.to_str().unwrap()]);
+    let (ended, told) = told(&stage, &["-p", "hi"], "").await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(told.contains("Git: branch ") && !told.contains(".txt"), "{told}");
+    let ended = stage.end(stage.command(&["review"]), None).await;
+    assert!(ended.stderr.contains("Trust the folder first"), "{}", ended.stderr);
+    assert_eq!(stage.asked().len(), 1, "no reviewer was asked");
+}
