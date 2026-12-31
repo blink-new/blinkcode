@@ -64,7 +64,6 @@ impl Draft {
     pub fn new(ground: &Ground<'_>) -> Result<Self, Failure> {
         let (settings, provider, saved) = (ground.config.settings(), &ground.provider, &ground.saved);
         let providers = Providers::new(provider.name.clone(), provider.client.clone());
-        let config = Arc::new(ground.config.clone());
         let journal = saved
             .store
             .journal(&saved.writer, ground.roots.clone(), ChangeLimits::default())
@@ -75,7 +74,7 @@ impl Draft {
                 providers: providers.clone(),
                 settings: settings.models.clone(),
                 has_own_share: settings.compaction.at_percent.is_some(),
-                config: Arc::clone(&config),
+                live: Arc::clone(&ground.live),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
@@ -107,7 +106,7 @@ impl Draft {
         options.reviewer = settings.review.model.clone();
         let switch = Switch {
             cli: Arc::new(ground.cli.clone()),
-            config,
+            live: Arc::clone(&ground.live),
             providers: providers.clone(),
             masker: ground.notes.masker.clone(),
         };

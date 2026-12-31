@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -21,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     exit::Exit,
     out::{error, note},
-    session::{self, Assembled, Failure, Request, Switch},
+    session::{self, Assembled, Failure, Live, Request, Switch},
 };
 
 pub mod args;
@@ -99,7 +100,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         }
         InputFormat::StreamJson => Input::Lines,
     };
-    let Assembled { session, session_id, start, scratch, handles, .. } =
+    let Assembled { session, session_id, start, scratch, live, handles, .. } =
         session::assemble(Request { args: &args, attended: args.attended, has_screen: false }).await?;
     let run = Run {
         _scratch: scratch,
@@ -117,6 +118,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         session_id,
         start,
         switch: handles.switch,
+        live,
     };
     Ok((session, input, run))
 }
@@ -142,6 +144,7 @@ struct Run {
     /// The first line of stream-json: what this run has at hand.
     start: Value,
     switch: Switch,
+    live: Arc<Live>,
 }
 
 impl Run {
@@ -282,6 +285,7 @@ async fn drive(
         };
         let Some(event) = event else { continue };
         quiet.as_mut().reset(tokio::time::Instant::now() + BACKGROUND);
+        run.live.news().iter().for_each(|text| note(text));
         show(&event, run, report, printer).await;
         let ended = event.agent_id.is_none() && matches!(event.body, EventBody::TurnFinished { .. });
         if !ended || forced.is_some() {

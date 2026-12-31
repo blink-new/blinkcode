@@ -2,11 +2,10 @@
 
 use std::sync::Arc;
 
-use blinkcode_config::Config;
 use blinkcode_models::Providers;
 use blinkcode_protocol::{Command, Masker};
 
-use super::{BLINK, Notes, connect, other_provider};
+use super::{BLINK, Live, Notes, connect, other_provider};
 use crate::headless::args::RunArgs;
 
 /// Gets a provider ready before the engine hears of its model, so that nothing there waits for a
@@ -14,8 +13,7 @@ use crate::headless::args::RunArgs;
 #[derive(Clone)]
 pub struct Switch {
     pub cli: Arc<RunArgs>,
-    /// As it was when the session began.
-    pub config: Arc<Config>,
+    pub live: Arc<Live>,
     pub providers: Providers,
     /// The client of the new provider tells it the new key.
     pub masker: Masker,
@@ -29,11 +27,10 @@ impl Switch {
         let Command::SetModel { model: named } = &command else { return Ok(command) };
         let Some((provider, _)) = named.split_once(':') else { return Ok(command) };
         let stays = |why: &dyn std::fmt::Display| format!("The model stays as it was. {why}");
-        let config = match self.config.reload() {
-            Ok(Some(new)) => Arc::new(new),
-            Ok(None) => Arc::clone(&self.config),
-            Err(broken) => return Err(stays(&broken)),
-        };
+        let config = self.live.now();
+        if self.live.is_broken() {
+            return Err(stays(&"Your company's settings can't be read right now."));
+        }
         let is_known = provider == BLINK || other_provider(&config, provider).is_some();
         // A colon can belong to the name of a model, as with Ollama.
         if !is_known || provider == self.providers.first() {

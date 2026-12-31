@@ -2,13 +2,13 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use blinkcode_config::{Config, ModelSettings};
+use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Client, EditForm, Providers};
 use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
-use super::{BLINK, other_provider};
+use super::{BLINK, Live, other_provider};
 use crate::debug_log;
 
 /// What the providers, the model's profile and the person say about each model. Its name is the one
@@ -19,20 +19,21 @@ pub struct Models {
     /// Somebody said for all models how full the context gets, which counts more than a profile.
     pub has_own_share: bool,
     /// What the company allows.
-    pub config: Arc<Config>,
+    pub live: Arc<Live>,
 }
 
 impl ModelCatalog for Models {
     fn find(&self, name: &str) -> Result<String, String> {
+        let config = self.live.now();
         if let Some((provider, _)) = name.split_once(':')
             && self.providers.get(provider).is_none()
-            && (provider == BLINK || other_provider(&self.config, provider).is_some())
+            && (provider == BLINK || other_provider(&config, provider).is_some())
         {
             return Err(format!("{provider} was not used in this session yet. /model {name} gets it ready."));
         }
         let (provider, client, model) = self.providers.of(name);
         let model = client.full_name(model);
-        self.config
+        config
             .policy()
             .model(&provider, client.name_there(&model))
             .map_err(|refused| format!("{refused}."))?;
