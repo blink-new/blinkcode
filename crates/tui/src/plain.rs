@@ -118,7 +118,7 @@ impl Plain {
                 self.say(format!("{who}{verb}: {object}"));
                 self.titles.push((call.id.clone(), format!("{verb} {object}")));
             }
-            EventBody::ToolFinished { call_id, result, duration_ms, .. } => {
+            EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 let at = self.titles.iter().position(|(id, _)| id == call_id);
                 let title = at.map(|at| self.titles.remove(at).1).unwrap_or_default();
                 if self.declined.contains(call_id) {
@@ -129,6 +129,8 @@ impl Plain {
                     } else {
                         format!("{who}Declined: {title}")
                     });
+                } else if display.as_ref().is_some_and(|display| display["stopped"] == true) {
+                    self.say(format!("{who}Stopped after {}: {title}", format::took(*duration_ms)));
                 } else if result.is_error {
                     self.say(format!("{who}Failed: {title}"));
                 } else if *duration_ms > 5_000 {
@@ -216,8 +218,12 @@ impl Plain {
             EventBody::AgentStarted { name, task, .. } => {
                 self.say(format!("Agent {} starts: {}", text::exact(name), text::prose(task)));
             }
-            EventBody::AgentFinished { id, ok, summary, .. } => {
-                let how = if *ok { "is done" } else { "failed" };
+            EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
+                let how = match (ok, stopped) {
+                    (true, _) => "is done",
+                    (false, true) => "was stopped",
+                    (false, false) => "failed",
+                };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
             EventBody::Notice { text } => self.say(text::prose(text)),
@@ -248,6 +254,7 @@ impl Plain {
                     plan.conflicts.len(),
                     plan.uncovered.len()
                 ));
+                plan.notes.iter().for_each(|note| self.say(text::exact(note)));
                 self.commands.push(Command::Rewind {
                     to_event: plan.to_event,
                     files: true,

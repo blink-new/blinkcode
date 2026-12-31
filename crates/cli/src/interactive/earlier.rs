@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use blinkcode_config::Paths;
-use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, ToolContent, event::TurnOutcome};
+use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, Role, ToolContent, event::TurnOutcome};
 use blinkcode_store::{Record, RecordBody, SessionId, SessionReader, Store};
 
 use crate::plan_credits;
@@ -20,15 +20,18 @@ pub fn events(session_id: &str) -> Vec<Event> {
     let read = || {
         let paths = Paths::from_env().ok()?;
         let id = session_id.parse::<SessionId>().ok()?;
-        Store::open(&paths.data).ok()?.read(&id).ok()
+        let store = Store::open(&paths.data).ok()?;
+        Some((store.read(&id).ok()?, store.summary(&id).ok()?.title))
     };
-    let Some(reader) = read() else { return Vec::new() };
+    let Some((reader, title)) = read() else { return Vec::new() };
     let mut records = Vec::new();
     for from in (0..reader.len()).step_by(PIECE) {
         records.extend(reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default());
     }
     bring_outputs_back(&reader, &mut records);
     let mut out: Vec<Event> = records.into_iter().filter_map(to_event).collect();
+    leave_out_what_was_given_back(&mut out, reader.copied());
+    say_where_the_copy_ends(&mut out, reader.copied(), &title);
     // The page of `/context` was asked for then. Now it would lie over the conversation.
     let is_past = |body: &EventBody| {
         matches!(body, EventBody::Context { .. }) || plan_credits::is_old_explanation(body)
@@ -80,6 +83,35 @@ fn say_what_is_missing(record: &mut Record) {
             display.remove("left_out");
         }
     }
+}
+
+/// A prompt that came back into the line was sent again, or changed, or deleted. Only when nothing was sent
+/// after it does it still wait for somebody. In a copy the line has what the person left in it.
+fn leave_out_what_was_given_back(events: &mut Vec<Event>, copied: u64) {
+    let is_sent = |event: &Event| {
+        let is_sent = match &event.body {
+            EventBody::MessageAdded { message } => message.role == Role::User,
+            EventBody::OwnStarted { .. } => true,
+            _ => false,
+        };
+        is_sent && event.agent_id.is_none()
+    };
+    let last = events.iter().rfind(|event| is_sent(event)).map_or(0, |event| event.seq).max(copied);
+    events.retain(|event| !matches!(event.body, EventBody::PromptsReturned { .. }) || event.seq > last);
+}
+
+/// The screen counts what a session used. In a copy that begins after the last event of the other one.
+fn say_where_the_copy_ends(events: &mut Vec<Event>, last: u64, title: &str) {
+    let end = events.partition_point(|event| event.seq <= last);
+    let start = events[..end].iter().find(|event| matches!(event.body, EventBody::SessionStarted { .. }));
+    let Some(mut start) = start.cloned() else { return };
+    if let EventBody::SessionStarted { session_id, forked_from, .. } = &mut start.body {
+        *forked_from = Some(session_id.clone());
+    }
+    (start.seq, start.at) = (last, events[end - 1].at);
+    let text = format!("This is a copy, called “{title}”. The original session stays as it is");
+    let note = Event { body: EventBody::Notice { text }, ..start.clone() };
+    events.splice(end..end, [start, note]);
 }
 
 /// The program ended while something waited for the person. Nobody listens to an answer now.

@@ -9,7 +9,10 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock,
-        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicI64, AtomicUsize,
+            Ordering::{Relaxed, SeqCst},
+        },
         mpsc,
     },
     thread,
@@ -23,6 +26,7 @@ use rusqlite::params;
 use super::{
     BaselineState, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, Conflict, ContentId, FileState,
     OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
+    belongs::{self, Root},
     db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
     hand,
     place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
@@ -45,6 +49,9 @@ const MOST_NAMES: usize = 1000;
 type CallOfAgent = (Option<String>, String);
 
 pub(crate) struct Core {
+    person: Person,
+    /// Histories of other folders in which this session has changes too.
+    elsewhere: Vec<PathBuf>,
     dir: PathBuf,
     pub session: SessionWriter,
     pub limits: ChangeLimits,
@@ -66,6 +73,28 @@ pub(crate) struct Core {
     repository: Mutex<Repository>,
     /// Forces the files of the last undo to the disk.
     syncing: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// What the person does themselves in this session, beside the commands of the agent.
+#[derive(Debug, Default)]
+struct Person {
+    /// Their commands that run now.
+    running: AtomicUsize,
+    /// One has run since the last look, so any change may be its work.
+    has_worked: AtomicBool,
+    /// One goes on in the background.
+    goes_on: AtomicBool,
+}
+
+/// A look that fails has told nobody what changed, so the next one has to know who was at work.
+struct Unfinished<'a>(Option<&'a AtomicBool>);
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if let Some(has_worked) = self.0 {
+            has_worked.store(true, SeqCst);
+        }
+    }
 }
 
 impl Drop for Core {
@@ -102,7 +131,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Core {
     pub fn open(
-        dir: PathBuf,
+        (db, elsewhere): (Db, Vec<PathBuf>),
         session: SessionWriter,
         roots: Vec<PathBuf>,
         limits: ChangeLimits,
@@ -110,7 +139,7 @@ impl Core {
         let roots = real_roots(roots)?;
         let project =
             roots.first().cloned().ok_or_else(|| StoreError::Changes("no project folder".into()))?;
-        let db = Db::open(&dir)?;
+        let dir = db.dir().to_owned();
         if !limits.lasts {
             db.never_wait_for_the_disk()?;
         }
@@ -118,6 +147,8 @@ impl Core {
         let core = Self {
             ready: AtomicBool::new(db.fact("ready")? == 1),
             dir,
+            elsewhere,
+            person: Person::default(),
             session,
             limits,
             roots: RwLock::new(roots),
@@ -330,7 +361,12 @@ impl Core {
             catalog.left_out.iter().filter(|(_, (reason, _))| *reason == UncoveredReason::Ignored);
         let known_large: HashSet<PathBuf> = known_large.map(|(name, _)| self.path(name)).collect();
         let mut opened = Opened::default();
+        // One that still runs goes on changing files after this look.
+        let goes_on = self.person.running.load(SeqCst) > 0;
+        let had_worked = self.person.has_worked.swap(goes_on, SeqCst);
         let walked = self.walk_all(&known_large, &mut opened);
+        let person_worked = had_worked || goes_on || self.person.has_worked.load(SeqCst);
+        let mut unfinished = Unfinished(person_worked.then_some(&self.person.has_worked));
 
         // What the journal itself recorded since the last look is no news.
         let mut recorded: HashMap<String, Kept> = HashMap::new();
@@ -507,9 +543,9 @@ impl Core {
                 && (!differences.is_empty() || uncovered.iter().any(|u| u.changed))
             {
                 absorbed = db::put_change(db, origin, ChangeSource::Command, &differences, true)?;
-                for name in self.maybe_theirs(db, watch, &differences)? {
-                    db.prepare_cached("UPDATE files SET maybe_theirs = 1 WHERE change = ?1 AND path = ?2")?
-                        .execute(params![absorbed, name])?;
+                for (name, doubt) in self.maybe_theirs(db, watch, person_worked, &differences)? {
+                    db.prepare_cached("UPDATE files SET maybe_theirs = ?3 WHERE change = ?1 AND path = ?2")?
+                        .execute(params![absorbed, name, doubt])?;
                 }
                 db::put_uncovered(db, absorbed, &uncovered, |path| self.name(path))?;
             }
@@ -533,10 +569,12 @@ impl Core {
                 db.execute("DELETE FROM watches WHERE id = ?1", [watch])?;
             }
             db::set_fact(db, "generation", generation)?;
+            belongs::belongs_to(db, &Root::new(self.project.clone()))?;
             db::set_fact(db, "absorbed", absorbed)?;
             db::set_fact(db, "ready", 1)?;
             Ok(absorbed)
         })?;
+        unfinished.0 = None;
         let clones = locked(&self.db).clones();
         for id in spare {
             // One that stays is found when the history is cleaned.
@@ -589,20 +627,29 @@ impl Core {
         }
     }
 
-    /// Which of these files the person may have written while the command ran.
+    /// Which of these files the person may have written while the command ran: 1, or 2 when it was rather them.
     fn maybe_theirs<'a>(
         &self,
         db: &rusqlite::Connection,
         watch: Option<i64>,
+        person_worked: bool,
         differences: &'a [Difference],
-    ) -> Result<Vec<&'a str>> {
+    ) -> Result<Vec<(&'a str, i64)>> {
         use rusqlite::OptionalExtension;
-        let query = "SELECT command, began FROM watches WHERE id = ?1 OR ?1 IS NULL ORDER BY id DESC LIMIT 1";
-        let found = db
-            .query_row(query, [watch], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
-            .optional()?;
+        let query = "SELECT command, began, behind FROM watches WHERE id = ?1 OR ?1 IS NULL
+                     ORDER BY behind > 0, id DESC LIMIT 1";
+        let read = |row: &rusqlite::Row<'_>| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?));
+        let (text, began, behind): (_, i64, i64) =
+            db.query_row(query, [watch], read).optional()?.unwrap_or_default();
+        let all = |doubt| Ok(differences.iter().map(|(name, ..)| (name.as_str(), doubt)).collect());
+        // A server that runs for hours changes little, and the person works beside it all the time.
+        if behind > 1 {
+            return all(2);
+        }
         // Without a time nobody else can have written anything.
-        let Some((text, began)) = found.filter(|(_, began)| *began > 0) else { return Ok(Vec::new()) };
+        if began == 0 || person_worked {
+            return if behind > 0 || person_worked { all(1) } else { Ok(Vec::new()) };
+        }
         let began = std::time::UNIX_EPOCH + std::time::Duration::from_millis(began as u64);
         let written: Vec<(&str, PathBuf, bool)> = differences
             .iter()
@@ -615,13 +662,18 @@ impl Core {
         let files: Vec<hand::Written> =
             written.iter().map(|(_, path, is_new)| hand::Written { path, is_new: *is_new }).collect();
         let theirs = hand::may_be_theirs(&hand::Command { text, began }, &self.project, &files);
-        Ok(written.iter().zip(theirs).filter(|(_, theirs)| *theirs).map(|((name, ..), _)| *name).collect())
+        let theirs: HashSet<&str> =
+            written.iter().zip(theirs).filter(|(_, theirs)| *theirs).map(|((name, ..), _)| *name).collect();
+        let names = differences.iter().map(|(name, ..)| name.as_str());
+        // In the background it runs beside whatever else happens, so nothing is only its own.
+        let doubts = names.map(|name| (name, behind + i64::from(theirs.contains(name))));
+        Ok(doubts.filter(|(_, doubt)| *doubt > 0).collect())
     }
 
     /// The command that runs now, for changes that show up while it does.
     fn running_command(&self, db: &rusqlite::Connection) -> Result<Option<Origin>> {
         use rusqlite::OptionalExtension;
-        let last = "SELECT session, event, call, agent FROM watches ORDER BY id DESC LIMIT 1";
+        let last = "SELECT session, event, call, agent FROM watches ORDER BY behind > 0, id DESC LIMIT 1";
         let found = db
             .query_row(last, [], |row| {
                 Ok(Origin {
@@ -1222,6 +1274,14 @@ impl Core {
             let path = self.project.clone();
             plan.uncovered.push(Uncovered { path, reason: UncoveredReason::Forgotten, changed: true });
         }
+        for history in &self.elsewhere {
+            let changed = belongs::changed_there(history, self.session.id().as_str(), to_event)?;
+            plan.uncovered.extend(changed.map(|path| {
+                let is_here = path == self.project;
+                let reason = if is_here { UncoveredReason::Replaced } else { UncoveredReason::Elsewhere };
+                Uncovered { path, reason, changed: true }
+            }));
+        }
         drop(contents);
         Ok((plan, restores))
     }
@@ -1380,7 +1440,12 @@ impl Core {
         }
         let run = self.limits.lasts.then(|| fsio::this_run().unwrap_or_default());
         let done = "UPDATE changes SET done = 1, owed = ?1 WHERE id = ?2";
-        locked(&self.db).db.execute(done, params![run, change])?;
+        {
+            let db = locked(&self.db);
+            db.db.execute(done, params![run, change])?;
+            // It may have brought back the project itself.
+            belongs::belongs_to(&db.db, &Root::new(self.project.clone()))?;
+        }
         let event = self.append_rewound(change, body)?;
         drop(alone);
         // Forcing 50,000 files to the disk takes longer than writing them. The person needn't
@@ -1610,7 +1675,9 @@ impl Core {
         let contents = self.contents()?;
         let mut all: BTreeMap<String, (Kept, Kept, ChangeSource)> = BTreeMap::new();
         let own = self.own();
-        for row in rows.into_iter().filter(|row| row.ours && !self.is_own_work(row, &own)) {
+        for row in
+            rows.into_iter().filter(|row| row.ours && !row.rather_theirs && !self.is_own_work(row, &own))
+        {
             let after = row.after.clone();
             let entry = all.entry(row.path).or_insert((row.before, row.after, row.source));
             (entry.1, entry.2) = (after, row.source);
@@ -1629,6 +1696,17 @@ impl Core {
         Ok(out)
     }
 
+    /// Another watch for the same command, which goes on in the background.
+    pub fn watch_behind(&self, watch: i64, began_there: bool) -> Result<i64> {
+        let db = locked(&self.db);
+        db.db.execute(
+            "INSERT INTO watches(session, event, call, agent, command, began, behind)
+             SELECT session, event, call, agent, command, began, ?2 FROM watches WHERE id = ?1",
+            params![watch, if began_there { 2 } else { 1 }],
+        )?;
+        Ok(db.db.last_insert_rowid())
+    }
+
     pub fn start_watch(&self, origin: &Origin, command: &str) -> Result<i64> {
         let db = locked(&self.db);
         let began = fsio::now_ms() as i64;
@@ -1639,8 +1717,24 @@ impl Core {
         Ok(db.db.last_insert_rowid())
     }
 
-    /// The person was looking on all the time, so whatever changes is the work of the command.
+    pub fn person_begins(&self) {
+        self.person.running.fetch_add(1, SeqCst);
+        self.person.has_worked.store(true, SeqCst);
+    }
+
+    pub fn person_ends(&self, goes_on: bool) {
+        self.person.goes_on.fetch_or(goes_on, SeqCst);
+        // In this order, or a look between the two would miss it.
+        self.person.has_worked.store(true, SeqCst);
+        self.person.running.fetch_sub(1, SeqCst);
+    }
+
+    /// The person was looking on all the time, so whatever changes is the work of the command. Not when
+    /// something of their own runs in the background.
     pub fn nobody_else(&self, watch: i64) -> Result<()> {
+        if self.person.goes_on.load(SeqCst) {
+            return Ok(());
+        }
         locked(&self.db).db.execute("UPDATE watches SET began = 0 WHERE id = ?1", [watch])?;
         Ok(())
     }
@@ -1935,8 +2029,8 @@ mod tests {
     use crate::{NewSession, Store};
 
     fn journal(store: &Store, session: &SessionWriter, root: &Path) -> Arc<Core> {
-        let dir = store.data().join("changes/p");
-        Core::open(dir, session.clone(), vec![root.into()], ChangeLimits::default()).unwrap()
+        let db = Db::open(&store.data().join("changes/p")).unwrap();
+        Core::open((db, Vec::new()), session.clone(), vec![root.into()], ChangeLimits::default()).unwrap()
     }
 
     fn start(dir: &Path) -> (Store, SessionWriter, PathBuf) {
@@ -2072,7 +2166,13 @@ mod tests {
         let (store, session, root) = start(dir.path());
         fs::write(root.join("a"), "old").unwrap();
         let limits = ChangeLimits { disk: 10, ..ChangeLimits::default() };
-        let core = Core::open(store.data().join("changes/p"), session, vec![root.clone()], limits).unwrap();
+        let core = Core::open(
+            (Db::open(&store.data().join("changes/p")).unwrap(), Vec::new()),
+            session,
+            vec![root.clone()],
+            limits,
+        )
+        .unwrap();
         let seen = Mutex::default();
         core.read(&seen, &root.join("a"), &File::open(root.join("a")).unwrap()).unwrap();
         let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
@@ -2092,8 +2192,13 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (store, session, root) = start(dir.path());
             let limits = ChangeLimits { lasts, ..ChangeLimits::default() };
-            let core =
-                Core::open(store.data().join("changes/p"), session, vec![root.clone()], limits).unwrap();
+            let core = Core::open(
+                (Db::open(&store.data().join("changes/p")).unwrap(), Vec::new()),
+                session,
+                vec![root.clone()],
+                limits,
+            )
+            .unwrap();
             let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
             core.apply(&Mutex::default(), None, "c", vec![change]).unwrap();
             let plan = core.plan(1, RewindScope::Files).unwrap();

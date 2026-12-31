@@ -202,7 +202,7 @@ fn column(agent: &Agent, transcript: &Transcript, waiting: &[String], now: u64) 
         Group::NeedsYou => (words("Needs you"), WARN),
         Group::Done => (words("Done"), GOOD),
         Group::Failed => (words("Failed"), BAD),
-        Group::Stopped => (words("Stopped"), SOFT),
+        Group::Stopped => (words("Stopped"), WARN),
         Group::Working => match (agent.silence(waiting, now), transcript.at_work()) {
             (Some(silence), _) => (silence, WARN),
             (None, Some(work)) => (words(work), ACCENT),

@@ -1,7 +1,9 @@
 //! The folder the person works in, as the screen shows it and finds files in it.
 
 use std::{
+    borrow::Cow,
     fs,
+    io::ErrorKind as IoError,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -11,11 +13,11 @@ use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{
-    ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary, Store, StoreError,
+    ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary, Store, StoreError, open_output,
 };
 use blinkcode_tui::{
-    Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, ServerOrder, SessionReply,
-    SessionWish, SignedIn, Since, ThemeFile, Trusted,
+    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, ServerOrder,
+    SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -149,8 +151,10 @@ impl Host for Folder {
                 .map_err(|why| format!("{why}. /resume and a space lists them")),
             SessionWish::Fork => {
                 let store = store()?;
-                let new = NewSession { cwd: self.path.clone(), ..NewSession::default() };
-                let copy = store.fork(&current(&store)?, ForkPoint::End, new).map_err(said)?;
+                let id = current(&store)?;
+                let title = store.name_of_copy(&id).ok();
+                let new = NewSession { cwd: self.path.clone(), title, ..NewSession::default() };
+                let copy = store.fork(&id, ForkPoint::End, new).map_err(said)?;
                 Ok(SessionReply::Go(copy.id().to_string()))
             }
             SessionWish::Rename(name) => {
@@ -159,6 +163,19 @@ impl Host for Folder {
                 Ok(SessionReply::Said(format!("It is called “{name}” now")))
             }
         }
+    }
+
+    fn output(&self, file: &str) -> Result<AllOutput, String> {
+        let masker = self.waiting.masker();
+        let hide = |text: String| match masker.mask(&text) {
+            Cow::Owned(hidden) => hidden,
+            Cow::Borrowed(_) => text,
+        };
+        let read = open_output(Path::new(file)).and_then(|file| AllOutput::read(file, &hide));
+        read.map_err(|error| match error.kind() {
+            IoError::NotFound => "is gone".to_owned(),
+            _ => format!("can't be read: {error}"),
+        })
     }
 
     fn changes(&self, since: &Since) -> Result<String, String> {

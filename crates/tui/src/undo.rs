@@ -132,13 +132,16 @@ pub fn known(plan: &RewindPlan) -> u64 {
 
 fn title(plan: &RewindPlan) -> String {
     if plan.file_count == 0 && plan.conflicts.is_empty() && plan.uncovered.is_empty() {
-        return "No file changed since then".to_owned();
+        let is_sure = plan.notes.is_empty();
+        return if is_sure { "No file changed since then" } else { "No file goes back" }.to_owned();
     }
     let files = match known(plan) {
         0 if plan.ignored > 0 => "Ignored files go back".to_owned(),
         files => format::plural(files as usize, "file goes back", "files go back"),
     };
     match (plan.conflicts.len(), plan.uncovered.len()) {
+        // With a note nobody can promise that.
+        (0, 0) if !plan.notes.is_empty() => files,
         (0, 0) => format!("{files}, nothing is lost"),
         (kept, 0) => format!("{files}, {kept} {} yours", if kept == 1 { "stays" } else { "stay" }),
         (0, lost) => format!("{files}, {lost} can't"),
@@ -166,6 +169,10 @@ fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
     let hidden = plan.conflicts.len().saturating_sub(MOST) + plan.uncovered.len().saturating_sub(MOST);
     if hidden > 0 {
         out.push(ledger("", SOFT, &format!("and {hidden} more like these"), SOFT, &Line::default(), width));
+    }
+    for note in &plan.notes {
+        let none = Line::default();
+        text::wrap(&Line::new(&text::prose(note), SOFT), width, &none, &none, &mut out);
     }
     out
 }
@@ -201,7 +208,9 @@ pub fn answers(plan: &RewindPlan) -> Vec<(Choice, Act)> {
         let label = format!("Undo all, also {what} {whose} (a copy is kept)");
         out.push((Choice::new(label, ""), go(true, true, true)));
     }
-    out.push((Choice::new("Go back further", ""), Act::Further));
+    if !plan.is_only {
+        out.push((Choice::new("Go back further", ""), Act::Further));
+    }
     out.push((Choice::new("Leave everything as it is", "esc"), Act::Leave));
     out
 }
@@ -227,6 +236,22 @@ mod tests {
             file_count: count as u64,
             ..RewindPlan::default()
         }
+    }
+
+    /// What commands did in a home folder isn't known, and that is no loss. With one prompt there is no other.
+    #[test]
+    fn a_note_is_a_sentence_and_no_loss() {
+        let note =
+            "Changes made by commands can't be undone here, because this is your home folder. Edits can.";
+        let plan = RewindPlan { notes: vec![note.into()], is_only: true, ..plan(1) };
+        for width in [40, 100] {
+            let (rows, _) = rows(&plan, 0, true, width, 30);
+            let text: Vec<&str> = rows.iter().map(|row| row.text.trim()).collect();
+            assert_eq!(text[0], "1 file goes back");
+            assert!(text.join(" ").contains(note), "{text:?}");
+            assert!(!text.iter().any(|row| row.contains("Lost") || row.contains("further")), "{text:?}");
+        }
+        assert_eq!(title(&RewindPlan { file_count: 0, files: Vec::new(), ..plan }), "No file goes back");
     }
 
     /// They go back as well, but nobody has to read their names.

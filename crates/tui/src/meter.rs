@@ -47,6 +47,12 @@ impl Meter {
         }
     }
 
+    /// Nothing was used yet, and the conversation is as full as it is.
+    pub fn begin_anew(&mut self) {
+        let Self { context, window, budget, .. } = *self;
+        *self = Self { context, window, budget, ..Self::default() };
+    }
+
     pub fn add(&mut self, agent: Option<&str>, model: &str, usage: Usage, cost: Option<Cost>) {
         let count = if self.is_unrecorded { Spent::add_unrecorded } else { Spent::add };
         let known = self.parts.iter_mut().find(|(who, what, ..)| who.as_deref() == agent && what == model);

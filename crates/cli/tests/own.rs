@@ -78,16 +78,79 @@ async fn a_very_long_output_says_how_much_there_is() {
     let terminal = begin(&stage);
     run(&terminal, "seq 1 20000");
     let screen = terminal.wait_for("19984 more lines").unwrap();
-    assert!(screen.contains("19985") && !screen.contains("19984\n"), "{screen}");
-    terminal.press(Key::Ctrl('o')).unwrap();
-    terminal.wait_for("esc back").unwrap();
-    // To the end, and up again to where the middle is missing.
-    terminal.type_text("/left out").unwrap();
-    let file = |screen: &str| screen.contains("The whole output is in");
-    terminal.wait_until("the place of the middle, with the file", file).unwrap();
+    assert!(screen.contains("19990") && !screen.contains("19989\n"), "{screen}");
+    all_of_it_is_on_the_page(&terminal);
     drop(terminal);
     let terminal = open(&stage, &["--continue"], &[]);
     terminal.wait_for("19984 more lines").unwrap();
+    all_of_it_is_on_the_page(&terminal);
+
+    // The file is gone. The page says at the place how much is missing, and the row promises less from then on.
+    for file in saved_outputs(&stage) {
+        std::fs::remove_file(file).unwrap();
+    }
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("esc back").unwrap();
+    terminal.type_text("/missing here").unwrap();
+    let screen = terminal.wait_for("1 of 1").unwrap();
+    assert!(screen.contains("lines are missing here") && screen.contains("is gone"), "{screen}");
+    leave_the_search(&terminal);
+    close_the_page(&terminal);
+    let screen = terminal.wait_for("19984 more lines").unwrap();
+    assert!(!screen.contains("to read them") && screen.contains("ctrl+o"), "{screen}");
+}
+
+/// Line 10,000 of `seq 1 20000` is in the file only.
+fn all_of_it_is_on_the_page(terminal: &Terminal) {
+    let screen = terminal.screen();
+    assert!(screen.contains("ctrl+o to read them"), "{screen}");
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("more ↓").unwrap();
+    terminal.type_text("/10000").unwrap();
+    let screen = terminal.wait_for("1 of 1").unwrap();
+    assert!(screen.contains("9999") && screen.contains("10001"), "{screen}");
+    leave_the_search(terminal);
+    close_the_page(terminal);
+}
+
+fn leave_the_search(terminal: &Terminal) {
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("esc back").unwrap();
+}
+
+fn saved_outputs(stage: &Stage) -> Vec<std::path::PathBuf> {
+    let mut folders = vec![stage.home.path().to_owned()];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+            match path.is_dir() {
+                true => folders.push(path),
+                false if path.parent().unwrap().ends_with("commands") => found.push(path),
+                false => {}
+            }
+        }
+    }
+    assert!(!found.is_empty());
+    found
+}
+
+/// What the person stopped is stopped, whoever began it, and nothing about it is red.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_person_stops_is_stopped_and_not_failed() {
+    let run = json!({"command": "echo early; sleep 60"});
+    let stage = Stage::new([Reply::tool_calls(&[("c", "Bash", run)])]).await;
+    let terminal = open(&stage, &["--permission-mode", "bypassPermissions"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "run it");
+    terminal.wait_for("Working").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_for("Stopped after").unwrap();
+    let row = |screen: &str| screen.lines().find(|row| row.contains("Run ")).unwrap_or_default().to_owned();
+    assert!(row(&screen).contains("stopped after") && !screen.contains("failed"), "{screen}");
+    drop(terminal);
+    let terminal = open(&stage, &["--continue"], &[]);
+    let screen = terminal.wait_for("Stopped after").unwrap();
+    assert!(row(&screen).contains("stopped after") && !screen.contains("failed"), "{screen}");
 }
 
 /// A session with nothing but a command is a session: the way out names it, `--continue` opens it, and
@@ -104,13 +167,72 @@ async fn a_session_begins_with_the_first_command() {
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("To go on: blinkcode --resume").unwrap();
 
+    // Nobody has told the model yet, so it reads that with the first prompt, once.
     let terminal = open(&stage, &["--continue"], &[]);
     terminal.wait_for("42 apples").unwrap();
+    stage.model.push(Reply::text("I see apples."));
+    say(&terminal, "what was that?");
+    terminal.wait_for("I see apples.").unwrap();
+    let request = stage.asked().remove(0)["messages"].to_string();
+    assert_eq!(request.matches("<own-command>").count(), 1, "{request}");
+    assert!(request.contains("42 apples") && request.contains("what was that?"), "{request}");
     assert_eq!(leave(terminal), 0);
     let terminal = begin(&stage);
     terminal.type_text("/resume ").unwrap();
     let screen = terminal.wait_for("just now").unwrap();
-    assert!(screen.marks("! echo $((40 + 2)) apples"), "{screen}");
+    assert!(screen.marks("what was that?"), "{screen}");
+}
+
+/// The person edits a file with `!` while a command of the agent runs, in the same terminal. Undo takes back
+/// neither without asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_leaves_alone_what_the_person_ran_beside_the_agent() {
+    let wait = "until [ -e go ]; do sleep 0.02; done; echo two > agent.txt";
+    let stage =
+        Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": wait}))]), Reply::text("Done.")])
+            .await;
+    stage.write("notes.txt", "mine\n");
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "work");
+    terminal.wait_for("Run         until").unwrap();
+    // The hint of an own command has no place while a turn runs.
+    terminal.type_text("!echo more >> notes.txt; touch go").unwrap();
+    terminal.wait_for("touch go").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Done.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Leave everything as it is").unwrap();
+    let is_kept = |name: &str| screen.lines().any(|row| row.contains("Keep") && row.contains(name));
+    assert!(is_kept("notes.txt") && is_kept("agent.txt") && screen.contains("maybe by you"), "{screen}");
+    assert_eq!(stage.read("notes.txt"), "mine\nmore\n");
+}
+
+/// Nobody waits longer than the settings say, and the command goes on. Undo knows what it writes then.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_knows_what_a_command_writes_after_its_time() {
+    let wait = "echo early > early.txt; until [ -e go ]; do sleep 0.02; done; rm go; echo late > late.txt";
+    let stage = Stage::new([
+        Reply::tool_calls(&[("b", "Bash", json!({"command": wait}))]),
+        Reply::text("It takes a while."),
+        Reply::text("Now it is done."),
+    ])
+    .await;
+    let settings = json!({"commands": {"timeoutMs": 1000}}).to_string();
+    let args = ["--permission-mode", "bypass", "--settings", &settings];
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "work");
+    terminal.wait_for("It takes a while.").unwrap();
+    std::fs::write(stage.project.path().join("go"), "").unwrap();
+    terminal.wait_for("Now it is done.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Leave everything as it is").unwrap();
+    let is_there =
+        |verb: &str, name: &str| screen.lines().any(|row| row.contains(verb) && row.contains(name));
+    assert!(is_there("Remove", "early.txt") && is_there("Keep", "late.txt"), "{screen}");
 }
 
 /// F-0587: a sign of its own, a history of its own, and the way back.

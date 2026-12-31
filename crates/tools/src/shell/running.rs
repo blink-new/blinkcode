@@ -223,6 +223,11 @@ impl Running {
         output.file().map(Path::to_owned)
     }
 
+    /// How many bytes that file has, and whether they are all there were.
+    pub fn saved(&self) -> (u64, bool) {
+        lock(&self.output).saved()
+    }
+
     /// What came since the last call, and whether its start is missing.
     pub fn take_fresh(&self) -> (String, bool) {
         let mut facts = lock(&self.facts);
