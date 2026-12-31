@@ -22,7 +22,9 @@ fn screen(session: &str, cols: usize, rows: usize) -> String {
 
 /// The pictures hold a mark where our version stands, or each release would need new ones.
 fn of_any_version(text: &str) -> String {
-    text.replace(concat!("Blink Code   ", env!("CARGO_PKG_VERSION")), "Blink Code   (version)")
+    // As wide as it was, so that nothing else moves.
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    text.replace(version, &"v".repeat(version.len()))
 }
 
 #[test]
