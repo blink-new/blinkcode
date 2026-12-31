@@ -103,7 +103,10 @@ impl Walls {
             // A folder of their own: commands may write there, and to nothing else that is ours.
             outputs: outputs.join("commands"),
             hidden: ours(config),
-            readable: readable(config, cwd),
+            readable: readable(config, cwd)
+                .into_iter()
+                .map(|path| path.canonicalize().unwrap_or(path))
+                .collect(),
             sockets: places_of(config, "network.unixSockets", is_own, &place),
             is_on: cautious || !may_leave || settings.enabled != Some(false),
             may_leave,
@@ -263,12 +266,15 @@ fn ours(config: &Config) -> Vec<PathBuf> {
 /// The places that `sandbox.readable` opens, for commands and for the tools that read files. Only the person and
 /// the company can open one: a trusted project may still change with the next `git pull`. What the settings close
 /// stays closed, and so does our own folder.
+///
+/// They are as they are written. The rules are made again while a session runs, and must see when a command has put
+/// a link there since.
 pub fn readable(config: &Config, cwd: &Path) -> Vec<PathBuf> {
     let place = |text: &String| config.paths().resolve(cwd, text);
     let mut shut: Vec<PathBuf> = config.settings().sandbox.unreadable.iter().map(place).collect();
     shut.extend(ours(config));
     let named = places_of(config, "readable", is_own, &place).into_iter();
-    named.map(|path| path.canonicalize().unwrap_or(path)).filter(|path| !is_below(path, &shut)).collect()
+    named.filter(|path| !is_below(path, &shut)).collect()
 }
 
 /// The places of one setting, from the files whose level fits.
