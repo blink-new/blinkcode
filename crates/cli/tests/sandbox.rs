@@ -1031,6 +1031,7 @@ async fn a_setting_without_effect_is_named() {
     let set = r#"{"sandbox": {"network": {"allowedDomains": ["a.example"]}}}"#;
     let ended = stage.run(&["-p", "go", "--settings", set]).await;
     assert!(ended.stderr.contains("sandbox.network has no effect in this version"), "{}", ended.stderr);
+    assert!(!ended.stderr.contains("deniedDomains"), "{}", ended.stderr);
 }
 
 /// F-0471. Single places are opened, for reading and for writing, and closed. A file of the project opens none.

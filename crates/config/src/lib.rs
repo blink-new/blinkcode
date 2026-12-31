@@ -53,7 +53,7 @@ mod tool_names;
 mod trust;
 
 pub use company::CompanyRules;
-pub use config::{Config, Options, WriteError};
+pub use config::{Config, GUARDING_EVENTS, Options, WriteError, is_event};
 pub use extension::*;
 pub use fetched_rules::{FRESH, LARGEST_RULES, RulesAnswer, RulesToFetch, keep_rules, rules_to_fetch};
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};

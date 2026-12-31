@@ -23,8 +23,17 @@ pub(crate) struct Said {
     pub updated_output: Option<String>,
     /// The hook itself did not work.
     pub trouble: Option<String>,
-    /// The same as a sentence for the person, of each hook that nothing depends on.
-    pub faults: Vec<String>,
+    /// Each hook that did not work and stopped nothing.
+    pub faults: Vec<Fault>,
+}
+
+/// A hook that did not work, though the action went on.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Fault {
+    pub event: String,
+    pub name: String,
+    /// A sentence for the person.
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,8 +47,11 @@ impl Said {
     pub fn mask(&mut self, masker: &Masker) {
         let all = [&mut self.block, &mut self.stop, &mut self.updated_output, &mut self.trouble];
         let one = all.into_iter().filter_map(Option::as_mut);
-        for text in one.chain(&mut self.context).chain(&mut self.messages).chain(&mut self.faults) {
+        for text in one.chain(&mut self.context).chain(&mut self.messages) {
             *text = masker.mask(text).into_owned();
+        }
+        for fault in &mut self.faults {
+            fault.text = masker.mask(&fault.text).into_owned();
         }
     }
 
@@ -103,7 +115,8 @@ pub(super) fn read(done: Done, hook: &Hook) -> Said {
         if hook.must_work {
             said.block = Some(format!("The hook `{name}` must work for this, and it failed: {trouble}"));
         } else {
-            said.faults.push(format!("The hook `{name}` for {} did not work: {trouble}", hook.event));
+            let text = format!("The hook `{name}` for {} did not work: {trouble}", hook.event);
+            said.faults.push(Fault { event: hook.event.clone(), name, text });
         }
         said.trouble = Some(trouble);
     }
@@ -184,7 +197,7 @@ mod tests {
         assert_eq!((no.block.as_deref(), no.trouble), (Some("use make"), None));
         let broken = read(ended(1, "", "line 3: oops\nmore"), &hook("PreToolUse"));
         assert_eq!(broken.block, None);
-        assert!(broken.faults[0].contains("exit code 1. line 3: oops"));
+        assert!(broken.faults[0].text.contains("exit code 1. line 3: oops"));
     }
 
     /// CC-623

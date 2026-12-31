@@ -162,3 +162,43 @@ async fn plain_lines_and_doctor_say_as_little() {
     assert_eq!(foreign.len(), 1, "{doctor}");
     assert!(foreign[0].starts_with("note") && foreign[0].contains("more like it."), "{doctor}");
 }
+
+/// A hook that guards is a wall like a `deny` rule. One that is missing or broken is named by itself, once,
+/// and so is a setting that closes nothing. Others stay in the one line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guard_that_does_not_work_speaks_up() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let hook = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
+    let settings = json!({
+        "hooks": {
+            "PreToolUse": hook("echo 'guard fell' >&2; exit 3"),
+            "PostToolUse": hook("echo 'bell fell' >&2; exit 3"),
+            "PermisionRequest": hook("true"),
+            "Bell": hook("true"),
+        },
+        "sandbox": {"network": {"deniedDomains": ["a.example"], "allowedDomains": ["b.example"]}},
+    });
+    put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
+    for call in ["c1", "c2"] {
+        stage.model.push(Reply::tool_calls(&[(call, "Read", json!({"file_path": "a.txt"}))]));
+    }
+    stage.model.push(good_morning());
+    let terminal = open(&stage, ASKS, &[]);
+    // An unknown event, and a list of domains that opens nothing.
+    let screen = terminal.wait_for("2 notes about your set-up · /doctor").unwrap();
+    let text = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    for words in [
+        "There is no event `PermisionRequest`, so its hooks never run. Did you mean `PermissionRequest`?",
+        "sandbox.network.deniedDomains has no effect in this version.",
+    ] {
+        assert!(text.contains(words), "{words}: {screen}");
+    }
+    assert!(!text.contains("Bell"), "{screen}");
+
+    let screen = ask(&terminal);
+    assert_eq!(screen.matches("for PreToolUse did not work").count(), 1, "once, not at each call: {screen}");
+    assert!(!screen.contains("bell fell"), "{screen}");
+    say(&terminal, "/doctor");
+    terminal.wait_for("bell fell").unwrap();
+}

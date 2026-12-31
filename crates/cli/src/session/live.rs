@@ -176,7 +176,7 @@ pub fn said(config: &Config) -> Vec<Note> {
 
 /// A mistake in a file. One that takes away a protection speaks up, and so does the company's.
 pub fn note_on(severity: Severity, origin: &Origin, message: &str) -> Note {
-    let speaks_up = severity == Severity::Unsafe || origin.level == Level::Company;
+    let speaks_up = severity >= Severity::Gap || origin.level == Level::Company;
     Note { text: format!("{origin}: {message}"), speaks_up }
 }
 

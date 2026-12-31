@@ -24,7 +24,7 @@ use super::{
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
-    walls::without_effect(config).into_iter().for_each(|text| notes.set_up(text));
+    walls::without_effect(config).into_iter().for_each(|note| notes.take(note));
     let build = |cautious| {
         Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
             .trusting(config, ground.waits.is_empty())

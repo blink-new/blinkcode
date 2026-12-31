@@ -188,10 +188,17 @@ impl Surroundings for Around {
                 held.kind, held.name
             ));
         }
-        let net = Net::new(blinkcode_net::Settings::from_env());
-        // Only the list counts from now on. The variables stay those of the start.
-        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &Vec::new(), &notes);
-        let (now, later): (Vec<_>, Vec<_>) = notes.into_kept().into_iter().partition(|note| note.speaks_up);
+        let hooks = |config: &Config, notes: &Notes| {
+            let net = Net::new(blinkcode_net::Settings::from_env());
+            // Only the list counts from now on. The variables stay those of the start.
+            extensions::hooks(config, &self.found, &self.cwd, net, false, &Vec::new(), notes)
+        };
+        let said_before = Notes::new(true);
+        hooks(&before, &said_before);
+        let said_before = said_before.into_kept();
+        let hooks = hooks(&now, &notes);
+        let new = notes.into_kept().into_iter().filter(|note| !said_before.contains(note));
+        let (now, later): (Vec<_>, Vec<_>) = new.partition(|note| note.speaks_up);
         later.into_iter().for_each(|note| self.live.take(note));
         Some(HooksNow { list: hooks.list, notes: now.into_iter().map(|note| note.text).collect() })
     }

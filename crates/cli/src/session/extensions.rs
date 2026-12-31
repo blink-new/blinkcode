@@ -8,7 +8,10 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Severity, Start};
+use blinkcode_config::{
+    Config, Extensions, GUARDING_EVENTS, HookHandler, HookKind, Level, Program, Refusal, Severity, Start,
+    is_event,
+};
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
     Started,
@@ -101,11 +104,15 @@ pub fn hooks(
         if bare && found.origin.level != Level::Company {
             continue;
         }
-        // The company counts on its own.
-        let speaks_up = found.origin.level == Level::Company;
+        // A guard that is missing is a gap, and the company counts on its own.
+        let speaks_up =
+            GUARDING_EVENTS.contains(&found.event.as_str()) || found.origin.level == Level::Company;
         let left_out = |text| notes.take(Note { text, speaks_up });
         if !EVENTS.contains(&found.event.as_str()) {
-            left_out(format!("Hooks for {} never run in this version.", found.event));
+            // An event that is nowhere known is a mistake in the file, and named with its line.
+            if is_event(&found.event) {
+                left_out(format!("Hooks for {} never run in this version.", found.event));
+            }
             continue;
         }
         let mut own = Variables::new();
