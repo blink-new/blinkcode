@@ -28,6 +28,10 @@ pub const RESULTS: usize = 50;
 
 impl App {
     pub fn input(&mut self, input: Input) {
+        if matches!(input, Input::Key(_) | Input::Paste(_) | Input::Burst(_)) {
+            self.is_answering = false;
+            self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
+        }
         match input {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),
@@ -392,7 +396,7 @@ impl App {
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
                 let keys = keys_page(&self.shortcuts, self.has_alt);
-                self.open_words("Keys", keys.trim_start_matches("**Keys**"));
+                self.open_words(pages::KEYS, keys.trim_start_matches("**Keys**"));
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
@@ -698,6 +702,7 @@ impl App {
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
+        self.is_answering = true;
         if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
             self.say(&format!("/{name} is for the main conversation. esc goes there"));
             return true;

@@ -26,8 +26,13 @@ pub fn open_in(answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &s
 /// A shell of the person's, in which `$BLINKCODE` is the program.
 #[cfg(unix)]
 pub fn open_shell(stage: &Stage, script: &str, more: &[(&str, &str)]) -> Terminal {
+    open_shell_in(Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), stage, script, more)
+}
+
+/// The same in a terminal that gives these answers.
+#[cfg(unix)]
+pub fn open_shell_in(answers: Answers, stage: &Stage, script: &str, more: &[(&str, &str)]) -> Terminal {
     let more = [more, &[("BLINKCODE", env!("CARGO_BIN_EXE_blinkcode"))]].concat();
-    let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15");
     start("/bin/sh", answers, stage, &["-c", script], &more)
 }
 
@@ -65,6 +70,12 @@ pub fn until_looked(stage: &Stage, terminal: &Terminal) {
     let is_asked = |path: &str| stage.model.requests().iter().any(|one| one.path.starts_with(path));
     let paths = ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/usage/summary"];
     terminal.wait_until("the account to be asked", |_| paths.iter().all(|path| is_asked(path))).unwrap();
+}
+
+/// Nothing that is typed on a page reaches the prompt.
+pub fn close_the_page(terminal: &Terminal) {
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the prompt again", |screen| !screen.contains("esc back")).unwrap();
 }
 
 /// The last message of a request holds these words of the person and nothing else, apart from
