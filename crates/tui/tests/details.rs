@@ -2,7 +2,7 @@
 
 mod support;
 
-use blinkcode_tui::{Code, Input, Mouse, MouseKind};
+use blinkcode_tui::{Code, Input, Key, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
 
@@ -236,4 +236,38 @@ fn both_pages_explain_custom_keys_and_when_option_is_needed() {
         help.contains("Option") && line_with(&help, "alt+t").contains("change how long it thinks"),
         "{help}"
     );
+}
+
+/// 2F22: while it works, the field says what Enter and Tab do with what is written, and both do that. A view that isn't the
+/// usual one has its name in the last row, as long as it is on.
+#[test]
+fn what_enter_and_tab_do_while_it_works() {
+    let words = "enter send now    tab after this";
+    let mut person = Person::with_agents(0);
+    person.sent();
+    assert!(!person.screen().contains(words), "nothing is written yet");
+    let screen = person.types("and the tests");
+    assert!(line_with(&screen, "and the tests").contains(words), "{screen}");
+    person.press(Code::Tab);
+    assert_eq!(person.sent(), [], "it waits");
+    person.types("now this");
+    person.press(Code::Enter);
+    assert_eq!(person.sent().len(), 1);
+    // A long one needs the row for itself, and a command goes its own way.
+    let screen = person.types(&"word ".repeat(14));
+    assert!(!screen.contains(words), "{screen}");
+    person.ctrl('u');
+    assert!(!person.types("/usage").contains(words));
+    let mut person = Person::new();
+    assert!(!person.types("hello").contains(words), "nothing works");
+
+    let alt = |letter| Key { alt: true, ..Key::new(Code::Char(letter)) };
+    let mut person = Person::with_agents(0);
+    for (view, is_there) in [("verbose view", true), ("focus view", true), ("verbose view", false)] {
+        person.press(alt('o'));
+        person.waits(60_000);
+        let screen = person.screen();
+        assert_eq!(screen.contains(view), is_there, "{view}\n{screen}");
+    }
+    assert!(!person.screen().contains(" view"), "{}", person.screen());
 }

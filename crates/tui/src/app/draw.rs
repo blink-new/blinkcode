@@ -34,6 +34,8 @@ const START: usize = 14;
 /// More that the program has to say about the start goes before it.
 const MOST_NOTES: usize = 6;
 
+/// What the two keys do with a prompt while the model works.
+const NOW_OR_LATER: &str = "enter send now    tab after this";
 /// Cells for what the model thinks right now.
 const LEAST_THOUGHT: usize = 16;
 
@@ -381,6 +383,11 @@ impl App {
             mode: self.mode_is_known.then_some(self.mode),
             model: self.model_title(model),
             effort: self.effort.filter(|_| agent.is_none()),
+            view: match self.look.view {
+                View::Normal => None,
+                View::Verbose => Some("verbose view"),
+                View::Focus => Some("focus view"),
+            },
             has_no_walls: self.sandbox == Some(false),
             agents: self.agents.running(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
@@ -523,11 +530,26 @@ impl App {
                 screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
             }
         }
+        if self.has_two_ways() && place.left + col + text::width(NOW_OR_LATER) + 5 < place.right {
+            let mut from = place.right - text::width(NOW_OR_LATER) - 2;
+            for part in NOW_OR_LATER.split_inclusive(' ') {
+                let is_key = matches!(part.trim(), "enter" | "tab");
+                let style = if is_key { ACCENT.bold() } else { SOFT };
+                from = screen.put(from, top, place.right, part, style.on(Paper::Field));
+            }
+        }
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
         let above = self.draw_pictures(screen, place, first);
         screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
         above
+    }
+
+    /// While it works a prompt can go out at once or wait for the end, and nothing else has the end of its first row.
+    fn has_two_ways(&self) -> bool {
+        let is_prompt = !self.draft.is_blank() && !self.draft.is_own() && !self.is_command;
+        let is_free = self.menu.is_none() && self.panel.is_none() && !self.has_covered_draft();
+        self.turn.is_some() && self.shown_agent.is_none() && is_prompt && is_free
     }
 
     /// The next key is for `/keys` and writes nothing, so there is no prompt and no cursor.
