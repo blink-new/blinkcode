@@ -380,8 +380,17 @@ mod tests {
         assert_eq!(shown().len(), 3, "other tests take nothing back");
         run("PYTHONPATH=. pytest tests/test_b.py", 0, "==== 3 passed in 0.1s ====");
         assert!(shown().iter().all(|check| check.starts_with('0')));
+        run("pytest integration/test_x.py", 1, "==== 1 failed in 0.1s ====");
+        run("pytest", 0, "==== 40 passed in 0.1s ====");
+        assert_eq!(
+            shown().iter().filter(|check| check.starts_with('1')).count(),
+            1,
+            "it may have left that out"
+        );
+        run("pytest integration", 0, "==== 2 passed in 0.1s ====");
+        assert!(shown().iter().all(|check| check.starts_with('0')));
         run("python3 -m pytest", 1, "/usr/bin/python3: No module named pytest");
-        assert_eq!(shown().len(), 3, "what isn't there checks nothing");
+        assert_eq!(shown().len(), 5, "what isn't there checks nothing");
     }
 
     #[test]
