@@ -171,6 +171,16 @@ mod tests {
         assert_eq!(socket_of("", 50000, 5432), None);
     }
 
+    /// Its number can go to a process of another command.
+    #[tokio::test]
+    async fn nobody_may_use_a_port_after_its_command() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = Arc::new(Port::open(listener, 1));
+        let (first, _second) = (port.admit(7), port.admit(8));
+        drop(first);
+        assert_eq!(*port.commands.lock().unwrap(), BTreeSet::from([8]));
+    }
+
     #[test]
     fn who_listens_is_seen() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

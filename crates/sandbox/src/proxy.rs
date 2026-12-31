@@ -42,8 +42,6 @@ const LONGEST_LOOK: Duration = Duration::from_secs(5);
 
 /// More different hosts than anyone would be asked about.
 const MOST_NOTED: usize = 20;
-/// Of a host, by the rules of the internet.
-const LONGEST_NAME: usize = 253;
 
 /// What one command may reach, and what it asked for in vain. The rules are those of the session, so a
 /// yes of the person counts at once for commands that already run, and a no for connections that are
@@ -154,7 +152,7 @@ impl Policy {
 
     /// The person may be asked about it.
     fn refuse(&self, host: &str) {
-        let Some(host) = shown(host) else { return };
+        let host = shown(host);
         let refused = &mut self.noted().refused;
         if refused.len() < MOST_NOTED && !refused.contains(&host) {
             refused.push(host);
@@ -163,7 +161,7 @@ impl Policy {
 
     /// The last reason counts, and none when it is reached in the end.
     fn note(&self, host: &str, why: Option<Unreached>) {
-        let Some(host) = shown(host) else { return };
+        let host = shown(host);
         let unreached = &mut self.noted().unreached;
         unreached.retain(|(known, _)| *known != host);
         if let Some(why) = why.filter(|_| unreached.len() < MOST_NOTED) {
@@ -239,11 +237,10 @@ impl Policy {
     }
 }
 
-/// The command chooses the name, and it is shown on a screen, so it has to look like one.
-fn shown(host: &str) -> Option<String> {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    let is_name = |letter: char| letter.is_ascii_alphanumeric() || "-._:".contains(letter);
-    (!host.is_empty() && host.len() <= LONGEST_NAME && host.chars().all(is_name)).then_some(host)
+/// As it is shown to a person. The command chooses it, and what doesn't look like a name was refused when
+/// the request was read.
+fn shown(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// Runs as long as this is there. It serves only commands, each by a password of its own.

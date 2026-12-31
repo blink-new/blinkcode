@@ -475,7 +475,9 @@ async fn a_server_of_one_command_answers_the_next() {
         let ask = format!("{CURL} http://127.0.0.1:{}/page", port.trim());
         assert_eq!(session.run(&ask, Some(network)).await, (0, "found\n".into()));
         let other = Session::new(&[]);
-        assert_ne!(other.run(&ask, Some(network)).await.0, 0, "another session has another network");
+        // Not its exit code: the proxy of the other session can have the same port, and says no to it.
+        let (_, said) = other.run(&ask, Some(network)).await;
+        assert!(!said.contains("found"), "another session has another network: {said}");
     }
 }
 
@@ -1122,6 +1124,8 @@ async fn one_port_of_a_program_outside_opens_for_one_command() {
         session.runner.start(request(&format!("{}; read end", ask(named)), &[named], false)).await.unwrap();
     let said = goes_on.output().recv().await.unwrap().bytes;
     assert!(String::from_utf8_lossy(&said).contains("NAMED"));
+    let walls = session.request("", Some(false)).confinement;
+    assert_eq!(session.runner.listener(named, &walls), Listener::Outside, "it is not one of the session");
     earlier.write(b"\n").await.unwrap();
     let (_, said) = session.end(earlier).await;
     assert!(!said.contains("NAMED"), "{said}");
@@ -1133,6 +1137,21 @@ async fn one_port_of_a_program_outside_opens_for_one_command() {
 }
 
 /// Before anybody is asked: a server of the session needs no yes.
+/// The first commands of a session often start together.
+#[tokio::test]
+async fn commands_that_start_together_share_a_localhost_too() {
+    let session = Session::new(&[]);
+    let start = async || {
+        let mut server = session.start(SERVE, Some(false)).await;
+        let port = String::from_utf8(server.output().recv().await.unwrap().bytes).unwrap();
+        (server, port.trim().to_owned())
+    };
+    let ((_one, first), (_two, second), (_three, third)) = tokio::join!(start(), start(), start());
+    let ask = [first, second, third].map(|port| ask_port(&port)).join("; ");
+    let (_, said) = session.run(&ask, Some(false)).await;
+    assert_eq!(said.matches("SERVED").count(), 3, "{said}");
+}
+
 #[tokio::test]
 async fn who_listens_on_a_port_is_known_before_a_command_runs() {
     let session = Session::new(&[]);
