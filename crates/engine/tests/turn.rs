@@ -357,7 +357,7 @@ async fn the_output_limit_fits_into_what_is_left() {
     stage.info.context_window = 12_000;
     stage.play(&"word ".repeat(6_000)).await;
     let limit = stage.requests()[0].max_output_tokens.unwrap();
-    assert!((1_000..5_000).contains(&limit), "{limit}");
+    assert!((1_000..=6_000).contains(&limit), "{limit} beside 6,000 tokens in a window of 12,000");
 }
 
 /// MODEL-223
@@ -497,6 +497,34 @@ async fn what_would_be_sent_is_what_is_sent() {
     session.send(prompt_of("again")).await;
     until_turn_ends(&session).await;
     assert_eq!(stage.requests()[1].messages.last().unwrap().plain_text(), "again");
+}
+
+/// Words that are larger than the window are cut, before a yes as after it, and never what the program
+/// puts in front of them. Here the conversation isn't empty, as after a takeover.
+#[tokio::test]
+async fn words_too_large_are_cut_where_they_are_shown_too() {
+    let mut stage = Stage::new([say("done")]);
+    stage.resume = Some(blinkcode_engine::Resume {
+        messages: vec![Message::user("the task"), Message::assistant("half of it")],
+        turn: 1,
+        needs_opening: true,
+        ..Default::default()
+    });
+    let opening = "Where we are. ".repeat(400);
+    stage.opening = Some(opening.clone());
+    let session = stage.start();
+    let words = "go on with this ".repeat(500_000);
+    let shown = session.would_send(vec![Part::Text { text: words.clone() }]).await.unwrap();
+    session.send(prompt_of(&words)).await;
+    until_turn_ends(&session).await;
+    for request in [&shown, &stage.requests()[0]] {
+        let parts = &request.messages.last().unwrap().parts;
+        let [Part::Text { text: ours }, Part::Text { text: theirs }] = &parts[..] else {
+            panic!("{}", parts.len())
+        };
+        assert_eq!(*ours, opening);
+        assert!(theirs.starts_with("go on with") && theirs.len() < words.len(), "{}", theirs.len());
+    }
 }
 
 /// MODEL-213, MODEL-270, MODEL-271

@@ -319,6 +319,26 @@ impl SessionWriter {
         Ok(OutputFile { path, file })
     }
 
+    /// Keeps a text that left the conversation, in a file the model can read. The same text has
+    /// the same file, so whoever replays the session finds it again.
+    pub fn keep_text(&self, text: &str) -> Result<PathBuf> {
+        let dir = self.paths().outputs();
+        fsio::private_dir(&dir).map_err(StoreError::io(&dir))?;
+        let path = self.paths().kept_text(text);
+        match fsio::open_ours(&path, fsio::private_file().write(true).create_new(true)) {
+            Ok(mut file) => {
+                std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|error| {
+                    // Half of it must not pass for all of it.
+                    std::fs::remove_file(&path).ok();
+                    StoreError::io(&path)(error)
+                })?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(StoreError::io(&path)(error)),
+        }
+        Ok(path)
+    }
+
     /// Read this session, unsaved events included.
     pub fn reader(&self) -> Result<SessionReader> {
         let shared = &self.inner.shared;
