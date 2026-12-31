@@ -44,6 +44,7 @@ use std::{
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
+use blinkcode_protocol::Swarm;
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -62,6 +63,7 @@ pub use parts::{look_for_new, may_be_there};
 use provider::connect;
 pub use rules::refuses;
 pub use servers::PATIENCE;
+pub use swarm::homes as swarm_homes;
 pub use walls::Held;
 
 /// Why a session can't start, in words for the person.
@@ -143,6 +145,8 @@ pub struct Request<'a> {
     pub has_screen: bool,
     /// The folder to work in. Absent, the one the program is in.
     pub folder: Option<PathBuf>,
+    /// Models besides that of the session whose price has to be known before anything is paid.
+    pub priced: &'a [String],
 }
 
 pub struct Assembled {
@@ -165,6 +169,8 @@ pub struct Assembled {
     /// The kinds of agents, those of the person and ours, each with what it is for.
     pub kinds: [Vec<(String, String)>; 2],
     pub handles: Handles,
+    /// The last swarm of the session, as it was before now.
+    pub swarm: Option<Swarm>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -179,6 +185,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     notes.give_to(&live);
     let kinds = extensions::kinds(&options.agents.definitions);
     Ok(Assembled {
+        swarm: options.resume.as_ref().and_then(|resume| resume.swarm.clone()),
         session: Session::start(parts, options),
         session_id,
         start,

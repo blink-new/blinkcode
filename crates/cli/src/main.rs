@@ -32,6 +32,7 @@ mod secret_field;
 mod servers;
 mod session;
 mod streams;
+mod swarm;
 mod typos;
 mod uninstall;
 mod update;
@@ -91,6 +92,8 @@ enum Command {
     Review(Box<review::Arguments>),
     /// Generate a shell completion script
     Completion(completion::Arguments),
+    /// Split a large job between several agents, and get one checked result
+    Swarm(swarm::Arguments),
     /// Try undo by deleting and restoring a copy of your project
     Dare(dare::Arguments),
     /// Manage plugins and marketplaces
@@ -166,6 +169,7 @@ fn main() -> Exit {
         Some(Command::AppServer) => app_server::run(),
         Some(Command::Review(arguments)) => review::run(*arguments),
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
+        Some(Command::Swarm(arguments)) => swarm::run(arguments),
         Some(Command::Dare(arguments)) => dare::run(&arguments),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
         Some(Command::Import(arguments)) => import::run(arguments),

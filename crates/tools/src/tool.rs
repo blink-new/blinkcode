@@ -8,11 +8,11 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{ToolContext, ToolError};
+use blinkcode_api::{Confinement, ToolContext, ToolError};
 use blinkcode_protocol::ToolSpec;
 use serde_json::{Value, json};
 
-use crate::{ToolOptions, place::Place, shell::Shells};
+use crate::{Helper, ToolOptions, place::Place, shell::Shells};
 
 /// Some models count the ids of their calls from the start in every conversation, so two agents have
 /// the same one at the same time.
@@ -32,6 +32,17 @@ impl Shared {
     pub(crate) fn new(options: ToolOptions) -> Self {
         let shells = Shells::new(options.keep_running, &options.background);
         Self { options, folders: Mutex::default(), asked: Mutex::default(), shells }
+    }
+
+    /// What holds for a program that runs by itself after an edit. An edit that is held to a place
+    /// of its own, such as a worker's in its copy of the project, takes the program along: it reads
+    /// settings that the same worker can change.
+    pub(crate) fn hold(&self, context: &ToolContext, helper: Helper) -> Option<Confinement> {
+        let usual = (self.options.helpers)(context.session.permission_mode(), helper)?;
+        Some(match &context.confinement {
+            own @ Confinement::Sandbox { .. } => own.clone(),
+            Confinement::None => usual,
+        })
     }
 
     /// The folder relative paths start from: where the agent's last command left the shell.

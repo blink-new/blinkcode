@@ -86,6 +86,7 @@ pub use plain::run_plain;
 pub use screen::{Abilities, Screen};
 pub use servers::{MoreServers, OtherServer, Server, ServerOrder, ServerState, ServerTool};
 pub use terminal::{Door, Ended, Entrance, Host, Inbox, Setup, end_by, run};
+pub use text::{exact, prose};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use transcript::View;
 pub use trust::{Held, HeldBack, HeldFile, Trusted};
