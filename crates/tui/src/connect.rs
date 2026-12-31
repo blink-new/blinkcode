@@ -12,8 +12,8 @@ use crate::{
     input::{Code, Input, Key},
     look::{
         frame::{Place, put_row, put_rows},
-        signs::{self, GAP, NARROW},
-        start::{Head, Start},
+        signs::{self, GAP},
+        start::{self, Head, Start},
     },
     screen::Screen,
     style::{Paper, SOFT, TEXT},
@@ -66,7 +66,7 @@ pub enum Picked {
 }
 
 /// The widest its text gets, as on the first screen of a session.
-const WIDEST: usize = 82;
+const WIDEST: usize = 76;
 /// Less room than this says too little about an answer to stand beside it.
 const LEAST_ABOUT: usize = 24;
 /// A number alone is a choice. With a letter right behind it, it begins a key.
@@ -235,16 +235,16 @@ impl Connect {
 
     /// The parts with as much air as fits, in the middle of the window, and the keys at its foot.
     fn layout(&self, cols: usize, rows: usize) -> Layout {
-        let place = Place::new(cols, WIDEST);
-        let head = |is_large| Some(Head::new(&place, is_large));
+        let place = start::place(cols, WIDEST);
+        let (large, small) = (Some(Head::largest(&place, rows)), Some(Head::small(&place)));
         let all = [
-            (head(true), true, true),
-            (head(false), true, true),
-            (head(false), false, true),
+            (large, true, true),
+            (small, true, true),
+            (small, false, true),
             (None, false, true),
             (None, false, false),
         ];
-        let may_be_large = !self.is_inline && cols >= NARROW;
+        let may_be_large = !self.is_inline;
         let mut out = None;
         for (head, has_air, has_abouts) in all.into_iter().skip(usize::from(!may_be_large)) {
             let dense = Dense { head, has_air, has_abouts };

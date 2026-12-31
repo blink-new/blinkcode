@@ -1023,48 +1023,6 @@ impl Transcript {
         }
     }
 
-    /// A view of what changed. Gives the item that is its first file.
-    pub fn changes(&mut self, title: &str, files: Vec<Changed>) -> usize {
-        let sum = |count: fn(&Diff) -> usize| files.iter().map(|file| count(&file.diff)).sum::<usize>();
-        let (added, removed) = (sum(|diff| diff.added), sum(|diff| diff.removed));
-        let count = format::plural(files.len(), "file", "files");
-        self.note(&format!("{title}: {count}, +{added} −{removed}"), TEXT.bold());
-        let first = self.live_from;
-        // A few lines are read at once. Many are a list to choose from.
-        let is_open = added + removed <= MOST_OPEN;
-        for Changed { verb, diff, is_binary } in files {
-            let result = if is_binary { Line::new("not text", SOFT) } else { diff.summary() };
-            let detail = if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff.clone()) };
-            self.add_asked_for(Body::Tool(Box::new(Tool {
-                call_id: String::new(),
-                verb: verb.to_owned(),
-                object: diff.path,
-                state: State::Done,
-                result,
-                detail,
-                refused: None,
-                open: Some(is_open),
-                is_folded: false,
-                is_own: false,
-            })));
-        }
-        first
-    }
-
-    /// Put the item at the top of the view, with what stands right above it.
-    pub fn show_top(&mut self, item: usize) {
-        self.go_to_end();
-        let (width, height) = self.size;
-        let below: usize = if width == 0 {
-            0
-        } else {
-            (item.saturating_sub(1)..self.items.len()).map(|item| self.height(item)).sum()
-        };
-        if below > height {
-            self.anchor = Some(Anchor { item: item.saturating_sub(1), row: 0 });
-        }
-    }
-
     /// Move the view as little as possible so that the item can be seen.
     pub fn show(&mut self, item: usize) {
         self.show_row(item, 0);
@@ -1362,17 +1320,6 @@ impl Transcript {
         out
     }
 
-    /// A page of our own, such as the help.
-    pub fn page(&mut self, markdown: &str) {
-        self.add_asked_for(Body::Answer(Document::new(markdown)));
-        self.go_to_end();
-        // A page that is higher than the window is read from its beginning.
-        let item = self.live_from - 1;
-        if self.size.0 > 0 && self.height(item) > self.size.1 {
-            self.anchor = Some(Anchor { item, row: 0 });
-        }
-    }
-
     /// Blank rows before an item. Rows of the ledger stand together; a prompt opens a chapter.
     fn gap_before(&self, index: usize) -> usize {
         if self.items[index].is_hidden {
@@ -1621,6 +1568,28 @@ pub fn one_line(text: &str) -> String {
 }
 
 /// What a tool does, in one word, and to what.
+/// What changed, as a title and a row for each file.
+pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
+    let sum = |count: fn(&Diff) -> usize| files.iter().map(|file| count(&file.diff)).sum::<usize>();
+    let (added, removed) = (sum(|diff| diff.added), sum(|diff| diff.removed));
+    let count = format::plural(files.len(), "file", "files");
+    // A few lines are read at once. Many are a list to choose from.
+    let is_open = added + removed <= MOST_OPEN;
+    let row = |Changed { verb, diff, is_binary }: Changed| Tool {
+        call_id: String::new(),
+        verb: verb.to_owned(),
+        object: diff.path.clone(),
+        state: State::Done,
+        result: if is_binary { Line::new("not text", SOFT) } else { diff.summary() },
+        detail: if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff) },
+        refused: None,
+        open: Some(is_open),
+        is_folded: false,
+        is_own: false,
+    };
+    (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
+}
+
 /// What a plan is about: its first line with words, without the signs of a heading.
 fn heading(plan: &str) -> String {
     let line = plan.lines().map(|line| line.trim_start_matches(['#', ' '])).find(|line| !line.is_empty());

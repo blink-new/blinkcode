@@ -21,4 +21,4 @@ expression: "screen(\"permission\", 40, 20)"
     2   No
     3   No, and say what to do instead
 
-        Asks first  1 agent     $0.001
+        Ask first  1 agent          2%

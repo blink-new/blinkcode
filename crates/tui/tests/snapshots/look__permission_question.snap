@@ -44,4 +44,4 @@ expression: "screen(\"permission\", 110, 44)"
 
           ↑↓ move    enter choose    esc no
 
-          deepseek-v4.1-flash  high    Asks first    1 agent           19k / 1M context    $0.001 of $2.00
+          deepseek-v4.1-flash  high    Ask first    1 agent                                  2% of context

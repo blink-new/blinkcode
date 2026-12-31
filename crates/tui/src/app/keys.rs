@@ -45,6 +45,7 @@ impl App {
     }
 
     fn key(&mut self, key: Key) {
+        self.may_move = false;
         (self.pointer, self.clicked) = (None, None);
         if let Some(action) = self.rekeying.take() {
             return self.new_key(action, key);
@@ -105,6 +106,8 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
+        } else if self.page.is_some() {
+            self.page_key(key);
         } else if self.agent_list.is_some() {
             self.agents_key(key);
         } else if self.reading.is_some() {
@@ -137,6 +140,7 @@ impl App {
 
     /// A paste is always text. It opens no list, runs no command and answers nothing.
     fn paste(&mut self, text: &str) {
+        self.may_move = false;
         if self.questions.is_armed()
             && let Some(ask) = self.questions.asked()
         {
@@ -153,7 +157,7 @@ impl App {
         if self.agent_list.is_some() && self.questions.is_empty() {
             return self.look_for_agents(text);
         }
-        self.reading = None;
+        (self.reading, self.page) = (None, None);
         self.shortcuts.forget_waiting();
         self.uncover_prompt();
         self.questions.key_pressed(self.now);
@@ -202,6 +206,10 @@ impl App {
     /// One thing at a time: stop the turn, then clear the draft, then leave.
     fn control_c(&mut self) {
         self.menu = None;
+        if self.has_page() {
+            self.page = None;
+            return;
+        }
         if self.panel_covers_prompt() {
             self.uncover_prompt();
         } else if self.covered.is_some() {
@@ -253,6 +261,9 @@ impl App {
 
     /// Paging through the conversation never touches the prompt.
     fn scroll_key(&mut self, key: Key) -> bool {
+        if self.has_page() {
+            return false;
+        }
         // A row or two of the page before stay, to go on from.
         let shown = self.places.transcript.1;
         let page = shown.saturating_sub(if shown > 6 { 2 } else { 1 }).max(1) as isize;
@@ -285,6 +296,9 @@ impl App {
     }
 
     fn scroll_with_wheel(&mut self, by: isize) {
+        if let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty()) {
+            return page.scroll(by);
+        }
         match &mut self.panel {
             Some(Panel { what: What::Takeover(_, Some(shown)), .. }) => shown.scroll(by),
             _ => self.transcript.scroll(by),
@@ -357,7 +371,8 @@ impl App {
             }
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
-                self.transcript.page(&keys_page(&self.shortcuts))
+                let keys = keys_page(&self.shortcuts);
+                self.open_words("Keys", &keys);
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
@@ -710,7 +725,7 @@ impl App {
             },
             Asked::Copy => self.copy_answer(),
             Asked::Plan => match self.plan.clone() {
-                Some(plan) => self.transcript.page(&plan),
+                Some(plan) => self.open_words("The plan you approved", &plan),
                 None => self.say("No plan was approved yet. shift+tab goes to plan mode"),
             },
             Asked::Redo => match self.redo.take() {
@@ -763,12 +778,12 @@ impl App {
         for builtin in BUILTINS {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
         }
-        self.transcript.page(&help);
+        self.open_words("Help", &help);
     }
 
     fn show_usage(&mut self) {
         let page = self.meter.page();
-        self.transcript.page(&page);
+        self.open_words("Usage", &page);
     }
 
     /// The steps of the work stand above the prompt, or go again.
@@ -1133,29 +1148,21 @@ impl App {
             menu.grows(more_come);
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), is_new);
             if !menu.has_moved() {
-                menu.selected = in_use.flatten().unwrap_or(0);
+                // A name that stands there whole is the one that is meant, also when a longer one begins like it.
+                let whole = || {
+                    menu.items.iter().position(|item| kind == Kind::Command && item.sought_name() == query)
+                };
+                menu.selected = in_use.flatten().or_else(whole).unwrap_or(0);
             }
         }
     }
 
     fn all_commands(&self) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
-            let is_mcp = builtin.name == "mcp" && !self.servers.is_empty();
-            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(
-                is_mcp
-                    || matches!(
-                        builtin.name,
-                        "model"
-                            | "effort"
-                            | "mode"
-                            | "resume"
-                            | "theme"
-                            | "view"
-                            | "diff"
-                            | "keys"
-                            | "statusline"
-                    ),
-            )
+            // Without servers there is none to name.
+            let takes_words =
+                !builtin.argument.is_empty() && (builtin.name != "mcp" || !self.servers.is_empty());
+            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(takes_words)
         });
         builtin.chain(self.custom_commands()).collect()
     }
@@ -1167,7 +1174,7 @@ impl App {
             } else {
                 "  "
             });
-            Item::new(format!("/{}", custom.name), what).that_wants_more(!custom.argument.is_empty())
+            Item::new(format!("/{}", custom.name), what).that_wants_more(true)
         })
     }
 
@@ -1275,8 +1282,12 @@ impl App {
                 self.draft.complete(menu.from, &format!("{} ", item.label.trim_start_matches('/')));
             }
             Kind::Command => {
-                self.draft.complete(menu.from, item.label.trim_start_matches('/'));
-                if may_run && !item.wants_more {
+                // Whatever can take words after it waits for them, unless its whole name was typed by hand
+                // and says enough.
+                let is_whole = menu.query == item.sought_name()
+                    && !matches!(commands::read(&item.label), Asked::Wrong(_));
+                self.draft.complete(menu.from, item.sought_name());
+                if may_run && (!item.wants_more || is_whole) {
                     self.send();
                 } else {
                     // The list of what may follow opens at once.
@@ -1413,6 +1424,7 @@ impl App {
     }
 
     pub(super) fn open(&mut self, what: What) {
+        self.page = None;
         self.panels += 1;
         let (number, in_frame) = (self.panels, false);
         self.panel = Some(Panel { what, selected: 0, quiet: Quiet::default(), number, in_frame });

@@ -74,6 +74,11 @@ impl Item {
         Self { also, ..self }
     }
 
+    /// Of a command, without its slash.
+    pub fn sought_name(&self) -> &str {
+        self.label.trim_start_matches('/')
+    }
+
     pub fn sought(&self) -> &str {
         self.also.as_deref().unwrap_or(&self.label).trim_start_matches('/')
     }

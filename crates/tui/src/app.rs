@@ -15,6 +15,7 @@ mod draw;
 mod keys;
 mod models;
 mod own_keys;
+mod pages;
 mod paying;
 mod reading;
 mod selecting;
@@ -35,10 +36,11 @@ use crate::{
     format, fuzzy,
     goals::{self, Goals},
     input::{Code, Input, Key},
-    look::{foot, frame::Place, signs},
+    look::{foot, frame::Place, signs, wordmark},
     menu::Menu,
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
+    page::{About, Page},
     payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
@@ -52,7 +54,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{Doing, Point, Transcript, View},
+    transcript::{self, Doing, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
     words::Words,
@@ -202,6 +204,16 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
+    payer: String,
+    is_signed_out: bool,
+    /// What the empty prompt suggests at the start.
+    idea: Option<String>,
+    /// What came with the version that runs for the first time.
+    news: String,
+    /// The large name may move, and since when it does.
+    may_move: bool,
+    began_to_move: Option<u64>,
     /// How long the next model is to think, while one is chosen.
     level: Option<Effort>,
     /// What the project would run, and may not yet.
@@ -248,6 +260,8 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
+    /// Something to look at, over the conversation.
+    page: Option<Page>,
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
@@ -479,6 +493,12 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: false,
+            payer: String::new(),
+            is_signed_out: false,
+            idea: None,
+            news: String::new(),
+            may_move: false,
+            began_to_move: None,
             level: None,
             held: HeldBack::default(),
             sandbox: None,
@@ -506,6 +526,7 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
+            page: None,
             receipt: None,
             redo: None,
             panel: None,
@@ -1057,6 +1078,27 @@ impl App {
         self.transcript.set_view(self.look.view);
     }
 
+    /// Who is paid for the model. `None` when nobody is signed in.
+    pub fn set_payer(&mut self, payer: Option<String>) {
+        self.is_signed_out = payer.is_none();
+        self.payer = payer.unwrap_or_default();
+    }
+
+    /// What the empty prompt suggests, from what is in the folder. Not when somebody has begun already.
+    pub fn suggest(&mut self, idea: &str) {
+        self.idea = Some(format!("Try \"{}\"", text::exact(idea)));
+    }
+
+    /// What is new since the version that ran last, in a few words.
+    pub fn set_news(&mut self, news: &str) {
+        self.news = text::exact(news).into_owned();
+    }
+
+    /// Let the large name of the first screen light up, once. A key ends it, and so does a slow line.
+    pub fn let_name_move(&mut self, may: bool) {
+        self.may_move = may;
+    }
+
     /// The session stands in the terminal's own scrollback, and not in a window of its own.
     pub fn set_inline(&mut self) {
         self.is_inline = true;
@@ -1151,14 +1193,13 @@ impl App {
             let title = since.title();
             return self.say(&format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
         }
-        let first = self.transcript.changes(&since.title(), files);
-        // Open, close, copy and search work here as they do everywhere.
-        self.read_from(first);
+        let (title, files) = transcript::changes(&since.title(), files);
+        self.open_page(Page::new(&title, About::Changes(files)));
     }
 
     /// What the session runs on, together with what only the outside knows.
     pub fn show_status(&mut self, more: &[(String, String)]) {
-        let mut page = String::from("**This session**\n\n| | |\n|---|---|\n");
+        let mut page = String::from("| | |\n|---|---|\n");
         let mut row = |name: &str, value: &str| {
             if !value.is_empty() {
                 let value = text::exact(value).replace('|', "\\|").replace('\n', " ");
@@ -1172,7 +1213,7 @@ impl App {
         row("Thinking", self.effort.map_or("", foot::effort_name));
         row("Mode", foot::mode_name(self.mode));
         more.iter().for_each(|(name, value)| row(name, value));
-        self.transcript.page(&page);
+        self.open_words("This session", &page);
     }
 
     pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {
@@ -1228,6 +1269,14 @@ impl App {
         }
         if self.is_searching() {
             times.push(Some(self.now));
+        }
+        if self.page.as_ref().is_some_and(|page| page.moves) {
+            times.push(after(self.now + 1_000 - self.now % 1_000));
+        }
+        // A choice on a page counts when it could be read.
+        times.push(self.page.as_ref().and_then(|page| page.quiet.arms_at()).and_then(after));
+        if self.may_move && self.began_to_move.is_some() {
+            times.push(after(self.now + wordmark::FRAME_MS));
         }
         if !self.options.still && self.transcript.has_moment(self.now) {
             times.push(after(self.now + 16));

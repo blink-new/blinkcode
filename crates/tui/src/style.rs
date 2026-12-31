@@ -16,6 +16,8 @@ pub enum Ink {
     Good,
     Bad,
     Warn,
+    /// The one mode that asks nothing: seen at once, and no alarm.
+    Rose,
     /// The blue of Blink itself, for large letters. As text it is [`Ink::Accent`].
     Brand,
     /// Whatever can be read on a badge.
@@ -49,6 +51,13 @@ pub enum Paper {
     Careful,
     /// The logo of Blink.
     Logo,
+    /// A cell of its large name: where it lies between the first color and the last, how far it is lit, and
+    /// how much of the gleam is on it.
+    Name {
+        at: u8,
+        lit: u8,
+        hot: u8,
+    },
     /// Its letter in one row, quieter than what happens below it.
     Icon,
     /// Badges: Blink itself, who has spoken, that something was proved, that somebody is asked, and that it went wrong.
@@ -101,3 +110,4 @@ pub const ACCENT: Style = Style::ink(Ink::Accent);
 pub const GOOD: Style = Style::ink(Ink::Good);
 pub const BAD: Style = Style::ink(Ink::Bad);
 pub const WARN: Style = Style::ink(Ink::Warn);
+pub const ROSE: Style = Style::ink(Ink::Rose);
