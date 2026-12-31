@@ -135,6 +135,7 @@ async fn hidden_folders_are_not_searched() {
         readable: vec![],
         unix_sockets: vec![],
         network: false,
+        only_hosts: None,
     };
     assert!(!bench.ok("Grep", json!({"pattern": "run"})).await.contains("secrets"));
     assert!(!bench.ok("Glob", json!({"pattern": "*.rs"})).await.contains("secrets"));

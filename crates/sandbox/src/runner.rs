@@ -223,6 +223,7 @@ mod unix {
             readable: vec![],
             unix_sockets: vec![],
             network: false,
+            only_hosts: None,
         };
         let request = CommandRequest {
             command: "exit 7".into(),
@@ -252,8 +253,15 @@ mod unix {
         }
 
         async fn confine(&self, request: &CommandRequest) -> Result<Running, String> {
-            let Confinement::Sandbox { writable, read_only, unreadable, readable, unix_sockets, network } =
-                &request.confinement
+            let Confinement::Sandbox {
+                writable,
+                read_only,
+                unreadable,
+                readable,
+                unix_sockets,
+                network,
+                only_hosts,
+            } = &request.confinement
             else {
                 return Err("it was to run without a sandbox".into());
             };
@@ -269,7 +277,11 @@ mod unix {
             }
             // Zsh puts here-documents beside this name, which is in `/tmp` otherwise.
             variables.push(("TMPPREFIX".into(), temporary.short.join("zsh").into_os_string()));
-            let grants = &self.session.options.grants;
+            // Whoever listens at a socket outside can send things on, and Docker anything.
+            let none = std::collections::BTreeSet::new();
+            let is_for_one = *network && only_hosts.is_some();
+            let grants = if is_for_one { &none } else { &self.session.options.grants };
+            let unix_sockets = if is_for_one { &[][..] } else { unix_sockets };
             let mut sockets = Vec::new();
             if grants.contains(&Grant::Docker) {
                 sockets.push(real(Path::new("/var/run/docker.sock")));
@@ -302,6 +314,8 @@ mod unix {
             shown.extend(sockets.iter().filter(|socket| socket.exists()).cloned());
             let ours = [temporary.own.clone(), cache];
             let environment = environment(&request.env, &request.cwd, Some(variables));
+            let hosts = &self.session.network;
+            let own = only_hosts.as_ref().map(|only| hosts.for_one(only));
 
             let mut why = String::new();
             for _ in 0..TRIES {
@@ -321,7 +335,7 @@ mod unix {
                     terminal: request.terminal.is_some().then_some(&theirs[0]),
                     temporary: &temporary,
                     session: &self.session.here,
-                    network: network.then_some(&self.session.network),
+                    network: network.then_some(own.as_ref().unwrap_or(hosts)),
                 };
                 let (launch, setup) = system::launch(&mut confined).await?;
                 match enter(launch, setup, theirs).await {

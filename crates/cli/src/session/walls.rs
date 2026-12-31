@@ -203,6 +203,7 @@ impl Walls {
             readable: vec![],
             unix_sockets: vec![],
             network: false,
+            only_hosts: None,
         })
     }
 }
@@ -282,6 +283,7 @@ pub mod tests {
                 readable: vec![],
                 unix_sockets: vec![],
                 network: false,
+                only_hosts: None,
             });
             let is_never = |answer| matches!(answer, Err(Refused::Never(_)));
 

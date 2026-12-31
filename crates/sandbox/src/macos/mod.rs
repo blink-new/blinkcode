@@ -46,6 +46,18 @@ struct Door {
     _proxy: Proxy,
 }
 
+impl Door {
+    fn open(hosts: &Hosts) -> io::Result<Self> {
+        let listener = DOORS.into_iter().find_map(|port| {
+            let socket = TcpSocket::new_v4().ok()?;
+            socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).ok()?;
+            Some((port, socket.listen(CALLERS_WAITING).ok()?))
+        });
+        let (port, listener) = listener.ok_or(io::ErrorKind::AddrInUse)?;
+        Ok(Self { port, _proxy: Proxy::start(listener, hosts.clone()) })
+    }
+}
+
 /// The process groups of the commands that run. They may talk to each other's servers.
 #[derive(Debug, Default, Clone)]
 struct Groups(Arc<Mutex<BTreeSet<i32>>>);
@@ -63,14 +75,7 @@ impl Session {
         if let Some(door) = &*door {
             return Ok(door.port);
         }
-        let listener = DOORS.into_iter().find_map(|port| {
-            let socket = TcpSocket::new_v4().ok()?;
-            socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).ok()?;
-            Some((port, socket.listen(CALLERS_WAITING).ok()?))
-        });
-        let (port, listener) = listener.ok_or(io::ErrorKind::AddrInUse)?;
-        *door = Some(Door { port, _proxy: Proxy::start(listener, hosts.clone()) });
-        Ok(port)
+        Ok(door.insert(Door::open(hosts)?).port)
     }
 }
 
@@ -78,19 +83,22 @@ const CALLERS_WAITING: u32 = 128;
 
 pub struct Setup {
     groups: Groups,
+    /// Of a command that has one for itself. It closes when the command ends.
+    door: Option<Door>,
 }
 
 /// Seatbelt holds for a process and all it starts, for good. There is nothing to watch.
 pub struct Walls {
     groups: Groups,
     group: i32,
+    _door: Option<Door>,
 }
 
 impl Setup {
     pub async fn enter(&mut self, first: Option<i32>) -> io::Result<Option<Walls>> {
         Ok(first.map(|group| {
             self.groups.get().insert(group);
-            Walls { groups: self.groups.clone(), group }
+            Walls { groups: self.groups.clone(), group, _door: self.door.take() }
         }))
     }
 }
@@ -141,10 +149,20 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
             "(allow file-read* file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))"
         );
     }
-    policy.servers(&confined.session.groups)?;
+    let mut door = None;
+    if confined.network.is_some_and(Hosts::is_for_one) {
+        // Another command's server could send on what it is told.
+        policy.rules.push_str("(deny network-outbound (remote ip \"localhost:*\"))\n");
+    } else {
+        policy.servers(&confined.session.groups)?;
+    }
     policy.doors();
     if let Some(hosts) = confined.network {
-        let port = confined.session.open_door(hosts).await;
+        let port = if hosts.is_for_one() {
+            Door::open(hosts).map(|own| door.insert(own).port)
+        } else {
+            confined.session.open_door(hosts).await
+        };
         let port = port.map_err(|error| format!("there is no port for the proxy: {error}"))?;
         let _ = writeln!(policy.rules, "(allow network-outbound (remote ip \"localhost:{port}\"))");
         confined.reach_through(port);
@@ -164,7 +182,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         keep: vec![],
         terminal: confined.terminal.map(|_| STATUS + 1),
     };
-    Ok((launch, Setup { groups: confined.session.groups.clone() }))
+    Ok((launch, Setup { groups: confined.session.groups.clone(), door }))
 }
 
 #[derive(Default)]

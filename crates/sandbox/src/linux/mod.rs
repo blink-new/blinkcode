@@ -17,6 +17,7 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -46,6 +47,7 @@ pub struct Setup {
     /// Bubblewrap waits with the command until this is closed.
     hold: Option<OwnedFd>,
     placeholders: Option<Placeholders>,
+    net: Arc<net::Net>,
 }
 
 /// What stands around a command that runs.
@@ -53,6 +55,8 @@ pub struct Walls {
     space: Space,
     /// Last, because they are needed until the space is empty.
     _placeholders: Option<Placeholders>,
+    /// The proxy of a command that has one for itself ends with it.
+    _net: Arc<net::Net>,
 }
 
 impl Walls {
@@ -174,7 +178,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     let (program, folder) = (PathBuf::from(bwrap), PathBuf::from("/"));
     let launch = Launch { program, args, folder, keep, namespaces, ..Launch::default() };
     let status = pipe::Receiver::from_owned_fd(status).map_err(system)?;
-    Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders) }))
+    Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders), net }))
 }
 
 impl Setup {
@@ -183,7 +187,7 @@ impl Setup {
         let Some(pid) = read_pid(&mut self.status).await? else { return Ok(None) };
         let space = Space::open(pid)?;
         drop(self.hold.take());
-        Ok(Some(Walls { space, _placeholders: self.placeholders.take() }))
+        Ok(Some(Walls { space, _placeholders: self.placeholders.take(), _net: Arc::clone(&self.net) }))
     }
 }
 

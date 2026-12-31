@@ -217,6 +217,7 @@ async fn a_killed_run_leaves_nothing_for_long() {
             readable: vec![],
             unix_sockets: vec![],
             network: false,
+            only_hosts: None,
         };
         let command = "echo up; read wait".into();
         let request = CommandRequest { command, cwd, env: vec![], confinement, terminal: None };

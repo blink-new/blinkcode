@@ -23,6 +23,7 @@ use crate::{
     NetworkPolicy,
     hello::{self, Hello},
     neighbours,
+    network::OnlyHosts,
     upstream::Upstream,
 };
 
@@ -42,7 +43,7 @@ const MOST_REFUSED: usize = 100;
 /// Shared, so that a yes of the person counts at once for commands that already run, and a no
 /// for connections that are open.
 #[derive(Debug, Clone, Default)]
-pub struct Policy(Arc<Inner>);
+pub struct Policy(Arc<Inner>, Option<Arc<OnlyHosts>>);
 
 #[derive(Debug, Default)]
 struct Inner {
@@ -66,6 +67,17 @@ struct Inner {
 impl Policy {
     pub fn set(&self, rules: NetworkPolicy) {
         self.0.rules.send_replace(rules);
+    }
+
+    /// The same for one command that may reach only these hosts. What is closed to the session
+    /// stays closed to it, also later.
+    pub fn for_one(&self, hosts: &[String]) -> Self {
+        Self(Arc::clone(&self.0), Some(Arc::new(OnlyHosts::new(hosts))))
+    }
+
+    /// Then nobody else may use its way out.
+    pub fn is_for_one(&self) -> bool {
+        self.1.is_some()
     }
 
     #[cfg(test)]
@@ -94,12 +106,22 @@ impl Policy {
             .collect()
     }
 
-    fn allows(&self, host: &str) -> bool {
-        let allowed = self.0.rules.borrow().allows_domain(host);
-        if !allowed {
-            self.refuse(host);
+    /// Why it can't be reached. The person is asked about a host that only the session is missing.
+    /// For one that isn't meant for this command, their yes would change nothing.
+    fn refusal(&self, host: &str) -> Option<String> {
+        if self.1.as_ref().is_some_and(|only| !only.allows(host)) {
+            return Some(format!("{host} is not one of the hosts that this command may reach"));
         }
-        allowed
+        if self.0.rules.borrow().allows_domain(host) {
+            return None;
+        }
+        self.refuse(host);
+        Some(format!("the sandbox doesn't allow {host}. Ask the person to allow this domain"))
+    }
+
+    /// Without asking anybody.
+    fn goes_by(&self, name: &str) -> bool {
+        self.1.as_ref().is_none_or(|only| only.allows(name)) && self.0.rules.borrow().allows_domain(name)
     }
 
     /// The person is asked about it.
@@ -219,8 +241,8 @@ impl Proxy {
 /// second is what to send to whoever answers there, for a page.
 pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, Option<Vec<u8>>), String> {
     let Request { host, port, page } = request;
-    if !policy.allows(host) {
-        return Err(format!("the sandbox doesn't allow {host}. Ask the person to allow this domain"));
+    if let Some(why) = policy.refusal(host) {
+        return Err(why);
     }
     let head = page.as_ref().map(|page| page.head(None));
     #[cfg(test)]
@@ -294,9 +316,9 @@ pub async fn http(mut client: TcpStream, policy: &Policy) -> io::Result<()> {
             () = policy.ends(&hosts) => return Ok(()),
         };
         let goes = match &hello {
-            Hello::For(name) => policy.allows(name),
+            Hello::For(name) => policy.refusal(name).is_none(),
             // Whoever allows this one allows all of that network, so nobody is asked about it.
-            Hello::Hides(name) => policy.0.rules.borrow().allows_domain(name),
+            Hello::Hides(name) => policy.goes_by(name),
             Hello::Silent => true,
             Hello::Unfinished | Hello::Odd => false,
         };
