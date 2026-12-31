@@ -6,7 +6,7 @@ use std::{
     path::Path,
     ptr,
     sync::{
-        Mutex, OnceLock, PoisonError,
+        Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -43,7 +43,10 @@ struct Before {
 static BEFORE: OnceLock<Before> = OnceLock::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PAUSED: AtomicBool = AtomicBool::new(false);
-static CLOSING: OnceLock<Inbox> = OnceLock::new();
+/// Who gets the keys. One session after the other has the screen, and a console has one reader: of two
+/// each would get some of the keys.
+static NOW: Mutex<Option<Inbox>> = Mutex::new(None);
+static HAS_READER: AtomicBool = AtomicBool::new(false);
 
 const UTF8: u32 = 65001;
 /// The Alt key, whose release carries a character typed on the number pad.
@@ -54,6 +57,10 @@ static IN_HAND: Mutex<()> = Mutex::new(());
 
 pub struct System {
     kind: Kind,
+}
+
+fn now() -> MutexGuard<'static, Option<Inbox>> {
+    NOW.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn check(result: i32) -> io::Result<()> {
@@ -82,13 +89,17 @@ impl System {
         // SAFETY: a call without pointers.
         let code_page = unsafe { GetConsoleOutputCP() };
         BEFORE.get_or_init(|| Before { input: input_mode, output: output_mode, code_page });
-        CLOSING.get_or_init(|| inbox.clone());
+        *now() = Some(inbox.clone());
         let system = Self { kind };
         system.enter()?;
         // SAFETY: the handler has the right type and lives as long as the program.
         unsafe { check(SetConsoleCtrlHandler(Some(on_close), 1))? };
-        let inbox = inbox.clone();
-        thread::Builder::new().name("keyboard".into()).spawn(move || read(&inbox))?;
+        // The one before left it paused.
+        PAUSED.store(false, Ordering::SeqCst);
+        if !HAS_READER.swap(true, Ordering::SeqCst) {
+            let reader = thread::Builder::new().name("keyboard".into());
+            reader.spawn(read).inspect_err(|_| HAS_READER.store(false, Ordering::SeqCst))?;
+        }
         Ok(system)
     }
 
@@ -172,7 +183,8 @@ unsafe extern "system" fn on_close(event: u32) -> i32 {
         return 1;
     }
     restore();
-    if let Some(inbox) = CLOSING.get() {
+    let inbox = now().clone();
+    if let Some(inbox) = inbox {
         inbox.system(Message::Signal(1));
     }
     thread::sleep(Duration::from_secs(2));
@@ -221,7 +233,7 @@ pub fn write_all(mut bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn read(inbox: &Inbox) {
+fn read() {
     let input = handle(STD_INPUT_HANDLE);
     // SAFETY: zeroed records are valid values.
     let mut records = [unsafe { std::mem::zeroed::<INPUT_RECORD>() }; 256];
@@ -240,7 +252,9 @@ fn read(inbox: &Inbox) {
         // SAFETY: the array is live, and its length is the one given.
         let result =
             unsafe { ReadConsoleInputW(input, records.as_mut_ptr(), records.len() as u32, &raw mut count) };
+        let Some(inbox) = now().clone() else { continue };
         if result == 0 {
+            HAS_READER.store(false, Ordering::SeqCst);
             return inbox.system(Message::Gone);
         }
         let mut text = String::new();
