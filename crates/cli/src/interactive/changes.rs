@@ -21,6 +21,8 @@ const LARGEST_NEW: u64 = 256 * 1024;
 /// The tree without any file, which every repository knows.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+const NO_COMMITS: &str = "This repository has no commits yet";
+
 /// Calls and edits that end close together are one.
 const SETTLED: Duration = Duration::from_millis(50);
 /// Where Git takes long, it rests this many times as long before it is asked again.
@@ -79,10 +81,12 @@ async fn find(folder: &Path, since: &Since, is_trusted: bool) -> Result<Option<S
                 .into(),
         );
     }
+    let has_commits = git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_some();
     let from = match since {
+        Since::Branch if !has_commits => return Err(NO_COMMITS.into()),
         Since::Branch => branch_began(folder).await?,
         // Before the first commit everything is new.
-        _ if git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_none() => EMPTY_TREE.to_owned(),
+        _ if !has_commits => EMPTY_TREE.to_owned(),
         _ => "HEAD".to_owned(),
     };
     let diff = [&["-c", "core.quotepath=false", "diff"], &DIFF[..], &[&from, "--"]].concat();
@@ -94,6 +98,9 @@ async fn find(folder: &Path, since: &Since, is_trusted: bool) -> Result<Option<S
     let new = git(folder, &list).await.unwrap_or_default();
     for name in new.split('\0').filter(|name| !name.is_empty()).take(MOST_NEW) {
         text.push_str(&new_file(top, name));
+    }
+    if text.is_empty() && !has_commits {
+        return Err(format!("{NO_COMMITS}, and no files"));
     }
     Ok(Some(text))
 }

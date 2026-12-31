@@ -6,13 +6,14 @@
 
 use crate::{
     app::Call,
+    changes::Since,
     look::context::Context,
     markdown::Document,
     quiet::Quiet,
     server_page::ServerPage,
     settings::Settings,
     text::Line,
-    transcript::{Direction, Tool},
+    transcript::{Detail, Direction, Tool},
     usage::{Status, Usage},
 };
 
@@ -20,8 +21,8 @@ use crate::{
 pub enum About {
     /// Words that don't change while one reads, in Markdown.
     Words(Box<Document>),
-    /// Changed files. One that is open shows its lines.
-    Changes(Vec<Tool>),
+    /// Changed files.
+    Changes(Changes),
     /// The servers that bring more tools, and those that could be added.
     Servers(ServerPage),
     /// The goal, and how far it is.
@@ -44,6 +45,38 @@ pub enum About {
     Settings(Settings),
     /// What fills the conversation.
     Context(Box<Context>),
+}
+
+/// What changed since some moment, with keys for the other moments.
+#[derive(Debug)]
+pub struct Changes {
+    pub since: Since,
+    /// One that is open shows its lines.
+    pub files: Vec<Tool>,
+    /// Why there are none.
+    pub says: String,
+}
+
+impl Changes {
+    /// The other moments one can ask for, each with its key.
+    pub fn keys(&self) -> impl Iterator<Item = (char, &'static str, Since)> {
+        let all = [
+            ('c', "last commit", Since::Commit),
+            ('b', "branch", Since::Branch),
+            ('t', "last turn", Since::Turn(None)),
+        ];
+        let here = self.since.clone();
+        all.into_iter().filter(move |(.., since)| *since != here)
+    }
+
+    /// What Enter does to this file. Nothing where there is no line to show.
+    pub fn enter(&self, at: usize) -> &'static str {
+        match self.files.get(at) {
+            Some(Tool { detail: Detail::Diff(_), open, .. }) if *open == Some(true) => "fold",
+            Some(Tool { detail: Detail::Diff(_), .. }) => "unfold",
+            _ => "",
+        }
+    }
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.

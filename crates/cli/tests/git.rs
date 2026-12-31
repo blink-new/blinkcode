@@ -9,7 +9,10 @@ mod support;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 use blinkcode_testkit::{Key, Reply};
-use support::{person::open, *};
+use support::{
+    person::{open, say},
+    *,
+};
 
 /// So old that it doesn't know `--show-scope`, which came with 2.26.
 const OLD: &str =
@@ -147,4 +150,24 @@ async fn diff_shows_another_folder_only_when_this_one_is_trusted() {
     let screen = diff(&stage, &[], UNTRUSTED);
     assert!(!screen.contains("private words"), "{screen}");
     diff(&stage, &["--trust"], "+  private words");
+}
+
+/// 2F21: a repository without a commit is one, and `/diff` says what it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn diff_in_a_repository_without_a_commit() {
+    let stage = Stage::new([]).await;
+    git(stage.project.path(), &["init", "-q"]);
+    let terminal = open(&stage, &[], &[]);
+    say(&terminal, "/diff");
+    terminal.wait_for("This repository has no commits yet, and no files").unwrap();
+    stage.write("a.txt", "brand new\n");
+    say(&terminal, "/diff");
+    terminal.wait_for("+  brand new").unwrap();
+    // 2A9: from there a key leads to the branch, and what is missing is said in the same place.
+    terminal.type_text("b").unwrap();
+    terminal.wait_for("This repository has no commits yet").unwrap();
+    let screen = terminal.wait_for("c last commit").unwrap();
+    assert!(screen.contains("Changed on this branch") && !screen.contains("brand new"), "{screen}");
+    terminal.type_text("c").unwrap();
+    terminal.wait_for("+  brand new").unwrap();
 }

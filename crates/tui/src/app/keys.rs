@@ -792,11 +792,10 @@ impl App {
                 }
                 Err(why) => self.say(&why),
             },
-            Asked::Changes(Since::Turn(turn)) => match self.transcript.changes_of_turn(turn) {
-                Some(files) => self.show_files(&Since::Turn(turn), files),
-                None => self.say("There is no such turn in this session"),
-            },
-            Asked::Changes(since) => self.effects.push(Effect::Changes(since)),
+            Asked::Changes(since) => {
+                self.changes_asked = None;
+                self.look_at_changes(since);
+            }
             Asked::Keys(action) => {
                 // It stands in place of the prompt as long as it waits.
                 self.rekeying = Some(action);
