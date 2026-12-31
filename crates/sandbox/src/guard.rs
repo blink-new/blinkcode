@@ -67,12 +67,9 @@ impl Guard {
     fn new(folder: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(folder)?;
         end_what_is_left(folder);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let name = format!("{}{}-{:x}", own_names(), std::process::id(), now.as_nanos());
         // Nobody finds it before it is locked.
-        let name = format!(
-            "{}-{:x}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_nanos())
-        );
         let (draft, path) = (folder.join(format!(".{name}")), folder.join(name));
         let notes = File::options().append(true).create_new(true).mode(0o600).open(&draft)?;
         notes.try_lock()?;
@@ -187,10 +184,21 @@ impl InChild {
     }
 }
 
+/// How the names of our notes begin: with the namespace in which the numbers of processes count. A
+/// container can share `/tmp` with the computer around it, and there the same number is another
+/// process.
+fn own_names() -> String {
+    // `pid:[4026531836]`. macOS has only one.
+    let space = std::fs::read_link("/proc/self/ns/pid").unwrap_or_default();
+    let number: String = space.to_string_lossy().chars().filter(char::is_ascii_digit).collect();
+    format!("in{number}-")
+}
+
 /// Of programs that are gone and whose shell is gone too.
 fn end_what_is_left(folder: &Path) {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    for file in files.filter(|file| !file.file_name().as_bytes().starts_with(b".")) {
+    let own = own_names();
+    for file in files.filter(|file| file.file_name().as_bytes().starts_with(own.as_bytes())) {
         let _ = end_what_is_noted(&file.path());
     }
 }
@@ -365,27 +373,31 @@ mod tests {
     fn the_next_program_ends_what_nobody_ended() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path();
-        let [left, other, held] = ["left", "other", "held"].map(|name| start(folder, name));
+        let [left, other, held, away] = ["left", "other", "held", "away"].map(|name| start(folder, name));
         let running = folder.join("running");
         std::fs::create_dir(&running).unwrap();
-        let note = |name: &str, child: &Child| {
-            std::fs::write(running.join(name), format!("+0 {}\n", child.id())).unwrap();
-            File::options().write(true).open(running.join(name)).unwrap()
+        let ours = |name: &str| running.join(format!("{}{name}", own_names()));
+        let note = |file: PathBuf, child: &Child| {
+            std::fs::write(&file, format!("+0 {}\n", child.id())).unwrap();
+            File::options().write(true).open(file).unwrap()
         };
-        note("1-a", &left);
+        note(ours("1-a"), &left);
         // Noted long before this process began.
-        note("2-b", &other).set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
-        let theirs = note("3-c", &held);
+        note(ours("2-b"), &other).set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+        let theirs = note(ours("3-c"), &held);
         theirs.lock().unwrap();
+        // Of a container, where this number means another process.
+        note(running.join("in1-4-d"), &away);
         end_what_is_left(&running);
         assert!(ends(left));
         let end = Instant::now() + Duration::from_secs(10);
-        while running.join("1-a").exists() && Instant::now() < end {
+        while ours("1-a").exists() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
         }
         std::thread::sleep(Duration::from_millis(300));
         assert!(goes_on(other), "it has the number of one that is gone");
         assert!(goes_on(held), "its program lives");
-        assert_eq!(std::fs::read_dir(&running).unwrap().count(), 1);
+        assert!(goes_on(away), "nobody here knows what the number means there");
+        assert_eq!(std::fs::read_dir(&running).unwrap().count(), 2);
     }
 }

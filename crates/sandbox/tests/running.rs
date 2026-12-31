@@ -292,7 +292,7 @@ async fn be_killed(step: &str) {
     eventually("all to run", || names.iter().all(|name| cwd.join(name).exists())).await;
     if step.contains("guard") {
         // Nobody else has this in its arguments.
-        let guard = format!("running/{}-", std::process::id());
+        let guard = format!("running/in[0-9]*-{}-", std::process::id());
         let ended = std::process::Command::new("pkill").args(["-KILL", "-f", &guard]).status().unwrap();
         assert!(ended.success());
         tokio::time::sleep(Duration::from_millis(50)).await;
