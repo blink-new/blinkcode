@@ -56,20 +56,21 @@ async fn thoughts_are_folded_until_somebody_opens_them() {
 }
 
 /// F-0659: a whole piece of work with a question, for a screen reader. Every state has its words, and
-/// what was written once is never touched again.
+/// what was written once is never touched again. On Windows the console adds codes of its own.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
 async fn the_plain_screen_only_adds_lines_of_words() {
     let run = Reply::tool_calls(&[("c1", "Bash", json!({"command": "echo made > made"}))]);
     let stage = Stage::new([run, Reply::text("It is made.")]).await;
     let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
     terminal.wait_for("/help lists the commands").unwrap();
-    terminal.type_text("make it\n").unwrap();
+    terminal.type_text("make it\r").unwrap();
     terminal.wait_for("Type yes to allow it once").unwrap();
     // Nobody can have read it before that.
     std::thread::sleep(std::time::Duration::from_millis(600));
-    terminal.type_text("yes\n").unwrap();
+    terminal.type_text("yes\r").unwrap();
     terminal.wait_for("It is made.").unwrap();
-    terminal.type_text("/exit\n").unwrap();
+    terminal.type_text("/exit\r").unwrap();
     let mut terminal = terminal;
     assert_eq!(terminal.wait_for_exit().unwrap(), 0);
     assert!(stage.project.path().join("made").exists());
