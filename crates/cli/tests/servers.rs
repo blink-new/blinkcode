@@ -280,7 +280,7 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     std::fs::write(&local, text.replace(&web.url("/"), &other.url("/"))).unwrap();
     let ended = stage.end(keychain.command(stage, &["mcp", "list"]), None).await;
     assert!(other.seen().is_empty(), "{:?}", other.seen());
-    assert!(!ended.stdout.contains("web: works"), "{}", ended.stdout);
+    assert!(!ended.stdout.contains("web: connected"), "{}", ended.stdout);
     std::fs::write(&local, text).unwrap();
 
     for name in ["web", "tool", "json"] {
@@ -839,8 +839,8 @@ async fn a_slow_server_holds_up_no_list() {
     done(&stage, &["mcp", "add", "--scope", "user", "slow", "--", "sleep", "600"]).await;
     done(&stage, &["mcp", "add", "--scope", "user", "quick", "--", &test_server(), "good"]).await;
     let shown = done(&stage, &["mcp", "list"]).await.stdout;
-    assert!(shown.starts_with("quick: works, "), "the quick one comes first: {shown}");
-    assert!(shown.contains("slow: no answer after 10 s"), "{shown}");
+    assert!(shown.starts_with("quick: connected, "), "the quick one comes first: {shown}");
+    assert!(shown.contains("slow: no response after 10 s"), "{shown}");
 }
 
 /// Claude Code keeps a server for one project below its path in `~/.claude.json`. It belongs to that project here
