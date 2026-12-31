@@ -3,9 +3,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use blinkcode_api::holds_a_home;
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
@@ -25,6 +26,8 @@ use crate::{models, presence, usage::spent};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
+/// A list that takes longer than this has enough to choose from.
+const LONGEST_WALK: Duration = Duration::from_secs(10);
 
 pub struct Folder {
     path: PathBuf,
@@ -77,6 +80,7 @@ impl Host for Folder {
     /// What the ignore files hide stays hidden unless the settings say otherwise, and `.git` always. Other dotfiles are shown.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut piece = Vec::new();
+        let began = Instant::now();
         let settings = look::load(&self.path).ok();
         let hides = settings.is_none_or(|all| all.settings().screen.respect_gitignore != Some(false));
         let walk = WalkBuilder::new(&self.path)
@@ -87,10 +91,12 @@ impl Host for Folder {
             .git_exclude(hides)
             .git_global(hides)
             .parents(hides)
+            // What lies deeper in a home is found by its path.
+            .max_depth(holds_a_home(&self.path).then_some(1))
             .filter_entry(|entry| entry.file_name() != ".git")
             .build();
         // A folder that can't be read has no files to offer.
-        for entry in walk.flatten() {
+        for entry in walk.flatten().take_while(|_| began.elapsed() < LONGEST_WALK) {
             let Ok(path) = entry.path().strip_prefix(&self.path) else { continue };
             if path.as_os_str().is_empty() {
                 continue;
