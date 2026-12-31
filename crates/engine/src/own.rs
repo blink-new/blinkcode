@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Does,
     calls::{Ready, masked},
-    checks::only_tells_git,
+    checks::{hides_a_check, only_tells_git},
     host::{AgentHost, Input},
 };
 
@@ -54,9 +54,11 @@ impl AgentHost {
         let outcome = self.drive_own(&id, &command, &held.stop).await;
         let was_stopped = held.stop.is_cancelled();
         drop(held);
+        let mut steps = Vec::new();
         let (output, display, exit_code, goes_on) = match outcome {
             Ok(output) => {
                 let goes_on = output.exit_code.is_none();
+                steps = output.steps;
                 (text_of(output.content), output.display, output.exit_code, goes_on)
             }
             Err(ToolError::Stopped(output)) => (text_of(output.content), output.display, None, false),
@@ -77,7 +79,8 @@ impl AgentHost {
         match exit_code {
             // Tests the person ran prove as much as those of the model.
             Some(code) => {
-                self.shared.evidence.ran(&command, code, &output, began, changes, started.elapsed());
+                let took = started.elapsed();
+                self.shared.evidence.ran(&command, (code, &steps), &output, began, changes, took);
             }
             None if changes => self.shared.evidence.changed(),
             None => {}
@@ -111,6 +114,7 @@ impl AgentHost {
         let (live, mut pieces) = mpsc::unbounded_channel();
         let mut context = self.context(id, live, stop);
         context.confinement = Confinement::None;
+        context.notes_steps = hides_a_check(command);
         context.commands = shell.commands;
         context.session = Arc::new(ForPerson(Arc::clone(self)));
         let input = shell.run.prepare(json!({"command": command, "timeout": LONGEST}))?;

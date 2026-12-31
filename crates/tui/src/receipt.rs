@@ -22,7 +22,8 @@ pub fn hides(receipt: &Receipt) -> bool {
 
 /// When the head of the window says what changed (`is_told`), the receipt doesn't say it again.
 pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width: usize, out: &mut Vec<Line>) {
-    let has_proof = !receipt.checks.is_empty() || !receipt.unproved.is_empty() || receipt.review.is_some();
+    let has_words = !receipt.unproved.is_empty() || !receipt.unknown.is_empty();
+    let has_proof = !receipt.checks.is_empty() || has_words || receipt.review.is_some();
     let told = Receipt { files: FileCount::default(), ..receipt.clone() };
     let rest = if is_told { &told } else { receipt };
     if !has_proof {
@@ -70,6 +71,9 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
     }
     for claim in &receipt.unproved {
         say("Unchecked", WARN, claim);
+    }
+    for what in &receipt.unknown {
+        say("Not known", SOFT, what);
     }
     let has_failed = receipt.checks.iter().any(|check| check.exit_code != 0);
     out[first].sign = Some(match receipt.checks.is_empty() {
@@ -160,6 +164,7 @@ pub fn is_all_proved(receipt: &Receipt) -> bool {
     !receipt.checks.is_empty()
         && receipt.checks.iter().all(|check| check.exit_code == 0)
         && receipt.unproved.is_empty()
+        && receipt.unknown.is_empty()
         && receipt.review.as_ref().is_none_or(|review| review.passed)
 }
 

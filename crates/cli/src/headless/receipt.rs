@@ -20,6 +20,7 @@ pub fn lines(receipt: &Receipt) -> Vec<String> {
         lines.push(line);
     }
     lines.extend(receipt.unproved.iter().map(|claim| format!("Not proved: {}", one_line(claim))));
+    lines.extend(receipt.unknown.iter().map(|what| format!("Not known: {}", one_line(what))));
     if let Some(review) = &receipt.review {
         let word = if review.passed { "Review: passed" } else { "Review: problems" };
         lines.push(format!("{word}. {}", one_line(&review.summary)));
@@ -78,6 +79,7 @@ mod tests {
         let receipt = Receipt {
             checks: vec![check("cargo test\n  --all", 0), check("cargo clippy\u{1b}[2J", 101)],
             unproved: vec!["The build is clean".into()],
+            unknown: vec!["whether the tests passed, because the command hides it".into()],
             review: Some(Review { passed: false, summary: "A date in the past panics.".into() }),
             not_reviewed: None,
             files: FileCount { changed: 2, created: 1, lines_added: 5, ..FileCount::default() },
@@ -90,6 +92,7 @@ mod tests {
                 "Proved: cargo test --all, exit 0",
                 "Failed: cargo clippy [2J, exit 101",
                 "Not proved: The build is clean",
+                "Not known: whether the tests passed, because the command hides it",
                 "Review: problems. A date in the past panics.",
                 "2 files changed, 1 file new, +5 -0, $0.1234, 84% of the input from the cache",
             ]

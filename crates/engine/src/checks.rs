@@ -17,6 +17,16 @@ pub(crate) enum Kind {
     Lint,
 }
 
+impl Kind {
+    pub fn passed(self) -> &'static str {
+        match self {
+            Self::Tests => "the tests passed",
+            Self::Build => "the build passed",
+            Self::Lint => "the linter passed",
+        }
+    }
+}
+
 /// How a line of shell says what one of its checks found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Found {
@@ -55,8 +65,9 @@ pub(crate) fn checks_in(line: &str) -> Vec<Found> {
             Joint::Then => errexit,
             Joint::Pipe => pipefail,
             Joint::Or | Joint::Background => false,
-        }) && !parts[..at].iter().any(|(_, joint)| *joint == Joint::Or);
-        for inner in checks_of(&words) {
+        }) && !words.first().is_some_and(|word| ASKS.contains(&word.as_str()))
+            && !parts[..at].iter().any(|(_, joint)| *joint == Joint::Or);
+        for inner in found_in(part) {
             let new = Found { kind: inner.kind, shown: shown && inner.shown };
             match found.iter_mut().find(|other| other.kind == new.kind) {
                 Some(other) => other.shown |= new.shown,
@@ -65,6 +76,168 @@ pub(crate) fn checks_in(line: &str) -> Vec<Found> {
         }
     }
     found
+}
+
+/// Programs and words after which a line isn't a row of commands that run one after the other, each once at most, or
+/// that would see how we look at it.
+const NOT_STRAIGHT: [&str; 25] = [
+    "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "select",
+    "function", "{", "}", "[[", "!", "coproc", "trap", "shopt", "eval", "exec", "return", "break",
+];
+
+/// Commands with pipes between them, and what stands behind the last one.
+struct Pipe {
+    parts: Vec<String>,
+    joint: Joint,
+}
+
+/// A line without loops, conditions and the like. `None` for any other, and for one that can't be read for sure.
+fn straight(line: &str) -> Option<Vec<Pipe>> {
+    // Where the shell keeps what it noted.
+    if line.contains("__steps") {
+        return None;
+    }
+    let (mut pipes, mut parts) = (Vec::new(), Vec::new());
+    for (part, joint) in split(line)? {
+        let part = part.trim().to_owned();
+        let words = words_of(&part);
+        let first = words.first()?;
+        let traces = |word: &String| {
+            matches!(word.as_str(), "xtrace" | "functrace")
+                || word.starts_with('-') && word.contains(['x', 'T'])
+        };
+        // `((n++))`, and `list=(a b)`. A group of its own is one part.
+        let is_odd = if part.starts_with('(') {
+            part.starts_with("((")
+        } else {
+            part.split_whitespace().skip(1).any(|word| word.starts_with('(')) || part.contains("=(")
+        };
+        if joint == Joint::Background
+            || NOT_STRAIGHT.contains(&first.as_str())
+            || first.ends_with("()")
+            || first == "set" && words.iter().any(traces)
+            || is_odd
+        {
+            return None;
+        }
+        parts.push(part);
+        if joint != Joint::Pipe {
+            pipes.push(Pipe { parts: std::mem::take(&mut parts), joint });
+        }
+    }
+    // The shell notes nothing before a group, so it can't be told apart from what came before it.
+    let has_commands = |pipe: &Pipe| pipe.parts.iter().any(|part| !part.starts_with('('));
+    (parts.is_empty() && pipes.iter().skip(1).all(has_commands)).then_some(pipes)
+}
+
+/// A line that is one part of another: `(cd a && npm test)` or `out=$(npm test)`. It ends as that line does.
+fn inner_of(part: &str) -> Option<&str> {
+    let part = without_redirects(part.trim());
+    if let Some(rest) = part.strip_prefix('(') {
+        return rest.strip_suffix(')');
+    }
+    let (name, value) = part.split_once('=')?;
+    let is_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let value = value.strip_prefix('"').and_then(|value| value.strip_suffix('"')).unwrap_or(value);
+    value.strip_prefix("$(").filter(|_| is_name)?.strip_suffix(')')
+}
+
+/// The checks in one part of a line.
+fn found_in(part: &str) -> Vec<Found> {
+    inner_of(part).map_or_else(|| checks_of(&words_of(part)), checks_in)
+}
+
+/// `npm test 2>&1` is `npm test`.
+fn without_redirects(part: &str) -> &str {
+    static REDIRECTS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?:\s*(?:&|\d)?[<>]{1,2}\s*(?:&\d|'[^']*'|"[^"]*"|[^\s'"`;|&<>()]+))+\s*$"#)
+            .expect("the pattern is valid")
+    });
+    REDIRECTS.find(part).map_or(part, |found| part[..found.start()].trim_end())
+}
+
+/// Whether it may stop reading before the end. The program in front of it can die of that, however its work went.
+fn stops_early(part: &str) -> bool {
+    let words = words_of(part);
+    let has = |letters: &[char]| words.iter().any(|word| word.starts_with('-') && word.contains(letters));
+    match words.first().map(|word| program(word)) {
+        Some("head" | "less" | "more") => true,
+        Some("grep" | "rg") => has(&['q', 'm']),
+        Some("sed") => part.contains('q'),
+        Some("awk") => part.contains("exit"),
+        _ => false,
+    }
+}
+
+/// A check by itself, with the exit code that was its own. When that says nothing, it isn't `shown`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Ended {
+    pub command: String,
+    pub exit_code: i32,
+    pub found: Vec<Found>,
+}
+
+/// Whether the shell has to say how a check in this line ended, because the end of the line doesn't.
+pub(crate) fn hides_a_check(line: &str) -> bool {
+    let known = checks_in(line);
+    let has_check =
+        |pipes: Vec<Pipe>| pipes.iter().flat_map(|pipe| &pipe.parts).any(|part| !found_in(part).is_empty());
+    (known.is_empty() || known.iter().any(|found| !found.shown)) && straight(line).is_some_and(has_check)
+}
+
+/// The checks that ran in a line, each with its own exit code, by what the shell noted
+/// ([`ToolOutput::steps`](blinkcode_api::ToolOutput::steps)). None when that doesn't fit the line.
+pub(crate) fn ended_in(line: &str, steps: &[Vec<i32>]) -> Vec<Ended> {
+    if steps.is_empty() {
+        return Vec::new();
+    }
+    let mut folders = String::new();
+    let mut ended = Vec::new();
+    for (part, exit_code, is_own) in
+        straight(line).and_then(|pipes| followed(pipes, steps)).unwrap_or_default()
+    {
+        let mut found: Vec<_> = found_in(&part).into_iter().filter(|found| found.shown).collect();
+        found.iter_mut().for_each(|found| found.shown = is_own);
+        if part.starts_with("cd ") {
+            folders.push_str(&format!("{part} && "));
+        } else if !found.is_empty() {
+            let alone = without_redirects(inner_of(&part).unwrap_or(&part));
+            ended.push(Ended { command: format!("{folders}{}", alone.trim()), exit_code, found });
+        }
+    }
+    ended
+}
+
+/// Walks the line as the shell did, and gives every part that ran with its exit code, and whether that says how its own
+/// work went. `None` when the shell did anything else than the line looks like.
+fn followed(pipes: Vec<Pipe>, steps: &[Vec<i32>]) -> Option<Vec<(String, i32, bool)>> {
+    let (mut ended, mut begun, mut runs, mut last) = (Vec::new(), 0, true, 0);
+    for Pipe { parts, joint } in pipes {
+        if runs {
+            begun += parts.iter().filter(|part| !part.starts_with('(')).count();
+            let (code, each) = steps.get(begun)?.split_first()?;
+            // Nothing began after this but our own two notes at the end.
+            let is_over = steps.len() == begun + 2;
+            if each.len() == parts.len() {
+                let stop = parts.iter().rposition(|part| stops_early(part)).unwrap_or_default();
+                let own = |at: usize, code: i32| code == 0 || at >= stop;
+                let parts = parts.into_iter().zip(each).enumerate();
+                ended.extend(parts.map(|(at, (part, code))| (part, *code, own(at, *code))));
+            } else if !(is_over && parts[0].starts_with("exit")) {
+                return None;
+            }
+            if is_over {
+                return Some(ended);
+            }
+            last = *code;
+        }
+        runs = match joint {
+            Joint::And => last == 0,
+            Joint::Or => last != 0,
+            _ => true,
+        };
+    }
+    None
 }
 
 /// Takes a line apart where the shell does. `None` for what can't be read for sure.
@@ -194,6 +367,9 @@ fn words_of(part: &str) -> Vec<String> {
     words
 }
 
+/// What stands behind them only decides how the line goes on. Its exit code is never that of the line.
+const ASKS: [&str; 4] = ["if", "elif", "while", "until"];
+
 /// Programs that run the command behind them.
 const WRAPPERS: [&str; 21] = [
     "env",
@@ -227,7 +403,7 @@ fn unwrapped(words: &[String]) -> Option<Vec<&str>> {
         let sets_variable = first.split_once('=').is_some_and(|(name, _)| {
             !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
-        if sets_variable || matches!(*first, "!" | "{" | "then" | "do") {
+        if sets_variable || ASKS.contains(first) || matches!(*first, "!" | "{" | "then" | "else" | "do") {
             // `! cargo test` turns the result around.
             if *first == "!" {
                 return None;
@@ -499,7 +675,7 @@ pub(crate) fn goes_on_after_checks(line: &str) -> bool {
         "[",
     ];
     let parts = split(line).unwrap_or_default();
-    let is_check = |(part, _): &(String, Joint)| !checks_of(&words_of(part)).is_empty();
+    let is_check = |(part, _): &(String, Joint)| !found_in(part).is_empty();
     let Some(last) = parts.iter().rposition(is_check) else { return false };
     let may_change = |at: usize| {
         // What a check prints is often kept in a file. That is a report, and none of the work.
@@ -507,7 +683,16 @@ pub(crate) fn goes_on_after_checks(line: &str) -> bool {
             return false;
         }
         let part = parts[at].0.replace("2>&1", "").replace(">/dev/null", "").replace("> /dev/null", "");
+        let part = part.replace(">&2", "");
         let words = words_of(&part);
+        // `code=$?` keeps a number, and changes no file.
+        if words.len() == 1
+            && words[0].contains('=')
+            && unwrapped(&words).is_none()
+            && !part.contains(['(', '`'])
+        {
+            return false;
+        }
         let name = unwrapped(&words).map(|words| program(words[0]).to_owned()).unwrap_or_default();
         part.contains('>') || !ONLY_SAY.contains(&name.as_str())
     };
@@ -805,6 +990,22 @@ const LANGUAGES: &[Language] = &[
     },
 ];
 
+/// What an answer still claims after it was asked for proof: the claims of what was added to it, and those of the
+/// first one that the addition says nothing about.
+pub(crate) fn claims_after(first: &str, added: &str) -> Vec<(Kind, String)> {
+    let mut claims_now = claims(added);
+    let lower = added.to_lowercase();
+    let speaks_of = |kind: Kind| {
+        let names = |language: &&Language| {
+            language.subjects.iter().any(|(of, names)| *of == kind && language.has(names, &lower))
+        };
+        LANGUAGES.iter().any(|language| names(&language))
+    };
+    let silent = claims(first).into_iter().filter(|(kind, _)| !speaks_of(*kind));
+    claims_now.extend(silent);
+    claims_now
+}
+
 /// The sentences of an answer that say a check was made and was good.
 pub(crate) fn claims(answer: &str) -> Vec<(Kind, String)> {
     let mut claims: Vec<(Kind, String)> = Vec::new();
@@ -954,6 +1155,9 @@ mod tests {
             "cargo test &",
             "true || cargo test",
             "cargo test\nls",
+            "if cargo test; then echo ok; fi",
+            "set -e; if cargo test; then echo ok; fi",
+            "bash -c 'cargo test | tail'",
         ] {
             assert_eq!(checks_in(line), [Found { kind: Tests, shown: false }], "{line}");
         }
@@ -962,6 +1166,87 @@ mod tests {
         assert_eq!(shows("cargo clippy; cargo test"), [Tests]);
         assert_eq!(shows("cargo build && cargo test && echo ok"), [Build, Tests]);
         assert_eq!(shows("cargo test\n"), [Tests]);
+        assert_eq!(shows("(cd a && cargo test) 2>&1"), [Tests]);
+    }
+
+    /// Each check with its own exit code, from what bash noted before each command of the line.
+    #[test]
+    fn a_hidden_check_is_found_by_the_steps_of_the_shell() {
+        let tests = [Found { kind: Tests, shown: true }];
+        let steps = |text: &str| -> Vec<Vec<i32>> {
+            text.split('/').map(|step| step.split(' ').map(|code| code.parse().unwrap()).collect()).collect()
+        };
+        for (line, noted, command, code) in [
+            ("npm test 2>&1 | tail -20", "0/0 0/0 3 0/0 3 0", "npm test", 3),
+            ("npm test 2>&1 | tail -20", "0/0 0/0 0 0/0 0 0", "npm test", 0),
+            (
+                "npm test > /tmp/a.log 2>&1; code=$?; tail -5 /tmp/a.log; echo \"exit $code\"",
+                "0/3 3/0 0/0 0/0 0/0 0",
+                "npm test",
+                3,
+            ),
+            (
+                "cd web && CI=1 npm test | tee out.txt | tail -1; echo ${PIPESTATUS[0]}",
+                "0/0 0/0 0/0 0/0 1 0 0/0 0/0 0",
+                "cd web && CI=1 npm test",
+                1,
+            ),
+            ("(cd web && npm test) 2>&1 | tail -1", "0/0 3 0/0 3 0", "cd web && npm test", 3),
+            ("out=$(npm test 2>&1); echo \"$out\" | tail -3", "0/3 3/3 3/0 0 0/0 0 0", "npm test", 3),
+            ("npm test || true", "0/3 3/0 0/0 0", "npm test", 3),
+            ("npm test && echo ok || echo bad", "0/0 0/0 0/0 0", "npm test", 0),
+            ("npm test | cat; exit ${PIPESTATUS[0]}", "0/0 0/0 3 0/3 3 0/3 3 0", "npm test", 3),
+            ("set -e; npm test | tail -1; false; echo never", "0/0 0/0 0/0 3 0/1 1/1 1", "npm test", 3),
+        ] {
+            assert!(hides_a_check(line), "{line}");
+            let wanted = Ended { command: command.into(), exit_code: code, found: tests.to_vec() };
+            assert_eq!(ended_in(line, &steps(noted)), [wanted], "{line}");
+        }
+        // Whoever reads only the first lines can be the death of the tests, but nobody passes by mistake.
+        for (code, shown) in [(0, true), (1, false), (141, false)] {
+            let ended =
+                ended_in("npm test | head -5", &[vec![0], vec![0], vec![0, code, 0], vec![0, code, 0]]);
+            assert_eq!((ended.len(), ended[0].found[0].shown), (1, shown), "{code}");
+        }
+        // Two in a line, and the second one never ran.
+        let line = "npm run build | tail && npm test | tail";
+        let codes = |noted: &str| -> Vec<_> {
+            let ended = ended_in(line, &steps(noted));
+            ended.into_iter().map(|check| (check.command, check.exit_code)).collect()
+        };
+        let (build, test) = ("npm run build".to_owned(), "npm test".to_owned());
+        assert_eq!(codes("0/0 0/0 2 0/0 2 0/0 1 0/0 1 0"), [(build.clone(), 2), (test, 1)]);
+        assert_eq!(codes("0/0 0/1 2 1/1 2 1"), [(build, 2)]);
+        // What doesn't fit the line proves nothing, and neither does a line that says so by itself.
+        for noted in ["0/0 0/0 3 0", "0/0 0/3 3/3 3", "0/0 0/0 0/0 3 0/0 3 0/0 0/0 0", "0/0/0/0"] {
+            assert_eq!(ended_in("npm test 2>&1 | tail -20", &steps(noted)), [], "{noted}");
+        }
+        for line in [
+            "npm test",
+            "cargo build && cargo test",
+            "ls | tail",
+            "npm test & wait",
+            "if npm test; then echo ok; fi",
+            "for i in 1 2; do npm test; done | tail",
+            "set -x; npm test | tail",
+            "trap 'echo bye' EXIT; npm test | tail",
+            "npm test; (echo a)",
+            "f() { npm test; }; f | tail",
+            "! npm test | tail",
+            "npm test | tail; unset __steps",
+        ] {
+            assert!(!hides_a_check(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn what_an_answer_still_claims_after_it_was_asked() {
+        let claims = |added: &str| -> Vec<String> {
+            claims_after("Done. All tests pass.", added).into_iter().map(|(_, claim)| claim).collect()
+        };
+        assert_eq!(claims("I did not run the tests."), Vec::<String>::new(), "it takes that back");
+        assert_eq!(claims("As I said."), ["All tests pass."]);
+        assert_eq!(claims("The tests pass, really."), ["The tests pass, really."]);
     }
 
     #[test]
@@ -1049,6 +1334,8 @@ mod tests {
             "cargo test; ./generate.sh",
             "pytest && echo 'x = 1' > src/x.py",
             "pytest | tail -5 && mv a.py b.py",
+            "(cd a && pytest) | tail -5; mv a.py b.py",
+            "pytest > /tmp/a; code=$(rm -v b.py)",
         ] {
             assert!(goes_on_after_checks(line), "{line}");
         }
@@ -1058,6 +1345,7 @@ mod tests {
             "pytest 2>&1 | tee report.txt",
             "pytest > out.txt; tail -3 out.txt",
             "cargo test 2>&1 && echo ok",
+            "pytest > /tmp/a 2>&1; code=$?; tail -5 /tmp/a; echo \"exit $code\" >&2",
             "ls",
         ] {
             assert!(!goes_on_after_checks(line), "{line}");
