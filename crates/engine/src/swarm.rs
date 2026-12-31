@@ -99,10 +99,10 @@ impl SwarmDesk {
     }
 
     pub fn order(&mut self, host: &Arc<AgentHost>, mut order: SwarmOrder) {
-        let say = |text: &str| host.emit(EventBody::Notice { text: text.into() });
         let starts = matches!(order, SwarmOrder::Start { .. } | SwarmOrder::GoOn { .. });
         if starts && host.mode() == PermissionMode::Plan {
-            return say("In plan mode nobody changes a file, not even in a copy. Choose another mode first.");
+            let why = "In plan mode nobody changes a file, not even in a copy. Choose another mode first.";
+            return refuse(host, why.into());
         }
         if let SwarmOrder::Plan { options, .. } = &mut order {
             // The model the person uses now, which may have changed since the last swarm.
@@ -110,7 +110,7 @@ impl SwarmDesk {
         }
         match self.open(host) {
             Some(orders) => drop(orders.send(order)),
-            None => say("This session can't have a swarm."),
+            None => refuse(host, "This session can't have a swarm.".into()),
         }
     }
 
@@ -150,6 +150,11 @@ impl SwarmDesk {
         }
         Some(text)
     }
+}
+
+/// Tells the person, or their script, that an order isn't followed.
+fn refuse(host: &AgentHost, why: String) {
+    host.emit(EventBody::Error { kind: ErrorKind::BadRequest, message: why, url: None });
 }
 
 struct Team {
@@ -326,7 +331,7 @@ impl Crew for Team {
     }
 
     fn refuse(&self, why: String) {
-        self.host.emit(EventBody::Error { kind: ErrorKind::BadRequest, message: why, url: None });
+        refuse(&self.host, why);
     }
 
     fn model(&self, name: &str) -> Result<String, String> {

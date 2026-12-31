@@ -234,6 +234,17 @@ async fn the_model_of_the_workers_is_looked_at_before_anything_is_paid() {
     assert!(planned.stdout.contains("workers test/small"), "{}\n{}", planned.stdout, planned.stderr);
 }
 
+/// In plan mode there is a plan, and no more than that. The program says why and ends.
+#[tokio::test]
+async fn in_plan_mode_nothing_is_started() {
+    let stage = three_broken().await;
+    proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
+    let ended = swarm(&stage, &["Repair all", "--yes", "--permission-mode", "plan"]).await;
+    assert_eq!(ended.code, Some(1), "{}", ended.stderr);
+    assert!(ended.stderr.contains("In plan mode nobody changes a file"), "{}", ended.stderr);
+    assert_eq!(stage.asked().len(), 1, "only the lead was asked");
+}
+
 /// Hooks that say something, before a plan is there and after it, are no answer to the person's order.
 #[cfg(unix)]
 #[tokio::test]
