@@ -8,7 +8,7 @@ use blinkcode_engine::{
     SessionOptions, Verdict,
 };
 use blinkcode_models::Providers;
-use blinkcode_protocol::{Effort, Masker, RuleScope};
+use blinkcode_protocol::{Effort, RuleScope};
 use blinkcode_store::{ChangeLimits, SessionWriter};
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
