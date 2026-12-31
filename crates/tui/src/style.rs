@@ -77,3 +77,5 @@ pub const ACCENT: Style = Style::ink(Ink::Accent);
 pub const GOOD: Style = Style::ink(Ink::Good);
 pub const BAD: Style = Style::ink(Ink::Bad);
 pub const WARN: Style = Style::ink(Ink::Warn);
+/// What the person runs themselves.
+pub const OWN: Style = Style::ink(Ink::Keyword);

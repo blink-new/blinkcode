@@ -56,6 +56,24 @@ pub fn is_all_proved(receipt: &Receipt) -> bool {
         && receipt.review.as_ref().is_none_or(|review| review.passed)
 }
 
+/// The key that takes the turn back, and what it does.
+pub const UNDO: &str = "u undo";
+
+/// `3 changed, 1 deleted  +40 −2`, or nothing when nothing changed.
+pub fn in_short(files: &FileCount) -> String {
+    let counts = [(files.changed, "changed"), (files.created, "new"), (files.deleted, "deleted")];
+    let parts = counts.iter().filter(|(count, _)| *count > 0);
+    let mut out: Vec<_> = parts.map(|(count, name)| format!("{} {name}", format::count(*count))).collect();
+    if let Some(last) = out.last_mut() {
+        for (count, sign) in [(files.lines_added, '+'), (files.lines_removed, '−')] {
+            if count > 0 {
+                last.push_str(&format!("  {sign}{}", format::count(count)));
+            }
+        }
+    }
+    out.join(", ")
+}
+
 /// `3 changed, 1 deleted  +40 −2   u undo` on the left, the price on the right.
 fn total(receipt: &Receipt, ms: u64, width: usize) -> Line {
     let files = &receipt.files;
@@ -72,7 +90,8 @@ fn total(receipt: &Receipt, ms: u64, width: usize) -> Line {
         if files.lines_removed > 0 {
             line.push(&format!("  −{}", format::count(files.lines_removed)), BAD);
         }
-        line.push("   u undo", SOFT);
+        line.push("   ", TEXT);
+        line.push(UNDO, SOFT);
     }
     let mut right = Line::new(&format::took(ms), SOFT);
     if let Some(rate) = receipt.usage.cache_hit_rate() {

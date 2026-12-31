@@ -23,25 +23,37 @@ pub fn rows(
     width: usize,
     height: usize,
 ) -> (Vec<Line>, usize) {
+    let choices = choices(plan);
+    // What stays and what is lost is always shown; the files that go back share the rest.
+    let exceptions = exceptions(plan, width);
+    let asked = 4
+        + usize::from(plan.prompts.is_some())
+        + exceptions.len()
+        + usize::from(!exceptions.is_empty())
+        + choices.len();
+    // Air is the first thing to go in a low window: one row is for the files.
+    let has_air = asked < height;
+    let air = |out: &mut Vec<Line>| {
+        if has_air {
+            out.push(Line::default());
+        }
+    };
     let mut out = vec![Line::new(&title(plan), TEXT.bold())];
     let prompt = text::prose(plan.prompt.trim()).replace('\n', " ");
     out.push(Line::new(&text::shorten(&format!("Back to before “{prompt}"), width.saturating_sub(1)), SOFT));
     if let Some(line) = out.last_mut() {
         line.push("”", SOFT);
     }
-    if let Some(prompts) = plan.prompts.filter(|_| height >= ROOMY) {
+    if let Some(prompts) = plan.prompts.filter(|_| has_air) {
         let what = match prompts {
             1 => "that prompt and its answer".to_owned(),
             all => format!("{all} prompts and their answers"),
         };
         out.push(Line::new(&format!("The conversation loses {what}"), SOFT));
     }
-    out.push(Line::default());
+    air(&mut out);
 
-    let choices: Vec<Choice> = choices(plan).into_iter().map(|(choice, _)| choice).collect();
-    // What stays and what is lost is always shown; the files that go back share the rest.
-    let exceptions = exceptions(plan, width);
-    let fixed = out.len() + exceptions.len() + usize::from(!exceptions.is_empty()) + 1 + choices.len();
+    let fixed = if has_air { asked } else { out.len() + exceptions.len() + choices.len() };
     let room = height.saturating_sub(fixed).max(1);
     let rows = group(plan);
     let all_listed = rows.len() <= room && plan.files.len() as u64 == plan.file_count;
@@ -56,10 +68,10 @@ pub fn rows(
         out.push(ledger("", SOFT, &more, SOFT, &Line::default(), width));
     }
     if !exceptions.is_empty() {
-        out.push(Line::default());
+        air(&mut out);
         out.extend(exceptions);
     }
-    out.push(Line::default());
+    air(&mut out);
     let mark = out.len() + selected;
     out.extend(choices::rows(&choices, selected, armed, width));
     (out, mark)
@@ -71,9 +83,6 @@ struct Row<'a> {
     file: &'a FileRewind,
     count: usize,
 }
-
-/// A lower screen is for the files and the choices alone.
-const ROOMY: usize = 12;
 
 /// Files of one folder become one row from this many on.
 const FOLD_FROM: usize = 3;
@@ -121,10 +130,10 @@ impl Row<'_> {
 }
 
 fn title(plan: &RewindPlan) -> String {
-    let files = match plan.file_count {
-        0 => "No file goes back".to_owned(),
-        files => format::plural(files as usize, "file goes back", "files go back"),
-    };
+    if plan.file_count == 0 && plan.conflicts.is_empty() && plan.uncovered.is_empty() {
+        return "No file changed since then".to_owned();
+    }
+    let files = format::plural(plan.file_count as usize, "file goes back", "files go back");
     match (plan.conflicts.len(), plan.uncovered.len()) {
         (0, 0) => format!("{files}, nothing is lost"),
         (kept, 0) => format!("{files}, {kept} {} yours", if kept == 1 { "stays" } else { "stay" }),
@@ -157,34 +166,44 @@ fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
     out
 }
 
-/// What goes back.
+/// What an answer does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Way {
-    pub files: bool,
-    pub conversation: bool,
-    /// The files that somebody else changed since, too.
-    pub also_yours: bool,
+pub enum Act {
+    Go {
+        files: bool,
+        conversation: bool,
+        /// Also what the person changed since. A copy of that is kept.
+        overwrite: bool,
+    },
+    /// Show the earlier prompts, to go back to one of them.
+    Further,
+    Leave,
 }
 
-/// The choices, and what each does. The one that does nothing is the last.
-pub fn choices(plan: &RewindPlan) -> Vec<(Choice, Option<Way>)> {
-    let way = |files, conversation| Some(Way { files, conversation, also_yours: false });
+/// The answers, the likeliest first and the way out last.
+pub fn answers(plan: &RewindPlan) -> Vec<(Choice, Act)> {
+    let go = |files, conversation, overwrite| Act::Go { files, conversation, overwrite };
     let mut out = Vec::new();
-    let has_files = plan.file_count > 0;
-    if has_files {
-        out.push((Choice::new("Undo files and conversation", "enter"), way(true, true)));
-        out.push((Choice::new("Undo only the files", ""), way(true, false)));
+    if plan.file_count == 0 && plan.conflicts.is_empty() {
+        out.push((Choice::new("Go back to there", ""), go(true, true, false)));
+    } else {
+        out.push((Choice::new("Undo files and conversation", ""), go(true, true, false)));
+        out.push((Choice::new("Undo only the files", ""), go(true, false, false)));
+        out.push((Choice::new("Undo only the conversation", ""), go(false, true, false)));
     }
-    let hint = if has_files { "" } else { "enter" };
-    out.push((Choice::new("Undo only the conversation", hint), way(false, true)));
     if !plan.conflicts.is_empty() {
         let what = if plan.conflicts.len() == 1 { "the one" } else { "those" };
         let whose = if plan.maybe_yours.is_empty() { "you changed" } else { "that may be yours" };
-        let all = Way { files: true, conversation: true, also_yours: true };
-        out.push((Choice::new(format!("Undo all, also {what} {whose} (a copy is kept)"), ""), Some(all)));
+        let label = format!("Undo all, also {what} {whose} (a copy is kept)");
+        out.push((Choice::new(label, ""), go(true, true, true)));
     }
-    out.push((Choice::new("Leave everything as it is", "esc"), None));
+    out.push((Choice::new("Go back further", ""), Act::Further));
+    out.push((Choice::new("Leave everything as it is", "esc"), Act::Leave));
     out
+}
+
+pub fn choices(plan: &RewindPlan) -> Vec<Choice> {
+    answers(plan).into_iter().map(|(choice, _)| choice).collect()
 }
 
 #[cfg(test)]

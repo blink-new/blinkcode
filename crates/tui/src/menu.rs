@@ -18,6 +18,8 @@ pub enum Kind {
     History,
     /// Prompts of this session, to go back to.
     Turn,
+    /// What completes a command of the person's own.
+    Own,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +88,11 @@ impl Menu {
         self.height = most.clamp(1, HEIGHT);
     }
 
+    /// How many fit what was typed.
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
+
     pub fn grows(&mut self, more_come: bool) {
         self.grows = (more_come || self.grows.is_some()).then_some(more_come);
     }
@@ -150,6 +157,7 @@ impl Menu {
                 (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
                 (false, Kind::History) => "Nothing like this in the history",
                 (false, Kind::Turn) => "No prompt of this session fits",
+                (false, Kind::Own) => "Nothing begins like this",
             };
             rows.push(Line::new(what, SOFT));
         }

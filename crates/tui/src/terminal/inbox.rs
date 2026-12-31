@@ -17,6 +17,7 @@ use crate::{
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand, SessionReply},
+    history::Earlier,
     trust::{HeldBack, Trusted},
 };
 
@@ -44,7 +45,11 @@ pub enum Message {
         sessions: Vec<Choice>,
     },
     /// Earlier prompts have been read.
-    History(Vec<String>),
+    History(Earlier),
+    Paths {
+        asked: u64,
+        paths: Vec<String>,
+    },
     /// With true when better ones are on their way.
     Models(Vec<Choice>, bool),
     Look(Look),
@@ -93,7 +98,7 @@ pub struct Batch {
     pub system: Vec<Message>,
     pub events: VecDeque<Event>,
     /// Lines from a person who doesn't use the full screen.
-    pub lines: Vec<String>,
+    pub lines: Vec<Vec<String>>,
     /// The engine will send nothing more.
     pub closed: bool,
     /// Whoever waits here will look at the events at a time of their own.
@@ -174,8 +179,8 @@ impl Inbox {
         self.system(Message::WithoutSandbox);
     }
 
-    pub fn line(&self, line: String) {
-        self.lock().lines.push(line);
+    pub fn lines(&self, together: Vec<String>) {
+        self.lock().lines.push(together);
         self.0.changed.notify_one();
     }
 

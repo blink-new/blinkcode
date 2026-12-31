@@ -3,6 +3,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
+    areas::{Area, Hit},
+    input::Key,
     style::{Ink, Paper, Style},
     text::{self, Line},
     theme::Theme,
@@ -112,6 +114,8 @@ pub struct Screen {
     table: Table,
     /// Where the next letter will appear, or `None` to hide the cursor.
     pub cursor: Option<(usize, usize)>,
+    /// What can be clicked in the frame that is being drawn. The last one lies on top.
+    pub areas: Vec<Area>,
     shown_cursor: Option<(usize, usize)>,
     stale: bool,
     /// Where row 0 stands in the terminal. Above 0 only rows that are in the terminal are used.
@@ -129,6 +133,7 @@ impl Screen {
             next: cells,
             table: Table::default(),
             cursor: None,
+            areas: Vec::new(),
             shown_cursor: None,
             stale: true,
             top: 0,
@@ -168,6 +173,13 @@ impl Screen {
         }
         self.next.fill(BLANK);
         self.cursor = None;
+        self.areas.clear();
+    }
+
+    /// Write a hint that names a key, at a place where a click does what the key does.
+    pub fn put_hint(&mut self, col: usize, row: usize, right: usize, text: &str, key: Key) {
+        let end = self.put(col, row, right, text, crate::style::SOFT);
+        self.areas.push(Area::new(row, col..end, Hit::Key(key)));
     }
 
     /// Write `text` at a cell. Returns the column after it. Nothing is written past `right`.
