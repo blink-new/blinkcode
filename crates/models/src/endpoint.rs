@@ -1,6 +1,6 @@
 //! Where models are, how to sign in there, and which words that place understands.
 
-use std::{collections::BTreeMap, fmt, sync::OnceLock};
+use std::{collections::BTreeMap, fmt, net::IpAddr, sync::OnceLock};
 
 use blinkcode_net::reqwest::Url;
 use blinkcode_protocol::Secret;
@@ -386,7 +386,20 @@ impl Endpoint {
     /// A server on this machine that wants no key belongs to whoever sits here. Nobody sends them a
     /// bill, so what it answers adds nothing to a total, and no price is missing.
     pub fn is_ones_own(&self) -> bool {
-        self.is_local() && matches!(self.key, Key::None)
+        self.stays_here() && matches!(self.key, Key::None)
+    }
+
+    /// Whether every address of it leads to this computer, with its variables filled in. The name
+    /// `localhost.example.com` leads elsewhere.
+    pub fn stays_here(&self) -> bool {
+        let leads_here = |address: &str| {
+            let address = self.resolve(address, "", |name| std::env::var(name).ok()).ok()?;
+            let url = Url::parse(&address).ok()?;
+            let host = url.host_str()?.trim_matches(['[', ']']);
+            Some(host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+        };
+        let mut addresses = self.addresses().peekable();
+        addresses.peek().is_some() && addresses.all(|address| leads_here(address) == Some(true))
     }
 
     /// The first form of `preferred` that this endpoint speaks, else its own first.
@@ -527,9 +540,33 @@ fn expand(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String,
     Ok(out)
 }
 
+/// Ollama on this computer passes these on to computers of its maker, who sends a bill.
+pub fn is_passed_on(model: &str) -> bool {
+    model.ends_with("-cloud") || model.ends_with(":cloud")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is counted as free, and as safe where nothing may be kept, must really be here.
+    #[test]
+    fn only_a_real_address_of_this_computer_stays_here() {
+        let at = |url: &str| Endpoint::openai_compatible("own", url).stays_here();
+        for here in ["http://localhost:1/v1", "http://127.0.0.1:1/v1", "http://127.9.9.9", "http://[::1]:1"] {
+            assert!(at(here), "{here}");
+        }
+        for elsewhere in [
+            "http://localhost.example.com/v1",
+            "https://example.com/v1?at=localhost",
+            "https://localhost@example.com/v1",
+            "http://10.0.0.1/v1",
+            "${NOBODY_SET_THIS}",
+        ] {
+            assert!(!at(elsewhere), "{elsewhere}");
+        }
+        assert!(is_passed_on("a:120b-cloud") && is_passed_on("a:cloud") && !is_passed_on("cloudy:7b"));
+    }
 
     #[test]
     fn every_preset_can_be_read_and_used() {

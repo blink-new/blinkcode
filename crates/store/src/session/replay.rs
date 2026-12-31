@@ -208,7 +208,10 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                 if let Some(EventBody::MessageAdded { message }) = record.known() {
                     let mut message = message.clone();
                     if record.seq < cleared_before {
-                        message.clear_results();
+                        message.clear_results(messages.last(), &mut |text| {
+                            let path = reader.kept_text(text);
+                            path.is_file().then(|| path.display().to_string())
+                        });
                     }
                     numbers.push(record.seq);
                     messages.push(message);

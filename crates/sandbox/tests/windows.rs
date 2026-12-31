@@ -137,6 +137,7 @@ async fn nothing_claims_to_be_confined() {
         readable: vec![],
         unix_sockets: vec![],
         network: false,
+        only_hosts: None,
     };
     assert!(matches!(runner.start(asked).await, Err(CommandError::Sandbox(_))));
     let mut asked = request(folder.path(), "echo x > ran");
