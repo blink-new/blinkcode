@@ -38,6 +38,7 @@ const DATA: [&str; 19] = [
     "cache",
     "logs",
     "history.jsonl",
+    "skills-used.json",
     "spending.json",
     "company-rules.json",
     "memory",

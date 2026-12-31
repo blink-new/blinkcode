@@ -61,6 +61,44 @@ async fn a_wrong_name_gives_the_names_there_are() {
     assert!(right.contains("Read it twice."), "{right}");
 }
 
+/// F-0127: with hundreds of skills the list stays short, whatever the model can read at once. All names
+/// are in it, words find the right one, and what was used is described from then on.
+#[tokio::test]
+async fn hundreds_of_skills_stay_a_short_list() {
+    let stage = Stage::new([]).await;
+    let filler = "It has steps, examples and hints for everything that can go wrong on the way. ".repeat(5);
+    for number in 0..250 {
+        let text = format!("---\ndescription: Subject {number}. {filler}\n---\nText {number}.\n");
+        home_file(&stage, &format!(".claude/skills/some-skill-{number}/SKILL.md"), &text);
+    }
+    let bank =
+        "---\ndescription: Use when a bank takes a payment back. Collects evidence.\n---\nAsk the bank.\n";
+    home_file(&stage, ".claude/skills/dispute/SKILL.md", bank);
+    for (id, wanted) in [("c1", "evidence for the bank"), ("c2", "dispute")] {
+        stage.model.push(Reply::tool_calls(&[(id, "Skill", json!({"skill": wanted}))]));
+    }
+    ["Done.", "Again.", "Quiet."].map(|text| stage.model.push(Reply::text(text)));
+    let ended = stage.run(&["-p", "The bank took a payment back"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let quiet = stage.run(&["-p", "go on", "--no-session-persistence"]).await;
+    assert_eq!(quiet.code, Some(0), "{}", quiet.stderr);
+
+    let asked = stage.asked();
+    let list = |request: &serde_json::Value| {
+        let text = request["messages"].to_string();
+        let from = text.find("<skills>").unwrap();
+        text[from..text.find("</skills>").unwrap()].to_owned()
+    };
+    let first = list(&asked[0]);
+    assert!(first.len() < 16_500, "{}", first.len());
+    assert!((0..250).all(|number| first.contains(&format!("some-skill-{number}"))));
+    assert!(first.contains("dispute") && !first.contains("Collects evidence"), "{first}");
+    let found = last_text(&asked[1]);
+    assert!(found.contains("- dispute: Use when a bank takes a payment back."), "{found}");
+    assert!(last_text(&asked[2]).contains("Ask the bank."), "{}", last_text(&asked[2]));
+    assert!(list(&asked[3]).contains("- dispute: Use when a bank"), "the next session has it whole");
+}
+
 /// F-0125, F-0129: `/name` is a skill, or a file in `commands`.
 #[tokio::test]
 async fn a_slash_and_a_name_start_a_skill_or_a_command() {
