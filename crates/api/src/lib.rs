@@ -10,7 +10,7 @@ mod session;
 mod tool;
 
 pub use command::{
-    CommandError, CommandOutput, CommandRequest, CommandRunner, Confinement, RunningCommand, Stream,
+    CommandError, CommandOutput, CommandRequest, CommandRunner, Confinement, LetGo, RunningCommand, Stream,
 };
 pub use files::{FileChange, FileJournal};
 pub use model::{ModelClient, ModelError, ModelStream};

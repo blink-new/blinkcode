@@ -10,7 +10,7 @@ use blinkcode_engine::{
 use blinkcode_models::Client;
 use blinkcode_protocol::{Effort, Masker, RuleScope};
 use blinkcode_store::ChangeLimits;
-use blinkcode_tools::ToolOptions;
+use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
 use super::{
@@ -47,6 +47,8 @@ pub struct Handles {
     pub servers: Option<crate::servers::Servers>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
+    /// What still runs when the session is over.
+    pub background: Background,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
@@ -110,13 +112,15 @@ impl Draft {
         let review = settings.review.auto.unwrap_or(ground.profile().review);
         options.review = review.then(|| ReviewOptions { model: settings.review.model.clone() });
         options.reviewer = settings.review.model.clone();
+        let tools = ToolOptions::new(&ground.outputs);
+        let background = tools.background.clone();
         Ok(Self {
             parts,
             options,
-            tools: ToolOptions::new(&ground.outputs),
+            tools,
             start: json!({}),
             refuses: Arc::new(|_| true),
-            handles: Handles { client, effort, servers: None, held_by: None },
+            handles: Handles { client, effort, servers: None, held_by: None, background },
         })
     }
 }

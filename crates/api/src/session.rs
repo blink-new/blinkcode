@@ -33,6 +33,17 @@ pub trait SessionHost: Send + Sync {
     /// it before it ends.
     fn background_started(&self, id: &str, title: &str);
 
+    /// The same for a command nobody wanted in the background: its time was up, or it left
+    /// something behind that runs. A script doesn't wait for it once the model has stopped.
+    fn background_left(&self, id: &str, title: &str) {
+        self.background_started(id, title);
+    }
+
+    /// Whether a command that took too long is still there after the last answer.
+    fn outlives_the_answer(&self) -> bool {
+        true
+    }
+
     /// Wake the model with `note`: the command ended, a line matched, or its time is up. An
     /// empty note wakes nobody, because the model already knows.
     fn background_event(&self, id: &str, note: String, ended: bool);
