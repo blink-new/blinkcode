@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_idle},
+    look::{has_begun, is_chosen, is_idle},
 };
 use support::{person::*, *};
 
@@ -145,4 +145,41 @@ async fn an_earlier_session_has_its_own() {
     asks(&terminal, "fourth", "Four.");
     assert_eq!(stage.asked().pop().unwrap()["model"], KIMI);
     assert_eq!(leave(terminal), 0);
+}
+
+/// 4S1: the file keeps a long text apart from its line. What somebody wrote and what they were answered is there in
+/// full all the same, and a prompt that comes back into the line is sent with its end.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_words_are_whole_when_a_session_goes_on() {
+    let answer: String = (0..400).map(|n| format!("- row {n:03} of a long answer\n")).collect();
+    let lines: String = (0..400).map(|n| format!("line {n:03} of what was pasted\n")).collect();
+    let stage = stage(&[&answer, "Again."]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("What is this? ").unwrap();
+    terminal.paste(&lines).unwrap();
+    terminal.wait_for("[pasted 400 lines]").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("row 399 of a long answer").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("row 399 of a long answer").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("esc again return").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Go back to before a prompt").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the choices", |screen| is_chosen(screen, "1 Go back to there")).unwrap();
+    assert!(!terminal.screen().contains("<pasted>"), "nobody wrote that mark\n{}", terminal.screen());
+    terminal.type_text("1").unwrap();
+    terminal.wait_until("its end in the prompt", |screen| screen.contains("line 399")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Again.").unwrap();
+    let said = last_text(&stage.asked()[1]);
+    assert!(
+        said.contains("What is this?") && said.contains(lines.trim_end()),
+        "{}",
+        &said[said.len() - 200..]
+    );
 }
