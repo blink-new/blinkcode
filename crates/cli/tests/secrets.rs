@@ -18,10 +18,8 @@ const BASE64: &str = "c2tfbGl2ZV81MUh4UXc3elBxOVJ0WXZC";
 const HEX: &str = "736b5f6c6976655f35314878517737";
 const WITH_IT: &[&str] = &["-p", "go", "--permission-mode", "bypass", "--secret-env", "STRIPE_KEY"];
 
-/// Not below `/tmp`, where every command may write.
 async fn stage() -> Stage {
-    let place = || tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    Stage { home: place(), project: place(), ..Stage::new([]).await }
+    Stage::apart().await
 }
 
 /// A command that gets the secret.
