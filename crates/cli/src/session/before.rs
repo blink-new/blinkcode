@@ -7,7 +7,7 @@ use blinkcode_config::{Config, Level};
 use blinkcode_protocol::{Effort, PermissionMode};
 use blinkcode_store::Replay;
 
-use super::{Draft, Ground, provider::other_provider};
+use super::{Draft, Ground, other_provider};
 
 #[derive(Debug, Clone, Default)]
 pub struct Before {
