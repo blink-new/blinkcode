@@ -680,7 +680,7 @@ impl App {
         }
         if let About::Call(call) = &page.about {
             let shown = page.scroll..page.scroll + room;
-            for (row, cols, is_shown) in call.find.marks().filter(|(row, ..)| shown.contains(row)) {
+            for (row, cols, is_shown) in call.find.marks(shown) {
                 let paper = if is_shown { Paper::CurrentMatch } else { Paper::Match };
                 let (row, cols) = (first + row - page.scroll, place.left + cols.start..place.left + cols.end);
                 screen.highlight(cols.start, row, cols.end, paper);

@@ -9,8 +9,40 @@ use crate::{
     text::{self, Line},
 };
 
-/// Where the words stand once: a long line goes on in the next row, and so can they. Rows with their columns.
-pub type Found = Vec<(usize, Range<usize>)>;
+/// Where the words stand, from the first row to the last. A long line goes on in the next row, and so can they, so a
+/// place can have more than one part. There can be a million places, so all parts lie in one list.
+#[derive(Debug, Default)]
+pub struct Places {
+    /// Rows with their columns.
+    parts: Vec<(usize, Range<usize>)>,
+    /// Where in that list each place begins.
+    begins: Vec<usize>,
+}
+
+impl Places {
+    pub fn len(&self) -> usize {
+        self.begins.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.begins.is_empty()
+    }
+
+    /// The row in which this one begins.
+    pub fn row(&self, at: usize) -> Option<usize> {
+        self.begins.get(at).map(|begin| self.parts[*begin].0)
+    }
+
+    fn parts_of(&self, at: usize) -> Range<usize> {
+        let begin = |at: usize| self.begins.get(at).copied().unwrap_or(self.parts.len());
+        begin(at)..begin(at + 1)
+    }
+
+    /// The first part that isn't above this row.
+    fn first_part_in(&self, row: usize) -> usize {
+        self.parts.partition_point(|(of_part, _)| *of_part < row)
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Find {
@@ -19,7 +51,7 @@ pub struct Find {
     pub is_typing: bool,
     /// The same words, folded.
     wanted: String,
-    found: Vec<Found>,
+    found: Places,
     at: usize,
 }
 
@@ -53,13 +85,15 @@ impl Find {
         if wanted != self.wanted {
             (self.wanted, self.at) = (wanted, 0);
         }
-        self.found = if self.wanted.is_empty() { Vec::new() } else { places(rows, &self.wanted) };
+        self.found = if self.wanted.is_empty() { Places::default() } else { places(rows, &self.wanted) };
         self.at = self.at.min(self.found.len().saturating_sub(1));
     }
 
     /// Show the first place from this row on.
     pub fn start_at(&mut self, row: usize) {
-        self.at = self.found.iter().position(|found| found[0].0 >= row).unwrap_or(0);
+        let part = self.found.first_part_in(row);
+        let at = self.found.begins.partition_point(|begin| *begin < part);
+        self.at = if at < self.found.len() { at } else { 0 };
     }
 
     /// The next one or the one before. After the last comes the first.
@@ -72,15 +106,16 @@ impl Find {
 
     /// The row of the place that is shown.
     pub fn row(&self) -> Option<usize> {
-        self.found.get(self.at).map(|found| found[0].0)
+        self.found.row(self.at)
     }
 
-    /// Every row with a part of a place, its columns, and whether it is the one that is shown.
-    pub fn marks(&self) -> impl Iterator<Item = (usize, &Range<usize>, bool)> {
-        self.found
-            .iter()
-            .enumerate()
-            .flat_map(move |(at, found)| found.iter().map(move |(row, cols)| (*row, cols, at == self.at)))
+    /// Every part of a place in these rows, its columns, and whether the place is the one that is shown.
+    pub fn marks(&self, rows: Range<usize>) -> impl Iterator<Item = (usize, &Range<usize>, bool)> {
+        let shown = self.found.parts_of(self.at);
+        (self.found.first_part_in(rows.start)..self.found.first_part_in(rows.end)).map(move |part| {
+            let (row, cols) = &self.found.parts[part];
+            (*row, cols, shown.contains(&part))
+        })
     }
 
     /// `3 of 17`
@@ -93,8 +128,8 @@ impl Find {
     }
 }
 
-pub fn places(rows: &[Line], wanted: &str) -> Vec<Found> {
-    let mut found = Vec::new();
+pub fn places(rows: &[Line], wanted: &str) -> Places {
+    let mut found = Places::default();
     let mut rest = 0..rows.len();
     while let Some(first) = rest.next() {
         // One line with all rows it takes, and where in it each of them begins.
@@ -111,15 +146,15 @@ pub fn places(rows: &[Line], wanted: &str) -> Vec<Found> {
         if !search::contains(&line, wanted) {
             continue;
         }
-        // They come in their order. A letter can stand in a line tens of thousands of times, so no row before the
+        // They come in their order. A letter can stand in a line a million times, so no row before the
         // last place is looked at again, and none is measured twice.
         let mut first = 0;
         let mut measured = (usize::MAX, Vec::new());
-        for (from, to) in search::fold(&line).find(wanted) {
+        for (from, to) in search::fold(&line).each(wanted) {
             while starts.get(first + 1).is_some_and(|(_, start)| *start <= from) {
                 first += 1;
             }
-            let mut place = Found::new();
+            let begin = found.parts.len();
             for &(row, start) in starts[first..].iter().take_while(|(_, start)| *start < to) {
                 let (low, high) = (from.max(start), to.min(start + words_of(&rows[row]).len()));
                 if low >= high {
@@ -128,10 +163,10 @@ pub fn places(rows: &[Line], wanted: &str) -> Vec<Found> {
                 if measured.0 != row {
                     measured = (row, columns(&rows[row]));
                 }
-                place.push((row, measured.1[low - start].0..measured.1[high - start - 1].1));
+                found.parts.push((row, measured.1[low - start].0..measured.1[high - start - 1].1));
             }
-            if !place.is_empty() {
-                found.push(place);
+            if found.parts.len() > begin {
+                found.begins.push(begin);
             }
         }
     }
@@ -174,7 +209,8 @@ mod tests {
         let mut find = Find::with("ERROR");
         find.look(&rows);
         assert_eq!(find.count(), "1 of 4");
-        let marks: Vec<_> = find.marks().map(|(row, cols, is_shown)| (row, cols.clone(), is_shown)).collect();
+        let marks: Vec<_> =
+            find.marks(0..rows.len()).map(|(row, cols, is_shown)| (row, cols.clone(), is_shown)).collect();
         assert_eq!((marks[0].0, marks[0].1.clone(), marks[0].2), (0, 5..10, true));
         let last: Vec<_> = marks.iter().rev().take(2).map(|(row, cols, _)| (*row, cols.clone())).collect();
         assert_eq!(last, [(rows.len() - 1, 2..4), (rows.len() - 2, 17..20)], "{rows:#?}");
@@ -183,7 +219,13 @@ mod tests {
         find.step(1);
         assert_eq!(find.count(), "1 of 4");
         find.start_at(2);
-        assert!(find.row().is_some_and(|row| row >= 2));
+        assert_eq!((find.count().as_str(), find.row()), ("3 of 4", Some(3)), "{rows:#?}");
+        // A frame asks for the rows it shows, and one place can begin above them.
+        find.step(1);
+        let marks: Vec<_> = find.marks(rows.len() - 1..rows.len() + 9).collect();
+        assert_eq!(marks, [(rows.len() - 1, &(2..4), true)]);
+        find.start_at(rows.len() + 9);
+        assert_eq!(find.count(), "1 of 4", "nothing stands below that");
         assert!(find.leave() && !find.leave());
     }
 
@@ -199,7 +241,7 @@ mod tests {
                 let found = places(&rows, wanted);
                 let times = search::fold(&line).find(wanted).len();
                 assert_eq!(found.len(), times, "{wanted} in {width}");
-                for (row, cols) in found.into_iter().flatten() {
+                for (row, cols) in found.parts {
                     let words = words_of(&rows[row]);
                     let ends = words.char_indices().map(|(at, _)| at).chain([words.len()]);
                     let mut at_start = ends.clone().filter(|at| 2 + text::width(&words[..*at]) == cols.start);
