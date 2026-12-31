@@ -62,6 +62,7 @@ impl<'a> Ground<'a> {
         let trial = Trial::start(&paths.data, !cli.no_session_persistence);
         let Loaded { config, found, instructions } =
             load(load_config(cli, paths, cwd.clone(), &notes)?, cli, &notes)?;
+        let config = crate::servers::keys::put_away(config, |line| notes.add(line)).await;
         if let Some(mode) = cli.mode() {
             config.may_use_mode(mode).map_err(usage)?;
         }

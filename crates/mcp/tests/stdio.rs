@@ -402,7 +402,7 @@ async fn a_local_server_needs_an_approval_unless_the_person_added_it() {
     let bench = Bench::idle(|_| {});
     bench.settings.set(Scope::Local, "planted", Some(bench.server("good")));
     let mut entry = bench.server("mine");
-    blinkcode_mcp::add_json(&*bench.settings, Scope::Local, "mine", &entry).unwrap();
+    blinkcode_mcp::add_json(&*bench.settings, &bench.keys(), Scope::Local, "mine", &entry).await.unwrap();
     // A settings file writes the empty keys back or leaves them out.
     entry["headers"] = json!({});
     entry["timeout"] = json!(null);
@@ -429,7 +429,9 @@ async fn the_company_can_take_a_server_away() {
 async fn the_strongest_scope_wins_and_close_names_stay_apart() {
     let bench = Bench::idle(|_| {});
     bench.settings.set(Scope::User, "a.b", Some(json!({"command": "no-such-program"})));
-    blinkcode_mcp::add_json(&*bench.settings, Scope::Local, "a.b", &bench.server("good")).unwrap();
+    blinkcode_mcp::add_json(&*bench.settings, &bench.keys(), Scope::Local, "a.b", &bench.server("good"))
+        .await
+        .unwrap();
     bench.settings.set(Scope::User, "a_b", Some(bench.server("good")));
     bench.mcp.start();
     bench.connected("a.b").await;

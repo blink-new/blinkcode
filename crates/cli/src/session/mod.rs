@@ -54,6 +54,7 @@ use draft::{Draft, Handles};
 pub use facts::{needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
+use live::Headline;
 pub use live::{Live, said as problems};
 pub use own_providers::other_provider;
 use provider::connect;
@@ -88,11 +89,12 @@ pub struct Note {
 struct Notes {
     has_screen: bool,
     kept: Mutex<Vec<Note>>,
+    headline: Mutex<Option<Headline>>,
 }
 
 impl Notes {
     fn new(has_screen: bool) -> Self {
-        Self { has_screen, kept: Mutex::default() }
+        Self { has_screen, kept: Mutex::default(), headline: Mutex::default() }
     }
 
     /// This stops the work or changes what is allowed.
@@ -113,8 +115,13 @@ impl Notes {
         }
     }
 
-    fn into_kept(self) -> Vec<Note> {
-        self.kept.into_inner().unwrap_or_else(PoisonError::into_inner)
+    /// The session goes on with them.
+    fn give_to(self, live: &Live) {
+        if let Some(headline) = self.headline.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            live.begin_with(headline);
+        }
+        let kept = self.kept.into_inner().unwrap_or_else(PoisonError::into_inner);
+        kept.into_iter().for_each(|note| live.take(note));
     }
 }
 
@@ -163,7 +170,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
     let Ground { cli, notes, saved, config, live, waits, found, provider, .. } = ground;
-    notes.into_kept().into_iter().for_each(|note| live.take(note));
+    notes.give_to(&live);
     let hooks = extensions::in_words(&config, &found, cli.bare);
     Ok(Assembled {
         session: Session::start(parts, options),

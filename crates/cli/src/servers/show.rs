@@ -3,7 +3,7 @@
 use std::{io::IsTerminal, sync::Arc, time::Duration};
 
 use blinkcode_config::{HeldBack, hide_secrets};
-use blinkcode_mcp::{Error, Scope, ServerState, ServerStatus};
+use blinkcode_mcp::{Error, Scope, ServerState, ServerStatus, without_key_names};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 
@@ -143,8 +143,9 @@ fn state(state: &ServerState, tools: usize) -> String {
 }
 
 /// A value that names a variable, or the news that somebody wrote it out.
-fn by_name(value: &Value) -> &str {
-    value.as_str().filter(|text| text.contains("${")).map_or("[written out in the file]", |text| text)
+fn by_name(value: &Value) -> String {
+    let named = value.as_str().filter(|text| text.contains("${"));
+    named.map_or_else(|| "[written out in the file]".into(), without_key_names)
 }
 
 /// Variables stand there by name. A key somebody wrote out is not shown.

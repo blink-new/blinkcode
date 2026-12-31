@@ -501,6 +501,24 @@ fn remember(config: &Config, found: &[Source]) {
     let _ = look::replace(&file, &Value::Object(all).to_string());
 }
 
+/// Whether somebody opens the screen for the first time on this computer. True only once.
+pub fn is_first_start(config: &Config) -> bool {
+    const FIRST: &str = "first start";
+    let mut all = seen(config);
+    if all.contains_key(FIRST) {
+        return false;
+    }
+    all.insert(FIRST.into(), Value::Bool(true));
+    look::replace(&config.paths().data.join(SEEN), &Value::Object(all).to_string()).is_ok()
+}
+
+/// The programs whose settings we don't read in place.
+pub fn tools(config: &Config) -> Vec<&'static str> {
+    let mut tools: Vec<_> = sources(config, None).iter().map(|source| source.tool.name()).collect();
+    tools.dedup();
+    tools
+}
+
 /// One line about files we don't read, for `doctor`.
 pub fn found(config: &Config) -> Option<String> {
     let found = sources(config, None);

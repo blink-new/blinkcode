@@ -11,7 +11,10 @@ use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::PermissionMode;
 
 use super::Note;
-use crate::out;
+use crate::{
+    out,
+    servers::{Offer, names},
+};
 
 /// Shared by all that ask what holds in a session.
 pub struct Live {
@@ -20,10 +23,44 @@ pub struct Live {
     state: Mutex<State>,
 }
 
+/// What the very first start names in the place of a number: what other programs have for us.
+#[derive(Debug)]
+pub struct Headline {
+    what: String,
+    /// So many notes say the same at length.
+    stands_for: usize,
+    /// Where to go when there is nothing else to say.
+    place: &'static str,
+}
+
+impl Headline {
+    /// Programs whose settings can come over, and the servers of all.
+    pub fn new(settings: &[&'static str], servers: Option<&Offer>) -> Option<Self> {
+        let mut tools = servers.map(|offer| offer.tools.clone()).unwrap_or_default();
+        tools.extend(settings.iter().filter(|tool| !servers.is_some_and(|offer| offer.tools.contains(tool))));
+        let what = match (settings, servers) {
+            ([], None) => return None,
+            ([], Some(offer)) => offer.counted(),
+            (_, None) => "Settings".to_owned(),
+            (_, Some(offer)) => format!("Settings and {}", offer.counted()),
+        };
+        Some(Self {
+            what: format!("{what} of {} can come over", names(&tools)),
+            stands_for: usize::from(!settings.is_empty()) + usize::from(servers.is_some()),
+            place: if settings.is_empty() { "/mcp" } else { "/doctor" },
+        })
+    }
+}
+
+fn notes_in_words(count: usize) -> String {
+    format!("{count} {} about your set-up", if count == 1 { "note" } else { "notes" })
+}
+
 struct State {
     config: Arc<Config>,
     /// What the person should hear about, and has not yet.
     news: Vec<String>,
+    headline: Option<Headline>,
     /// Notes about the person's own files and settings.
     set_up: Vec<Waiting>,
     /// The line that counts them was shown.
@@ -72,6 +109,7 @@ impl Live {
         let state = State {
             config: Arc::new(config),
             news: Vec::new(),
+            headline: None,
             set_up: Vec::new(),
             was_counted: false,
             was_saved: false,
@@ -164,6 +202,11 @@ impl Live {
         self.state().take(note);
     }
 
+    /// The first line about the set-up names this.
+    pub fn begin_with(&self, headline: Headline) {
+        self.state().headline = Some(headline);
+    }
+
     /// Keeps a note about the person's set-up until they ask. False without a screen, where nobody
     /// can ask.
     pub fn keeps(&self, text: &str) -> bool {
@@ -193,8 +236,13 @@ impl Live {
             news.extend(texts);
         } else if count > 0 {
             state.was_counted = true;
-            let notes = if count == 1 { "note" } else { "notes" };
-            news.push(format!("{count} {notes} about your set-up · /doctor"));
+            news.push(match state.headline.take() {
+                None => format!("{} · /doctor", notes_in_words(count)),
+                Some(Headline { what, stands_for, place }) => match count.saturating_sub(stands_for) {
+                    0 => format!("{what} · {place}"),
+                    more => format!("{what}, and {} · /doctor", notes_in_words(more)),
+                },
+            });
         }
         news
     }
@@ -263,6 +311,30 @@ mod tests {
         one("c");
         assert!(live.news().is_empty(), "once is enough");
         assert_eq!(live.set_up(), ["a", "b", "c"]);
+
+        let offer = |tools: &[&'static str]| Offer { count: 15, tools: tools.to_vec() };
+        let first = |settings: &[&'static str], servers: Option<Offer>, others: usize| {
+            let paths = Paths {
+                config: at("a"),
+                data: at("b"),
+                company: Vec::new(),
+                home: None,
+                managed: Vec::new(),
+            };
+            let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap(), true);
+            let headline = Headline::new(settings, servers.as_ref());
+            let count = headline.as_ref().map_or(0, |headline| headline.stands_for) + others;
+            headline.into_iter().for_each(|headline| live.begin_with(headline));
+            (0..count).for_each(|number| assert!(live.keeps(&number.to_string())));
+            live.news().concat()
+        };
+        assert_eq!(first(&[], None, 1), "1 note about your set-up · /doctor");
+        let servers = first(&[], Some(offer(&["Claude Code"])), 0);
+        assert_eq!(servers, "15 servers of Claude Code can come over · /mcp");
+        assert_eq!(first(&["Codex"], None, 0), "Settings of Codex can come over · /doctor");
+        let all = first(&["OpenCode", "Codex"], Some(offer(&["Claude Code", "Codex", "Cursor"])), 2);
+        let words = "Settings and 15 servers of Claude Code, Codex and 2 more can come over";
+        assert_eq!(all, format!("{words}, and 2 notes about your set-up · /doctor"));
 
         let ask = |sum: &str| live.waits_for_a_yes("hook a".into(), sum.into(), "a.sh");
         ask("1");

@@ -11,7 +11,8 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{
-    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted,
+    Choice, HeldBack, Help, Host, Model, MoreServers, OtherServer, Price, ServerOrder, SignedIn, Since,
+    ThemeFile, Trusted,
 };
 use ignore::WalkBuilder;
 
@@ -121,7 +122,15 @@ impl Host for Folder {
     }
 
     fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
-        self.waiting.server(name, order)
+        self.waiting.desk()?.do_this(name, order)
+    }
+
+    fn more_servers(&self) -> MoreServers {
+        self.waiting.desk().map(|desk| desk.more()).unwrap_or_default()
+    }
+
+    fn take_servers(&self, which: &[OtherServer]) -> Result<String, String> {
+        self.waiting.desk()?.take(which)
     }
 
     fn status(&self) -> Vec<(String, String)> {

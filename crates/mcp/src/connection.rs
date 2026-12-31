@@ -27,8 +27,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Host, Launch, Refusal, ServerConfig, Transport,
+    Host, Launch, Refusal, ServerConfig, ServerEntry, Transport,
     client::{Client, Progress},
+    keys::Keys,
     offer::{Listing, MAX_OTHERS, MAX_TOOLS},
     process::{LastOutput, Process},
     remote::{Site, Trouble},
@@ -73,6 +74,16 @@ pub(crate) struct Context {
 }
 
 impl Context {
+    /// The variables with the keys of this server, read for each start and not remembered.
+    pub(crate) async fn variables_of(
+        &self,
+        entry: &ServerEntry,
+        transport: &Transport,
+    ) -> Result<Variables, String> {
+        let keys = Keys::new(self.tokens.place.clone()).read(entry, transport).await?;
+        Ok(Variables { keys, ..Variables::clone(&self.variables) })
+    }
+
     fn client(&self, name: &str) -> Arc<Client> {
         Arc::new(Client::new(
             name,
@@ -150,20 +161,22 @@ pub(crate) enum CallError {
 impl Connection {
     /// Start the server and agree on a version. The caller limits the time.
     pub(crate) async fn open(
-        name: &str,
+        entry: &ServerEntry,
         config: &ServerConfig,
         gate: &Gatekeeper,
         context: &Context,
         era: Option<Era>,
         clues: &Clues,
     ) -> Result<Self, Failure> {
+        let name = entry.name.as_str();
+        let variables = &context.variables_of(entry, &config.transport).await?;
         let remote = match &config.transport {
             Transport::Stdio(launch) => {
-                return Self::open_program(name, launch, gate, context, era, clues).await;
+                return Self::open_program(name, launch, gate, context, variables, era, clues).await;
             }
             Transport::Http(remote) | Transport::Sse(remote) => remote,
         };
-        let site = Site::new(name, remote, gate, &context.variables, &context.net, &context.tokens).await?;
+        let site = Site::new(name, remote, gate, variables, &context.net, &context.tokens).await?;
         let handshake = ClientLifecycleMode::Initialize;
         if matches!(config.transport, Transport::Http(_)) {
             let mode = if era == Some(Era::Handshake) { handshake.clone() } else { any_version() };
@@ -193,6 +206,7 @@ impl Connection {
         launch: &Launch,
         gate: &Gatekeeper,
         context: &Context,
+        variables: &Variables,
         era: Option<Era>,
         clues: &Clues,
     ) -> Result<Self, Failure> {
@@ -203,8 +217,7 @@ impl Connection {
         };
         let mut failure = None;
         for mode in modes {
-            let (process, stdout, stdin) =
-                Process::start(gate.clear().await?, launch, &context.variables).await?;
+            let (process, stdout, stdin) = Process::start(gate.clear().await?, launch, variables).await?;
             let stray = Stray::default();
             clues.set(&stray, process.output());
             let transport = Lines::new(stdout, stdin, stray.clone());

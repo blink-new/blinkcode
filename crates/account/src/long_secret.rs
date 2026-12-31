@@ -4,6 +4,8 @@
 //! The entry itself then says where the parts are. New parts get new names and the entry changes
 //! last, so that somebody who reads meanwhile, or a crash, never sees a mixture.
 
+use std::time::Duration;
+
 use sha2::{Digest, Sha256};
 
 /// Where single entries go.
@@ -13,6 +15,10 @@ pub(crate) trait Entries {
     /// Fine when there is none.
     fn remove(&self, name: &str) -> Result<(), String>;
 }
+
+/// How often a part that isn't there is looked for.
+const LOOKS: usize = 25;
+const BETWEEN: Duration = Duration::from_millis(20);
 
 /// No key and no JSON begins like this.
 const MARK: &str = "blinkcode-parts:";
@@ -25,13 +31,18 @@ fn parts_of(account: &str, entry: &str) -> Option<Vec<String>> {
 }
 
 pub(crate) fn read(entries: &impl Entries, account: &str) -> Result<Option<String>, String> {
-    let Some(entry) = entries.get(account)? else { return Ok(None) };
-    let Some(parts) = parts_of(account, &entry) else { return Ok(Some(entry)) };
-    let mut whole = String::new();
-    for part in parts {
-        whole.push_str(&entries.get(&part)?.ok_or("the entry is damaged")?);
+    // Somebody may have written a new one and taken these parts away. Then the entry names others.
+    for _ in 0..LOOKS {
+        let Some(entry) = entries.get(account)? else { return Ok(None) };
+        let Some(parts) = parts_of(account, &entry) else { return Ok(Some(entry)) };
+        let parts: Option<Vec<String>> =
+            parts.iter().map(|part| entries.get(part)).collect::<Result<_, _>>()?;
+        if let Some(parts) = parts {
+            return Ok(Some(parts.concat()));
+        }
+        std::thread::sleep(BETWEEN);
     }
-    Ok(Some(whole))
+    Err("the entry is damaged".into())
 }
 
 /// `most` is counted as Windows does, in units of UTF-16.
@@ -119,6 +130,29 @@ mod tests {
         remove(&entries, "me").unwrap();
         assert!(entries.0.borrow().is_empty());
         assert_eq!(read(&entries, "me").unwrap(), None);
+    }
+
+    /// Another window writes between the look at the entry and the look at its parts.
+    #[test]
+    fn a_reader_gets_the_old_one_or_the_new_one() {
+        struct Changing(Small, std::cell::Cell<bool>);
+        impl Entries for Changing {
+            fn get(&self, name: &str) -> Result<Option<String>, String> {
+                if name.contains('/') && !self.1.replace(true) {
+                    write(&self.0, "me", &"b".repeat(200), MOST)?;
+                }
+                self.0.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), String> {
+                self.0.set(name, value)
+            }
+            fn remove(&self, name: &str) -> Result<(), String> {
+                self.0.remove(name)
+            }
+        }
+        let entries = Small::default();
+        write(&entries, "me", &"a".repeat(200), MOST).unwrap();
+        assert_eq!(read(&Changing(entries, false.into()), "me").unwrap(), Some("b".repeat(200)));
     }
 
     #[test]
