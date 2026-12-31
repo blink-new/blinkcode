@@ -241,7 +241,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 Commands that only read run in every mode. **Nothing leaves the sandbox without your yes.** Only a rule that names a command which can't work inside answers for you, such as `Bash(docker ps:*)`, or `bypass`. A yes to a host leads nobody outside.
 
-**`bypass` takes away the questions, not the sandbox.** Nobody said yes to a place there, so none is opened: `rm -rf ~/Documents` fails, and keys and logins stay shut for `Read` as they do for `cat`. The model can then ask to run it outside with a reason, which `bypass` answers with yes. Without a sandbox, as in a container, nothing holds it.
+**`bypass` takes away the questions, not the sandbox.** Nobody said yes to a place there, so none is opened: `rm -rf ~/Documents` fails, and keys and logins stay shut for `Read` as they do for `cat`. The model can then ask to run it outside with a reason, which `bypass` answers with yes. What such a command starts runs outside as well: a `git push` runs the project's `pre-push` hook there, and nobody is asked. Without a sandbox, as in a container, nothing holds it.
 
 **Files that your rules refuse are hidden from every program**, wherever they are in the project. We look through up to 6,000 folders with 300,000 files for them before a command, without `node_modules` and `.git`, and say so once when there are more. Only folders that changed are read again, so this takes about 2 ms in a project with 100,000 files, and a file that has just appeared is found too.
 
