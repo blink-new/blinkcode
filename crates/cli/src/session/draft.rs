@@ -18,6 +18,7 @@ use super::{
     files::ProjectFiles,
     own_models,
     parts::{Log, Models},
+    payer::Payer,
     prompt, rules, servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
@@ -45,6 +46,8 @@ pub struct Handles {
     pub effort: Option<Effort>,
     /// The MCP servers. `None` when there are none.
     pub servers: Option<crate::servers::Servers>,
+    /// Who pays, when that is a Blink account.
+    pub payer: Option<Payer>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// What still runs when the session is over.
@@ -133,6 +136,7 @@ impl Draft {
                 client,
                 effort,
                 servers: None,
+                payer: None,
                 held_by: None,
                 background,
                 writer: saved.writer.clone(),
