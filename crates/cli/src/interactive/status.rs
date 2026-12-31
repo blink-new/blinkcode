@@ -5,7 +5,7 @@ use blinkcode_config::{Behavior, Config, Level, Severity};
 use blinkcode_models::{ASKS_BEHIND, ZeroRetention};
 use serde_json::Value;
 
-use crate::session::{own_models, spent_in_words};
+use crate::session::{spent_in_words, zero_retention};
 
 /// Names and values, from the first line of the session and from the settings.
 pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
@@ -38,7 +38,7 @@ pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
         (held, _) => format!("{held} off, see /trust"),
     };
     out.push(("Trust".to_owned(), trust));
-    let kept = match own_models::zero_retention(config) {
+    let kept = match zero_retention(config) {
         ZeroRetention::Off => None,
         ZeroRetention::Wanted => {
             Some(format!("where nothing of them is kept; Blink or OpenRouter {ASKS_BEHIND}"))

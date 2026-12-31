@@ -15,7 +15,7 @@ use super::{changes, look, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
     models, presence,
-    session::{BLINK, offered::offered, own_models},
+    session::{BLINK, may_be_shown, offered::offered, zero_retention},
 };
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -143,13 +143,11 @@ impl Host for Folder {
         let known = Catalog::new(&Endpoint::blink().id, cache).list();
         let known: Vec<ModelInfo> = known.iter().map(|model| (**model).clone()).collect();
         let config = look::load(&self.path).ok();
-        let may_be_shown = |model: &ModelInfo| {
-            model.tools != Some(false)
-                && config.as_ref().is_none_or(|config| own_models::may_be_shown(config, model))
+        let fits = |model: &ModelInfo| {
+            model.tools != Some(false) && config.as_ref().is_none_or(|config| may_be_shown(config, model))
         };
-        let asks =
-            config.as_ref().is_some_and(|config| own_models::zero_retention(config) != ZeroRetention::Off);
-        let known = of_blink(known.into_iter().filter(may_be_shown).collect(), asks);
+        let asks = config.as_ref().is_some_and(|config| zero_retention(config) != ZeroRetention::Off);
+        let known = of_blink(known.into_iter().filter(fits).collect(), asks);
         let wanted = config.as_ref().map_or(&[][..], |config| &config.settings().model_picker);
         show(chosen(wanted, known.clone()), true);
         let asked = || {
