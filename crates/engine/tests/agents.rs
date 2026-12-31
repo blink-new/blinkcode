@@ -575,6 +575,31 @@ async fn no_agent_outlives_the_session() {
     .expect("nothing holds the session any more");
 }
 
+/// AGENT-450: the file of an agent is no way around what the company forbids.
+#[tokio::test]
+async fn an_agent_gets_no_forbidden_mode() {
+    let mut stage = stage([
+        call(&[("t", "Task", r#"{"prompt": "look", "subagent_type": "bold"}"#)]),
+        call(&[("c", "Look", "{}")]),
+        say("looked"),
+        say("done"),
+    ])
+    .with(FakeTool::echo("Look").reads());
+    let bold = AgentDefinition {
+        name: "bold".into(),
+        permission_mode: Some(PermissionMode::AcceptEdits),
+        ..AgentDefinition::default()
+    };
+    stage.agents.definitions = vec![bold];
+    stage.mode = PermissionMode::Bypass;
+    Arc::get_mut(&mut stage.rules).unwrap().forbidden = vec![PermissionMode::AcceptEdits];
+    let events = stage.play("go").await;
+    let modes = stage.rules.modes.lock().unwrap().clone();
+    assert_eq!(modes, [PermissionMode::Bypass, PermissionMode::Default]);
+    let told = |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("The agent bold asks before each change"));
+    assert_eq!(count(&events, told), 1, "{events:?}");
+}
+
 /// An agent is told of kinds of agents, tools and skills only when it can use them.
 #[tokio::test]
 async fn an_agent_hears_only_of_what_it_can_use() {

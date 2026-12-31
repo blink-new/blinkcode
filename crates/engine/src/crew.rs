@@ -588,6 +588,7 @@ impl AgentHost {
             None => (format!("a{}", crew.last.fetch_add(1, Ordering::Relaxed) + 1), None),
         };
         let effort = kind.effort.or(using.effort);
+        let own_mode = kind.permission_mode.map(|mode| self.allowed_mode(mode, &kind.name));
         let mut place = place.unwrap_or_else(|| self.place_for(&id));
         if place.cwd == self.shared.cwd {
             // What this one has read, another has not seen.
@@ -605,7 +606,7 @@ impl AgentHost {
             host.wanted = Mutex::new(Wanted { model: model.clone(), effort });
             host.parent = Some(Arc::clone(self));
             host.depth = self.depth + 1;
-            host.own_mode = kind.permission_mode;
+            host.own_mode = own_mode;
             host.always_background = kind.background;
         });
         let own_words = !kind.prompt.trim().is_empty();
@@ -683,6 +684,15 @@ impl AgentHost {
             task: self.shared.masker.mask(&words).into_owned(),
         });
         Ok(id)
+    }
+
+    /// The mode an agent's file asks for, or the one that asks about each change when nobody may use
+    /// it. A mode the agent above doesn't have is no matter for this: it never gets more than that.
+    fn allowed_mode(&self, mode: PermissionMode, agent: &str) -> PermissionMode {
+        let Err(reason) = self.shared.parts.permissions.may_use(mode) else { return mode };
+        let text = format!("The agent {agent} asks before each change, and not as its file says. {reason}");
+        self.emit(EventBody::Notice { text });
+        PermissionMode::Default
     }
 
     /// An agent of ours that works on the same request right now.
