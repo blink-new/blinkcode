@@ -71,7 +71,7 @@ pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
 pub use review::{ReviewOptions, ReviewWhen};
 pub use secrets::{Allowed, GivenSecret, KeptSecret, Safe, SecretInfo, SecretOptions};
-pub use session::{Agents, Resume, Session, SessionOptions};
+pub use session::{Agents, EarlierAgent, Resume, Session, SessionOptions};
 pub use swarm::SwarmSetup;
 
 /// Locks without caring whether another thread panicked: the data is still whole, because
