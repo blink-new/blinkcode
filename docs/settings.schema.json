@@ -1062,10 +1062,6 @@
             "type": "string"
           },
           "description": "Check out only these folders. In a project's file it counts once you trust it."
-        },
-        "folder": {
-          "type": "string",
-          "description": "Where they are made: a folder of yours, which gets one for each project. Without it that is beside the project, in `<project>-worktrees`. Ignored in a project's file."
         }
       },
       "additionalProperties": false,
@@ -1120,6 +1116,10 @@
         "autoScroll": {
           "type": "boolean",
           "description": "Follow new text to the bottom. Ignored in a project's file."
+        },
+        "mouse": {
+          "type": "boolean",
+          "description": "Use the mouse. Off leaves it to the terminal, for marking text its own way. Ignored in a project's file."
         },
         "copyOnSelect": {
           "type": "boolean",
@@ -1184,6 +1184,13 @@
         "command": {
           "type": "string",
           "description": "The command line. In a project's file it counts once you trust it."
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ready parts in their order, such as `folder`, `branch` and `cost`. `/statusline` lists them. A command comes before them. In a project's file it counts once you trust it."
         },
         "padding": {
           "type": "integer",
@@ -1463,10 +1470,14 @@
           "type": "boolean",
           "description": "Refuse settings, agents, plugins and MCP servers given on the command line. Only for the company's managed.json."
         },
+        "rulesFrom": {
+          "type": "string",
+          "description": "An https address with more rules, in the form of `managed.json`. They are fetched again every hour. Only for the company's managed.json."
+        },
         "offlineHours": {
           "type": "integer",
           "minimum": 0,
-          "description": "Hours a policy from the network may be used without being fetched again. Only for the company's managed.json."
+          "description": "Hours the rules from there hold when they can't be fetched, 72 unless you say so. Then nothing starts. Only for the company's managed.json."
         }
       },
       "additionalProperties": false,

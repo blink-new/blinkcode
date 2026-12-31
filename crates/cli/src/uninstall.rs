@@ -31,21 +31,25 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 15] = [
+const DATA: [&str; 20] = [
     "sessions",
     "changes",
     "outputs",
     "cache",
     "logs",
     "history.jsonl",
+    "skills-used.json",
+    "spending.json",
+    "company-rules.json",
     "memory",
     "plugins",
     "locks",
     "trust.json",
+    "takeovers.json",
+    ".takeovers.lock",
+    "dare",
     // What was said yes to, to show what changed since.
     "trusted",
-    // Which worktrees are ours. They stay, and Git knows them.
-    "worktrees",
     // The base branch, while a pull request is built.
     "base",
     "profile",

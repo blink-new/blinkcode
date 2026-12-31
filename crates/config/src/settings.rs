@@ -468,9 +468,6 @@ settings! {
         link "link": Vec<String> = Join, Trusted;
         /// Check out only these folders.
         only "only": Vec<String> = Join, Trusted;
-        /// Where they are made: a folder of yours, which gets one for each project. Without it that
-        /// is beside the project, in `<project>-worktrees`.
-        folder "folder": Option<String> = Replace, Person;
     }
 
     /// How the screen looks and behaves.
@@ -493,6 +490,8 @@ settings! {
         syntax_colors "syntaxColors": Option<bool> = Replace, Person;
         /// Follow new text to the bottom.
         auto_scroll "autoScroll": Option<bool> = Replace, Person;
+        /// Use the mouse. Off leaves it to the terminal, for marking text its own way.
+        mouse "mouse": Option<bool> = Replace, Person;
         /// Copy text when it is selected with the mouse.
         copy_on_select "copyOnSelect": Option<bool> = Replace, Person;
         /// The widest a line of an answer gets, in columns.
@@ -515,10 +514,13 @@ settings! {
         time_format "timeFormat": Option<TimeFormat> = Replace, Person;
     }
 
-    /// A command that prints the status line.
+    /// The line under the prompt: ready parts, or a command that prints it.
     pub struct StatusLine {
         /// The command line.
         command "command": String = Replace, Trusted;
+        /// Ready parts in their order, such as `folder`, `branch` and `cost`. `/statusline` lists
+        /// them. A command comes before them.
+        parts "parts": Vec<String> = Replace, Trusted;
         /// Empty columns on the left and right.
         padding "padding": Option<u64> = Replace, Trusted;
         /// Seconds between runs. Empty runs it after each answer.

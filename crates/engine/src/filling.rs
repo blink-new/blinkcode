@@ -151,7 +151,7 @@ impl Agent {
                 None => filling.add(ContextKind::Tool, spec.name, tokens),
             }
         }
-        if let Some(opening) = self.opening.as_ref().filter(|_| self.history.is_empty()) {
+        if let Some(opening) = self.opening.as_ref().filter(|_| self.opening_due) {
             filling.take_apart(opening, ContextKind::Facts);
         }
         let mut calls: HashMap<String, String> = HashMap::new();

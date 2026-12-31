@@ -188,6 +188,30 @@ async fn tools_of_servers_are_there_from_the_first_request() {
     assert_eq!(servers.calls(), ["ready", "end"]);
 }
 
+/// AGENT-450: a yes to a plan with a mode nobody may use is a yes to the plan alone. Each change is
+/// asked about then.
+#[tokio::test]
+async fn a_plan_opens_no_forbidden_mode() {
+    for forbidden in [PermissionMode::AcceptEdits, PermissionMode::Bypass] {
+        let mut stage = stage([propose("p"), call(&[("e", "Edit", "{}")]), say("Done.")]);
+        let rules = std::sync::Arc::get_mut(&mut stage.rules).unwrap();
+        // Going without limits needs no company to be refused here.
+        rules.forbidden =
+            vec![forbidden].into_iter().filter(|mode| *mode != PermissionMode::Bypass).collect();
+        let session = stage.start();
+        session.send(prompt_of("move it")).await;
+        let id = id_of(wait_for(&session, "the plan", is_proposed).await.body);
+        let answer = PlanAnswer::Approve { mode: forbidden, plan: None };
+        session.send(Command::AnswerPlan { request_id: id, answer }).await;
+        let events = until_turn_ends(&session).await;
+        assert_eq!(stage.rules.modes.lock().unwrap().last(), Some(&PermissionMode::Default));
+        let told =
+            |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("stays as it was"));
+        assert_eq!(count(&events, told), 1, "{events:?}");
+        assert!(text_of(&results(&stage.requests()[1])[0]).contains("approved the plan"));
+    }
+}
+
 /// AGENT-243, AGENT-245: words on a plan are no yes to it. They go back with it, and planning
 /// goes on.
 #[tokio::test]

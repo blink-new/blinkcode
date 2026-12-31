@@ -23,18 +23,26 @@ pub fn rows(
     width: usize,
     height: usize,
 ) -> (Vec<Line>, usize) {
+    let choices = choices(plan);
+    // What stays and what is lost is always shown; the files that go back share the rest.
+    let exceptions = exceptions(plan, width);
+    let asked = 4 + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len();
+    // Air is the first thing to go in a low window: one row is for the files.
+    let has_air = asked < height;
+    let air = |out: &mut Vec<Line>| {
+        if has_air {
+            out.push(Line::default());
+        }
+    };
     let mut out = vec![Line::new(&title(plan), TEXT.bold())];
     let prompt = text::prose(plan.prompt.trim()).replace('\n', " ");
     out.push(Line::new(&text::shorten(&format!("Back to before “{prompt}"), width.saturating_sub(1)), SOFT));
     if let Some(line) = out.last_mut() {
         line.push("”", SOFT);
     }
-    out.push(Line::default());
+    air(&mut out);
 
-    let choices = choices(plan);
-    // What stays and what is lost is always shown; the files that go back share the rest.
-    let exceptions = exceptions(plan, width);
-    let fixed = out.len() + exceptions.len() + usize::from(!exceptions.is_empty()) + 1 + choices.len();
+    let fixed = if has_air { asked } else { out.len() + exceptions.len() + choices.len() };
     let room = height.saturating_sub(fixed).max(1);
     let rows = group(plan);
     let all_listed = rows.len() <= room && plan.files.len() as u64 == plan.file_count;
@@ -49,10 +57,10 @@ pub fn rows(
         out.push(ledger("", SOFT, &more, SOFT, &Line::default(), width));
     }
     if !exceptions.is_empty() {
-        out.push(Line::default());
+        air(&mut out);
         out.extend(exceptions);
     }
-    out.push(Line::default());
+    air(&mut out);
     let mark = out.len() + selected;
     out.extend(choices::rows(&choices, selected, armed, width));
     (out, mark)
@@ -111,6 +119,9 @@ impl Row<'_> {
 }
 
 fn title(plan: &RewindPlan) -> String {
+    if plan.file_count == 0 && plan.conflicts.is_empty() && plan.uncovered.is_empty() {
+        return "No file changed since then".to_owned();
+    }
     let files = format::plural(plan.file_count as usize, "file goes back", "files go back");
     match (plan.conflicts.len(), plan.uncovered.len()) {
         (0, 0) => format!("{files}, nothing is lost"),
@@ -122,11 +133,15 @@ fn title(plan: &RewindPlan) -> String {
     }
 }
 
+/// Not said for sure, because nobody can tell who wrote a file.
+const MAYBE_YOURS: &str = "changed while a command ran, maybe by you";
+
 fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
     const MOST: usize = 4;
     let mut out = Vec::new();
     for path in plan.conflicts.iter().take(MOST) {
-        let why = Line::new("you changed it since", SOFT);
+        let is_unsure = plan.maybe_yours.contains(path);
+        let why = Line::new(if is_unsure { MAYBE_YOURS } else { "you changed it since" }, SOFT);
         out.push(ledger("Keep", TEXT, &text::exact(path), TEXT, &why, width));
     }
     for lost in plan.uncovered.iter().take(MOST) {
@@ -140,15 +155,44 @@ fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
     out
 }
 
-pub fn choices(plan: &RewindPlan) -> Vec<Choice> {
-    let mut out =
-        vec![Choice::new("Undo files and conversation", "enter"), Choice::new("Undo only the files", "")];
+/// What an answer does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Go {
+        files: bool,
+        conversation: bool,
+        /// Also what the person changed since. A copy of that is kept.
+        overwrite: bool,
+    },
+    /// Show the earlier prompts, to go back to one of them.
+    Further,
+    Leave,
+}
+
+/// The answers, the likeliest first and the way out last.
+pub fn answers(plan: &RewindPlan) -> Vec<(Choice, Act)> {
+    let go = |files, conversation, overwrite| Act::Go { files, conversation, overwrite };
+    let mut out = Vec::new();
+    if plan.file_count == 0 && plan.conflicts.is_empty() {
+        out.push((Choice::new("Go back to there", ""), go(true, true, false)));
+    } else {
+        out.push((Choice::new("Undo files and conversation", ""), go(true, true, false)));
+        out.push((Choice::new("Undo only the files", ""), go(true, false, false)));
+        out.push((Choice::new("Undo only the conversation", ""), go(false, true, false)));
+    }
     if !plan.conflicts.is_empty() {
         let what = if plan.conflicts.len() == 1 { "the one" } else { "those" };
-        out.push(Choice::new(format!("Undo all, also {what} you changed (a copy is kept)"), ""));
+        let whose = if plan.maybe_yours.is_empty() { "you changed" } else { "that may be yours" };
+        let label = format!("Undo all, also {what} {whose} (a copy is kept)");
+        out.push((Choice::new(label, ""), go(true, true, true)));
     }
-    out.push(Choice::new("Leave everything as it is", "esc"));
+    out.push((Choice::new("Go back further", ""), Act::Further));
+    out.push((Choice::new("Leave everything as it is", "esc"), Act::Leave));
     out
+}
+
+pub fn choices(plan: &RewindPlan) -> Vec<Choice> {
+    answers(plan).into_iter().map(|(choice, _)| choice).collect()
 }
 
 #[cfg(test)]

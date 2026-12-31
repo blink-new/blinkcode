@@ -18,16 +18,13 @@ use serde_json::json;
 use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
-    live, main_folder, usage,
+    live, usage,
     walls::{self, Closed, Held, Refused, Walls},
 };
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
-    let idle = walls::without_effect(config);
-    if !idle.is_empty() {
-        notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
-    }
+    walls::without_effect(config).into_iter().for_each(|text| notes.add(text));
     let build = |cautious| {
         Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
             .trusting(config, ground.waits.is_empty())
@@ -50,8 +47,22 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.refuses = rules.refuses();
     let (told, attended) = (Arc::clone(&rules), ground.attended);
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
-    draft.parts.permissions = main_folder::left_alone(ground, rules);
+    draft.parts.permissions = rules;
     Ok(())
+}
+
+/// The same for calls from another program, where no session of a person is: the permissions, and what
+/// `Grep` and `Glob` leave out.
+pub fn for_others(
+    live: &Arc<Live>,
+    found: Extensions,
+    outputs: &Path,
+    build: impl Fn(bool) -> Walls,
+) -> (Arc<dyn Permissions>, PassesOver) {
+    let walls = Both { usual: build(false), careful: build(true) };
+    let rules = Rules::new(Arc::clone(live), walls, Arc::new(found), outputs);
+    let passes_over = rules.passes_over();
+    (rules, passes_over)
 }
 
 /// The walls of a session, and those for the time in which something that protects the person
@@ -173,7 +184,6 @@ impl Rules {
     /// The places of the settings, and those of this session.
     fn places(&self, config: &Config, places: Places) -> Places {
         let places = with_private_places(config, places).with_readable(&self.outputs);
-        let places = readable_main_folder(config).into_iter().fold(places, Places::with_readable);
         // One that was switched off since is shut. None is resolved again.
         let on = config.readable_folders(&self.found);
         let brought = self.brought.iter().filter(|folder| on.contains(folder));
@@ -221,6 +231,12 @@ impl Permissions for Rules {
 
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
         self.engine().speaks_about(rule, &call(request))
+    }
+
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
+        self.live.may_use_mode(mode)?;
+        let why = self.walls.usual.needs_questions().filter(|_| mode == PermissionMode::Bypass);
+        why.map_or(Ok(()), |why| Err(why.into()))
     }
 
     fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
@@ -333,27 +349,12 @@ fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {
 
 /// What nobody reads: the same places that the sandbox hides.
 fn with_private_places(config: &Config, places: Places) -> Places {
-    places.with_private(private_places(config))
-}
-
-fn private_places(config: &Config) -> Vec<PathBuf> {
+    let places = places.with_private([config.paths().data.clone()]);
     #[cfg(unix)]
-    let hidden = blinkcode_sandbox::private_places();
-    #[cfg(not(unix))]
-    let hidden = Vec::new();
-    [vec![config.paths().data.clone()], hidden].concat()
-}
-
-/// In a worktree the main folder holds the same project, so it can be read, as far as a project in
-/// that place could be: where keys are kept it stays shut. `main_folder` refuses to change it.
-fn readable_main_folder(config: &Config) -> Option<PathBuf> {
-    let project = config.project();
-    let is_shut = |place: PathBuf| {
-        project.main.starts_with(&place)
-            || place.canonicalize().is_ok_and(|place| project.main.starts_with(place))
-    };
-    let is_private = private_places(config).into_iter().any(is_shut);
-    (project.main != project.root && !is_private).then(|| project.main.clone())
+    let places = places.with_private(blinkcode_sandbox::private_places());
+    // The same that commands may read, so that a tool doesn't refuse what `cat` shows.
+    let opened = walls::readable(config, &config.project().cwd);
+    opened.iter().fold(places, |places, place| places.with_legible(place))
 }
 
 /// The same as [`Rules::refuses`] for the instructions a session begins with.

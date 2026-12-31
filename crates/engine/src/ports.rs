@@ -35,7 +35,31 @@ pub struct Parts {
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
     pub servers: Option<Arc<dyn Servers>>,
+    /// Where money is counted beyond this session. Without one only the session has a limit.
+    pub till: Option<Arc<dyn Till>>,
     pub log: Arc<dyn SessionLog>,
+}
+
+/// The money of all sessions of this computer, with the limits on it. Every call may take as long
+/// as the disk does.
+pub trait Till: Send + Sync {
+    /// Sets aside the least a call will cost. `None` is a call whose price nobody knows.
+    fn set_aside(&self, least_usd: Option<f64>) -> Room;
+}
+
+/// Whether a call may be made.
+pub enum Room {
+    Yes(Box<dyn FromTill>),
+    /// Calls that still run stand in the way. It is asked again a little later.
+    Wait,
+    /// Why not, until when, and what helps, in words for the person.
+    No(String),
+}
+
+/// Money of the [`Till`] for one call. Dropping it gives it back.
+pub trait FromTill: Send + Sync {
+    /// Counts the finished call. Returns lines the person should read now.
+    fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String>;
 }
 
 impl Parts {
@@ -59,6 +83,7 @@ impl Parts {
             permissions,
             surroundings: Arc::new(Nothing),
             servers: None,
+            till: None,
             log,
         }
     }
@@ -74,10 +99,9 @@ pub trait ModelCatalog: Send + Sync {
     fn learn_window(&self, _model: &str, _window: u64) {}
 
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
-    /// the company doesn't allow it.
-    fn find(&self, name: &str) -> Result<String, String> {
-        Ok(name.to_owned())
-    }
+    /// the company doesn't allow it. Asked for every way to a model, also during a session, so
+    /// there is no default.
+    fn find(&self, name: &str) -> Result<String, String>;
 
     /// The effort this model really works at when somebody chose this one, or none.
     fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
@@ -123,11 +147,22 @@ pub trait Files: Send + Sync {
     /// The journal for one agent: what one has read, another has not seen.
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
 
+    /// Somebody who may decide it has said yes to a call that changes these files. For this one call of
+    /// this agent they may lie outside the folders of the session. Called again without any when the
+    /// call is over, however it ended.
+    fn allow(&self, _agent_id: Option<&str>, _call_id: &str, _places: &[PathBuf]) {}
+
     /// Called before a command runs that may write. `None` when it can't be watched.
-    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>>;
+    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
+
+    /// A number for what the files hold that this session has changed. The same again when they hold the same
+    /// again. `None` when nobody can tell.
+    fn state(&self) -> Option<u64> {
+        None
+    }
 
     /// The names of all files this session has changed.
     fn changed_files(&self) -> Vec<String> {
@@ -283,6 +318,10 @@ pub trait Permissions: Send + Sync {
     fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
         true
     }
+
+    /// Whether the company and the settings allow a mode at all. The error names who doesn't.
+    /// Asked for every way into a mode, also during a session, so there is no default.
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String>;
 
     /// The files with code that a command runs, for a yes that has to end when one of them changes.
     /// Shell scripts are followed to those they start. `Err` says why nobody can tell which files

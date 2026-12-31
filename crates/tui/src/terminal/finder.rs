@@ -9,8 +9,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+use blinkcode_protocol::ErrorKind;
+
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, changes::Since, commands::Choice, fuzzy, trust::Trusted};
+use crate::{
+    app::RESULTS,
+    changes::Since,
+    commands::Choice,
+    fuzzy,
+    own_theme::ThemeFile,
+    payer::{Help, SignedIn},
+    servers::ServerOrder,
+    trust::Trusted,
+};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -31,11 +42,29 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Show these parts in the line under the prompt, from now on.
+    fn save_line(&self, _parts: &[String]) -> Result<(), String> {
+        Err("There are no settings here".into())
+    }
+
+    /// What to tell the model, so that it writes a line like this.
+    fn write_line(&self, _wish: &str) -> Result<String, String> {
+        Err("There are no settings here".into())
+    }
+
+    /// The themes that lie in files, the person's before those of the project.
+    fn themes(&self) -> Vec<ThemeFile> {
+        Vec::new()
+    }
+
     /// Names and values for `/status` that the screen doesn't know itself. Must not wait for
     /// the network.
     fn status(&self) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// The terminal came to the front, or went behind another window. Not every terminal says so.
+    fn in_front(&self, _is_front: bool) {}
 
     /// What changed in the folder, as Git writes it. Never asked about a turn.
     fn changes(&self, _since: &Since) -> Result<String, String> {
@@ -52,9 +81,54 @@ pub trait Host: Send + Sync {
         Err("there is no place for them here".into())
     }
 
+    /// Do this with a server of the session. Says what came of it.
+    fn server(&self, _name: &str, _order: ServerOrder) -> Result<String, String> {
+        Err("There are no servers here".into())
+    }
+
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Err("there are no settings here".into())
+    }
+
+    /// Sign in to Blink with the terminal that is given back meanwhile. `None` when the person
+    /// cancelled. When another workspace would pay, nothing changes before
+    /// [`Host::accept_payer`].
+    fn sign_in(&self) -> Result<Option<SignedIn>, String> {
+        Err("There is no sign-in here".into())
+    }
+
+    /// Let the workspace pay that [`Host::sign_in`] named. Must not wait for the network.
+    fn accept_payer(&self) {}
+
+    /// Forget the sign-in on this computer. No request goes out after it. Gives words for the
+    /// person.
+    fn sign_out(&self) -> Result<String, String> {
+        Err("There is no sign-in here".into())
+    }
+
+    /// What helps after this error of a turn. `None` when nothing here can.
+    fn help(&self, _kind: ErrorKind, _page: Option<String>) -> Option<Help> {
+        None
+    }
+
+    /// Wait until there is more money than when the turn stopped. The error says why nobody waits
+    /// any more; `None` means that [`Host::stop_waiting`] was called.
+    fn await_money(&self) -> Option<Result<(), String>> {
+        None
+    }
+
+    fn stop_waiting(&self) {}
+
+    /// Ask whether the service answers by now. `None` when all is well.
+    fn look_again(&self) -> Option<Help> {
+        None
+    }
+
+    /// Let the person choose a model of another provider or one on this computer, with the terminal
+    /// that is given back meanwhile. `true` when the session has to begin again with it.
+    fn other_model(&self, _is_local: bool) -> Result<bool, String> {
+        Err("There is no other model here".into())
     }
 
     /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.

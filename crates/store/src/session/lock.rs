@@ -1,15 +1,22 @@
 //! One program writes a session at a time.
 //!
 //! The lock is one of the operating system on an open file. It ends with the program that
-//! holds it, however that ends, so there is no stale lock to judge by a process number.
+//! holds it, however that ends, so there is no stale lock to judge by a process number. Only a
+//! child that the program was starting at its end can hold it a moment longer.
 
 use std::{
     fs::{File, TryLockError},
     io::{self, Read, Seek, Write},
     path::Path,
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
 use crate::{Result, StoreError, fsio};
+
+/// A child has every open file of ours until it runs its own program. So a script that starts the next
+/// `blinkcode` right after the last one would be refused now and then.
+const A_MOMENT: Duration = Duration::from_millis(500);
 
 #[derive(Debug)]
 pub(crate) struct Lock {
@@ -17,6 +24,19 @@ pub(crate) struct Lock {
 }
 
 impl Lock {
+    /// Like [`take`](Self::take), for whoever comes right after the program that had it.
+    pub fn take_after_a_moment(path: &Path) -> Result<Self> {
+        let since = Instant::now();
+        loop {
+            match Self::take(path) {
+                Err(StoreError::InUse { .. }) if since.elapsed() < A_MOMENT => {
+                    sleep(Duration::from_millis(5));
+                }
+                tried => return tried,
+            }
+        }
+    }
+
     /// Take the lock, or say who has it.
     pub fn take(path: &Path) -> Result<Self> {
         let mut file = fsio::open_ours(path, fsio::private_file().read(true).write(true).create(true))
@@ -73,5 +93,19 @@ mod tests {
         assert!(refused.to_string().contains(&format!("process {}", std::process::id())), "{refused}");
         drop(held);
         Lock::take(&path).unwrap();
+    }
+
+    /// The last program has ended, and a child it was just starting still has its files open.
+    #[test]
+    fn a_lock_that_ends_in_a_moment_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.lock");
+        let held = Lock::take(&path).unwrap();
+        std::thread::scope(|scope| {
+            let next = scope.spawn(|| Lock::take_after_a_moment(&path).map(drop));
+            sleep(Duration::from_millis(50));
+            drop(held);
+            next.join().unwrap().unwrap();
+        });
     }
 }

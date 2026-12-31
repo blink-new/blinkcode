@@ -4,7 +4,10 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
+use blinkcode_config::git::{self, DIFF};
 use tokio::process::Command;
+
+use super::facts::needs_trust;
 
 /// `gh` asks a server, and a large repository takes a while.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -24,13 +27,13 @@ enum Target {
 /// The text for the reviewer. `asked` is what stands behind `/review`: a branch, a commit,
 /// `#12`, one of `--base`, `--commit` and `--pr`, and words for the reviewer.
 pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<String, String> {
-    let git = Git(folder);
+    let git = Git { folder, is_trusted };
     if git.run(&["rev-parse", "--is-inside-work-tree"]).await.is_err() {
         return Err("There is nothing to review: this folder is not in a Git repository.".into());
     }
     let (target, words) = git.understand(asked).await?;
     let (task, change) = match &target {
-        Target::Uncommitted => (String::new(), git.uncommitted(is_trusted).await?),
+        Target::Uncommitted => (String::new(), git.uncommitted().await?),
         Target::Against(base) => {
             let task =
                 git.run(&["log", "--format=- %s", "--end-of-options", &format!("{base}..HEAD")]).await?;
@@ -38,12 +41,12 @@ pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<S
         }
         Target::Commit(commit) => {
             let task = git.run(&["show", "--no-patch", "--format=%B", "--end-of-options", commit]).await?;
-            let change = ["show", "--format=", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
-            (task, git.run(&[&change[..], &["--end-of-options", commit]].concat()).await?)
+            let change = [&["show", "--format="], &DIFF[..], &["--end-of-options", commit]].concat();
+            (task, git.run(&change).await?)
         }
         Target::PullRequest(number) => {
             let about = ["pr", "view", number, "--json", "title,body", "--jq", ".title + \"\\n\\n\" + .body"];
-            (run("gh", folder, &about).await?, run("gh", folder, &["pr", "diff", number]).await?)
+            (gh(folder, &about).await?, gh(folder, &["pr", "diff", number]).await?)
         }
     };
     if change.trim().is_empty() {
@@ -77,25 +80,22 @@ pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<S
     Ok(text)
 }
 
-struct Git<'a>(&'a Path);
+struct Git<'a> {
+    folder: &'a Path,
+    is_trusted: bool,
+}
 
 impl Git<'_> {
     async fn run(&self, arguments: &[&str]) -> Result<String, String> {
-        let careful = [
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.quotePath=false",
-            "--no-optional-locks",
-        ];
-        run("git", self.0, &[&careful[..], arguments].concat()).await
+        // Only a folder the person trusts may fetch what a partial clone lacks.
+        let start = if self.is_trusted { git::careful } else { git::reading };
+        let mut command = start(self.folder);
+        command.args(["-c", "core.quotePath=false"]).args(arguments);
+        output("git", command).await
     }
 
     async fn diff(&self, what: &[&str]) -> Result<String, String> {
-        let plain = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
-        self.run(&[&plain[..], what].concat()).await
+        self.run(&[&["diff"], &DIFF[..], what].concat()).await
     }
 
     async fn is_commit(&self, name: &str) -> bool {
@@ -134,16 +134,13 @@ impl Git<'_> {
         Ok((Target::Uncommitted, asked.trim().to_owned()))
     }
 
-    async fn uncommitted(&self, is_trusted: bool) -> Result<String, String> {
-        let filters =
-            ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
-        let filters = self.run(&filters).await.unwrap_or_default();
-        let brings_programs =
-            filters.lines().any(|line| line.starts_with("local") || line.starts_with("worktree"));
-        if brings_programs && !is_trusted {
-            return Err("This repository names programs of its own that Git would run for this. Trust the folder first, \
-                        or review a commit."
-                .into());
+    async fn uncommitted(&self) -> Result<String, String> {
+        if !self.is_trusted && needs_trust(self.folder, PATIENCE).await {
+            return Err(
+                "This repository names programs that Git would run for this, or another folder whose files \
+                 it would show, or Git didn't say. Trust the folder first, or review a commit."
+                    .into(),
+            );
         }
         // Before the first commit there is nothing to compare with but the empty tree.
         let mut change = if self.is_commit("HEAD").await {
@@ -212,10 +209,19 @@ fn harmless(text: &str) -> String {
     text.replace("</change", "<\\/change").replace("</task", "<\\/task")
 }
 
-async fn run(program: &str, folder: &Path, arguments: &[&str]) -> Result<String, String> {
-    let mut command = Command::new(program);
-    command.args(arguments).current_dir(folder).stdin(Stdio::null()).kill_on_drop(true);
+/// It goes online by itself, and asks Git about the project.
+async fn gh(folder: &Path, arguments: &[&str]) -> Result<String, String> {
+    let mut command = std::process::Command::new("gh");
+    command.args(arguments).current_dir(folder);
+    git::stay_offline(&mut command);
+    output("gh", command).await
+}
+
+async fn output(program: &str, command: std::process::Command) -> Result<String, String> {
+    let mut command = Command::from(command);
     command
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")

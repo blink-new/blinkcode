@@ -394,7 +394,7 @@ async fn words_are_there_before_the_answer_ends() {
         }
         text
     };
-    let text = tokio::time::timeout(Duration::from_secs(30), read).await.expect("the first words come first");
+    let text = tokio::time::timeout(HANGS, read).await.expect("the first words come first");
     assert_eq!(text, "First words, last words.");
 }
 
@@ -460,7 +460,7 @@ async fn first_failure(stage: &Stage, args: &[&str]) -> (bool, String) {
         }
         panic!("the run ended without a word");
     };
-    tokio::time::timeout(Duration::from_secs(60), find).await.expect("a failure is told")
+    tokio::time::timeout(HANGS, find).await.expect("a failure is told")
 }
 
 /// F-0391: what happened, who it was, and what to do next.

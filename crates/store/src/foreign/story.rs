@@ -1,8 +1,8 @@
 //! What every agent's session comes down to, and how it becomes one of ours.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    path::PathBuf,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
 };
 
 use blinkcode_protocol::{
@@ -22,6 +22,9 @@ pub(super) struct Story {
     pub model: Option<String>,
     pub cwd: Option<PathBuf>,
     pub steps: Vec<(u64, Step)>,
+    /// Files that changed by a way the messages don't show, such as a patch inside a command.
+    /// With the number of steps before it.
+    pub changed: Vec<(usize, PathBuf)>,
     /// Pieces nobody here knows.
     pub unknown: usize,
     /// How it ended, when the file says so. Whoever adds a later step clears it.
@@ -78,6 +81,39 @@ impl Story {
             let Some(last) = self.steps.iter().rposition(|(_, step)| is_prompt(step)) else { return };
             self.steps.truncate(last);
         }
+        // The files stay changed. What comes from now on comes after that.
+        let steps = self.steps.len();
+        self.changed.iter_mut().for_each(|(at, _)| *at = steps.min(*at));
+    }
+
+    /// Run every text through `hide`, also those inside the arguments of calls.
+    pub fn hide(&mut self, hide: &dyn Fn(&str) -> String) {
+        for (_, step) in &mut self.steps {
+            let message = match step {
+                Step::Summary(text) | Step::Note(text) => {
+                    *text = hide(text);
+                    continue;
+                }
+                Step::Message(message) => message,
+            };
+            for part in &mut message.parts {
+                match part {
+                    Part::Text { text } | Part::Reasoning { text, .. } => *text = hide(text),
+                    Part::ToolCall(call) => call.arguments = hide_in_json(&call.arguments, hide),
+                    Part::ToolResult(result) => {
+                        for content in &mut result.content {
+                            if let ToolContent::Text { text } = content {
+                                *text = hide(text);
+                            }
+                        }
+                    }
+                    Part::Image { .. } => {}
+                }
+            }
+        }
+        if let Some(Stopped::Error(said)) = &mut self.stopped {
+            *said = hide(said);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -102,21 +138,36 @@ impl Story {
 
     /// Files changed by calls that did not fail, each once, in order.
     fn edited(&self) -> Vec<PathBuf> {
-        let failed: HashSet<&str> =
-            self.results().filter(|result| result.is_error).map(|result| result.call_id.as_str()).collect();
-        let answered: HashSet<&str> = self.results().map(|result| result.call_id.as_str()).collect();
         let mut seen = HashSet::new();
-        let calls = self.messages().flat_map(Message::tool_calls);
-        calls
-            .filter(|call| answered.contains(call.id.as_str()) && !failed.contains(call.id.as_str()))
-            .flat_map(changed_files)
-            .filter(|path| seen.insert(path.clone()))
+        self.answered()
+            .filter(|(_, _, result)| !result.is_error)
+            .flat_map(|(_, call, _)| changed_files(call))
+            .chain(self.changed.iter().map(|(_, path)| path.clone()))
+            // One tool names it from the folder, another one from the root.
+            .filter(|path| seen.insert(self.whole(path)))
             .collect()
     }
 
-    fn results(&self) -> impl Iterator<Item = &ToolResult> {
-        self.messages().flat_map(|message| &message.parts).filter_map(|part| match part {
-            Part::ToolResult(result) => Some(result),
+    fn whole(&self, path: &Path) -> PathBuf {
+        self.cwd.as_ref().map_or_else(|| path.to_owned(), |cwd| cwd.join(path))
+    }
+
+    /// Every call that has a result, in the order of the results. Some models count the ids of their calls from
+    /// the start in every answer, so a result belongs to the last call before it that has its id. With the
+    /// step it came in.
+    fn answered(&self) -> impl Iterator<Item = (usize, &ToolCall, &ToolResult)> {
+        let mut open: HashMap<&str, &ToolCall> = HashMap::new();
+        let messages = self.steps.iter().enumerate().filter_map(|(at, (_, step))| match step {
+            Step::Message(message) => Some((at, message)),
+            _ => None,
+        });
+        let parts = messages.flat_map(|(at, message)| message.parts.iter().map(move |part| (at, part)));
+        parts.filter_map(move |(at, part)| match part {
+            Part::ToolCall(call) => {
+                open.insert(&call.id, call);
+                None
+            }
+            Part::ToolResult(result) => Some((at, open.remove(result.call_id.as_str())?, result)),
             _ => None,
         })
     }
@@ -163,23 +214,52 @@ impl Story {
         todos
     }
 
-    /// The last failure that the same tool did not make good later.
+    /// The last failure that nothing made good later: for an edit a change of the same file, for
+    /// anything else the same tool.
     fn last_failure(&self) -> Option<String> {
-        let calls: HashMap<&str, &ToolCall> =
-            self.messages().flat_map(Message::tool_calls).map(|call| (call.id.as_str(), call)).collect();
-        let mut open: BTreeMap<&str, (usize, String)> = BTreeMap::new();
-        for (i, result) in self.results().enumerate() {
-            let Some(call) = calls.get(result.call_id.as_str()) else { continue };
-            open.remove(call.name.as_str());
-            if result.is_error {
-                let said = result.content.iter().find_map(|c| match c {
-                    ToolContent::Text { text } => Some(meta::one_line(text)),
-                    ToolContent::Image { .. } => None,
-                });
-                open.insert(&call.name, (i, format!("{}: {}", title_of(call), said.unwrap_or_default())));
-            }
+        struct Failure<'a> {
+            at: usize,
+            tool: &'a str,
+            files: Vec<PathBuf>,
+            what: String,
         }
-        open.into_values().max().map(|(_, what)| what)
+        let mut open: Vec<Failure<'_>> = Vec::new();
+        for (at, call, result) in self.answered() {
+            let texts = result.content.iter().filter_map(|content| match content {
+                ToolContent::Text { text } => Some(text.as_str()),
+                ToolContent::Image { .. } => None,
+            });
+            let said = texts.collect::<Vec<_>>().join("\n");
+            let missed = missed_lines(&said).filter(|_| result.is_error);
+            let files = match missed {
+                Some((path, _)) => vec![self.whole(Path::new(path))],
+                None => changed_files(call).iter().map(|path| self.whole(path)).collect(),
+            };
+            open.retain(|old| {
+                if old.files.is_empty() {
+                    old.tool != call.name
+                } else {
+                    !files.iter().any(|path| old.files.contains(path))
+                }
+            });
+            if !result.is_error {
+                continue;
+            }
+            let what = if let Some((path, lines)) = missed {
+                let path = Path::new(path);
+                let path = self.cwd.as_ref().and_then(|cwd| path.strip_prefix(cwd).ok()).unwrap_or(path);
+                meta::one_line(&format!("{}: these lines are not there: {lines}", path.display()))
+            } else {
+                let said = Some(why_it_failed(&said)).filter(|said| !said.is_empty());
+                title_of(call) + &said.map(|said| format!(": {said}")).unwrap_or_default()
+            };
+            open.push(Failure { at, tool: &call.name, files, what });
+        }
+        // What a script changed is only told beside the messages.
+        let was_mended = |old: &Failure<'_>| {
+            self.changed.iter().any(|(at, path)| *at > old.at + 1 && old.files.contains(&self.whole(path)))
+        };
+        open.into_iter().rfind(|old| !was_mended(old)).map(|old| old.what)
     }
 
     pub fn summary(&self, of: &ForeignSession, still_open: Option<bool>) -> ForeignSummary {
@@ -208,6 +288,7 @@ impl Story {
         ForeignSummary {
             task,
             prompts,
+            answers: self.messages().filter(|message| message.role == Role::Assistant).count(),
             steps: self.todos(),
             edited: self.edited(),
             last_failure: self.last_failure(),
@@ -270,18 +351,20 @@ impl Story {
             forked_from: None,
         };
         builder.add(begin, None, started)?;
-        let mut turn = 0;
+        let (mut turn, mut turn_began) = (0, begin);
         let mut at = begin;
-        let end_turn = |builder: &mut Builder, at: u64, turn: u64, outcome: TurnOutcome| -> Result<()> {
-            if turn > 0 {
-                builder.add(at, None, EventBody::TurnFinished { turn, outcome, duration_ms: 0 })?;
-            }
-            Ok(())
-        };
+        let end_turn =
+            |builder: &mut Builder, at: u64, (turn, began): (u64, u64), outcome: TurnOutcome| -> Result<()> {
+                if turn > 0 {
+                    let duration_ms = at.saturating_sub(began);
+                    builder.add(at, None, EventBody::TurnFinished { turn, outcome, duration_ms })?;
+                }
+                Ok(())
+            };
         for (when, step) in self.steps {
             if is_prompt(&step) {
-                end_turn(builder, at, turn, TurnOutcome::Done)?;
-                turn += 1;
+                end_turn(builder, at, (turn, turn_began), TurnOutcome::Done)?;
+                (turn, turn_began) = (turn + 1, when);
                 builder.add(when, None, EventBody::TurnStarted { turn })?;
             }
             at = at.max(when);
@@ -325,10 +408,56 @@ impl Story {
             Stopped::Interrupted | Stopped::Unknown => TurnOutcome::Interrupted,
             Stopped::UsageLimit | Stopped::Error(_) => TurnOutcome::Failed,
         };
-        end_turn(builder, at, turn, outcome)?;
+        end_turn(builder, at, (turn, turn_began), outcome)?;
         let text = format!("Brought in from {}. The original is unchanged.", from.agent);
         builder.add(at, None, EventBody::Notice { text })?;
         Ok(())
+    }
+}
+
+/// The file and the lines that a patch didn't find in it, as Codex and OpenCode say it.
+fn missed_lines(output: &str) -> Option<(&str, &str)> {
+    let (_, rest) = output.split_once("Failed to find expected lines in ")?;
+    let (path, lines) = rest.split_once(":\n")?;
+    (!path.contains('\n')).then_some((path, lines))
+}
+
+/// Programs say at the end what went wrong, below the steps that led to it.
+fn why_it_failed(output: &str) -> String {
+    let numbers = ["exit code", "process exited with code", "script failed", "wall time", "output:"];
+    let says_more = |line: &&str| {
+        let line = line.trim().to_lowercase();
+        !line.is_empty() && !numbers.iter().any(|start| line.starts_with(start))
+    };
+    let said: Vec<&str> = output.lines().filter(says_more).collect();
+    let all = meta::one_line(&said.join(" "));
+    if all.chars().count() <= 100 { all } else { meta::one_line(said.last().unwrap_or(&output)) }
+}
+
+/// Between quotes that JSON has escaped, a key is not found. So each text by itself.
+fn hide_in_json(written: &str, hide: &dyn Fn(&str) -> String) -> String {
+    fn each(value: &mut Value, name: &str, hide: &dyn Fn(&str) -> String) {
+        match value {
+            Value::String(text) => {
+                // `{"password": "…"}`: the name says what the value alone doesn't.
+                let with_name = format!("{name}: \"{text}\"");
+                let hidden = hide(&with_name);
+                *text = match hidden.strip_prefix(&format!("{name}: \"")).and_then(|h| h.strip_suffix('"')) {
+                    Some(inside) if hidden != with_name => inside.to_owned(),
+                    _ => hide(text),
+                };
+            }
+            Value::Array(values) => values.iter_mut().for_each(|value| each(value, name, hide)),
+            Value::Object(fields) => fields.iter_mut().for_each(|(name, value)| each(value, name, hide)),
+            _ => {}
+        }
+    }
+    match serde_json::from_str::<Value>(written) {
+        Ok(mut value) => {
+            each(&mut value, "", hide);
+            value.to_string()
+        }
+        Err(_) => hide(written),
     }
 }
 
@@ -344,6 +473,7 @@ pub(super) fn our_call(id: &str, name: &str, input: Value) -> ToolCall {
         Value::Null => Map::new(),
         other => Map::from_iter([("input".to_owned(), other)]),
     };
+    let is_patch = fields.get("patchText").is_some_and(Value::is_string);
     let mut rename = |from: &str, to: &str| {
         // In its place: the order is part of what the model wrote.
         if fields.contains_key(from) {
@@ -371,6 +501,7 @@ pub(super) fn our_call(id: &str, name: &str, input: Value) -> ToolCall {
         "read" | "edit" | "write" | "multiedit" => {
             for (from, to) in [
                 ("filePath", "file_path"),
+                ("path", "file_path"),
                 ("oldString", "old_string"),
                 ("newString", "new_string"),
                 ("replaceAll", "replace_all"),
@@ -383,6 +514,8 @@ pub(super) fn our_call(id: &str, name: &str, input: Value) -> ToolCall {
                 _ => "Edit",
             }
         }
+        // With a GPT model OpenCode edits by the same patches as Codex.
+        "patch" if is_patch => "apply_patch",
         "glob" => "Glob",
         "grep" => "Grep",
         "webfetch" => "WebFetch",

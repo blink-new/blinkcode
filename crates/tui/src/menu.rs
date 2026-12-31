@@ -15,9 +15,13 @@ pub enum Kind {
     Command,
     /// What may follow a command.
     Argument,
+    /// A command or skill of the person's own in the middle of a prompt.
+    Skill,
     History,
     /// Prompts of this session, to go back to.
     Turn,
+    /// What completes a command of the person's own.
+    Own,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +83,11 @@ impl Menu {
     /// There are never more items than this.
     pub fn holds(&mut self, most: usize) {
         self.height = most.clamp(1, HEIGHT);
+    }
+
+    /// How many fit what was typed.
+    pub fn count(&self) -> usize {
+        self.items.len()
     }
 
     pub fn grows(&mut self, more_come: bool) {
@@ -145,6 +154,8 @@ impl Menu {
                 (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
                 (false, Kind::History) => "Nothing like this in the history",
                 (false, Kind::Turn) => "No prompt of this session fits",
+                (false, Kind::Skill) => "No skill fits",
+                (false, Kind::Own) => "Nothing begins like this",
             };
             rows.push(Line::new(what, SOFT));
         }

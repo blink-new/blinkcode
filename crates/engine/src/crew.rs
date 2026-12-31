@@ -6,6 +6,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem::take,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -23,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     EarlierAgent, Limits, SystemPrompt,
     agent::{Agent, from_program},
-    contained::{self, whose_mistake},
+    contained::{self, blocking, whose_mistake},
     hooks::Moment,
     host::{AgentHost, Input, Wanted},
     lock,
@@ -38,6 +39,8 @@ mod orders;
 mod touched;
 
 pub(crate) use touched::Touched;
+
+pub(crate) use orders::Working;
 
 const NOTE: &str = include_str!("agent-note.md");
 const COPY_NOTE: &str = "From here on you are an agent with a copy of this conversation, started for one piece of side work. The other one goes on with the main work and reads only your last message. Do what follows and nothing else, don't go on with what was going on above, and report what you did or found in your last message.";
@@ -583,6 +586,7 @@ impl AgentHost {
             None => (format!("a{}", crew.last.fetch_add(1, Ordering::Relaxed) + 1), None),
         };
         let effort = kind.effort.or(using.effort);
+        let own_mode = kind.permission_mode.map(|mode| self.allowed_mode(mode, &kind.name));
         let mut place = place.unwrap_or_else(|| self.place_for(&id));
         if place.cwd == self.shared.cwd {
             // What this one has read, another has not seen.
@@ -600,7 +604,7 @@ impl AgentHost {
             host.wanted = Mutex::new(Wanted { model: model.clone(), effort });
             host.parent = Some(Arc::clone(self));
             host.depth = self.depth + 1;
-            host.own_mode = kind.permission_mode;
+            host.own_mode = own_mode;
             host.always_background = kind.background;
         });
         let own_words = !kind.prompt.trim().is_empty();
@@ -678,6 +682,15 @@ impl AgentHost {
             task: self.shared.masker.mask(&words).into_owned(),
         });
         Ok(id)
+    }
+
+    /// The mode an agent's file asks for, or the one that asks about each change when nobody may use
+    /// it. A mode the agent above doesn't have is no matter for this: it never gets more than that.
+    fn allowed_mode(&self, mode: PermissionMode, agent: &str) -> PermissionMode {
+        let Err(reason) = self.shared.parts.permissions.may_use(mode) else { return mode };
+        let text = format!("The agent {agent} asks before each change, and not as its file says. {reason}");
+        self.emit(EventBody::Notice { text });
+        PermissionMode::Default
     }
 
     /// An agent of ours that works on the same request right now.
@@ -830,11 +843,13 @@ impl AgentHost {
             }
         };
         host.was_heard();
-        let by_person = lock(&crew.members)
-            .get_mut(id)
-            .is_some_and(|member| std::mem::take(&mut member.stopped_by_person));
+        let by_person =
+            lock(&crew.members).get_mut(id).is_some_and(|member| take(&mut member.stopped_by_person));
         let calls = host.tool_calls.load(Ordering::Relaxed) - calls_before;
-        let report = self.report(id, &agent, outcome, calls, by_person);
+        let (touched, folder) = (take(&mut *lock(&agent.host.touched)), agent.host.place.cwd.clone());
+        let changes = blocking(move || touched.each_once(&folder).in_words(&folder)).await;
+        let used = used(calls) + &changes;
+        let report = self.report(id, &agent, outcome, &used, by_person);
         if let Some(member) = lock(&crew.members).get_mut(id) {
             member.resting = Some(agent);
             member.busy = false;
@@ -902,7 +917,7 @@ impl AgentHost {
     }
 
     /// What the one who asked gets to read. The facts come from us and not from the agent.
-    fn report(&self, id: &str, agent: &Agent, outcome: TurnOutcome, calls: u64, by_person: bool) -> Report {
+    fn report(&self, id: &str, agent: &Agent, outcome: TurnOutcome, used: &str, by_person: bool) -> Report {
         let state = match outcome {
             TurnOutcome::Done => "is done",
             TurnOutcome::Interrupted if by_person => "was stopped by the person before it was done",
@@ -911,13 +926,7 @@ impl AgentHost {
             TurnOutcome::BudgetLimit => "stopped at the spending limit and is not done",
             TurnOutcome::Failed => "failed",
         };
-        let used = match calls {
-            0 => "It used no tool, so nothing it says was looked up or changed by it.".to_owned(),
-            1 => "It made 1 tool call.".to_owned(),
-            calls => format!("It made {calls} tool calls."),
-        };
-        let changes = std::mem::take(&mut *lock(&agent.host.touched)).in_words(&agent.host.place.cwd);
-        let mut text = format!("Agent {id} {state}. {used}{changes}");
+        let mut text = format!("Agent {id} {state}. {used}");
         if let Some(error) = agent.last_error.as_ref().filter(|_| outcome == TurnOutcome::Failed) {
             text.push_str(&format!(" The reason: {error}"));
         }
@@ -1025,6 +1034,15 @@ async fn stopped(stop: &CancellationToken, turn: Option<&CancellationToken>) {
             () = turn.cancelled() => {}
         },
         None => stop.cancelled().await,
+    }
+}
+
+/// How much an agent did, in words.
+fn used(calls: u64) -> String {
+    match calls {
+        0 => "It used no tool, so nothing it says was looked up or changed by it.".to_owned(),
+        1 => "It made 1 tool call.".to_owned(),
+        calls => format!("It made {calls} tool calls."),
     }
 }
 

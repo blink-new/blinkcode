@@ -5,13 +5,17 @@ An open-source coding agent for your terminal, written in Rust. It is made for o
 **This is an early preview.** It works, and it changes every week. Don't rely on it for something you can't undo.
 
 ```sh
-npm install -g @blinkdotnew/blinkcode
+npm install -g blinkcode
 blinkcode
 ```
 
-pnpm, Yarn and Bun work as well, and `npx @blinkdotnew/blinkcode` starts it without installing. Nothing runs while it is installed. There are programs for macOS, Linux and Windows, each for x64 and ARM. The one for Linux needs no libraries, so it runs on Alpine and on old systems too.
+pnpm, Yarn and Bun work as well, and `npx blinkcode` starts it without installing. Nothing runs while it is installed. There are programs for macOS, Linux and Windows, each for x64 and ARM. The one for Linux needs no libraries, so it runs on Alpine and on old systems too.
+
+**You have it as `@blinkdotnew/blinkcode`?** That name goes on working and gets the same versions. To change to the short one, run `npm uninstall -g @blinkdotnew/blinkcode` first: npm lets only one package have the command, and says `EEXIST` otherwise.
 
 ## Which models
+
+Type `blinkcode`. The first start asks where the models should come from.
 
 - **Blink's gateway:** many models with one balance, after `blinkcode login`. It needs a paid plan. A Free account can't use models through it yet.
 - **Your own key** at Anthropic, OpenAI, OpenRouter, DeepSeek, Google, Moonshot, Z.ai and others: set the usual variable, such as `OPENROUTER_API_KEY`, and name a model: `blinkcode --model openrouter:<model>`.
@@ -40,7 +44,6 @@ pnpm, Yarn and Bun work as well, and `npx @blinkdotnew/blinkcode` starts it with
 ## What doesn't work yet
 
 - **Windows has no sandbox.** After your yes, a command there can do whatever you can.
-- **One gap is known, and 0.1.1 is to close it.** A command in the background can swap a file for a link while the agent reads it, and the agent then reads a file from elsewhere.
 - On Linux the sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) 0.5 or newer. Ubuntu also needs [three commands](scripts/dev/allow-sandbox.sh) that allow it. Without a sandbox, commands that only read run at once, and each other one waits for your yes or a rule.
 - A session stays with the provider it began with.
 - There is no list of your rules in the program. What you always allow is written to `.blinkcode/settings.local.json` in the project, and you take it back there.

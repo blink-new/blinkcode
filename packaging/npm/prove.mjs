@@ -2,6 +2,8 @@
 //
 //   node packaging/npm/prove.mjs <packages> <the same as a newer version> [npm pnpm yarn bun]
 //
+// FIRST names a folder with the packages of 0.1.0 as npm has them, to prove the update from there.
+//
 // Each way to install gets an empty home and a registry on this computer that has nothing but our
 // packages. The model is a scripted one. Nothing leaves this computer.
 import assert from 'node:assert/strict'
@@ -15,14 +17,17 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const [packages, newer, ...chosen] = process.argv.slice(2)
 const managers = chosen.length ? chosen : ['npm', 'pnpm', 'yarn', 'bun']
 const isWindows = process.platform === 'win32'
-const MAIN = '@blinkdotnew/blinkcode'
+const MAIN = 'blinkcode'
+/** The name that 0.1.0 had. It has the same content and goes on working. */
+const ALSO = '@blinkdotnew/blinkcode'
+const first = process.env.FIRST
 const version = (folder) => {
-  const file = fs.readdirSync(folder).find((file) => /^blinkdotnew-blinkcode-\d/.test(file))
+  const file = fs.readdirSync(folder).find((file) => /^blinkcode-\d/.test(file))
   return file.match(/-(\d+\.\d+\.\d+)\.tgz$/)[1]
 }
 const [now, next] = [version(packages), version(newer)]
 
-const stage = spawn(process.execPath, [path.join(here, 'stage.mjs'), packages, newer])
+const stage = spawn(process.execPath, [path.join(here, 'stage.mjs'), ...(first ? [first] : []), packages, newer])
 const address = await new Promise((resolve, reject) => {
   stage.stdout.once('data', (line) => resolve(String(line).trim()))
   stage.stderr.once('data', (words) => reject(new Error(String(words))))
@@ -80,12 +85,13 @@ class Computer {
   run(line, { cwd = this.project, code = 0, input = '', limit = 60_000 } = {}) {
     const ended = spawnSync(line, { cwd, env: this.env, shell: true, encoding: 'utf8', input, timeout: limit })
     const said = `${ended.stdout}${ended.stderr}`
-    assert.equal(ended.status, code, `${line}\nended with ${ended.status ?? ended.signal}\n${said}`)
+    const isAsWanted = code === 'fails' ? ended.status > 0 : ended.status === code
+    assert.ok(isAsWanted, `${line}\nended with ${ended.status ?? ended.signal}\n${said}`)
     return said
   }
 
-  works(line = 'blinkcode') {
-    assert.match(this.run(`${line} --version`), new RegExp(`blinkcode ${now} \\(early preview\\)`))
+  works(line = 'blinkcode', version = now) {
+    assert.match(this.run(`${line} --version`), new RegExp(`blinkcode ${version} \\(early preview\\)`))
     assert.match(this.run(`${line} -p "are you there"`), /It works\./)
   }
 
@@ -102,24 +108,24 @@ const ADD = {
 }
 const ONCE = { npm: 'npx --yes', pnpm: 'pnpm dlx', bun: 'bunx' }
 
-function everywhere(manager) {
+function everywhere(manager, name) {
   const computer = new Computer(manager)
-  computer.run(`${ADD[manager]} ${MAIN}@${now}`)
+  computer.run(`${ADD[manager]} ${name}@${now}`)
   computer.works()
   // The scripted account is no real one, and doctor says so. Its first line is about this copy.
   const doctor = computer.run('blinkcode doctor', { code: 1 })
   assert.match(doctor, new RegExp(`ok +program .*installed with ${manager}`, 'i'))
-  assert.doesNotMatch(doctor, /another copy/)
+  assert.doesNotMatch(doctor, /another copy|Two packages/)
 
   // The line it says is the one that works.
   const update = computer.run('blinkcode update --check')
   assert.match(update, new RegExp(`Blink Code ${next} is available`), update)
   const told = computer.run('blinkcode update').match(/Update it with: (.+)/)
-  assert.equal(told?.[1], `${ADD[manager]} ${MAIN}@${next}`)
+  assert.equal(told?.[1], `${ADD[manager]} ${name}@${next}`)
   computer.run(told[1])
   // The newer package holds the same program, so it says the same version.
   computer.works()
-  assert.equal(installed(computer, manager), next)
+  assert.equal(installed(computer, manager, name), next)
 
   const removal = computer.run('blinkcode uninstall --dry-run').match(/Remove it with: (.+)/)
   computer.run(removal[1])
@@ -130,17 +136,48 @@ function everywhere(manager) {
 }
 
 /** The version that a manager has installed, by its own word. */
-function installed(computer, manager) {
+function installed(computer, manager, name) {
   const list = { npm: 'npm ls -g', pnpm: 'pnpm ls -g', yarn: 'yarn global list', bun: 'bun pm ls -g' }[manager]
   const said = computer.run(list)
-  const found = said.match(/blinkdotnew\/blinkcode["@ ]+(\d+\.\d+\.\d+)/)
+  const before = name === ALSO ? '@blinkdotnew/' : '(?<!@blinkdotnew/)\\b'
+  const found = said.match(new RegExp(`${before}blinkcode["@ ]+(\\d+\\.\\d+\\.\\d+)`))
   assert.ok(found, `${list} doesn't name it:\n${said}`)
   return found[1]
 }
 
 function once(manager) {
   const computer = new Computer(`${manager}-once`)
-  computer.works(`${ONCE[manager]} ${MAIN}@${now}`)
+  for (const name of [`${MAIN}@${now}`, `${ALSO}@${now}`]) computer.works(`${ONCE[manager]} ${name}`)
+  computer.done()
+}
+
+/** Somebody has 0.1.0, which had only the longer name, as npm gives it out. */
+function fromTheFirst() {
+  const computer = new Computer('first')
+  computer.run(`npm install -g ${ALSO}@0.1.0`)
+  computer.works('blinkcode', '0.1.0')
+  assert.match(computer.run('blinkcode update'), new RegExp(`Update it with: npm install -g ${ALSO}@${next}`))
+  computer.run(`npm install -g ${ALSO}@${now}`)
+  computer.works()
+  computer.done()
+}
+
+/** Both have the command `blinkcode`. npm lets only one have it, and the README says what to do. */
+function fromOneNameToTheOther() {
+  const computer = new Computer('names')
+  computer.run(`npm install -g ${ALSO}@${now}`)
+  assert.match(computer.run(`npm install -g ${MAIN}@${now}`, { code: 'fails' }), /EEXIST/)
+  computer.works()
+  const readme = fs.readFileSync(path.join(here, '../../README.md'), 'utf8')
+  const line = readme.match(/`(npm uninstall -g @blinkdotnew\/blinkcode)`/)[1]
+  computer.run(line)
+  computer.run(`npm install -g ${MAIN}@${now}`)
+  computer.works()
+
+  // Whoever forces it has both, and `doctor` says so.
+  computer.run(`npm install -g --force ${ALSO}@${now}`)
+  computer.works()
+  assert.ok(computer.run('blinkcode doctor', { code: 1 }).includes(`Remove the longer one: ${line}`))
   computer.done()
 }
 
@@ -165,9 +202,8 @@ function withoutTheProgram() {
   const computer = new Computer('omit')
   computer.run(`npm install -g ${MAIN}@${now}`)
   const system = `blinkcode-${process.platform}-${process.arch}`
-  const places = ['..', '../blinkcode/node_modules/@blinkdotnew'].map((place) => path.join(own(computer), '../..', place, system))
-  for (const place of places) fs.rmSync(place, { recursive: true, force: true })
-  assert.match(computer.run('blinkcode --version', { code: 1 }), /--include=optional/)
+  for (const place of placesOf(computer, system)) fs.rmSync(place, { recursive: true, force: true })
+  assert.match(computer.run('blinkcode --version', { code: 1 }), /npm install -g --include=optional blinkcode\b/)
   computer.run(`npm install -g --include=optional ${MAIN}@${now}`)
   computer.works()
   computer.done()
@@ -234,8 +270,12 @@ function aKeyAfterAnUpdate() {
 /** The program of this system, as npm has put it beside or below the starter. */
 function findProgram(computer) {
   const system = `blinkcode-${process.platform}-${process.arch}/bin/blinkcode${isWindows ? '.exe' : ''}`
-  const places = ['..', '../blinkcode/node_modules/@blinkdotnew'].map((place) => path.join(own(computer), '../..', place, system))
-  return places.find((place) => fs.existsSync(place))
+  return placesOf(computer, system).find((place) => fs.existsSync(place))
+}
+
+function placesOf(computer, system) {
+  const folder = path.join(own(computer), '../..')
+  return ['node_modules/@blinkdotnew', '../@blinkdotnew'].map((place) => path.join(folder, place, system))
 }
 
 let failed = 0
@@ -251,12 +291,16 @@ async function prove(name, what) {
 }
 
 for (const manager of managers) {
-  await prove(`${manager}: install, start, a turn, update, uninstall`, () => everywhere(manager))
+  for (const name of [MAIN, ALSO]) {
+    await prove(`${manager}: ${name}: install, start, a turn, update, uninstall`, () => everywhere(manager, name))
+  }
   if (ONCE[manager]) await prove(`${ONCE[manager]}: start once`, () => once(manager))
 }
 if (managers.includes('npm')) {
   await prove('npm: in one project, with --ignore-scripts', inOneProject)
   await prove('npm: without optional dependencies', withoutTheProgram)
+  await prove('npm: from the longer name to the short one', fromOneNameToTheOther)
+  if (first) await prove('npm: from 0.1.0 as npm has it', fromTheFirst)
   if (process.env.GITHUB_ACTIONS && process.platform !== 'linux') {
     await prove('npm: a key in the keychain is there after an update', aKeyAfterAnUpdate)
   }

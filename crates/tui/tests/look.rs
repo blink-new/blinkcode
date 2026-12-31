@@ -19,9 +19,14 @@ fn screen(session: &str, cols: usize, rows: usize) -> String {
     screen.text()
 }
 
+/// The pictures hold a mark where our version stands, or each release would need new ones.
+fn of_any_version(text: &str) -> String {
+    text.replace(concat!("Blink Code   ", env!("CARGO_PKG_VERSION")), "Blink Code   (version)")
+}
+
 #[test]
 fn first_start() {
-    insta::assert_snapshot!(screen("first-start", 110, 30));
+    insta::assert_snapshot!(of_any_version(&screen("first-start", 110, 30)));
 }
 
 #[test]
@@ -79,7 +84,7 @@ fn trust_shows_what_would_run() {
         (app, screen.text())
     };
     let (mut app, shown) = open();
-    insta::assert_snapshot!(shown);
+    insta::assert_snapshot!(of_any_version(&shown));
     app.input(Input::Key(Key::new(Code::Enter)));
     assert!(!app.take_effects().iter().any(|effect| matches!(effect, Effect::Trust(_))));
     let (mut app, _) = open();
@@ -119,7 +124,7 @@ fn a_notice_leaves_the_first_screen_there() {
     app.event(serde_json::from_str::<Event>(notice).unwrap());
     let mut screen = Screen::new(80, 24);
     app.settle_for_picture(&mut screen);
-    insta::assert_snapshot!(screen.text());
+    insta::assert_snapshot!(of_any_version(&screen.text()));
 }
 
 /// The receipt says `u undo`: the key does it, and a word that begins with u is only a word.
@@ -233,7 +238,10 @@ fn an_earlier_prompt_comes_when_it_was_read() {
         app.draw(&mut screen);
         screen.text()
     };
-    let earlier = || vec!["rename the module".to_owned(), "count the refunds".to_owned()];
+    let earlier = || blinkcode_tui::Earlier {
+        prompts: vec!["rename the module".into(), "count the refunds".into()],
+        ..Default::default()
+    };
     let mut app = App::new(blinkcode_tui::Options::default());
     "my draft".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
     assert!(shown(&mut app).contains("› my draft"));

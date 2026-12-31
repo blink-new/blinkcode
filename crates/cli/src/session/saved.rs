@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_engine::{EarlierAgent, Resume, Spent};
+use blinkcode_engine::{EarlierAgent, Opening, Resume, Spent};
 use blinkcode_store::{
     AgentLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
 };
@@ -67,12 +67,12 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
+    let needs_opening = !Opening::is_in(&messages);
     Ok(Resume {
         messages,
         todos: replay.todos,
         plan: replay.plan,
-        // Where it was last: the shell, or else the session as a whole.
-        folder: replay.folder.or_else(|| replay.cwd.map(|cwd| cwd.display().to_string())),
+        folder: replay.folder,
         usage: replay.usage,
         turn: replay.turn,
         spent,
@@ -80,6 +80,8 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         crew: replay.crew.into_iter().map(earlier).collect(),
         schedules: replay.schedules,
         goal: replay.goal,
+        swarm: replay.swarm,
+        needs_opening,
     })
 }
 

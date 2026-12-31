@@ -2,19 +2,26 @@
 //! in a file or folder of its own, and starts what it needs itself.
 
 mod account;
+mod app_server;
 mod auth;
+mod company_rules;
 mod completion;
+mod dare;
 mod debug_log;
 mod doctor;
 mod exit;
+mod first;
 mod headless;
+mod host;
 mod interactive;
 mod login;
 mod logout;
 mod mistakes;
 mod models;
 mod out;
+mod plan_credits;
 mod plugin;
+mod presence;
 mod provider_key;
 mod purge;
 mod report;
@@ -22,11 +29,12 @@ mod review;
 mod secret_field;
 mod servers;
 mod session;
+mod streams;
 mod typos;
 mod uninstall;
 mod update;
 mod usage;
-mod worktree;
+mod whose_key;
 
 use std::path::PathBuf;
 
@@ -51,10 +59,6 @@ struct Arguments {
     run: RunArgs,
     #[command(flatten)]
     screen: interactive::ScreenArgs,
-    /// Work in a new Git worktree on a branch of its own, or go back into the one with this name.
-    /// `#12` starts from a pull request
-    #[arg(short = 'w', long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
-    worktree: Option<String>,
     /// Work in this folder instead of the one you are in
     #[arg(short = 'C', long = "cd", value_name = "FOLDER", global = true)]
     folder: Option<PathBuf>,
@@ -79,10 +83,14 @@ enum Command {
     Models(models::Arguments),
     /// Add, list and sign in to MCP servers, which give the agent more tools
     Mcp(servers::command::Arguments),
+    /// Drive sessions from another program, with JSON messages over stdin and stdout
+    AppServer,
     /// Let a fresh agent look at a change: what isn't committed, a branch, a commit or a pull request
     Review(Box<review::Arguments>),
     /// Print a script with which your shell completes our commands and options
     Completion(completion::Arguments),
+    /// Destroy a copy of your project, and see undo bring it back
+    Dare(dare::Arguments),
     /// Install, switch, update and remove plugins, and add places to get them from
     #[command(alias = "plugins")]
     Plugin(plugin::Arguments),
@@ -95,8 +103,6 @@ enum Command {
     Report(report::Arguments),
     /// Remove Blink Code; your sessions and settings stay unless you say so
     Uninstall(uninstall::Arguments),
-    /// List the worktrees made with --worktree, or delete one
-    Worktree(worktree::command::Arguments),
 }
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
@@ -128,8 +134,12 @@ fn main() -> Exit {
         out::error(&format!("--debug: {problem}"));
         return Exit::Usage;
     }
+    if !matches!(arguments.command, Some(Command::Completion(_) | Command::Uninstall(_))) {
+        company_rules::keep_fresh();
+    }
     match arguments.command {
-        None => work(arguments.run, &arguments.screen, arguments.worktree.as_deref()),
+        None if arguments.run.print => headless::main(arguments.run),
+        None => interactive::run(arguments.run, &arguments.screen),
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
@@ -137,31 +147,14 @@ fn main() -> Exit {
         Some(Command::Doctor(arguments)) => doctor::run(&arguments),
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
+        Some(Command::AppServer) => app_server::run(),
         Some(Command::Review(arguments)) => review::run(*arguments),
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
+        Some(Command::Dare(arguments)) => dare::run(&arguments),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Purge(arguments)) => purge::run(&arguments),
         Some(Command::Report(arguments)) => report::run(&arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
-        Some(Command::Worktree(arguments)) => worktree::command::run(arguments),
     }
-}
-
-/// A session with or without the screen.
-fn work(mut run: RunArgs, screen: &interactive::ScreenArgs, worktree: Option<&str>) -> Exit {
-    let has_screen = !run.print;
-    let entered = match worktree.map(|name| worktree::enter(&mut run, name)).transpose() {
-        Ok(entered) => entered,
-        Err(failure) => {
-            out::error(&failure.message);
-            return failure.exit;
-        }
-    };
-    let _held = entered.is_none().then(worktree::hold_here);
-    let exit = if has_screen { interactive::run(run, screen) } else { headless::main(run) };
-    if let Some(worktree) = entered {
-        worktree.leave(has_screen);
-    }
-    exit
 }

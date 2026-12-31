@@ -18,7 +18,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    PermissionCheck, Verdict, Watch,
+    Files, PermissionCheck, Verdict, Watch,
     agent::from_program,
     arguments::parse_arguments,
     contained::{self, blocking},
@@ -31,8 +31,6 @@ use crate::{
 
 /// Calls that only read run side by side, up to this many.
 const SIDE_BY_SIDE: usize = 10;
-/// How long an interrupted tool may take to clean up and say what it had done.
-const GRACE: Duration = Duration::from_secs(2);
 /// A last line of defence. Tools limit their results far below this and say where the rest is.
 const LONGEST_RESULT: usize = 400_000;
 
@@ -120,7 +118,7 @@ impl AgentHost {
         plans
     }
 
-    fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
+    pub fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
         let tool = self
             .tools
             .take(&call.name)
@@ -164,7 +162,7 @@ impl AgentHost {
         }
     }
 
-    async fn run_one(self: Arc<Self>, mut ready: Ready, cancel: CancellationToken) -> ToolResult {
+    pub async fn run_one(self: Arc<Self>, mut ready: Ready, cancel: CancellationToken) -> ToolResult {
         let id = ready.call.id.clone();
         let refused = |text: String| ToolResult::error(&id, text);
         if cancel.is_cancelled() {
@@ -214,6 +212,13 @@ impl AgentHost {
         if cancel.is_cancelled() {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         }
+        // One that works in a copy of the project changes files only there, whatever anybody says.
+        let _allowed = match &access {
+            Access::Write { paths } if !self.is_apart() => {
+                Some(AllowedPlaces::of(&self.shared.parts.files, self.id.clone(), &id, paths))
+            }
+            _ => None,
+        };
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });
@@ -272,11 +277,13 @@ impl AgentHost {
             Confinement::None => true,
             Confinement::Sandbox { writable, .. } => !writable.is_empty(),
         };
-        if !matches!(access, Access::Execute { .. }) || !writes || self.is_apart() {
+        let Access::Execute { command, .. } = access else { return None };
+        if !writes || self.is_apart() {
             return None;
         }
-        let (files, agent, id) = (Arc::clone(&self.shared.parts.files), self.id.clone(), id.to_owned());
-        blocking(move || files.watch(agent.as_deref(), &id)).await
+        let (files, agent) = (Arc::clone(&self.shared.parts.files), self.id.clone());
+        let (id, command) = (id.to_owned(), command.clone());
+        blocking(move || files.watch(agent.as_deref(), &id, &command)).await
     }
 
     /// Keeps what a call proves or changes, for the receipt.
@@ -448,7 +455,7 @@ impl AgentHost {
         tokio::pin!(run);
         let out_of_time = async {
             cancel.cancelled().await;
-            tokio::time::sleep(GRACE).await;
+            tokio::time::sleep(ready.tool.time_to_stop()).await;
         };
         tokio::pin!(out_of_time);
         let outcome = loop {
@@ -579,7 +586,7 @@ impl AgentHost {
         ToolResult::error(&ready.call.id, format!("Not allowed, so it was not run. {reason}"))
     }
 
-    fn refuse(&self, call: &ToolCall, reason: &str) -> ToolResult {
+    pub fn refuse(&self, call: &ToolCall, reason: &str) -> ToolResult {
         self.finish(&call.id, ToolResult::error(&call.id, reason), Duration::ZERO, None)
     }
 
@@ -731,6 +738,27 @@ fn hinted(mut result: ToolResult, plan: &Plan, guard: &mut LoopGuard) -> ToolRes
         result.content.push(ToolContent::Text { text });
     }
     result
+}
+
+/// The places a yes opened for one call. They close with it, because the next call of this agent can have the same
+/// id.
+struct AllowedPlaces {
+    files: Arc<dyn Files>,
+    agent: Option<String>,
+    call: String,
+}
+
+impl AllowedPlaces {
+    fn of(files: &Arc<dyn Files>, agent: Option<String>, call: &str, places: &[PathBuf]) -> Self {
+        files.allow(agent.as_deref(), call, places);
+        Self { files: Arc::clone(files), agent, call: call.to_owned() }
+    }
+}
+
+impl Drop for AllowedPlaces {
+    fn drop(&mut self) {
+        self.files.allow(self.agent.as_deref(), &self.call, &[]);
+    }
 }
 
 #[cfg(test)]

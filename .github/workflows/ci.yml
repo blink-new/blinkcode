@@ -48,7 +48,7 @@ jobs:
           mac=true
           if [ -n "$NUMBER" ]; then
             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --jq '.[].filename')
-            grep -qE '^(\.github/|Cargo\.(toml|lock)$|crates/(sandbox|account|update|testkit)/|crates/mcp/src/tokens|crates/tui/src/terminal/|crates/store/src/changes/|crates/tools/src/shell/|.*(macos|unix|darwin))' <<< "$files" || mac=false
+            grep -qE '^(\.github/|Cargo\.(toml|lock)$|crates/(sandbox|account|update|testkit)/|crates/mcp/src/tokens|crates/tui/src/terminal/|crates/store/src/changes/|crates/tools/src/shell/|crates/permissions/(src/(paths|sums|deeds|folders)|tests/(caches|facts|rules|sums))\.rs|.*(macos|unix|darwin))' <<< "$files" || mac=false
           fi
           echo "mac=$mac" >> "$GITHUB_OUTPUT"
 

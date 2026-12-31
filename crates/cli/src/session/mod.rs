@@ -6,50 +6,57 @@
 //! nothing in this file changes for it.
 
 mod around;
+mod cash_desk;
 mod changes;
+pub mod company;
 mod draft;
 mod extensions;
 mod facts;
 mod files;
 mod ground;
 mod live;
-mod main_folder;
 mod notes;
 pub mod offered;
 mod outputs;
 mod own_models;
 mod own_providers;
 mod parts;
+pub mod payer;
 mod prompt;
 mod provider;
 mod rules;
 mod saved;
+pub mod serve;
 mod servers;
 mod settings;
 mod setup;
 mod stand_ins;
 mod start;
+mod swarm;
 mod tools;
 mod trial;
+mod used_skills;
 mod walls;
 
 use std::{
-    path::Path,
+    path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
 };
 
-use blinkcode_config::{Config, HeldBack, Paths, Skill};
+use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
+pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
-pub use facts::{brings_filters, run_git};
+pub use facts::{needs_trust, run_git};
+pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 pub use live::Live;
-use own_providers::other_provider;
+pub use own_providers::other_provider;
 use provider::connect;
 pub use walls::Held;
 
@@ -102,6 +109,8 @@ pub struct Request<'a> {
     pub attended: bool,
     /// Without a screen, notes go to standard error at once.
     pub has_screen: bool,
+    /// The folder to work in. Absent, the one the program is in.
+    pub folder: Option<PathBuf>,
 }
 
 pub struct Assembled {
@@ -114,6 +123,8 @@ pub struct Assembled {
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
     pub config: Config,
+    /// Who answers, for what is worked out before a session goes on.
+    pub model: String,
     /// The same settings, as they are at any moment of the session.
     pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
@@ -121,13 +132,6 @@ pub struct Assembled {
     /// Skills and the person's own commands.
     pub skills: Vec<Skill>,
     pub handles: Handles,
-}
-
-/// The settings that a session in this folder would have.
-pub fn settings_at(cli: &RunArgs, folder: &Path) -> Result<Config, Failure> {
-    let paths = Paths::from_env().map_err(usage)?;
-    // The session says itself what is wrong with them.
-    settings::load_config(cli, paths, folder.to_owned(), &Notes::new(true))
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -138,7 +142,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { notes, saved, config, live, waits, found, .. } = ground;
+    let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
@@ -146,6 +150,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         notes: notes.into_kept(),
         scratch: saved.scratch,
         config,
+        model: provider.model,
         live,
         held: waits,
         skills: found.skills().to_vec(),

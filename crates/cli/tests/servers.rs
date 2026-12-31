@@ -203,7 +203,7 @@ async fn finished(mut child: Child, mut said: Lines<BufReader<ChildStderr>>) -> 
         assert!(child.wait().await.unwrap().success(), "{rest}");
         (result, rest)
     };
-    tokio::time::timeout(Duration::from_secs(20), ends).await.expect("the sign-in ends within 20 s")
+    tokio::time::timeout(HANGS, ends).await.expect("the sign-in ends")
 }
 
 /// F-0336, F-0337
@@ -269,7 +269,7 @@ impl Keychain {
             .spawn()
             .ok()?;
         let mut said = BufReader::new(session.stdout.take().unwrap()).lines();
-        let bus = tokio::time::timeout(Duration::from_secs(20), said.next_line()).await;
+        let bus = tokio::time::timeout(HANGS, said.next_line()).await;
         let bus = bus.expect("the keychain of GNOME starts").unwrap()?;
         Some(Self::Gnome { bus, _session: Box::new(session) })
     }
@@ -352,4 +352,71 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
     run(&["mcp", "logout", "web"]).await;
     let listed: Value = serde_json::from_str(&run(&["mcp", "list", "--json"]).await.stdout).unwrap();
     assert_eq!(listed[0]["state"], "needs_sign_in");
+}
+
+/// F-0332: `/mcp` shows a server that waits for a yes with its whole command. A yes starts it, and
+/// the next request has its tools. One that stopped answers again after a start from there. One that
+/// is switched off is gone from the next request, and from the next session.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
+    use blinkcode_testkit::{Key, Reply, Terminal};
+    use support::person::{ASKS, leave, open, say};
+
+    let replies = ["With it.", "Without it.", "Still without."].map(Reply::text);
+    let stage = Stage::new(replies).await;
+    let script =
+        format!("test -e ready || {{ echo 'not ready yet' >&2; exit 1; }}; exec '{}' good", test_server());
+    let team = json!({"mcpServers": {"team": {"command": "sh", "args": ["-c", script]}}});
+    stage.write(".mcp.json", &team.to_string());
+    let look = |terminal: &Terminal| {
+        say(terminal, "/mcp team");
+        // The key stands on the row once it counts.
+        let is_ready = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+        terminal.wait_until("the view to take keys", is_ready).unwrap();
+    };
+    let knows = |request: usize| stage.asked()[request].to_string().contains("mcp__team__echo");
+
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_for("this project would run").unwrap();
+    look(&terminal);
+    let screen = terminal.screen();
+    assert!(screen.contains("waits for your yes") && screen.contains("test -e ready"), "{screen}");
+    assert!(screen.contains("› 1  Leave it off"), "a careless Enter starts nothing\n{screen}");
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("team is trusted from now on").unwrap();
+
+    let fails = |screen: &str| screen.contains("doesn't work") && screen.contains("not ready yet");
+    terminal.type_text("/mcp ").unwrap();
+    terminal.wait_for("doesn't work").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    look(&terminal);
+    terminal.wait_until("why it doesn't work", fails).unwrap();
+    stage.write("ready", "");
+    assert!(terminal.screen().contains("› 1  Start it again"), "{}", terminal.screen());
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("team was started again").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("With it.").unwrap();
+    assert!(knows(0), "{}", stage.asked()[0]);
+
+    look(&terminal);
+    terminal.wait_for("mcp__team__echo").unwrap();
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("team is off from now on").unwrap();
+    say(&terminal, "go on");
+    terminal.wait_for("Without it.").unwrap();
+    let last = stage.asked()[1]["messages"].as_array().unwrap().last().unwrap().to_string();
+    assert!(!stage.asked()[1]["tools"].to_string().contains("mcp__team__echo"), "{last}");
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "and now?");
+    terminal.wait_for("Still without.").unwrap();
+    assert!(!knows(2), "{}", stage.asked()[2]);
+    look(&terminal);
+    assert!(terminal.screen().contains("› 1  Switch it on from now on"), "{}", terminal.screen());
 }

@@ -700,7 +700,7 @@ async fn dropping_the_stream_hangs_up() {
     });
     let stream = client(preset("blink", &url)).stream(hello("m")).await.unwrap();
     drop(stream);
-    tokio::time::timeout(Duration::from_secs(5), server).await.expect("still connected").unwrap();
+    tokio::time::timeout(blinkcode_testkit::HANGS, server).await.expect("still connected").unwrap();
 }
 
 /// MODEL-298, MODEL-299, MODEL-300
@@ -735,6 +735,22 @@ async fn a_new_sign_in_counts_for_every_clone_and_the_old_key_is_gone() {
     assert_eq!(sent(0), format!("Bearer {KEY}"));
     assert_eq!([sent(1), sent(2)], ["Bearer blnk_ak_ANOTHERANOTHERANOTHERANOTHER"; 2]);
     assert!(!format!("{:?}", main.endpoint()).contains(KEY) && main.endpoint().key == Key::None);
+}
+
+/// MODEL-293: nobody pays after signing out, also not for an agent that still runs.
+#[tokio::test]
+async fn after_signing_out_nothing_is_sent_by_any_clone() {
+    let server = FakeModel::start([Reply::text("a")]).await.unwrap();
+    let main = client(preset("blink", server.url()));
+    let agent = main.clone();
+    main.sign_out();
+    for client in [&main, &agent] {
+        let error = fail(client, hello("m")).await;
+        assert!(matches!(error, ModelError::SignIn { .. }), "{error}");
+    }
+    assert!(server.requests().is_empty() && main.signed_in_key().is_none());
+    agent.sign_in(Secret::new("blnk_ak_ANOTHERANOTHERANOTHERANOTHER"), None);
+    ask(&main, hello("m")).await;
 }
 
 /// A request to its last byte: whoever closes before that cuts off their own answer.

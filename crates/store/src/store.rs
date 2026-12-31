@@ -18,7 +18,7 @@ use crate::{
     StoreError, export, fsio,
     index::Index,
     meta, project,
-    session::{Builder, Header, Imported, Lock, Origin, Paths},
+    session::{self, Builder, Header, Imported, Lock, Origin, Paths},
 };
 
 /// All sessions of this person. Cheap to clone.
@@ -338,23 +338,7 @@ impl Store {
     pub fn erase(&self, id: &SessionId) -> Result<()> {
         let paths = self.locate(id)?;
         let _ours = Lock::take(&paths.lock())?;
-        // The session itself first: what a crash leaves behind then is no session any more.
-        let gone = |path: PathBuf, result: io::Result<()>| match result {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(StoreError::io(path)(e)),
-            _ => Ok(()),
-        };
-        for path in [paths.log(), paths.meta(), paths.pack(), paths.offsets()] {
-            gone(path.clone(), fs::remove_file(&path))?;
-        }
-        // A fork may still name the files in there. They go when the last fork is gone.
-        if !self.index.has_forks(id) {
-            gone(paths.outputs(), fs::remove_dir_all(paths.outputs()))?;
-        }
-        if let Err(e) = self.index.remove(id)
-            && self.index.state() != IndexState::Unavailable
-        {
-            return Err(e);
-        }
+        session::remove(&paths, Some(&self.index))?;
         // An open file can't be removed on Windows; `clean` takes the empty lock later.
         let _ = fs::remove_file(paths.lock());
         Ok(())
@@ -475,22 +459,24 @@ impl Store {
     /// The same, into a new file. Never overwrites one, and leaves no half file behind.
     pub fn export_to(&self, id: &SessionId, options: &ExportOptions, path: &Path) -> Result<()> {
         let failed = |e: io::Error| StoreError::io(path)(e);
-        // Taking the name first keeps it from everybody else, and a link in its place counts
-        // as a file that exists.
-        drop(fsio::private_file().write(true).create_new(true).open(path).map_err(failed)?);
-        let temporary = fsio::temporary_beside(path).map_err(failed)?;
+        // A link in its place counts as a file that exists.
+        if fs::symlink_metadata(path).is_ok() {
+            return Err(failed(io::ErrorKind::AlreadyExists.into()));
+        }
+        // Written among our own files first, where no command can put another folder in its way.
+        let temporary =
+            self.sessions().join(format!(".export-{}", fsio::hex(&fsio::random::<8>().map_err(failed)?)));
         let write = || {
             let file = fsio::private_file().write(true).create_new(true).open(&temporary).map_err(failed)?;
             let mut file = io::BufWriter::new(file);
             self.export(id, options, &mut file)?;
-            file.flush().and_then(|()| file.get_ref().sync_all()).map_err(failed)?;
+            file.flush().map_err(failed)?;
             drop(file);
-            fs::rename(&temporary, path).map_err(failed)
+            crate::changes::put_new_file(path, &temporary).map_err(failed)
         };
-        write().inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-            let _ = fs::remove_file(path);
-        })
+        let done = write();
+        let _ = fs::remove_file(&temporary);
+        done
     }
 
     /// Bring in a JSON export, made here or on another machine, as a new session.

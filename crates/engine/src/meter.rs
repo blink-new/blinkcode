@@ -8,10 +8,13 @@ use std::{
 use blinkcode_protocol::{Cost, Usage};
 use tokio::sync::Notify;
 
-use crate::{ModelInfo, Price, contained::whose_mistake, lock};
+use crate::{FromTill, ModelInfo, Price, Room, Till, contained::whose_mistake, lock};
 
 /// What is set aside for the answer of a call before its real price is known.
 const OUTPUT_SHARE: u64 = 2_000;
+
+/// How soon the till is asked again when running calls stand in the way.
+const ASK_AGAIN: Duration = Duration::from_millis(200);
 
 /// Where a run stops by itself. `None` means no limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -74,22 +77,26 @@ pub(crate) struct Purses {
     list: Vec<Arc<Meter>>,
     /// One more limit while a prompt runs that came by itself. The agents it starts share it.
     round: Arc<Mutex<Option<Arc<Meter>>>>,
+    till: Option<Arc<dyn Till>>,
 }
 
 /// Money set aside for one call in every purse it is paid from.
-pub(crate) struct SetAside(Vec<Reservation>);
+pub(crate) struct SetAside {
+    parts: Vec<Reservation>,
+    from_till: Option<Box<dyn FromTill>>,
+}
 
 impl Purses {
-    pub fn of_session(meter: &Arc<Meter>) -> Self {
+    pub fn of_session(meter: &Arc<Meter>, till: Option<Arc<dyn Till>>) -> Self {
         let own = Meter::new(Limits::default(), Spent::default());
-        Self { list: vec![own, Arc::clone(meter)], round: Arc::default() }
+        Self { list: vec![own, Arc::clone(meter)], round: Arc::default(), till }
     }
 
     /// For an agent that is started by the one these belong to.
     pub fn within(&self, purse: Option<Arc<Meter>>) -> Self {
         let own = Meter::new(Limits::default(), Spent::default());
         let list = [own].into_iter().chain(purse).chain(self.list.iter().cloned()).collect();
-        Self { list, round: Arc::clone(&self.round) }
+        Self { list, round: Arc::clone(&self.round), till: self.till.clone() }
     }
 
     pub fn limit_round(&self, purse: Option<Arc<Meter>>) {
@@ -110,17 +117,40 @@ impl Purses {
         for meter in &meters {
             aside.push(meter.reserve(info, input, cached).await?);
         }
-        Ok(SetAside(aside))
+        let least = info.price.map(|price| least_cost(&price, info, input, cached) as f64 / 1e9);
+        Ok(SetAside { parts: aside, from_till: self.ask_till(least).await? })
+    }
+
+    async fn ask_till(&self, least_usd: Option<f64>) -> Result<Option<Box<dyn FromTill>>, String> {
+        let Some(till) = &self.till else { return Ok(None) };
+        loop {
+            let asked = Arc::clone(till);
+            // When it breaks, nothing is spent.
+            let work = blinkcode_api::contained::like_me(move || asked.set_aside(least_usd));
+            let room = tokio::task::spawn_blocking(work).await;
+            match room.map_err(|error| error.to_string())? {
+                Room::Yes(money) => return Ok(Some(money)),
+                Room::Wait => tokio::time::sleep(ASK_AGAIN).await,
+                Room::No(why) => return Err(why),
+            }
+        }
     }
 }
 
 impl SetAside {
-    pub fn settle(self, usage: Usage, reported: Option<Cost>, price: Option<Price>) -> Option<Cost> {
+    /// The cost, and lines the person should read now.
+    pub fn settle(
+        self,
+        usage: Usage,
+        reported: Option<Cost>,
+        price: Option<Price>,
+    ) -> (Option<Cost>, Vec<String>) {
         let mut cost = None;
-        for part in self.0 {
+        for part in self.parts {
             cost = part.settle(usage, reported, price);
         }
-        cost
+        let news = self.from_till.map(|money| money.settle(cost.map(|cost| cost.usd)));
+        (cost, news.unwrap_or_default())
     }
 }
 
@@ -167,10 +197,7 @@ impl Meter {
 
     fn least_cost(&self, info: &ModelInfo, input: u64, cached: u64) -> Result<u64, String> {
         match (info.price, lock(&self.state).limits.usd) {
-            (Some(price), _) => {
-                let share = info.max_output_tokens.map_or(OUTPUT_SHARE, |most| OUTPUT_SHARE.min(most.into()));
-                Ok(price_of(&price, input, cached, share))
-            }
+            (Some(price), _) => Ok(least_cost(&price, info, input, cached)),
             (None, None) => Ok(0),
             (None, Some(_)) => Err("This model has no known price, so a limit in dollars can't be kept. \
                                     Remove the limit, or set one in tokens."
@@ -251,6 +278,11 @@ pub(crate) fn share_of_reading(price: Option<Price>, usage: &Usage) -> f64 {
     let Some(price) = price else { return 0.0 };
     let of = |output| price_of(&price, usage.input, usage.cache_read, output) as f64;
     of(0) / of(usage.output).max(1.0)
+}
+
+fn least_cost(price: &Price, info: &ModelInfo, input: u64, cached: u64) -> u64 {
+    let share = info.max_output_tokens.map_or(OUTPUT_SHARE, |most| OUTPUT_SHARE.min(most.into()));
+    price_of(price, input, cached, share)
 }
 
 /// In billionths of a dollar: a price for a million tokens is that many thousandths of it.
@@ -346,7 +378,7 @@ mod tests {
     async fn every_purse_has_to_have_room() {
         let session = Meter::new(dollars_limit(10.0), Spent::default());
         let small = Meter::new(dollars_limit(0.5), Spent::default());
-        let agent = Purses::of_session(&session).within(Some(Arc::clone(&small)));
+        let agent = Purses::of_session(&session, None).within(Some(Arc::clone(&small)));
         let model = info(3.0, 15.0);
         let first = agent.reserve(&model, 90_000, 0).await.unwrap();
         let second = agent.reserve(&model, 90_000, 0);
@@ -355,13 +387,48 @@ mod tests {
         assert!(waits.is_err(), "the first call may leave enough");
         small.set_usd(Some(1.0));
         let second = second.await.unwrap();
-        assert_eq!(first.settle(Usage::default(), reported(0.2), None), reported(0.2));
+        assert_eq!(first.settle(Usage::default(), reported(0.2), None).0, reported(0.2));
         second.settle(Usage::default(), reported(0.1), None);
         assert_eq!((agent.spent().calls, small.spent().calls, session.spent().calls), (2, 2, 2));
         assert_eq!(small.spent().usd, session.spent().usd);
         small.set_usd(Some(0.1));
         let refused = agent.reserve(&model, 90_000, 0).await.err().unwrap();
         assert!(refused.starts_with("The limit of $0.10 is reached"), "{refused}");
+    }
+
+    /// Another session may be just about to end its call, so the till is asked again.
+    #[tokio::test]
+    async fn the_till_of_the_computer_has_the_last_word() {
+        struct Drawer(Mutex<(Vec<&'static str>, Vec<Option<f64>>)>);
+        struct Note(Arc<Drawer>);
+        struct Shop(Arc<Drawer>);
+        impl Till for Shop {
+            fn set_aside(&self, least_usd: Option<f64>) -> Room {
+                assert_eq!(least_usd, Some(0.6));
+                match lock(&self.0.0).0.pop() {
+                    Some("wait") => Room::Wait,
+                    Some("no") => Room::No("closed until tomorrow".into()),
+                    _ => Room::Yes(Box::new(Note(Arc::clone(&self.0)))),
+                }
+            }
+        }
+        impl FromTill for Note {
+            fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String> {
+                lock(&self.0.0).1.push(cost_usd);
+                vec!["nearly".into()]
+            }
+        }
+        let drawer = Arc::new(Drawer(Mutex::new((vec!["no", "yes", "wait"], Vec::new()))));
+        let session = Meter::new(Limits::default(), Spent::default());
+        let agent = Purses::of_session(&session, Some(Arc::new(Shop(Arc::clone(&drawer))))).within(None);
+        let aside = agent.reserve(&info(3.0, 15.0), 190_000, 0).await.unwrap();
+        assert_eq!(
+            aside.settle(Usage::default(), reported(0.3), None),
+            (reported(0.3), vec!["nearly".into()])
+        );
+        assert_eq!(agent.reserve(&info(3.0, 15.0), 190_000, 0).await.err().unwrap(), "closed until tomorrow");
+        assert_eq!(lock(&drawer.0).1, [Some(0.3)]);
+        assert_eq!(lock(&session.state).reserved_nano, 0, "what was set aside here is given back");
     }
 
     /// MODEL-269

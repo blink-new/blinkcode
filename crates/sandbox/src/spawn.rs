@@ -31,6 +31,8 @@ pub struct Launch {
     pub keep: Vec<(OwnedFd, i32)>,
     /// Under which number it finds its terminal, if it should take it on as its own.
     pub terminal: Option<i32>,
+    /// How it notes itself before it starts.
+    pub noted: Option<crate::guard::InChild>,
     /// Namespaces to go into first, in this order.
     #[cfg(target_os = "linux")]
     pub namespaces: Vec<OwnedFd>,
@@ -40,7 +42,7 @@ impl Launch {
     /// Everything else we have open stays with us. A folder that somebody left open would
     /// otherwise be a way around every wall.
     pub fn start(self, stdio: [OwnedFd; 3]) -> io::Result<Child> {
-        let Self { program, args, environment, folder, keep, terminal, .. } = self;
+        let Self { program, args, environment, folder, keep, terminal, noted, .. } = self;
         #[cfg(target_os = "linux")]
         let namespaces = self.namespaces;
         // One that has the number of another, or already its own, would be lost on the way.
@@ -56,6 +58,9 @@ impl Launch {
             command.pre_exec(move || {
                 // Without a terminal of ours nothing can ask a question over our screen.
                 check(libc::setsid())?;
+                if let Some(noted) = &noted {
+                    noted.write();
+                }
                 #[cfg(target_os = "linux")]
                 for namespace in &namespaces {
                     join(namespace.as_raw_fd())?;
@@ -163,7 +168,7 @@ fn high(fd: OwnedFd) -> io::Result<OwnedFd> {
 }
 
 /// Marks what a library, or the program that started us, left open for our children.
-fn close_on_exec() -> io::Result<()> {
+pub fn close_on_exec() -> io::Result<()> {
     let open: Vec<i32> = std::fs::read_dir("/dev/fd")?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
         .filter(|fd| *fd > 2)

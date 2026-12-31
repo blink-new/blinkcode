@@ -19,7 +19,7 @@ use crate::{
 struct Copy;
 
 impl FileJournal for Copy {
-    fn read(&self, _: &Path) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, _: &Path, _: &std::fs::File) -> Result<Vec<u8>, ToolError> {
         Ok(b"from the copy".to_vec())
     }
     fn apply(&self, _: &str, _: Vec<FileChange>) -> Result<(), ToolError> {
@@ -37,6 +37,9 @@ impl Permissions for AllBut {
             return Verdict::Deny { reason: "Not part of this task.".into() };
         }
         Verdict::Allow { by: "plan".into(), confinement: blinkcode_api::Confinement::None }
+    }
+    fn may_use(&self, _: PermissionMode) -> Result<(), String> {
+        Ok(())
     }
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
         Ok(())
@@ -84,7 +87,7 @@ fn events(stage: &Stage) -> Vec<Event> {
 async fn an_agent_works_in_a_place_of_its_own() {
     let tool = |name: &str| {
         FakeTool::new(name, |_, context| {
-            let read = context.files.read(Path::new("a")).unwrap();
+            let read = context.files.read(Path::new("a"), &tempfile::tempfile().unwrap()).unwrap();
             Ok(ToolOutput::text(format!("{} {}", context.cwd.display(), String::from_utf8(read).unwrap())))
         })
     };

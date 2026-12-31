@@ -2,19 +2,19 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
-use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Attribution, Config, Instructions};
+use blinkcode_config::{Attribution, Config, Instructions, git};
 use blinkcode_engine::Opening;
 use blinkcode_protocol::cut::cut;
-use tokio::process::Command;
+use tokio::task::spawn_blocking;
 
-use super::{Draft, Ground};
+use super::{Draft, Ground, used_skills};
 
 const GIT_LINES: usize = 20;
+/// In tokens.
+const MOST_FOR_SKILLS: u64 = 4_000;
 /// A subject line that is longer is no example to follow.
 const SUBJECT: usize = 100;
 const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blinkcode)";
@@ -62,10 +62,20 @@ impl Beginning {
     pub fn of(ground: &Ground<'_>) -> Self {
         let mut opening = opening(&ground.cwd, ground.attended);
         opening.added_folders = ground.roots[2..].iter().map(|root| root.display().to_string()).collect();
-        // Two of a hundred tokens for the list, however many skills there are.
+        // Two of a hundred tokens for the list, however many skills there are, and never more than a
+        // person would wait for: it is read again with every session.
         let window = ground.provider.client.model(&ground.provider.model).window().0;
-        let room = usize::try_from(window / 50 * 4).unwrap_or(usize::MAX);
-        Self { opening, skills: ground.found.skill_list(room).0 }
+        let room = usize::try_from((window / 50).min(MOST_FOR_SKILLS) * 4).unwrap_or(usize::MAX);
+        let used = used_skills::last(&ground.config.paths().data);
+        let (mut skills, named) = ground.found.skill_list(room, &used);
+        if named > 0 {
+            skills.insert_str(
+                0,
+                "If only a name fits, give Skill words of the task instead of a name, and it says \
+                 what the skills for that do.\n",
+            );
+        }
+        Self { opening, skills }
     }
 
     /// For a model that reads `window` tokens at once. Also gives the instruction files that had
@@ -130,8 +140,7 @@ pub async fn repository(cwd: &Path, attribution: &Attribution) -> Option<String>
 }
 
 async fn latest_commits(cwd: &Path) -> Option<String> {
-    // Checking signatures would start a program the repository names.
-    let log = ["log", "--no-show-signature", "--no-merges", "--format=%s", "-n", "5"];
+    let log = ["log", "--no-merges", "--format=%s", "-n", "5"];
     let subjects = run_git(cwd, &log, git_time()).await?;
     let lines: Vec<String> = subjects
         .lines()
@@ -143,20 +152,19 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    if brings_filters(cwd).await {
-        // `git status` would run them, and they came with the folder.
+    if needs_trust(cwd, git_time()).await {
+        // `git status` would run what came with the folder, or name files that didn't.
         let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
     }
-    let status = ["status", "--porcelain=v1", "--branch", "--ignore-submodules=all"];
-    run_git(cwd, &status, git_time()).await.map(|status| shorten(&status))
+    run_git(cwd, &git::STATUS, git_time()).await.map(|status| shorten(&status))
 }
 
-/// Whether the repository's own configuration names programs that Git runs on its files.
-pub async fn brings_filters(cwd: &Path) -> bool {
-    let filters = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
-    let filters = run_git(cwd, &filters, git_time()).await.unwrap_or_default();
-    filters.lines().any(|line| line.starts_with("local") || line.starts_with("worktree"))
+/// Whether Git may look at the files here only when the person trusts the folder. A yes also when
+/// nobody can tell.
+pub async fn needs_trust(cwd: &Path, time: Duration) -> bool {
+    let cwd = cwd.to_owned();
+    spawn_blocking(move || git::needs_trust(&cwd, time)).await.unwrap_or(true)
 }
 
 /// A repository on a slow disk must not hold up the start.
@@ -166,23 +174,12 @@ fn git_time() -> Duration {
     Duration::from_secs(if waits { 60 } else { 1 })
 }
 
-/// The configuration of a repository can name programs to run. None of them may run just
-/// because a folder was opened.
+/// What Git says about a folder that can come from anybody. `None` when it fails or is too slow.
 pub async fn run_git(cwd: &Path, arguments: &[&str], time: Duration) -> Option<String> {
-    let mut command = Command::new("git");
-    command
-        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks"])
-        .args(arguments)
-        .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    for name in SECRET_VARIABLES {
-        command.env_remove(name);
-    }
-    let output = tokio::time::timeout(time, command.output()).await.ok()?.ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let (cwd, arguments) = (cwd.to_owned(), arguments.iter().map(|word| (*word).to_owned()));
+    let arguments: Vec<String> = arguments.collect();
+    let ask = move || git::ask(&cwd, &arguments.iter().map(String::as_str).collect::<Vec<_>>(), time);
+    spawn_blocking(ask).await.ok()?.ok()
 }
 
 fn shorten(status: &str) -> String {
@@ -211,6 +208,16 @@ mod tests {
         let text = shorten(&format!("## main\n{many}"));
         assert!(text.starts_with("branch main, changed:\n M file0\n") && text.ends_with("… and 30 more"));
     }
+
+    /// On every system: else people would miss the state of all their repositories.
+    #[tokio::test]
+    async fn an_ordinary_repository_is_looked_at() {
+        let folder = tempfile::tempdir().unwrap();
+        let done = std::process::Command::new("git").args(["init", "-q"]).current_dir(folder.path()).status();
+        assert!(done.unwrap().success());
+        assert!(!needs_trust(folder.path(), Duration::from_secs(60)).await);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn opening_a_folder_runs_nothing_that_came_with_it() {

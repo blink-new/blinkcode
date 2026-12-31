@@ -3,7 +3,7 @@
 //! The way back is constant bytes, so that a panic hook and a signal can send it without
 //! allocating or waiting for a lock.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Terminals differ in what they can be asked. An old console would print the newer codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,15 +17,29 @@ pub enum Kind {
 
 /// The kind that a panic or a signal has to undo.
 static CURRENT: AtomicU8 = AtomicU8::new(0);
+/// The person leaves the mouse to the terminal.
+static WITHOUT_MOUSE: AtomicBool = AtomicBool::new(false);
+
+pub fn leave_out_mouse(without: bool) {
+    WITHOUT_MOUSE.store(without, Ordering::SeqCst);
+}
+
+fn mouse() -> &'static [u8] {
+    if WITHOUT_MOUSE.load(Ordering::SeqCst) { b"" } else { MOUSE }
+}
 
 /// Save the title; use the second screen, without automatic wrapping, and with a wheel that
 /// isn't turned into arrow keys; report pastes and focus.
 const ENTER: &[u8] = b"\x1b[22;2t\x1b[?1049h\x1b[?7l\x1b[?1007s\x1b[?1007l\x1b[?2004h\x1b[?1004h";
 const ENTER_INLINE: &[u8] = b"\x1b[22;2t\x1b[?7l\x1b[?2004h\x1b[?1004h\x1b[>4;2m\x1b[<99u\x1b[>7u\x1b[?2031h";
-/// Mouse; keys that can be told apart. Levels left behind by a killed program go first.
-const ENTER_MODERN: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[>4;2m\x1b[<99u\x1b[>7u\x1b[?2031h";
+/// Keys that can be told apart. Levels left behind by a killed program go first.
+const ENTER_MODERN: &[u8] = b"\x1b[>4;2m\x1b[<99u\x1b[>7u\x1b[?2031h";
+/// Clicks, moves with a button and without one, in a form without a limit for wide windows.
+const MOUSE: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 /// Another program, or attaching from another terminal, may have reset these.
-const REFRESH: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[>4;2m\x1b[=7;1u";
+const REFRESH: &[u8] = b"\x1b[?2004h\x1b[>4;2m\x1b[=7;1u";
+/// Some terminals answer this at once with the focus as it is, so it never goes out because of a report.
+pub const FOCUS_REPORTS: &[u8] = b"\x1b[?1004h";
 
 /// Colors, keyboard, whole frames, name, and where the cursor is after it was put to [`PLACE_ASKED`].
 /// The last one is answered by every terminal, so it says that nothing before it is still to come.
@@ -71,11 +85,11 @@ impl Kind {
     }
 
     /// Set again what others may have reset.
-    pub fn refresh(self) -> &'static [u8] {
+    pub fn refresh(self) -> Vec<u8> {
         match self {
-            Self::Modern => REFRESH,
-            Self::Inline => b"\x1b[?2004h\x1b[?1004h\x1b[>4;2m\x1b[=7;1u",
-            Self::Basic => b"",
+            Self::Modern => [mouse(), REFRESH].concat(),
+            Self::Inline => REFRESH.to_vec(),
+            Self::Basic => Vec::new(),
         }
     }
 
@@ -90,6 +104,7 @@ impl Kind {
         }
         let mut out = ENTER.to_vec();
         if self == Self::Modern {
+            out.extend_from_slice(mouse());
             out.extend_from_slice(ENTER_MODERN);
         }
         out
