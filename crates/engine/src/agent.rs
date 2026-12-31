@@ -95,6 +95,8 @@ pub(crate) struct Agent {
     answered_by: Option<String>,
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
+    /// The end of the last turn, until it is told.
+    end: Option<EventBody>,
     /// Told to the model with the next message.
     pub notes: Vec<String>,
     pub told: Told,
@@ -167,6 +169,7 @@ impl Agent {
             guard: LoopGuard::default(),
             answered_by: None,
             last_error: None,
+            end: None,
             notes: Vec::new(),
             told: Told::default(),
             is_planning: false,
@@ -235,7 +238,7 @@ impl Agent {
     }
 
     /// Works on what is in the inbox until the model is done. With an empty inbox it goes on
-    /// where it stopped.
+    /// where it stopped. Its end is told with [`Self::say_end`].
     pub async fn turn(&mut self, cancel: CancellationToken) -> TurnOutcome {
         let started = Instant::now();
         self.turn += 1;
@@ -274,12 +277,20 @@ impl Agent {
             self.give_receipt(mark).await;
         }
         self.host.is_ending.store(true, Ordering::Relaxed);
-        self.host.emit(EventBody::TurnFinished {
+        self.end = Some(EventBody::TurnFinished {
             turn: self.turn,
             outcome,
             duration_ms: started.elapsed().as_millis() as u64,
         });
         outcome
+    }
+
+    /// Tells everybody that the turn is over. Whoever reads it may send the next prompt at once,
+    /// so it is said by the one who takes prompts, and not before they can.
+    pub fn say_end(&mut self) {
+        if let Some(end) = self.end.take() {
+            self.host.emit(end);
+        }
     }
 
     /// Says what this turn proved, changed and cost. A turn that asked no model has none.
