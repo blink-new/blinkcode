@@ -33,7 +33,7 @@ async fn an_agent_has_its_own_conversation_and_only_its_report_comes_back() {
     assert_eq!(child.len(), 2);
     assert!(!child[0].messages[0].plain_text().contains("Which port?"));
     assert!(child[0].system.contains("You are an agent that another agent started"));
-    assert_eq!(child[0].conversation.as_deref(), Some("c1-a1"));
+    assert_eq!(child[0].conversation.as_deref(), Some("c1/a1"));
     let main = stage.requests().last().unwrap().clone();
     let report = text_of(&results(&main)[0]);
     assert!(report.starts_with("Agent a1 is done. It made 1 tool call."), "{report}");
@@ -524,4 +524,35 @@ async fn no_agent_outlives_the_session() {
     })
     .await
     .expect("nothing holds the session any more");
+}
+
+/// An agent is told of kinds of agents, tools and skills only when it can use them.
+#[tokio::test]
+async fn an_agent_hears_only_of_what_it_can_use() {
+    let mut stage = stage([
+        call(&[
+            ("a", "Task", r#"{"prompt":"as all","subagent_type":"general"}"#),
+            ("b", "Task", r#"{"prompt":"as one","subagent_type":"reader"}"#),
+        ]),
+        say("done"),
+    ])
+    .with(FakeTool::echo("Read").reads())
+    .with(FakeTool::echo("Skill").reads());
+    stage.later_tools.push(Arc::new(FakeTool::echo("WebFetch")));
+    stage.opening =
+        Some("Date: x\n\n<skills>\nLoad one with Skill:\n- release\n</skills>\n\nUse tabs.".into());
+    stage.agents.definitions = vec![AgentDefinition {
+        name: "reader".into(),
+        tools: Some(vec!["Read".into()]),
+        ..AgentDefinition::default()
+    }];
+    when(&stage, "as all", [say("ok")]);
+    when(&stage, "as one", [say("ok")]);
+    stage.play("go").await;
+    let first = |words: &str| requests_with(&stage, words)[0].messages[0].plain_text();
+    let (all, one) = (first("as all"), first("as one"));
+    for text in ["- release", "Kinds of agents", "WebFetch"] {
+        assert!(all.contains(text) && !one.contains(text), "{text}\n{one}");
+    }
+    assert!(one.contains("Date: x") && one.contains("Use tabs."), "{one}");
 }
