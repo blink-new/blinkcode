@@ -6,6 +6,7 @@
 
 use crate::{
     app::Call,
+    look::context::Context,
     markdown::Document,
     quiet::Quiet,
     settings::Settings,
@@ -34,6 +35,8 @@ pub enum About {
     Call(Box<Call>),
     /// What people change most.
     Settings(Settings),
+    /// What fills the conversation.
+    Context(Box<Context>),
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.

@@ -24,8 +24,14 @@ const MARKS: [(&str, &str, ContextKind); 7] = [
 /// What comes from the person's own files and servers.
 const OWN: [ContextKind; 4] =
     [ContextKind::Instructions, ContextKind::Server, ContextKind::Skills, ContextKind::Notes];
-/// How many of its parts the line names.
-const NAMED: usize = 4;
+/// What a summary takes the place of. The person's own words, their files and skills in use stay.
+const SUMMED_UP: [ContextKind; 5] = [
+    ContextKind::Result,
+    ContextKind::Answers,
+    ContextKind::Thinking,
+    ContextKind::Attachment,
+    ContextKind::Pictures,
+];
 /// A set-up that adds less than this to a request is not worth a word.
 const WORTH_A_LINE: u64 = 1_000;
 /// A part below this share of the window is not worth advice.
@@ -92,7 +98,7 @@ impl Filling {
 /// What a call was about: the tool, and the file or words it was given.
 pub(crate) fn about(call: &ToolCall) -> String {
     let input = crate::parse_arguments(&call.arguments).unwrap_or_default();
-    let given = ["file_path", "notebook_path", "path", "command", "pattern", "url", "query", "description"]
+    let given = ["file_path", "notebook_path", "pattern", "path", "command", "url", "query", "description"]
         .iter()
         .find_map(|key| input[*key].as_str());
     let given: String =
@@ -173,64 +179,49 @@ impl Agent {
     }
 }
 
-/// What the person's own files and servers add to every request.
-fn own_set_up(parts: &[ContextPart]) -> Option<String> {
-    let own: Vec<_> = parts.iter().filter(|part| OWN.contains(&part.kind)).collect();
-    let tokens: u64 = own.iter().map(|part| part.tokens).sum();
-    if tokens < WORTH_A_LINE {
-        return None;
-    }
-    let shown = own.iter().take(NAMED).map(|ContextPart { kind, name, tokens }| match kind {
-        ContextKind::Server => format!("the MCP server {name} {tokens}"),
-        ContextKind::Skills => format!("the list of skills {tokens}"),
-        ContextKind::Notes => format!("notes {tokens}"),
-        _ => format!("{name} {tokens}"),
-    });
-    let mut shown = shown.collect::<Vec<_>>().join(", ");
-    if own.len() > NAMED {
-        shown.push_str(&format!(", and {} smaller parts", own.len() - NAMED));
-    }
-    Some(format!("Your own set-up adds about {tokens} tokens to every request: {shown}."))
-}
-
-/// What the person can do about the largest parts.
+/// What the person can do about it, the most useful first. The parts stand beside it with their sizes, so
+/// nothing is told twice.
 fn advice(parts: &[ContextPart], window: u64) -> Vec<String> {
     let large = window * LARGE_PERCENT / 100;
-    let mut advice: Vec<String> = parts
-        .iter()
-        .filter(|part| part.tokens >= large)
-        .filter_map(|part| {
-            let ContextPart { name, tokens, .. } = part;
-            match part.kind {
-                ContextKind::Server => Some(format!(
-                    "The tools of the MCP server {name} take {tokens} tokens in every request. Switch it off while \
-                     you don't need it."
-                )),
-                ContextKind::Instructions => Some(format!(
-                    "{name} takes {tokens} tokens in every request. Keep in it what is always needed, and move the \
-                     rest into a skill."
-                )),
-                ContextKind::Attachment | ContextKind::Skill => {
-                    Some(format!("{name} takes {tokens} tokens and stays until the next summary."))
-                }
-                _ => None,
+    let of = |kinds: &[ContextKind]| -> u64 {
+        parts.iter().filter(|part| kinds.contains(&part.kind)).map(|part| part.tokens).sum()
+    };
+    let mut advice = Vec::new();
+    // The summary itself takes a little of it.
+    let room = of(&SUMMED_UP) * 9 / 10;
+    if room >= large * 5 {
+        advice.push(format!("`/compact` makes about {} tokens of room and keeps a summary.", short(room)));
+    }
+    let own = of(&OWN);
+    if own >= WORTH_A_LINE {
+        advice.push(format!("Your own set-up adds about {} tokens to every request.", short(own)));
+    }
+    let of_part = |part: &ContextPart| {
+        let ContextPart { name, tokens, .. } = part;
+        match part.kind {
+            ContextKind::Server => {
+                Some(format!("Switch off the MCP server {name} while you don't need it: `/mcp`"))
             }
-        })
-        .collect();
-    if let Some(text) = own_set_up(parts) {
-        advice.insert(0, text);
-    }
-    let of_kind = |kind| parts.iter().filter(|part| part.kind == kind).map(|part| part.tokens).sum::<u64>();
-    let results = of_kind(ContextKind::Result);
-    if results >= large * 5 {
-        let largest = parts.iter().find(|part| part.kind == ContextKind::Result);
-        let which = largest.map(|part| format!(", most of all {}", part.name)).unwrap_or_default();
-        advice.insert(
-            0,
-            format!("Results of tools take {results} tokens{which}. `/compact` replaces them by a summary."),
-        );
-    }
+            ContextKind::Instructions => Some(format!(
+                "Keep in {name} what is always needed. The rest can be a skill, which is read when it is used."
+            )),
+            ContextKind::Attachment | ContextKind::Skill => {
+                Some(format!("{name} takes {} tokens and stays until the next summary.", short(*tokens)))
+            }
+            _ => None,
+        }
+    };
+    advice.extend(parts.iter().filter(|part| part.tokens >= large).filter_map(of_part));
     advice
+}
+
+/// `950`, `9.1k`, `38k`.
+fn short(tokens: u64) -> String {
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        1_000..10_000 => format!("{:.1}k", tokens as f64 / 1e3).replace(".0k", "k"),
+        _ => format!("{}k", (tokens + 500) / 1_000),
+    }
 }
 
 #[cfg(test)]
