@@ -123,6 +123,8 @@ pub struct Look {
     pub still: bool,
     /// The widest a line of an answer gets.
     pub text_width: Option<usize>,
+    /// Rows for each event of the wheel. Without it a notch moves three, as far as the terminal is known.
+    pub wheel_rows: Option<usize>,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
     /// The window keeps the name it has.
@@ -326,6 +328,8 @@ pub struct App {
     waits: waiting::Waits,
     /// Since when somebody is asked something.
     asked_since: Option<u64>,
+    /// Rows for each event of the wheel in this terminal.
+    wheel: usize,
     /// Something to look at, over the conversation.
     page: Option<Page>,
     receipt: Option<Receipt>,
@@ -641,6 +645,7 @@ impl App {
             reading: None,
             waits: waiting::Waits::default(),
             asked_since: None,
+            wheel: keys::NOTCH,
             page: None,
             receipt: None,
             redo: None,

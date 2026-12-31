@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_protocol::{Command, PermissionMode};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Code, Effect, Input, Key, Mouse, MouseKind};
+use blinkcode_tui::{Code, Effect, Input, Key, Look, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
 
@@ -204,6 +204,47 @@ fn five_hundred_wheel_events_end_with_the_finger() {
     person.waits(500);
     assert_eq!(person.screen(), after, "nothing goes on by itself");
     assert_eq!(person.app.wakes_at(), None);
+}
+
+/// 3W1: a notch of the wheel moves three rows, however many events the terminal sends for it, in the conversation, on a
+/// page and in all of an output. Rows that somebody has chosen count for each event.
+#[test]
+fn a_notch_of_the_wheel_moves_three_rows_everywhere() {
+    let rows_moved = |person: &mut Person, events: usize| {
+        let number = |screen: &str| {
+            let row = screen.lines().find_map(|row| row.trim().strip_prefix("line ")?.parse::<usize>().ok());
+            row.unwrap_or_else(|| panic!("no line in {screen}"))
+        };
+        let before = number(&person.screen());
+        for _ in 0..events {
+            person.app.input(Input::Mouse(Mouse { kind: MouseKind::WheelUp, col: 20, row: 9 }));
+        }
+        before - number(&person.screen())
+    };
+    let lines: String = (0..300).map(|n| format!("line {n}\n")).collect();
+    for (events, chosen, moved) in [(1, None, 3), (3, None, 3), (3, Some(2), 6), (1, Some(1), 1)] {
+        let mut person = Person::new();
+        person.app.set_wheel(events);
+        person.app.set_look(Look { wheel_rows: chosen, ..Look::default() });
+        person.sees(None, message("assistant", &format!("```\n{lines}```")));
+        assert_eq!(rows_moved(&mut person, events), moved, "the conversation, {events} {chosen:?}");
+
+        person.app.open_words("Lines", &format!("```\n{lines}```"));
+        person.screen();
+        person.press(Code::End);
+        assert_eq!(rows_moved(&mut person, events), moved, "a page, {events} {chosen:?}");
+        person.press(Code::Escape);
+
+        person.sees(None, json!({"type": "own_started", "id": "o", "command": "cat lines"}));
+        person.sees(
+            None,
+            json!({"type": "own_finished", "id": "o", "how": "ended", "exit_code": 0, "output": lines,
+                "duration_ms": 5}),
+        );
+        person.ctrl('o');
+        person.press(Code::End);
+        assert_eq!(rows_moved(&mut person, events), moved, "ctrl+o, {events} {chosen:?}");
+    }
 }
 
 /// TUI-118, TUI-119: the first of 5,000 messages is there, also after a summary.

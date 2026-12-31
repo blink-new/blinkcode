@@ -1109,6 +1109,11 @@
           "type": "boolean",
           "description": "Use the mouse. Off leaves it to the terminal, for marking text its own way. Ignored in a project's file."
         },
+        "wheelRows": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows that the mouse wheel moves for each event of the terminal. Empty is 3, and 1 in Ghostty, which sends three events for each notch. Ignored in a project's file."
+        },
         "copyOnSelect": {
           "type": "boolean",
           "description": "Copy text when it is selected with the mouse. Ignored in a project's file."

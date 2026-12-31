@@ -95,10 +95,12 @@ impl Answers {
             .also("\x1b[c", "\x1b[?62;22c")
     }
 
-    /// Answer `question` with `answer`, every time it is asked.
+    /// Answer `question` with `answer`, every time it is asked, and no longer with what was said before.
     #[must_use]
     pub fn also(mut self, question: impl Into<Vec<u8>>, answer: impl Into<Vec<u8>>) -> Self {
-        self.pairs.push((question.into(), answer.into()));
+        let question = question.into();
+        self.pairs.retain(|(known, _)| *known != question);
+        self.pairs.push((question, answer.into()));
         self
     }
 

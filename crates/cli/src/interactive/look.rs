@@ -24,6 +24,8 @@ pub fn of(config: &Config) -> Look {
         theme: screen.theme.clone().unwrap_or_default(),
         theme_file: screen.theme.as_ref().and_then(|name| theme_file(config, name)),
         still: screen.reduced_motion == Some(true),
+        // A wheel that moves nothing is broken, and one that jumps over the window is of no use.
+        wheel_rows: screen.wheel_rows.map(|rows| rows.clamp(1, 100) as usize),
         copies_by_key: screen.copy_on_select == Some(false),
         leaves_title: screen.terminal_title == Some(false),
         attention: match screen.notify.unwrap_or_default() {
