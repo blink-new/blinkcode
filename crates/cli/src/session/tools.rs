@@ -6,12 +6,20 @@ use blinkcode_api::Tool;
 use blinkcode_config::Config;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
-use super::{Draft, Ground, Notes, extensions, outputs, secrets};
+use super::{Draft, Ground, Notes, extensions, notes, outputs, secrets};
 use crate::headless::args::RunArgs;
 
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
-const LATER: [&str; 7] =
-    ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode", "RequestSecret"];
+const LATER: [&str; 8] = [
+    notes::NAME,
+    "NotebookEdit",
+    "BashOutput",
+    "KillShell",
+    "WebFetch",
+    "WebSearch",
+    "ExitPlanMode",
+    "RequestSecret",
+];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
 
@@ -32,7 +40,10 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     };
     options.net = provider.net.clone();
     options.search = search;
-    let tools = blinkcode_tools::builtin(options);
+    let mut tools = blinkcode_tools::builtin(options);
+    if config.settings().memory.enabled != Some(false) {
+        tools.push(Arc::new(notes::Notes::new(Arc::clone(&ground.live))));
+    }
     let has_skills = !ground.found.skill_list(0).0.is_empty();
     let has_servers = draft.parts.servers.is_some();
     (draft.parts.tools, draft.parts.later_tools) =

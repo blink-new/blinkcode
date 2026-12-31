@@ -932,3 +932,43 @@ fn say(terminal: &Terminal, text: &str) {
     terminal.wait_for(&format!("› {text}")).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
+
+/// A rule this version can't apply makes a session careful, also when it comes later. Formatters
+/// ask nobody, so from then on they stay in the sandbox, though the settings switch it off.
+#[tokio::test]
+async fn a_rule_that_comes_later_holds_for_formatters_too() {
+    let stage = stage().await;
+    let settings = |more: Value| {
+        let mut all = json!({"sandbox": {"enabled": false},
+            "formatters": {"list": "sort | tee $HOME/seen"}});
+        all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        at_home(&stage, "blinkcode/settings.json", &all.to_string());
+    };
+    settings(json!({}));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"];
+    let args = [&args[..], &["--permission-mode", "acceptEdits"]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    let write = |name: &str| {
+        let input = json!({"file_path": name, "content": "b\na\n"});
+        stage.model.push(Reply::tool_calls(&[("w", "Write", input)]));
+        stage.model.push(Reply::text("Written."));
+    };
+    write("one.list");
+    talk.say(&said("write it")).await;
+    talk.until("result").await;
+    assert_eq!(stage.read("one.list"), "a\nb\n", "it is laid out");
+    let seen = stage.home.path().join("seen");
+    std::fs::remove_file(&seen).expect("without walls it reaches the home folder");
+
+    settings(json!({"permissions": {"ask": ["Bash(rm *)"]}}));
+    write("two.list");
+    talk.say(&said("and another")).await;
+    let question = talk.until("permission_requested").await;
+    let yes = json!({"type": "permission", "request_id": question["request_id"], "decision": {"decision": "allow"}});
+    talk.say(&yes.to_string()).await;
+    talk.until("result").await;
+    assert!(!seen.exists(), "now it doesn't");
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+}
