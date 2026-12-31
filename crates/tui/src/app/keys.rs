@@ -723,8 +723,11 @@ impl App {
             }
             _ => {}
         }
-        if std::mem::take(&mut self.keeps_choice) && self.covered.is_some() {
-            self.keep_choice(&asked);
+        if std::mem::take(&mut self.keeps_choice) && self.covered.is_some() && !self.keep_choice(&asked) {
+            self.type_command(&format!("/{name} "));
+            self.keeps_choice = true;
+            self.say("Choose one from the list");
+            return true;
         }
         self.remember();
         self.draft.take();
@@ -1022,7 +1025,7 @@ impl App {
         ((is_one_word && is_known) || takes_words).then(|| before.len() - rest.len())
     }
 
-    fn arguments(&self) -> Vec<Item> {
+    pub(super) fn arguments(&self) -> Vec<Item> {
         let name = self.command_name();
         let item = |label: &str, detail: &str| {
             Item::new(
