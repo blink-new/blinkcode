@@ -3,6 +3,8 @@
 //! The screen opens at once. The session is put together meanwhile, and what the person types
 //! before it is ready waits for it.
 
+mod changes;
+mod commands;
 mod earlier;
 mod effort;
 mod first_start;
@@ -18,7 +20,9 @@ use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Durati
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
-use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain};
+use blinkcode_tui::{
+    App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain,
+};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
@@ -45,6 +49,10 @@ pub struct ScreenArgs {
     #[arg(long, conflicts_with = "print")]
     pub plain: bool,
 
+    /// Keep to the terminal's own scrollback instead of using the whole window
+    #[arg(long, conflicts_with_all = ["print", "plain"])]
+    pub inline: bool,
+
     /// Nothing on the screen moves by itself
     #[arg(long, conflicts_with = "print")]
     pub no_motion: bool,
@@ -65,12 +73,13 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         return exit;
     }
     let look = config.as_ref().map(look::of).unwrap_or_default();
+    let inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
     let forbidden = config.as_ref().map(look::forbidden_modes).unwrap_or_default();
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, &look, &forbidden, waits.take()) {
+        match one_session(&args, screen, inline, &look, &forbidden, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -92,6 +101,7 @@ enum Next {
 fn one_session(
     args: &RunArgs,
     screen: &ScreenArgs,
+    inline: bool,
     look: &Look,
     forbidden: &[PermissionMode],
     waits: Option<String>,
@@ -122,6 +132,7 @@ fn one_session(
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
     }
     setup.host = Arc::new(folder);
+    setup.inline = inline;
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
     let plain = plain.then(|| forbidden.to_vec());
@@ -143,6 +154,7 @@ struct Started {
     held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    commands: Vec<CustomCommand>,
     effort: RealEffort,
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
@@ -152,7 +164,7 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, live, held, handles } =
+    let Assembled { session, session_id, start, notes, scratch, config, live, held, skills, handles } =
         assemble(Request { args: &args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -175,8 +187,21 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     }
     before.extend(notes.into_iter().map(notice));
     let held = waiting.hold(config.clone(), held, start);
+    let commands = commands::of(skills);
     let held_by = handles.held_by;
-    Ok(Started { session, live, id, before, held_by, held, effort, facts, config, _scratch: scratch })
+    Ok(Started {
+        session,
+        live,
+        id,
+        before,
+        held_by,
+        held,
+        commands,
+        effort,
+        facts,
+        config,
+        _scratch: scratch,
+    })
 }
 
 /// Something the person should know, beside what the session says.
@@ -270,20 +295,32 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, live, id, before, held_by, held, mut effort, mut facts, config, _scratch } =
-        match start.await {
-            Ok(started) => started,
-            Err(Failure { exit, message }) => {
-                let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
-                inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
-                // The person reads it, and leaves when they want to.
-                while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-                return Over { exit, again: None, cut_off: 0 };
-            }
-        };
+    let Started {
+        session,
+        live,
+        id,
+        before,
+        held_by,
+        held,
+        commands: own,
+        mut effort,
+        mut facts,
+        config,
+        _scratch,
+    } = match start.await {
+        Ok(started) => started,
+        Err(Failure { exit, message }) => {
+            let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
+            inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
+            // The person reads it, and leaves when they want to.
+            while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
+            return Over { exit, again: None, cut_off: 0 };
+        }
+    };
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
+    inbox.commands(own);
     if let Some(held_by) = held_by {
         let unheld = inbox.clone();
         tokio::task::spawn_blocking(move || {
