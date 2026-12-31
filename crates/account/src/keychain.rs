@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use blinkcode_protocol::Secret;
 use tokio::sync::oneshot;
@@ -87,6 +90,34 @@ impl Keychain for SystemKeychain {
 
     fn delete(&self, account: &str) -> Result<(), String> {
         long_secret::remove(self, account)
+    }
+}
+
+/// How long a value that was written may take until it is there.
+const SETTLES: Duration = Duration::from_secs(3);
+
+/// Whether `secret` is there after it was written. Some keychains cut a long value without a word, and
+/// that of Windows may show what was there before for a moment. A cut one is taken away again. Anything
+/// else is not ours to delete.
+pub(crate) fn is_kept<E>(
+    secret: &Secret,
+    read: impl Fn() -> Result<Option<Secret>, E>,
+    delete: impl FnOnce() -> Result<(), E>,
+) -> Result<bool, E> {
+    let start = Instant::now();
+    loop {
+        let there = read();
+        let words = there.as_ref().ok().and_then(Option::as_ref).map_or("", Secret::expose);
+        if words == secret.expose() {
+            return Ok(true);
+        }
+        if !words.is_empty() && secret.expose().starts_with(words) {
+            return delete().map(|()| false);
+        }
+        if start.elapsed() >= SETTLES {
+            return there.map(|_| false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

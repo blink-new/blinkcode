@@ -16,6 +16,7 @@ use blinkcode_protocol::Secret;
 
 use crate::{
     Keychain, SystemKeychain,
+    keychain::is_kept,
     profiles::{make_private_folder, save_private},
 };
 
@@ -172,41 +173,47 @@ impl SecretPlace {
     }
 
     /// For what must be in no file. `NotKept::Vault(VaultError::Missing)` where there is no keychain,
-    /// and then nothing was written.
+    /// and then neither the value nor its name was written.
     pub async fn save_in_keychain(&self, account: &str, secret: &Secret) -> Result<(), NotKept> {
-        // First, so that nothing is ever in the keychain that nobody knows of.
-        let name = self.names.join(account);
-        let noted = make_private_folder(&self.names).and_then(|()| fs::write(&name, ""));
-        noted.map_err(|error| NotKept::File(error.to_string()))?;
         let (entry, value) = (account.to_owned(), secret.clone());
-        // Read back, because some keychains cut a long value without a word.
-        let in_vault = self.ask(move |vault| {
-            vault.write(&entry, &value)?;
-            if vault.read(&entry)?.is_some_and(|there| there.expose() == value.expose()) {
-                return Ok(());
+        let done = self.ask_alone(move |vault, names| {
+            let name = names.join(&entry);
+            // First, so that nothing is ever in the keychain that nobody knows of.
+            let noted = make_private_folder(names).and_then(|()| fs::write(&name, ""));
+            if let Err(error) = noted {
+                return Ok(Err(NotKept::File(error.to_string())));
             }
-            vault.delete(&entry)?;
-            Err(VaultError::Refused("it gave back something else".into()))
+            let there = || vault.read(&entry);
+            let done = vault.write(&entry, &value).and_then(|()| {
+                if is_kept(&value, there, || vault.delete(&entry))? {
+                    return Ok(());
+                }
+                Err(VaultError::Refused("it did not keep what was written".into()))
+            });
+            if done == Err(VaultError::Missing) {
+                fs::remove_file(&name).ok();
+            }
+            Ok(done.map_err(NotKept::Vault))
         });
-        let done = in_vault.await;
-        match &done {
-            // From a time without a keychain, and older than what is in it now.
-            Ok(()) => drop(self.files.delete(account)),
-            Err(VaultError::Missing) => drop(fs::remove_file(&name)),
-            Err(VaultError::Refused(_)) => {}
-        }
-        done.map_err(NotKept::Vault)
+        done.await.map_err(NotKept::Vault)??;
+        // From a time without a keychain, and older than what is in it now.
+        self.files.delete(account).ok();
+        Ok(())
     }
 
     /// Out of both places. An error when it may still be in the keychain.
     pub async fn forget(&self, account: &str) -> Result<(), String> {
         self.files.delete(account)?;
         let entry = account.to_owned();
-        match self.ask(move |vault| vault.delete(&entry)).await {
-            Ok(()) | Err(VaultError::Missing) => {
-                fs::remove_file(self.names.join(account)).ok();
-                Ok(())
+        let gone = self.ask_alone(move |vault, names| {
+            let gone = vault.delete(&entry);
+            if matches!(gone, Ok(()) | Err(VaultError::Missing)) {
+                fs::remove_file(names.join(&entry)).ok();
             }
+            gone
+        });
+        match gone.await {
+            Ok(()) | Err(VaultError::Missing) => Ok(()),
             Err(refused) => Err(refused.to_string()),
         }
     }
@@ -222,6 +229,25 @@ impl SecretPlace {
     pub fn lock_of(&self, account: &str) -> io::Result<PathBuf> {
         make_private_folder(&self.files.0)?;
         Ok(self.files.0.join(format!("{account}.lock")))
+    }
+
+    /// For a change, which one window makes at a time: the parts of a long value and its name belong
+    /// together.
+    async fn ask_alone<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&dyn Vault, &Path) -> Result<T, VaultError> + Send + 'static,
+    ) -> Result<T, VaultError> {
+        let names = self.names.clone();
+        self.ask(move |vault| {
+            let lock = names.with_file_name("lock");
+            let folder = lock.parent().map_or(Ok(()), make_private_folder);
+            let open = || fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock);
+            let ours = folder.and_then(|()| open()).and_then(|file| file.lock().map(|()| file));
+            // Let go when the file is closed.
+            let _ours = ours.map_err(|error| VaultError::Refused(format!("its lock: {error}")))?;
+            change(vault, &names)
+        })
+        .await
     }
 
     /// On a thread of its own, because it may never come back.
@@ -278,9 +304,57 @@ mod tests {
         }
     }
 
+    /// All but the lock, which holds nothing.
     fn files(folder: &Path) -> Vec<PathBuf> {
         let entries = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        let entries = entries.filter(|path| !path.ends_with("secrets/lock"));
         entries.flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
+    }
+
+    /// Shows what was there before for a while, as the one of Windows does, or something else for ever.
+    #[derive(Default)]
+    struct Slow {
+        now: Memory,
+        before: Mutex<Option<String>>,
+        shows_before: Mutex<usize>,
+    }
+
+    impl Vault for Slow {
+        fn read(&self, account: &str) -> Result<Option<Secret>, VaultError> {
+            let mut left = self.shows_before.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Ok(self.before.lock().unwrap().as_ref().map(Secret::new));
+            }
+            self.now.read(account)
+        }
+
+        fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError> {
+            self.now.write(account, secret)
+        }
+
+        fn delete(&self, account: &str) -> Result<(), VaultError> {
+            self.now.delete(account)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_value_that_is_not_there_yet_is_not_lost() {
+        let data = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Slow::default());
+        let place = SecretPlace::new(Some(vault.clone()), data.path());
+        for (before, value) in [(None, "first"), (Some("first"), "second")] {
+            *vault.before.lock().unwrap() = before.map(str::to_owned);
+            *vault.shows_before.lock().unwrap() = 5;
+            place.save_in_keychain("a", &Secret::new(value)).await.unwrap();
+            assert_eq!(place.read("a").await.unwrap().unwrap().expose(), value);
+        }
+        // Never there: that is an error, and what stands there isn't ours to delete.
+        *vault.shows_before.lock().unwrap() = usize::MAX;
+        assert!(place.save_in_keychain("a", &Secret::new("third")).await.is_err());
+        *vault.shows_before.lock().unwrap() = 0;
+        assert_eq!(place.read("a").await.unwrap().unwrap().expose(), "third");
+        assert_eq!(place.names(), ["a"], "it may be there, so it is known");
     }
 
     #[tokio::test]
@@ -290,7 +364,7 @@ mod tests {
         let without = SecretPlace::new(None, data.path());
         let refused = without.save_in_keychain("agent-a", &secret).await;
         assert!(matches!(refused, Err(NotKept::Vault(VaultError::Missing))), "{refused:?}");
-        assert!(files(data.path()).is_empty() && without.names().is_empty());
+        assert!(!data.path().join("secrets").exists() && without.names().is_empty());
 
         // A file from before there was a keychain goes once the value is in it.
         assert!(matches!(without.save("agent-a", &secret).await, Ok(Kept::File(_))));
