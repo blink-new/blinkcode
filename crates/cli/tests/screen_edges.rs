@@ -8,7 +8,7 @@ mod support;
 
 use std::{process::Command, time::Duration};
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{Answers, Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -98,6 +98,13 @@ async fn a_long_answer_never_wipes_the_screen() {
 /// and no empty rows have piled up.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_scrollback_has_every_row_once() {
+    for (delay, pause) in [(0, 200), (150, 200), (150, 40)] {
+        every_row_once(Duration::from_millis(delay), Duration::from_millis(pause)).await;
+    }
+}
+
+/// In a terminal that answers after `delay`, as over a slow line, and gets another size after each `pause`.
+async fn every_row_once(delay: Duration, pause: Duration) {
     let part = |name: &str, wait: &str| json!({"command": format!("sleep {wait}; for n in $(seq 6); do echo {name} $n; done; false")});
     let calls = [
         ("a", "Bash", part("slow", "0.6")),
@@ -106,7 +113,8 @@ async fn the_scrollback_has_every_row_once() {
     ];
     let long: String = (1..=60).map(|line| format!("- row {line} of it\n")).collect();
     let stage = Stage::new([Reply::tool_calls(&calls), Reply::text(&long), Reply::text("The end.")]).await;
-    let terminal = open(&stage, &[BASH, &["--inline"]].concat(), &[]);
+    let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15").after(delay);
+    let terminal = open_in(answers, &stage, &[BASH, &["--inline"]].concat(), &[]);
     terminal.wait_for("Model    model").unwrap();
     say(&terminal, "go");
     terminal.wait_for("row 60 of it").unwrap();
@@ -114,7 +122,7 @@ async fn the_scrollback_has_every_row_once() {
     for cols in [99, 100] {
         terminal.resize(40, cols).unwrap();
         terminal.wait_for("Ask for anything").unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(pause);
     }
     for _ in 0..20 {
         terminal.type_text("/").unwrap();
@@ -298,4 +306,31 @@ async fn the_shell_goes_on_below_the_last_row() {
         assert_eq!(all.matches(&format!("before {n}\n")).count(), 1, "{all}");
     }
     assert!(!raw(&terminal).contains("\x1b[?1049h"));
+}
+
+/// Ctrl+Z in the terminal's own scrollback: the shell writes below what is done, and after `fg` the prompt
+/// stands below what the shell has written.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_has_the_terminal_in_between() {
+    let stage = Stage::new([Reply::text("It is done."), Reply::text("On again.")]).await;
+    let script = "set -m; \"$BLINKCODE\" --inline; echo said by the shell; sleep 0.3; fg; echo after";
+    let terminal = open_shell(&stage, script, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("It is done.").unwrap();
+    wait_for_the_end(&terminal);
+    terminal.type_text("half a prompt").unwrap();
+    terminal.wait_for("half a prompt").unwrap();
+    terminal.press(Key::Ctrl('z')).unwrap();
+    let is_back = |screen: &str| {
+        screen.split_once("said by the shell").is_some_and(|(_, below)| below.contains("half a prompt"))
+    };
+    terminal.wait_until("the prompt below the shell's words", is_back).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("On again.").unwrap();
+    wait_for_the_end(&terminal);
+    let all = terminal.scrollback();
+    for words in ["It is done.", "said by the shell", "half a prompt", "On again.", "Ask for anything"] {
+        assert_eq!(all.matches(words).count(), 1, "{words:?} in\n{all}");
+    }
 }
