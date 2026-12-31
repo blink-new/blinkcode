@@ -1062,6 +1062,22 @@ impl Core {
             plan.conflicts.extend(conflict);
             restores.push(restore);
         }
+        // Where something that isn't a folder stays, nothing can come back below it.
+        let stays: HashSet<&Path> = {
+            let conflicts: HashSet<&PathBuf> = plan.conflicts.iter().map(|one| &one.path).collect();
+            let is_no_folder =
+                |state: &FileState| !matches!(state, FileState::Folder { .. } | FileState::Absent);
+            let stays = restores.iter().filter(|r| is_no_folder(&r.now.state) && conflicts.contains(&r.path));
+            stays.map(|r| r.path.as_path()).collect()
+        };
+        let below = |path: &Path| path.ancestors().skip(1).any(|above| stays.contains(above));
+        let behind = restores.iter().filter(|r| !stays.is_empty() && below(&r.path));
+        plan.conflicts.extend(behind.map(|r| Conflict {
+            path: r.path.clone(),
+            expected: r.now.state.clone(),
+            found: r.now.state.clone(),
+            during_command: false,
+        }));
         for restore in &restores {
             // Better to know now than in the middle of it.
             if let FileState::File { content, .. } = &restore.to.state
@@ -1193,7 +1209,10 @@ impl Core {
         let (now, restores) = self.plan_files(plan.to_event, plan.scope)?;
         let conflicts: HashSet<&PathBuf> = now.conflicts.iter().map(|c| &c.path).collect();
         let keep = |path: &PathBuf| match &on_conflict {
-            OnConflict::Overwrite(paths) => conflicts.contains(path) && !paths.contains(path),
+            // Whoever gives up a link gets the folder with all that was in it.
+            OnConflict::Overwrite(paths) => {
+                conflicts.contains(path) && !path.ancestors().any(|above| paths.iter().any(|p| p == above))
+            }
             _ => conflicts.contains(path),
         };
         if on_conflict == OnConflict::Stop && !conflicts.is_empty() {
@@ -1596,7 +1615,6 @@ fn put_in(folder: &Folder, name: &OsStr, to: &Kept, contents: &Contents, sync: b
     }
 }
 
-/// Whether two states are the same to the person. A clone is only read when all else agrees.
 /// Which folders are links now. A command can put one where a folder was, and what is seen through
 /// it is somewhere else, even when it looks the same.
 struct Links {
@@ -1625,6 +1643,7 @@ impl Links {
     }
 }
 
+/// Whether two states are the same to the person. A clone is only read when all else agrees.
 fn same_state(a: &Kept, b: &Kept, contents: &Contents) -> Result<bool> {
     let (
         FileState::File { content: x, bytes: n, mode: p },
