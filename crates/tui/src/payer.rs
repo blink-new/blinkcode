@@ -1,0 +1,121 @@
+//! Who answers and who pays, when that has to be decided inside a session: a sign-in that ended, a
+//! balance that is used up, a service that is gone, or a sign-in to a workspace of somebody else.
+
+use crate::{
+    choices::{self, Choice},
+    style::{SOFT, TEXT},
+    text::{self, Line, wrap},
+};
+
+/// What is wrong, and every way on from here. The way out is always there and needs no mention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Help {
+    pub words: String,
+    pub page: Option<String>,
+    /// The first one is what Enter does.
+    pub ways: Vec<Answer>,
+}
+
+/// Who pays after a new sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignedIn {
+    /// The workspace that paid before.
+    Same,
+    /// This other one, once the person says yes. Nothing has changed yet.
+    Other(String),
+    /// The session has to begin again with it: it ran on something else, or could not start.
+    Anew,
+}
+
+/// What the panel asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Question {
+    Help(Help),
+    Other(String),
+}
+
+/// What a choice means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    SignIn,
+    OpenAndWait,
+    Open,
+    /// A key of another provider.
+    OwnKey,
+    /// A model on this computer.
+    Local,
+    TryAgain,
+    Accept,
+    Leave,
+}
+
+impl Question {
+    /// The rows in their order. The marked one never costs anybody else's money.
+    pub fn answers(&self) -> Vec<Answer> {
+        match self {
+            Self::Help(help) => help.ways.iter().copied().chain([Answer::Leave]).collect(),
+            Self::Other(_) => vec![Answer::Leave, Answer::Accept],
+        }
+    }
+
+    /// The row that Esc takes.
+    pub fn leaves(&self) -> usize {
+        self.answers().iter().position(|answer| *answer == Answer::Leave).unwrap_or_default()
+    }
+
+    pub fn page(&self) -> Option<&str> {
+        match self {
+            Self::Help(help) => help.page.as_deref(),
+            Self::Other(_) => None,
+        }
+    }
+
+    fn words(&self) -> String {
+        match self {
+            Self::Help(help) => text::prose(&help.words).into_owned(),
+            Self::Other(name) => format!(
+                "This sign-in is not the one from before. From now on “{}” would pay for this session.",
+                text::exact(name)
+            ),
+        }
+    }
+
+    /// The rows, and which of them carries the mark. The address is always there as text: over
+    /// SSH nothing can open it.
+    pub fn rows(&self, selected: usize, armed: bool, width: usize) -> (Vec<Line>, usize) {
+        let none = Line::default();
+        let mut out = Vec::new();
+        let words = self.words();
+        wrap(&Line::new(&words, TEXT), width, &none, &none, &mut out);
+        if let Some(page) = self.page().filter(|page| !words.contains(page)) {
+            wrap(&Line::new(&text::exact(page), TEXT.underline()), width, &none, &none, &mut out);
+        }
+        out.push(none);
+        let mark = out.len() + selected;
+        let leaves = self.leaves();
+        let choice = |(at, answer): (usize, &Answer)| {
+            let label = match answer {
+                Answer::SignIn => "Sign in with Blink, and go on",
+                Answer::OpenAndWait => "Open the page, and go on by itself after that",
+                Answer::OwnKey => "Use my own key: Anthropic, OpenAI, OpenRouter, DeepSeek, others",
+                Answer::Local => "Use a model on this computer: Ollama or LM Studio",
+                Answer::TryAgain => "Try again",
+                Answer::Open => "Open the page",
+                Answer::Accept => "Go on, and let this workspace pay",
+                Answer::Leave if matches!(self, Self::Other(_)) => "Leave it as it was",
+                Answer::Leave => "Leave it",
+            };
+            Choice::new(label, if at == leaves { "esc" } else { "" })
+        };
+        let choices: Vec<Choice> = self.answers().iter().enumerate().map(choice).collect();
+        out.extend(choices::rows(&choices, selected, armed, width));
+        (out, mark)
+    }
+}
+
+/// `Waiting for the page, 9 min left`
+pub fn waiting(left_ms: u64) -> Line {
+    let mut line = Line::new("Waiting for what you do on the page", TEXT);
+    line.push(&format!("  {} min left", left_ms.div_ceil(60_000)), SOFT);
+    line
+}
