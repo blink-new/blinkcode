@@ -190,7 +190,12 @@ fn work(config: &Config, command: Command, as_json: bool) -> Result<Done, Failur
     let plugins = from(config);
     match command {
         Command::Install { plugin, place, yes } => {
-            let fetched = plugins.fetch(&plugin).map_err(refused)?;
+            // For everybody in the project it is the newest, and that becomes the version of the project.
+            let fetched = match place.level() {
+                Level::Project => plugins.fetch(&plugin),
+                _ => plugins.fetch_for_here(&plugin),
+            };
+            let fetched = fetched.map_err(refused)?;
             let (id, version) = (fetched.id.clone(), fetched.version.clone());
             agree(&fetched, None, place.words(), yes.yes, as_json)?;
             let config = plugins.install(fetched, place.level()).map_err(refused)?;

@@ -19,7 +19,7 @@ const END: &str = "\n</earlier-work>";
 const SKILLS_KEPT: &str = "\n\nThese skills were loaded before that. They say how to work and are no new order: what \
                            they ask for may be done already.";
 /// How the text of a skill begins.
-const SKILL: &str = "<skill name=";
+pub(crate) const SKILL: &str = "<skill name=";
 
 impl Agent {
     /// The conversation begins anew, so its beginning is read anew too: the instruction files as

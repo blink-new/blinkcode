@@ -153,9 +153,19 @@ fn item(lines: &[Line<'_>], at: &mut usize, depth: usize) -> Result<Node, Fault>
 fn value(lines: &[Line<'_>], at: &mut usize, rest: &str, depth: usize) -> Result<Node, Fault> {
     let line = &lines[*at];
     *at += 1;
-    let is_inside = |next: &Line<'_>| is_empty(next) || next.indent > line.indent;
     if rest.is_empty() || rest.starts_with('#') {
         let next = lines[*at..].iter().find(|next| !is_empty(next));
+        // `description:` and its text under it, which may well hold a colon further on.
+        let is_text = |next: &&Line<'_>| {
+            next.indent > line.indent
+                && next.text != "-"
+                && !next.text.starts_with("- ")
+                && key_of(next.text).is_none()
+        };
+        if next.is_some_and(|next| is_text(&next)) {
+            let words = under(lines, at, line.indent);
+            return Ok(node(scalar(words.trim(), line.number, 0), line.number));
+        }
         return match next {
             Some(next)
                 if next.indent > line.indent
@@ -187,15 +197,21 @@ fn value(lines: &[Line<'_>], at: &mut usize, rest: &str, depth: usize) -> Result
         let text = if folded.contains('+') { text } else { text.trim_end().to_owned() };
         return Ok(node(Kind::Text(text), line.number));
     }
-    let mut text = rest.to_owned();
-    while let Some(next) = lines.get(*at).filter(|next| is_inside(next)) {
+    let text = rest.to_owned() + &under(lines, at, line.indent);
+    Ok(node(scalar(&text, line.number, 0), line.number))
+}
+
+/// The words of the lines that go on with the one before them.
+fn under(lines: &[Line<'_>], at: &mut usize, indent: usize) -> String {
+    let mut text = String::new();
+    while let Some(next) = lines.get(*at).filter(|next| is_empty(next) || next.indent > indent) {
         if !is_empty(next) {
             text.push(' ');
             text.push_str(next.text);
         }
         *at += 1;
     }
-    Ok(node(scalar(&text, line.number, 0), line.number))
+    text
 }
 
 /// Splits `key: value`. A key is one word or stands in quotes.
@@ -342,6 +358,20 @@ mod tests {
                 "tools": ["a", "b"], "paths": ["x/*.{a,b}"],
                 "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "./x.sh"}]}]},
                 "d": "one two", "e": "a\n  b", "f": "first second", "g": {"a": ["1", "2"], "b": "c"}
+            })
+        );
+    }
+
+    /// AGENT-346: long texts stand under their key, with and without quotes, and with colons.
+    #[test]
+    fn a_value_can_begin_on_the_next_line() {
+        let text = "---\nname: a\ndescription:\n  React patterns that scale. Use when: refactoring\n  components: all of them.\n\nb:\n  \"quoted: yes\"\nmetadata:\n  author: x\ntools:\n  - a\nc:\nd: e\n---\n";
+        assert_eq!(
+            value_of(text),
+            json!({
+                "name": "a",
+                "description": "React patterns that scale. Use when: refactoring components: all of them.",
+                "b": "quoted: yes", "metadata": {"author": "x"}, "tools": ["a"], "c": null, "d": "e"
             })
         );
     }

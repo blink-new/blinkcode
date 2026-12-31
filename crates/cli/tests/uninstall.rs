@@ -312,13 +312,19 @@ async fn nothing_of_ours_is_left_after_real_work() {
     stage.model.push(Reply::tool_calls(&calls));
     stage.model.push(Reply::tool_calls(&[("c3", "Bash", json!({"command": "echo done"}))]));
     stage.model.push(Reply::text("Done."));
-    let worked = stage.run(&["-p", "work", "--permission-mode", "bypass"]).await;
+    // A skill, whose use is counted.
+    let skill = stage.home.path().join(".claude/skills/work");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "---\ndescription: How we work.\n---\nWell.\n").unwrap();
+    let worked = stage.run(&["-p", "/work", "--permission-mode", "bypass"]).await;
     assert_eq!(worked.code, Some(0), "{}", worked.stderr);
     stage.has_openai_nowhere();
     let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-one").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     let folder = stage.home.path().join("blinkcode");
-    assert!(folder.join("data/sessions").exists() && folder.join("data/provider-keys.json").exists());
+    for name in ["data/sessions", "data/provider-keys.json", "data/skills-used.json"] {
+        assert!(folder.join(name).exists(), "{name}");
+    }
 
     // A copy, because the program removes itself.
     let program = stage.home.path().join(format!("programs/blinkcode{EXE}"));

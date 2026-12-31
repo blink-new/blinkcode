@@ -30,6 +30,7 @@ use crate::{
     asides::RunLimits,
     crew::{Crew, Touched, held_to},
     hooks::HookSet,
+    in_use::InUse,
     lock,
     meter::{Meter, Purses},
     outbox::Outbox,
@@ -389,6 +390,8 @@ pub(crate) struct AgentHost {
     pub todos: Mutex<Vec<Todo>>,
     /// Taken over at the next model call, never in the middle of one.
     pub wanted: Mutex<Wanted>,
+    /// What the skills in use change until the turn is over.
+    pub in_use: Mutex<InUse>,
     /// Commands that go on after their call returned: id and title.
     pub background: Mutex<BTreeMap<String, String>>,
     /// What they change is watched until they end.
@@ -446,6 +449,7 @@ impl AgentHost {
                 spoken: Notify::new(),
                 todos: Mutex::default(),
                 wanted: Mutex::new(Wanted { model: String::new(), effort: None }),
+                in_use: Mutex::default(),
                 background: Mutex::default(),
                 behind: Mutex::default(),
                 turn: Mutex::new(CancellationToken::new()),
@@ -476,7 +480,14 @@ impl AgentHost {
 
     /// A call of this agent, as the rules want to see it.
     pub fn check<'a>(&'a self, tool: &'a str, input: &'a Value, access: &'a Access) -> PermissionCheck<'a> {
-        PermissionCheck { tool, input, access, mode: self.mode(), cwd: &self.place.cwd }
+        PermissionCheck {
+            tool,
+            input,
+            access,
+            mode: self.mode(),
+            cwd: &self.place.cwd,
+            agent_id: self.id.as_deref(),
+        }
     }
 
     /// Tells the one who waits for its first answer. Only once.
@@ -742,7 +753,7 @@ impl SessionHost for AgentHost {
 
     async fn run_agent(&self, request: AgentRequest) -> Result<ToolOutput, ToolError> {
         match self.me.upgrade() {
-            Some(host) => host.start_agent(request).await,
+            Some(host) => host.start_agent(request, None).await,
             None => Err(ToolError::Interrupted("the session has ended".into())),
         }
     }
@@ -753,12 +764,24 @@ impl SessionHost for AgentHost {
             Some(Err(problem)) => return Err(ToolError::Failed(problem)),
             Some(Ok(skill)) => skill,
         };
-        let (Some(agent), Some(host)) = (skill.fork, self.me.upgrade()) else {
-            return Ok(ToolOutput::text(skill.text));
+        let (Some(agent), Some(host)) = (&skill.fork, self.me.upgrade()) else {
+            self.take_in(name, &skill, false);
+            let mut text = skill.text;
+            if !skill.files.is_empty() {
+                text.push_str(&format!(
+                    "\nIt names these files. Read them first: {}",
+                    skill.files.join(", ")
+                ));
+            }
+            return Ok(ToolOutput::text(text));
         };
-        let request =
-            AgentRequest { description: name.into(), prompt: skill.text, agent, ..AgentRequest::default() };
-        host.start_agent(request).await
+        let request = AgentRequest {
+            description: name.into(),
+            prompt: skill.text.clone(),
+            agent: agent.clone(),
+            ..AgentRequest::default()
+        };
+        host.start_agent(request, Some(skill)).await
     }
 
     fn find_tools(&self, query: &str) -> Vec<ToolSpec> {

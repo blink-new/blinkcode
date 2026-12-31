@@ -2,16 +2,16 @@
 //! asks for.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use blinkcode_config::{
-    Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Skill, State,
-    render_instructions,
+    Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Level, Plugin, Skill,
+    State, render_instructions,
 };
-use blinkcode_engine::{HooksNow, SkillText, Surroundings};
+use blinkcode_engine::{Author, HooksNow, SkillText, Surroundings};
 use blinkcode_net::Net;
 
 use super::{
@@ -51,6 +51,8 @@ struct Around {
     day: Mutex<String>,
     /// What each agent was told. The main agent has no name.
     told: Mutex<HashMap<Option<String>, Instructions>>,
+    /// What the person has heard about skills.
+    said: Mutex<HashSet<String>>,
 }
 
 impl Around {
@@ -67,6 +69,7 @@ impl Around {
             day: Mutex::new(beginning.opening.date.clone()),
             beginning,
             told: Mutex::new([(None, ground.instructions.clone())].into()),
+            said: Mutex::default(),
         }
     }
 
@@ -94,7 +97,12 @@ impl Around {
         let find = changes::to_review(&self.cwd, asked, self.config().trust().trusted);
         // The engine asks on a thread that may wait.
         let text = tokio::runtime::Handle::current().block_on(find)?;
-        Ok(SkillText { text, fork: Some(Some(REVIEW.into())) })
+        Ok(SkillText { text, fork: Some(Some(REVIEW.into())), ..SkillText::default() })
+    }
+
+    /// Whether the person hears this for the first time in this session.
+    fn is_first(&self, text: &str) -> bool {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner).insert(text.to_owned())
     }
 
     /// For a name that no skill has, which may be words about the task.
@@ -116,7 +124,8 @@ impl Around {
         let plugin = skill.entry.plugin.as_ref();
         let plugin = plugin.and_then(|id| self.found.plugins().iter().find(|plugin| plugin.id == *id));
         let context = FillContext { args: arguments, session_id: &self.session_id, effort: "" };
-        let filled = self.config().fill(skill, plugin, context).map_err(|error| error.to_string())?;
+        let config = self.config();
+        let filled = config.fill(skill, plugin, context).map_err(|error| error.to_string())?;
         let name = skill.entry.name.replace('"', "'");
         let mut text = format!("<skill name=\"{name}\" folder=\"{}\">\n", skill.folder.display());
         for part in &filled.parts {
@@ -130,10 +139,79 @@ impl Around {
             }
         }
         text.push_str("\n</skill>");
-        if !filled.files.is_empty() {
-            text.push_str(&format!("\nIt names these files. Read them first: {}", filled.files.join(", ")));
+        // One beside the skill is meant before one of the project.
+        let beside = |name: String| {
+            let path = skill.folder.join(&name);
+            if path.is_file() { path.display().to_string() } else { name }
+        };
+        let files = filled.files.into_iter().map(beside).collect();
+        // The rights of a plugin are shown at its install, and those of a project before its yes.
+        let is_unseen = matches!(author_of(skill), Author::Person | Author::Company);
+        let rights = (is_unseen && !filled.allow.is_empty()).then(|| {
+            let what = filled.allow.join(", ");
+            format!("{} allows itself this until the turn is over: {what}", skill.entry.name)
+        });
+        // Once in each session, so a change never goes by unsaid. And who isn't told why rights don't count
+        // would look for it for an hour.
+        let rights = rights.or_else(|| why_not(skill, plugin)).filter(|text| self.is_first(text));
+        let (hooks, mut says) =
+            extensions::hooks_of_skill((&config, &self.live), &self.found, &self.cwd, skill);
+        let model = skill.model.clone().and_then(extensions::own_model);
+        if let (Some(asked), None) = (&skill.model, &model) {
+            says.push(format!(
+                "{} asks for the model {asked}, which isn't here. It gets yours.",
+                skill.entry.name
+            ));
         }
-        Ok(SkillText { text, fork: skill.fork.then(|| skill.agent.clone()) })
+        // The first time is enough.
+        says.retain(|text| self.is_first(text));
+        Ok(SkillText {
+            text,
+            files,
+            fork: skill.fork.then(|| skill.agent.clone()),
+            model,
+            effort: skill.effort,
+            hooks,
+            allow: filled.allow,
+            deny: filled.deny,
+            from: author_of(skill),
+            approved: filled.approved,
+            rights,
+            says,
+        })
+    }
+}
+
+/// Why what a skill allows itself doesn't count, and what makes it count. For all skills of a plugin in the
+/// same words, so that they are said once.
+fn why_not(skill: &Skill, plugin: Option<&Plugin>) -> Option<String> {
+    if skill.allowed_tools.is_empty() {
+        return None;
+    }
+    if let Some(place) = &skill.links_to {
+        return Some(format!(
+            "What {} allows itself doesn't count, because it's a link to {}. A copy in its place counts.",
+            skill.entry.name,
+            place.display()
+        ));
+    }
+    let plugin = plugin.filter(|_| skill.approved.is_none())?;
+    // One from a marketplace is known by its name, and any other by its place.
+    let is_listed = !["direct", "folder"].iter().any(|own| plugin.id.ends_with(&format!("@{own}")));
+    let what = if is_listed { &plugin.id } else { &plugin.source };
+    Some(format!(
+        "What the skills of {} allow themselves doesn't count, because nobody was asked about it. \
+         `blinkcode plugin install {what}` shows it, and it counts after your yes.",
+        plugin.id
+    ))
+}
+
+fn author_of(skill: &Skill) -> Author {
+    match skill.entry.origin.level {
+        _ if skill.entry.plugin.is_some() => Author::Plugin,
+        Level::Company => Author::Company,
+        Level::User if skill.links_to.is_none() => Author::Person,
+        _ => Author::Project,
     }
 }
 
@@ -247,5 +325,46 @@ impl Surroundings for Around {
         if let Some(own) = self.told().get_mut(&agent_id.map(str::to_owned)) {
             own.forget_touched(&self.config(), &*self.refuses);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may panic")]
+mod tests {
+    use super::*;
+
+    /// AGENT-371: rights that don't count are never missed without a word, and the way out is named.
+    #[test]
+    fn the_person_hears_why_rights_do_not_count() {
+        let plugin = |id: &str| {
+            let mut plugin = Plugin::default();
+            (plugin.id, plugin.source) = (id.into(), "/work/tool".into());
+            plugin
+        };
+        let skill = |allow: &[&str]| Skill {
+            allowed_tools: allow.iter().map(|rule| (*rule).to_owned()).collect(),
+            ..Skill::default()
+        };
+        let mut read = skill(&["Read"]);
+        assert_eq!(why_not(&read, None), None, "the person's own");
+        for (id, what) in [
+            ("tool@shop", "`blinkcode plugin install tool@shop`"),
+            ("tool@direct", "`blinkcode plugin install /work/tool`"),
+            ("tool@folder", "`blinkcode plugin install /work/tool`"),
+        ] {
+            let said = why_not(&read, Some(&plugin(id))).unwrap();
+            assert!(said.contains(id) && said.contains(what), "{said}");
+            assert_eq!(
+                why_not(&skill(&["Bash", "Edit"]), Some(&plugin(id))),
+                Some(said),
+                "once for all skills"
+            );
+            assert_eq!(why_not(&skill(&[]), Some(&plugin(id))), None, "it asks for nothing");
+        }
+        read.approved = Some(vec!["Read".into()]);
+        assert_eq!(why_not(&read, Some(&plugin("tool@shop"))), None, "somebody said yes");
+        let link = Skill { links_to: Some("/clone/tool".into()), ..skill(&["Read"]) };
+        assert!(why_not(&link, None).unwrap().contains("it's a link to /clone/tool. A copy"));
+        assert_eq!(why_not(&Skill { allowed_tools: Vec::new(), ..link }, None), None);
     }
 }

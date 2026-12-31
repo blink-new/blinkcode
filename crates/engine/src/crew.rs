@@ -31,6 +31,7 @@ use crate::{
     host::{AgentHost, Input, Wanted},
     lock,
     place::Place,
+    ports::SkillText,
     receipt::short,
     review::{self, REVIEW},
     toolbox::Toolbox,
@@ -52,6 +53,8 @@ const COPY_NOTE: &str = "From here on you are an agent with a copy of this conve
 pub(crate) const TASK: &str = "Task";
 /// The tool that shows a plan.
 pub(crate) const PLAN: &str = "ExitPlanMode";
+/// What models that were trained on patches have in the place of `Edit` and `Write`.
+const PATCH: &str = "apply_patch";
 /// A task longer than this belongs in a file.
 const LONGEST_TASK: usize = 400_000;
 /// Agents that a record names, the newest ones.
@@ -191,6 +194,8 @@ pub(crate) struct Order {
     pub tools: Vec<Arc<dyn Tool>>,
     /// Told when its first answer begins, or when it ends without one.
     pub heard: Option<Arc<Notify>>,
+    /// The skill it was started for: what that brings counts for this agent alone.
+    pub skill: Option<SkillText>,
     /// Whether it takes one of the places and counts towards the limit of a session.
     pub counted: bool,
     pub stop: CancellationToken,
@@ -433,6 +438,7 @@ impl AgentHost {
     pub(crate) async fn start_agent(
         self: &Arc<Self>,
         request: AgentRequest,
+        skill: Option<SkillText>,
     ) -> Result<ToolOutput, ToolError> {
         let failed = ToolError::Failed;
         if request.prompt.trim().is_empty() {
@@ -449,7 +455,7 @@ impl AgentHost {
         }
         let id = match &request.resume {
             Some(id) => self.wake_agent(id, &request.prompt, CancellationToken::new()).map_err(failed)?,
-            None => self.make_agent(&request).map_err(failed)?,
+            None => self.make_agent(&request, skill).map_err(failed)?,
         };
         let background = request.background || self.is_background(&id);
         if background {
@@ -517,8 +523,9 @@ impl AgentHost {
     }
 
     /// The order for a skill or command that wants an agent of its own.
-    pub(crate) fn order_for(&self, title: &str, kind: Option<&str>, prompt: String) -> Result<Order, String> {
+    pub(crate) fn order_for(&self, title: &str, skill: SkillText) -> Result<Order, String> {
         let crew = &self.shared.crew;
+        let kind = skill.fork.as_ref().and_then(Option::as_deref);
         let kind = match crew.definition(kind) {
             Ok(kind) => kind.clone(),
             Err(_) if kind == Some(REVIEW) => {
@@ -528,13 +535,14 @@ impl AgentHost {
         };
         Ok(Order {
             kind,
-            prompt,
+            prompt: skill.text.clone(),
             title: title.to_owned(),
             model: None,
             place: None,
             opening: None,
             tools: Vec::new(),
             heard: None,
+            skill: Some(skill),
             counted: true,
             stop: lock(&self.turn).clone(),
         })
@@ -549,7 +557,11 @@ impl AgentHost {
         lock(&self.shared.crew.members).get(id).is_some_and(|member| member.host.always_background)
     }
 
-    fn make_agent(self: &Arc<Self>, request: &AgentRequest) -> Result<String, String> {
+    fn make_agent(
+        self: &Arc<Self>,
+        request: &AgentRequest,
+        skill: Option<SkillText>,
+    ) -> Result<String, String> {
         let crew = &self.shared.crew;
         if self.depth >= crew.limits.depth {
             return Err(self.too_deep());
@@ -573,6 +585,7 @@ impl AgentHost {
             opening: None,
             tools: Vec::new(),
             heard: None,
+            skill,
             counted: true,
             stop: CancellationToken::new(),
         };
@@ -595,7 +608,8 @@ impl AgentHost {
     ) -> Result<String, String> {
         let crew = &self.shared.crew;
         let task = order.task();
-        let Order { kind, prompt: words, title, model, place, opening, tools, heard, counted, stop } = order;
+        let Order { kind, prompt: words, title, model, place, opening, tools, heard, skill, counted, stop } =
+            order;
         let using = lock(&self.wanted).clone();
         let model = match model {
             Some(name) => self.shared.parts.catalog.find(&name)?,
@@ -645,6 +659,11 @@ impl AgentHost {
             host.own_mode = own_mode;
             host.always_background = kind.background;
         });
+        // What is taken away from the one who starts it is taken away from it too.
+        host.borrow_refusals(lock(&self.in_use).denied());
+        if let Some(skill) = &skill {
+            host.take_in(&title, skill, true);
+        }
         let own_words = !kind.prompt.trim().is_empty();
         let prompt = SystemPrompt {
             replace: own_words.then(|| kind.prompt.clone()),
@@ -774,13 +793,14 @@ impl AgentHost {
         };
         let (only, without) = (kind.tools.as_deref().map(names), names(&kind.without_tools));
         let wanted = only.clone().unwrap_or_default();
+        let has = |name: &str| wanted.iter().any(|listed| names_tool(listed, name));
+        let only_edits = has("Edit") && !has("Write") && !has(PATCH);
         let at_once = move |name: &str| wanted.iter().any(|listed| listed == name);
         let may_use = move |name: &str| {
-            // `mcp__server` stands for all of its tools.
+            // A patch changes and makes files, so it stands for both tools that do.
             let fits = |listed: &String| {
-                name.strip_prefix(listed.as_str()).is_some_and(|rest| {
-                    rest.is_empty() || listed.starts_with("mcp__") && rest.starts_with("__")
-                })
+                let stands_for: &[&str] = if name == PATCH { &["Edit", "Write"] } else { &[] };
+                names_tool(listed, name) || stands_for.iter().any(|name| names_tool(listed, name))
             };
             // Only the main agent talks with the person about plans.
             name != PLAN
@@ -790,7 +810,8 @@ impl AgentHost {
         };
         let window = self.shared.parts.catalog.info(model).context_window;
         let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
-        self.tools.part(servers, may_use, at_once)
+        let tools = self.tools.part(servers, may_use, at_once);
+        if only_edits { tools.only_for_edits() } else { tools }
     }
 
     fn wake_agent(
@@ -824,6 +845,7 @@ impl AgentHost {
         if !member.begin(stop) {
             return Err(format!("Agent {id} is still at work. It reads your words before its next step."));
         }
+        member.host.borrow_refusals(lock(&self.in_use).denied());
         self.emit(EventBody::AgentStarted {
             id: id.to_owned(),
             name: format!("{id}, continued"),
@@ -1079,6 +1101,24 @@ impl AgentHost {
     }
 }
 
+/// Whether an entry of a list means this tool. `mcp__server` stands for all tools of that server, and
+/// `*` for any letters.
+fn names_tool(listed: &str, name: &str) -> bool {
+    let Some((first, rest)) = listed.split_once('*') else {
+        return name
+            .strip_prefix(listed)
+            .is_some_and(|rest| rest.is_empty() || listed.starts_with("mcp__") && rest.starts_with("__"));
+    };
+    let Some(mut left) = name.strip_prefix(first) else { return false };
+    let mut parts: Vec<&str> = rest.split('*').collect();
+    let last = parts.pop().unwrap_or_default();
+    for part in parts {
+        let Some(at) = left.find(part) else { return false };
+        left = &left[at + part.len()..];
+    }
+    left.ends_with(last)
+}
+
 /// Takes the meaning out of our own marks in a text that others wrote.
 pub(crate) fn defang(text: &str) -> String {
     let marks = [
@@ -1131,6 +1171,25 @@ mod tests {
         assert_eq!(held_to(Some(Bypass), Plan), Plan);
         assert_eq!(held_to(Some(AcceptEdits), Default), Default);
         assert_eq!(held_to(Some(Default), Auto), Default);
+    }
+
+    /// AGENT-117: every way to write a tool takes it away, or gives it.
+    #[test]
+    fn an_entry_means_the_tools_it_names() {
+        for (listed, name, fits) in [
+            ("Read", "Read", true),
+            ("Read", "ReadMcpResource", false),
+            ("*", "Read", true),
+            ("mcp__db", "mcp__db__ask", true),
+            ("mcp__db", "mcp__dbx__ask", false),
+            ("mcp__db__*", "mcp__db__ask", true),
+            ("mcp__*__create*", "mcp__git__create_issue", true),
+            ("mcp__*__create*", "mcp__git__list", false),
+            ("mcp__*_issue", "mcp__git__create_issue", true),
+            ("mcp__*ab", "mcp__a", false),
+        ] {
+            assert_eq!(names_tool(listed, name), fits, "{listed} {name}");
+        }
     }
 
     #[test]

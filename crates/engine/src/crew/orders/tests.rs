@@ -60,6 +60,7 @@ fn order(prompt: &str) -> Order {
         opening: None,
         tools: Vec::new(),
         heard: None,
+        skill: None,
         counted: false,
         stop: CancellationToken::new(),
     }

@@ -56,6 +56,20 @@ impl Toolbox {
         Self { may_use: Some(Box::new(may_use)), ..own.with_servers(servers) }
     }
 
+    /// For one who may change files and not make any.
+    pub fn only_for_edits(self) -> Self {
+        {
+            let mut shelves = lock(&self.shelves);
+            let Shelves { ready, later, .. } = &mut *shelves;
+            for tool in ready.iter_mut().chain(later) {
+                if let Some(narrow) = tool.only_for_edits() {
+                    *tool = narrow;
+                }
+            }
+        }
+        self
+    }
+
     /// The same tools in the same order, for one who goes on from a copy of the conversation.
     pub fn copy(&self) -> Self {
         Self {

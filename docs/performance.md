@@ -26,6 +26,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Load a normal project: settings, policy, instructions, skills, agents | 5 ms ([load.rs](../crates/config/tests/load.rs)) |
 | Load the settings of a project with 2,000 skills | 5 ms (same) |
 | Find 2,000 skills, after the first frame | 60 ms (same) |
+| From the start to the first request with 1,000 skills | 80 ms ([load.rs](../crates/cli/tests/load.rs)) |
 | See that no settings or instructions changed, before a model call | 500 µs (same) |
 | Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
 | Start 50 MCP servers that never answer | 10 ms ([load.rs](../crates/mcp/tests/load.rs)) |
