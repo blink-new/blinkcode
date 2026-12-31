@@ -14,8 +14,6 @@ use tokio::process::Command;
 
 use super::{Draft, Ground};
 
-/// A repository on a slow disk must not hold up the start.
-const GIT_TIME: Duration = Duration::from_secs(1);
 const GIT_LINES: usize = 20;
 /// A subject line that is longer is no example to follow.
 const SUBJECT: usize = 100;
@@ -143,7 +141,7 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 }
 
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
-/// as [`GIT_TIME`], so nothing waits for it before the first prompt.
+/// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
     let filters = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
     let filters = run_git(cwd, &filters).await.unwrap_or_default();
@@ -154,6 +152,13 @@ pub async fn git(cwd: &Path) -> Option<String> {
     }
     let status = ["status", "--porcelain=v1", "--branch", "--ignore-submodules=all"];
     run_git(cwd, &status).await.map(|status| shorten(&status))
+}
+
+/// A repository on a slow disk must not hold up the start.
+fn git_time() -> Duration {
+    // A test may not depend on how busy the machine is that runs it. No released program asks.
+    let waits = cfg!(debug_assertions) && std::env::var_os("BLINKCODE_TEST_WAITS_FOR_GIT").is_some();
+    Duration::from_secs(if waits { 60 } else { 1 })
 }
 
 /// The configuration of a repository can name programs to run. None of them may run just
@@ -171,7 +176,7 @@ async fn run_git(cwd: &Path, arguments: &[&str]) -> Option<String> {
     for name in SECRET_VARIABLES {
         command.env_remove(name);
     }
-    let output = tokio::time::timeout(GIT_TIME, command.output()).await.ok()?.ok()?;
+    let output = tokio::time::timeout(git_time(), command.output()).await.ok()?.ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 

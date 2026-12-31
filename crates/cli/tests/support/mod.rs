@@ -90,6 +90,7 @@ impl Stage {
             .env("BLINK_API_KEY", KEY)
             .env("BLINKCODE_MODEL", MODEL)
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
+            .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
