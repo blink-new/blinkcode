@@ -12,7 +12,7 @@ expression: "screen(\"first-start\", 110, 30)"
 
 
 
-   ▍ Blink Code   0.1.0
+   ▍ Blink Code   (version)
      ~/code/orders   main, 3 files changed
 
      Model    deepseek-v4.1-flash   $0.25 in, $1.00 out per million tokens
