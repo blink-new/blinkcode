@@ -43,8 +43,9 @@ pub struct Parts {
 /// The money of all sessions of this computer, with the limits on it. Every call may take as long
 /// as the disk does.
 pub trait Till: Send + Sync {
-    /// Sets aside the least a call will cost. `None` is a call whose price nobody knows.
-    fn set_aside(&self, least_usd: Option<f64>) -> Room;
+    /// Sets aside the most a call can cost. It costs at least `least_usd`, and `None` is one whose price nobody
+    /// knows. `takes` says how much of the money that is free it takes.
+    fn set_aside(&self, least_usd: Option<f64>, takes: &dyn Fn(f64) -> f64) -> Room;
 }
 
 /// Whether a call may be made.
@@ -58,6 +59,9 @@ pub enum Room {
 
 /// Money of the [`Till`] for one call. Dropping it gives it back.
 pub trait FromTill: Send + Sync {
+    /// How much it is. `None` when no limit holds.
+    fn usd(&self) -> Option<f64>;
+
     /// Counts the finished call. Returns lines the person should read now.
     fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String>;
 }
