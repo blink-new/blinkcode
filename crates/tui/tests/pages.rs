@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Effort};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{App, Code, Input, Options};
+use blinkcode_tui::{App, Code, Input, Mouse, MouseKind, Options};
 use serde_json::json;
 use support::*;
 
@@ -110,6 +110,49 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
     person.screen();
     assert!(!person.press(Code::Enter).contains("new 3"));
     assert!(!person.press(Code::Escape).contains("a.txt"));
+}
+
+/// A file with more changes than the window has rows can be read to its end, and so can the files behind it. The
+/// mark follows, so Enter closes the one that is seen.
+#[test]
+fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
+    let file = |name: &str, lines: usize| {
+        let added: String = (1..=lines).map(|n| format!("+{name} line {n}\n")).collect();
+        format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,{lines} @@\n{added}")
+    };
+    let mut person = Person::with_agents(0);
+    let files: String = (1..=40).map(|n| file(&format!("f{n}.txt"), 2)).collect();
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(file("long.txt", 80) + &files));
+    person.screen();
+    person.waits(1_000);
+    person.screen();
+    let mut seen = person.press(Code::Enter);
+    (0..7).for_each(|_| seen.push_str(&person.press(Code::PageDown)));
+    for n in 1..=80 {
+        assert!(seen.contains(&format!("long.txt line {n}\n")), "{n}: {seen}");
+    }
+    // Whoever closes it from its middle still has it before them, and not another one.
+    (0..4).for_each(|_| drop(person.press(Code::PageUp)));
+    person.waits(1_000);
+    assert!(!person.screen().contains("Edit "), "{}", person.screen());
+    let closed = person.press(Code::Enter);
+    assert!(closed.marks("Edit        long.txt") && !closed.contains("line 3"), "{closed}");
+    person.waits(1_000);
+    person.screen();
+    let open = person.press(Code::Enter);
+    assert!(open.marks("Edit        long.txt") && open.contains("long.txt line 3"), "{open}");
+
+    let end = person.press(Code::End);
+    assert!(end.contains("f40.txt") && !end.contains("long.txt"), "{end}");
+    (0..2).for_each(|_| drop(person.press(Code::PageUp)));
+    let above = person.press(Code::Up);
+    assert!(
+        !above.contains("f40.txt") && !above.contains("long.txt"),
+        "an arrow goes on from there: {above}"
+    );
+    let wheel = Mouse { kind: MouseKind::WheelUp, col: 5, row: 9 };
+    (0..40).for_each(|_| person.app.input(Input::Mouse(wheel)));
+    assert!(person.screen().marks("Edit        long.txt"), "{}", person.screen());
 }
 
 /// What other tools have, with the whole of every command, before anything of it runs here.
