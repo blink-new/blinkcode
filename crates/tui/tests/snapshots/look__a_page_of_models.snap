@@ -36,4 +36,4 @@ expression: "screen_after(\"receipt\", (120, 36), ask_for_a_model)"
 
           ↑↓ move    ← → thinks    enter switch    esc cancel
 
-          DeepSeek V4.1 Flash  high    ▸▸ Ask first on    1 agent                                         5% context
+          DeepSeek V4.1 Flash  high    ▸▸ Ask first on    1 agent (ctrl+t)                                5% context
