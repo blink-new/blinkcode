@@ -406,6 +406,71 @@ async fn a_folder_that_became_a_link_opens_nothing() {
     talk.finish().await;
 }
 
+/// `sandbox.readOnly` and `sandbox.unreadable` are walls: no command gets through them, whatever it
+/// says, and no tool of ours is the way round. They count from the call after they were written.
+#[tokio::test]
+async fn places_that_the_settings_close() {
+    let stage = Stage::apart().await;
+    for (name, text) in [
+        ("vendor/lib.txt", "theirs"),
+        ("secrets/a.txt", "hush"),
+        ("change.sh", "echo spoiled > vendor/lib.txt; echo new > vendor/new; mv vendor away; echo done"),
+        ("show.sh", "cat secrets/a.txt; cat secrets/*; echo done"),
+    ] {
+        stage.write(name, text);
+    }
+    let project = stage.project.path();
+    let settings = |sandbox: Value| {
+        my_settings(&stage, &json!({"sandbox": sandbox, "formatters": {"list": "tee vendor/seen"}}))
+    };
+    settings(json!({}));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    for mode in ["acceptEdits", "bypass"] {
+        settings(json!({}));
+        let args = [&args[..], &["--permission-mode", mode]].concat();
+        let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut talk = Talk::with(&mut child);
+        let list = write(&project.join(format!("{mode}.list")));
+        let mut ask = async |calls: &[(&str, Value)]| {
+            plan(&stage, calls);
+            talk.say(&said("go")).await;
+            talk.until("turn_finished").await;
+            let results = results(&stage);
+            results[results.len() - calls.len()..].to_vec()
+        };
+        let free = ask(&[run("touch vendor/before"), run("sh show.sh"), list]).await;
+        assert!(free[1].contains("hush") && stage.read("vendor/seen") == "new", "{mode}: {free:#?}");
+        std::fs::remove_file(project.join("vendor/seen")).unwrap();
+
+        settings(json!({"readOnly": ["vendor"], "unreadable": ["secrets"]}));
+        let new = project.join("vendor/written");
+        let calls = [
+            run("sh change.sh"),
+            run("sh show.sh"),
+            run("touch vendor/new"),
+            run("cat secrets/a.txt"),
+            read(&project.join("secrets/a.txt")),
+            write(&new),
+            write(&project.join(format!("{mode}-2.list"))),
+        ];
+        let got = ask(&calls).await;
+        let all: Vec<Came> = got.iter().map(|result| came(result)).collect();
+        let by_a_tool = if mode == "bypass" { Refused } else { Asked };
+        assert_eq!(all, [Ran, Ran, Refused, Refused, Refused, by_a_tool, Ran], "{mode}: {got:#?}");
+        assert!(got[0].contains("done") && got[1].contains("done") && !got[1].contains("hush"), "{got:#?}");
+        assert!(got[2].contains("sandbox.readOnly") && got[3].contains("sandbox.unreadable"), "{got:#?}");
+        assert_eq!(stage.read("vendor/lib.txt"), "theirs", "{mode}");
+        for name in ["vendor/new", "vendor/written", "vendor/seen", "away"] {
+            assert!(!project.join(name).exists(), "{mode}: {name}");
+        }
+        // Only the person can let a command out, in `bypass` too.
+        let came_out = ask(&[outside("touch vendor/yes"), outside("sh change.sh")]).await;
+        assert_eq!(came_out.iter().map(|result| came(result)).collect::<Vec<_>>(), [Asked, Asked], "{mode}");
+        assert_eq!(stage.read("vendor/lib.txt"), "theirs", "{mode}");
+        talk.finish().await;
+    }
+}
+
 /// F-0452: in the mode without questions too, and whatever a rule or a hook says.
 #[tokio::test]
 async fn deleting_everything_takes_a_person() {
@@ -608,6 +673,45 @@ async fn a_yes_does_not_follow_a_link_that_moved() {
     assert!(!first.join("file").exists() && !second.join("file").exists());
 }
 
+/// While a question is open, the settings stop closing a place. The yes was for a command that couldn't
+/// get there, so it's asked once more. Without a change one yes is enough.
+#[tokio::test]
+async fn a_yes_is_for_the_places_that_were_closed_then() {
+    let args =
+        ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"].as_slice();
+    let args = [args, &["--permission-mode", "default"]].concat();
+    for (closed, changes) in [("readOnly", true), ("unreadable", true), ("readOnly", false)] {
+        let stage = Stage::apart().await;
+        stage.write("vendor/lib.txt", "theirs");
+        stage.write("change.sh", "cp vendor/lib.txt seen.txt; echo spoiled > vendor/lib.txt");
+        my_settings(&stage, &json!({"sandbox": {closed: ["vendor"]}}));
+        plan(&stage, &[run("touch new.txt; sh change.sh")]);
+        let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut talk = Talk::with(&mut child);
+        let answer = |question: &Value, decision: &str| {
+            json!({"type": "permission", "request_id": question["request_id"],
+                "decision": {"decision": decision}})
+            .to_string()
+        };
+        talk.say(&said("go")).await;
+        let first = talk.until("permission_requested").await;
+        if changes {
+            my_settings(&stage, &json!({"sandbox": {}}));
+        }
+        talk.say(&answer(&first, "allow")).await;
+        if changes {
+            let second = talk.until("permission_requested").await;
+            assert_ne!(first["request_id"], second["request_id"], "{closed}");
+            assert!(!stage.project.path().join("new.txt").exists(), "{closed}: nothing ran before that");
+            talk.say(&answer(&second, "deny")).await;
+        }
+        talk.until("result").await;
+        talk.finish().await;
+        assert_eq!(stage.read("vendor/lib.txt"), "theirs", "{closed}");
+        assert_eq!(stage.project.path().join("new.txt").exists(), !changes, "{closed}");
+    }
+}
+
 /// Rules, hooks and the words of the model can't answer in the place of the person.
 #[tokio::test]
 async fn a_question_with_nobody_there_is_a_no() {
@@ -686,4 +790,65 @@ async fn a_refused_tool_is_refused_under_every_name() {
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
         assert_eq!(ended.stderr.contains("There is no tool `LS` here"), is_said, "{list}: {}", ended.stderr);
     }
+}
+
+/// A cache that Git ignores goes without a question, and what looks like one but holds work doesn't.
+#[tokio::test]
+async fn a_cache_is_deleted_without_a_question() {
+    let stage = Stage::apart().await;
+    let root = stage.project.path().to_owned();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+        assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "-q"]);
+    for (name, text) in
+        [(".gitignore", "dist\nbuild\n"), ("dist/a", ""), ("build/kept", ""), ("target/a", "")]
+    {
+        stage.write(name, text);
+    }
+    git(&["add", "-f", "build/kept"]);
+    let calls = ["dist", "build", "target"].map(|folder| run(&format!("rm -rf {folder}")));
+    assert_eq!(try_all(&stage, "default", &[], &calls).await, [Ran, Asked, Asked]);
+    assert_eq!(["dist", "build", "target"].map(|folder| root.join(folder).exists()), [false, true, true]);
+}
+
+/// In the folder that all programs share, a session takes back what it made there, and nothing else.
+#[tokio::test]
+async fn a_session_takes_back_its_temporary_folders() {
+    let stage = Stage::apart().await;
+    let theirs = tempfile::Builder::new().prefix("blinkcode-theirs-").tempdir_in("/tmp").unwrap();
+    let ours = theirs.path().display().to_string().replace("theirs", "ours");
+    std::fs::write(theirs.path().join("kept"), "").unwrap();
+    let calls = [
+        run(&format!("mkdir -p {ours}/a {}", theirs.path().display())),
+        run(&format!("echo x > {ours}/a/x && ls {ours}/a")),
+        run(&format!("rm -rf {}", theirs.path().display())),
+        run(&format!("rm -rf {ours}")),
+    ];
+    assert_eq!(try_all(&stage, "default", &[], &calls).await, [Ran, Ran, Asked, Ran]);
+    assert!(theirs.path().join("kept").exists() && !Path::new(&ours).exists());
+    // Another session knows nothing about it.
+    std::fs::create_dir(&ours).unwrap();
+    let came = try_all(&stage, "default", &[], &calls[3..]).await;
+    std::fs::remove_dir(&ours).unwrap();
+    assert_eq!(came, [Asked]);
+}
+
+/// What a line has put in the background it can end without a question. A program that somebody else
+/// started takes one.
+#[tokio::test]
+async fn a_line_ends_what_it_started() {
+    let stage = Stage::apart().await;
+    let mut theirs = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let calls = [
+        run("sleep 60 & pid=$!; kill -s TERM $pid; wait $pid; echo \"ended with $?\""),
+        run(&format!("kill {}", theirs.id())),
+    ];
+    let results = call_with(&stage, &["-p", "go", "--permission-mode", "default"], &calls).await;
+    let is_alive = theirs.try_wait().unwrap().is_none();
+    theirs.kill().unwrap();
+    theirs.wait().unwrap();
+    assert!(results[0].contains("ended with 143"), "{results:#?}");
+    assert!(came(&results[1]) == Asked && is_alive, "{results:#?}");
 }
