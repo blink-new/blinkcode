@@ -3,7 +3,10 @@
 
 mod common;
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use blinkcode_config::{Behavior, Level, Origin};
 use blinkcode_permissions::{
@@ -420,6 +423,39 @@ fn a_refused_file_deep_in_the_project() {
     assert_eq!(got.action, Ask);
     assert!(got.reason.contains("packages/web/app/.env"), "{}", got.reason);
     assert_eq!(world.run(&engine, Default, "grep -r needle packages/web/keys").action, Allow);
+}
+
+/// F-0471: who names a file with keys in `sandbox.readable` has answered the question about it, for reading
+/// alone. Who names a folder around it hasn't.
+#[test]
+fn only_a_file_that_is_named_itself_is_no_question() {
+    let world = World::new();
+    let (env, other) = (world.root.join(".env"), world.root.join(".env.local"));
+    let engine = |readable: &[&PathBuf]| {
+        let places = readable.iter().fold(world.places(), |places, place| places.with_legible(*place));
+        Arc::new(PermissionEngine::new(RuleSet::new(), places))
+    };
+    let folder = engine(&[&world.root]);
+    let named = engine(&[&env]);
+    let both = engine(&[&world.root, &env]);
+    for (engine, wanted) in [(&folder, Ask), (&named, Allow), (&both, Allow)] {
+        assert_eq!(touch(engine, "Read", Default, &env).action, wanted);
+        assert_eq!(world.run(engine, Default, "cat .env").action, wanted);
+        assert_eq!(engine.passes_over(&world.root, true)(&env), wanted == Ask);
+        // The one beside it, both together, and a change stay questions.
+        assert_eq!(touch(engine, "Read", Default, &other).action, Ask);
+        assert_eq!(world.run(engine, Default, "cat .env .env.local").action, Ask);
+        assert_eq!(touch(engine, "Write", Default, &env).action, Ask);
+        assert!(engine.passes_over(&world.root, true)(&other));
+    }
+    // What was named is the file that was there, not whatever has its name later.
+    std::fs::remove_file(&env).unwrap();
+    std::os::unix::fs::symlink(&other, &env).unwrap();
+    assert_eq!(touch(&named, "Read", Default, &env).action, Ask);
+    // A folder with such a name is no file.
+    std::fs::remove_file(&env).unwrap();
+    std::fs::create_dir(&env).unwrap();
+    assert_eq!(touch(&engine(&[&env]), "Grep", Default, &env).action, Ask);
 }
 
 /// A project in the folder for temporary files is a project.

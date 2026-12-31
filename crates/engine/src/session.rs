@@ -18,7 +18,7 @@ use blinkcode_protocol::{
     Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
-    sync::{Notify, mpsc, oneshot},
+    sync::{Notify, RwLock, mpsc, oneshot},
     task::{JoinHandle, JoinSet, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
@@ -160,6 +160,8 @@ pub struct Resume {
     pub usage: UsageReport,
     /// How many agents it had started.
     pub agents: u64,
+    /// The same agents one by one.
+    pub crew: Vec<EarlierAgent>,
     /// Its last swarm, which can go on.
     pub swarm: Option<Swarm>,
     /// It was held in another program, so its model has not read `opening`. It goes in front of
@@ -171,10 +173,27 @@ pub struct Resume {
     pub goal: Option<Goal>,
 }
 
+/// An agent of an earlier program, which can be gone on with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierAgent {
+    pub id: String,
+    pub name: String,
+    /// The name of its definition. Without it nobody knows what the agent may do.
+    pub kind: Option<String>,
+    /// Where it worked, when that was a copy and not the project.
+    pub folder: Option<PathBuf>,
+    pub model: String,
+    /// False for one that was at work when the program ended.
+    pub is_done: bool,
+}
+
 /// One conversation with its agents. Dropping it stops all of them.
 pub struct Session {
     orders: mpsc::Sender<Order>,
     pub(crate) shared: Arc<Shared>,
+    pub(crate) host: Arc<AgentHost>,
+    /// Calls from outside: those that change something wait for each other.
+    pub(crate) turns: Arc<RwLock<()>>,
     task: JoinHandle<()>,
 }
 
@@ -184,7 +203,8 @@ impl Session {
     pub fn start(mut parts: Parts, options: SessionOptions) -> Self {
         let hooks = Arc::new(HookSet::new(options.hooks, options.session_id.clone()));
         let earlier = options.resume.as_ref().map_or(0, |resume| resume.agents);
-        let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier);
+        let left = options.resume.as_ref().map(|resume| resume.crew.clone()).unwrap_or_default();
+        let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier, left);
         let tools = Toolbox::new(parts.tools.clone(), parts.later_tools.clone());
         // The model learns these here, and the list of tools stays the same.
         let lists: Vec<String> = [tools.has(TASK).then(|| crew.describe()), tools.describe_later()]
@@ -196,6 +216,8 @@ impl Session {
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
+        let refused = parts.permissions.may_use(options.permission_mode).err();
+        let mode = if refused.is_some() { PermissionMode::Default } else { options.permission_mode };
         let mut resume = options.resume;
         let session_id = options.session_id.clone();
         let earlier_swarm = resume.as_mut().and_then(|resume| resume.swarm.take());
@@ -227,7 +249,8 @@ impl Session {
             cwd: options.cwd.clone(),
             attended: options.attended,
             is_alone: AtomicBool::new(false),
-            mode: Mutex::new(options.permission_mode),
+            mode: Mutex::new(mode),
+            may_bypass: mode == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
             last_request: AtomicU64::new(0),
@@ -240,11 +263,15 @@ impl Session {
                     session_id: options.session_id,
                     cwd: options.cwd.display().to_string(),
                     model: options.model.clone(),
-                    permission_mode: options.permission_mode,
+                    permission_mode: mode,
                     version: options.version,
                     forked_from: None,
                 },
             );
+        }
+        if let Some(reason) = refused {
+            let text = format!("This session asks before each change. {reason}");
+            shared.outbox.emit(None, EventBody::Notice { text });
         }
         let wanted = Wanted { model: options.model, effort: options.effort };
         let window = shared.parts.catalog.info(&wanted.model).context_window;
@@ -273,6 +300,7 @@ impl Session {
             if resume.folder.is_some_and(|folder| folder != begins) {
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
+            host.tell_cut_off(&resume.crew);
             agent.resume(resume.messages, resume.turn);
             agent.opening_due |= resume.needs_opening;
         }
@@ -288,6 +316,7 @@ impl Session {
             });
         }
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
+        let main = Arc::clone(&host);
         let desk = Desk {
             host,
             received,
@@ -303,7 +332,7 @@ impl Session {
             own: JoinSet::new(),
         };
         desk.tell(Ok(changes));
-        Self { orders, shared, task: tokio::spawn(desk.run()) }
+        Self { orders, shared, host: main, turns: Arc::default(), task: tokio::spawn(desk.run()) }
     }
 
     /// False when the session has ended.
@@ -524,7 +553,9 @@ impl Desk {
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
-            Command::SetPermissionMode { mode } => shared.set_mode(mode),
+            Command::SetPermissionMode { mode } => {
+                shared.set_mode(mode);
+            }
             Command::SetModel { model } => match shared.parts.catalog.find(&model) {
                 Ok(model) => {
                     lock(&self.host.wanted).model = model;
@@ -676,8 +707,9 @@ impl Desk {
         self.running = Some(Running { task });
     }
 
-    fn rest(&mut self, (agent, outcome): (Agent, TurnOutcome)) {
+    fn rest(&mut self, (mut agent, outcome): (Agent, TurnOutcome)) {
         self.running = None;
+        agent.say_end();
         if self.host.has_look() {
             agent.show_filling();
         }
@@ -882,7 +914,9 @@ impl Desk {
         self.end_loops("the session ended");
         if let Some(running) = &mut self.running {
             lock(&self.host.turn).cancel();
-            tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
+            if let Ok(Ok((mut agent, _))) = tokio::time::timeout(SHUTDOWN, &mut running.task).await {
+                agent.say_end();
+            }
         }
         self.swarm.close(SHUTDOWN).await;
         self.host.shared.switches.stop_all();

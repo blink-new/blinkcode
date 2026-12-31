@@ -5197,6 +5197,7 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "proc-macro2",
+ "tempfile",
 ]
 
 [[package]]

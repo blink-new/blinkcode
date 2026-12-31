@@ -355,6 +355,8 @@ pub enum Effect {
     WriteLine(String),
     /// Read the themes from files; answer with [`App::set_themes`].
     FindThemes,
+    /// Show what is new.
+    Changelog,
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
@@ -671,12 +673,12 @@ impl App {
             }
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
-            EventBody::AgentStarted { id, name, model, task } => {
+            EventBody::AgentStarted { id, name, model, task, .. } => {
                 let mut agent = Agent::new(id, name, model, task, self.now);
                 agent.transcript.set_folder(&self.folder);
                 self.agents.add(agent);
             }
-            EventBody::AgentFinished { id, ok, summary } => {
+            EventBody::AgentFinished { id, ok, summary, .. } => {
                 let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
                     agent.ended = Some((now, ok, summary));
@@ -1094,7 +1096,7 @@ impl App {
     /// Who is paid for the model. `None` when nobody is signed in.
     pub fn set_payer(&mut self, payer: Option<String>) {
         self.is_signed_out = payer.is_none();
-        self.payer = payer.unwrap_or_default();
+        self.payer = payer.map(|name| text::exact(&name).into_owned()).unwrap_or_default();
     }
 
     /// What the empty prompt suggests, from what is in the folder. Not when somebody has begun already.

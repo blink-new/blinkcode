@@ -7,15 +7,14 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_config::{Config, ModelSettings};
+use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Client, Endpoint};
 use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 use tokio::{sync::OnceCell, time::timeout};
 
-use super::{company, other_provider};
-
+use super::{Live, company, other_provider};
 use crate::debug_log;
 
 /// What the provider, the model's profile and the person say about each model.
@@ -27,7 +26,7 @@ pub struct Models {
     /// Somebody said for all models how full the context gets, which counts more than a profile.
     pub has_own_share: bool,
     /// What the company allows.
-    pub config: Arc<Config>,
+    pub live: Arc<Live>,
     /// The provider of this session. It stays the same until the end.
     pub provider: String,
     /// Prices were looked for because a limit needed them. Once is enough for a session.
@@ -53,21 +52,22 @@ impl ModelCatalog for Models {
     }
 
     fn find(&self, name: &str) -> Result<String, String> {
+        let config = self.live.now();
         let (provider, model) = match name.split_once(':') {
-            Some((provider, model)) if other_provider(&self.config, provider).is_some() => (provider, model),
+            Some((provider, model)) if other_provider(&config, provider).is_some() => (provider, model),
             _ => (self.provider.as_str(), name),
         };
         let model = self.client.full_name(model);
         let there = if provider == self.provider { self.client.name_there(&model) } else { &model };
-        self.config.policy().model(provider, there).map_err(|refused| format!("{refused}."))?;
+        config.policy().model(provider, there).map_err(|refused| format!("{refused}."))?;
         if provider != self.provider {
             return Err(format!(
                 "This session is with {}. For {provider}, start another one with --model {name}.",
                 self.provider
             ));
         }
-        let endpoint = other_provider(&self.config, provider).unwrap_or_else(Endpoint::blink);
-        company::keeps_nothing(&self.config, &endpoint, there)?;
+        let endpoint = other_provider(&config, provider).unwrap_or_else(Endpoint::blink);
+        company::keeps_nothing(&config, &endpoint, there)?;
         Ok(model)
     }
 
@@ -121,6 +121,13 @@ impl SessionLog for Log {
         };
         debug_log::event(&event);
         event
+    }
+
+    fn conversation_of(&self, agent_id: &str) -> Option<Vec<blinkcode_protocol::Message>> {
+        let replay = self.0.reader().and_then(|reader| reader.replay(Some(agent_id))).ok()?;
+        let summary = replay.summary.map(blinkcode_protocol::Message::user);
+        let messages: Vec<_> = summary.into_iter().chain(replay.messages).collect();
+        (!messages.is_empty()).then_some(messages)
     }
 
     fn keep(&self, text: &str) -> Option<PathBuf> {

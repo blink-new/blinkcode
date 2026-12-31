@@ -20,7 +20,10 @@ use std::{
     collections::VecDeque,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -52,6 +55,8 @@ use crate::{
 const FRAME: Duration = Duration::from_millis(14);
 /// How long the first frame waits for the terminal to say its colors.
 const PATIENCE: Duration = Duration::from_millis(30);
+/// A line that takes longer for a frame is a slow one.
+const SLOW: Duration = Duration::from_millis(60);
 /// Events are handled in pieces of this length, so that a key never waits for long.
 const SLICE: Duration = Duration::from_millis(6);
 
@@ -143,6 +148,9 @@ fn elsewhere(app: &App) -> Ended {
     Ended::Elsewhere { draft, goes_on }
 }
 
+/// The large name of the first screen has moved.
+static HAS_MOVED: AtomicBool = AtomicBool::new(false);
+
 /// Typed while one session ended, and not read yet by the next.
 static TYPED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
@@ -212,6 +220,11 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
             models.system(Message::Models(known, more_come));
         });
     });
+    let (host, ideas) = (Arc::clone(&setup.host), inbox.clone());
+    thread::spawn(move || host.idea().into_iter().for_each(|idea| ideas.system(Message::Idea(idea))));
+    // Once in the life of the program, where there are colors for it.
+    let is_first = !HAS_MOVED.swap(true, Ordering::SeqCst);
+    app.let_name_move(is_first && kind == Kind::Modern && matches!(setup.depth, Depth::Many | Depth::True));
     let result = window.run(&mut app, &mut send);
     if let Some(inline) = window.inline.take() {
         // Everything stays where it can be read, and the shell goes on below it.
@@ -493,6 +506,12 @@ impl Window<'_> {
                             inbox.system(Message::Said(said));
                         });
                     }
+                    Effect::Changelog => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::Show("What is new".to_owned(), host.changelog()));
+                        });
+                    }
                     Effect::Status => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Status(host.status())));
@@ -603,6 +622,13 @@ impl Window<'_> {
         for message in system {
             match message {
                 // When the terminal answers, that says more than that we wrote it.
+                Message::Written if self.drawn_at.is_some_and(|at| at.elapsed() > SLOW) => {
+                    // Over such a line movement would only get in the way of what is typed.
+                    app.let_name_move(false);
+                    if !self.answers {
+                        app.shown();
+                    }
+                }
                 Message::Written if !self.answers => app.shown(),
                 Message::Written | Message::Page(..) => {}
                 Message::Resized => self.is_dirty = true,
@@ -639,6 +665,22 @@ impl Window<'_> {
                 }
                 Message::Models(models, more_come) => {
                     app.set_models(models, more_come);
+                    self.is_dirty = true;
+                }
+                Message::Payer(payer) => {
+                    app.set_payer(payer);
+                    self.is_dirty = true;
+                }
+                Message::Idea(idea) => {
+                    app.suggest(&idea);
+                    self.is_dirty = true;
+                }
+                Message::News(news) => {
+                    app.set_news(&news);
+                    self.is_dirty = true;
+                }
+                Message::Show(title, words) => {
+                    app.open_words(&title, &words);
                     self.is_dirty = true;
                 }
                 Message::Look(look) => {

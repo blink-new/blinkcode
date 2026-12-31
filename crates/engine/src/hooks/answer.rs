@@ -182,6 +182,7 @@ mod tests {
             status: None,
             env: Vec::new(),
             is_own: true,
+            may_allow: true,
         }
     }
 

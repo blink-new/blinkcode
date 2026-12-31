@@ -8,7 +8,7 @@ use blinkcode_engine::{
     SessionOptions, Verdict,
 };
 use blinkcode_models::Client;
-use blinkcode_protocol::{Effort, Masker, RuleScope};
+use blinkcode_protocol::{Effort, Masker, PermissionMode, RuleScope};
 use blinkcode_store::{ChangeLimits, SessionWriter};
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
@@ -88,7 +88,7 @@ impl Draft {
                 client: client.clone(),
                 settings: own_models::settings(&ground.config, &provider.name),
                 has_own_share: settings.compaction.at_percent.is_some(),
-                config: Arc::new(ground.config.clone()),
+                live: Arc::clone(&ground.live),
                 provider: provider.name.clone(),
                 learned: std::sync::Mutex::default(),
                 looked: tokio::sync::OnceCell::new(),
@@ -172,6 +172,10 @@ struct NothingYet;
 impl Permissions for NothingYet {
     fn check(&self, _: &PermissionCheck<'_>) -> Verdict {
         Verdict::Deny { reason: "The rules of this session are missing, so nothing runs.".into() }
+    }
+
+    fn may_use(&self, _: PermissionMode) -> Result<(), String> {
+        Err("The rules of this session are missing.".into())
     }
 
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {

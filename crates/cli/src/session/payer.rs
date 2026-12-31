@@ -19,6 +19,7 @@ use super::{Failure, usage};
 use crate::{auth, whose_key};
 
 const NO_MONEY: &str = "Your AI balance and your plan credits are used up.";
+const TOO_LITTLE: &str = "What is left doesn't cover this call.";
 
 /// The sign-in to Blink that a session runs on.
 pub struct Payer {
@@ -33,6 +34,8 @@ pub struct Payer {
     waiting: Mutex<Option<ChosenKey>>,
     /// What has to change before a call can be paid.
     wanted: Mutex<Option<WaitFor>>,
+    /// The plan of the account, once it has said so.
+    plan: Mutex<Option<String>>,
     /// The person said that the key in the variable doesn't count in this session.
     passes_over: AtomicBool,
 }
@@ -62,6 +65,7 @@ impl Payer {
             now: Mutex::new(now),
             waiting: Mutex::default(),
             wanted: Mutex::default(),
+            plan: Mutex::default(),
             passes_over: AtomicBool::default(),
         }))
     }
@@ -132,12 +136,21 @@ impl Payer {
         self.now().source == KeySource::Variable
     }
 
+    /// `Blink Max`: the plan as [`Self::trouble`] heard of it.
+    pub fn plan(&self) -> Option<String> {
+        let plan = lock(&self.plan).clone()?;
+        let mut letters = plan.chars();
+        let first = letters.next()?.to_uppercase();
+        Some(format!("Blink {first}{}", letters.as_str()))
+    }
+
     /// What is wrong with this sign-in, asked before anybody has typed in vain. `None` when it works.
     pub async fn trouble(&self) -> Option<Help> {
         let key = self.now().key.clone();
         match self.account.standing(&key).await {
             Ok(standing) => {
                 *lock(&self.wanted) = wanted(&standing);
+                *lock(&self.plan) = standing.key.plan.clone();
                 self.help_of(standing.next_step(self.account.hosts())?, None)
             }
             Err(error) => Some(self.help_for(&error)),
@@ -167,7 +180,7 @@ impl Payer {
             // There is some money, and this call wants more than that.
             ErrorKind::Payment if standing.credits.is_some() => {
                 let usual = hosts.add_money_page(workspace.as_deref()).to_string();
-                Help { page: page.or(Some(usual)), ..with_ways(NO_MONEY, Answer::OpenAndWait) }
+                Help { page: page.or(Some(usual)), ..with_ways(TOO_LITTLE, Answer::OpenAndWait) }
             }
             ErrorKind::Payment => {
                 Help { page, ..with_ways("This key may not pay for the call.", Answer::SignIn) }
@@ -184,7 +197,13 @@ impl Payer {
         }
         let now = self.now().clone();
         match self.account.standing(&now.key).await {
-            Ok(standing) => standing.next_step(self.account.hosts()).map(|step| step.to_string()),
+            Ok(standing) => {
+                let hosts = self.account.hosts();
+                let step = standing.next_step(hosts).map(|step| step.to_string());
+                let has_some = kind == ErrorKind::Payment && standing.credits.is_some();
+                let page = hosts.add_money_page(now.workspace_id.as_deref());
+                step.or_else(|| has_some.then(|| format!("{TOO_LITTLE} Add money: {page}")))
+            }
             Err(error) => Some(auth::what_helps(&error, self.account.hosts(), &now)),
         }
     }
