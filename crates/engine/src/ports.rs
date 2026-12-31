@@ -218,9 +218,9 @@ pub trait Surroundings: Send + Sync {
         None
     }
 
-    /// Whether the person should hear that their own set-up adds so much to every request. It
-    /// remembers the answer: once is enough, until it has grown.
-    fn tells_setup(&self, _tokens: u64) -> bool {
+    /// Takes a note about the person's own set-up, such as a hook that did not work, to show it
+    /// when they ask. False when nobody keeps it, and then it is told at once.
+    fn keeps_note(&self, _text: &str) -> bool {
         false
     }
 

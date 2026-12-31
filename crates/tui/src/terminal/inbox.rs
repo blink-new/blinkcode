@@ -70,6 +70,7 @@ pub enum Message {
         change: String,
     },
     Status(Vec<(String, String)>),
+    Hooks(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     WithoutSandbox,

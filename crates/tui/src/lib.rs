@@ -27,6 +27,7 @@ mod markdown;
 mod menu;
 mod meter;
 mod own;
+mod pages;
 #[allow(dead_code, reason = "the view for providers is its first user")]
 mod pick;
 pub mod picture;

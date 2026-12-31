@@ -124,6 +124,10 @@ impl Host for Folder {
         self.waiting.status()
     }
 
+    fn hooks(&self) -> Vec<(String, String)> {
+        self.waiting.hooks()
+    }
+
     fn save(&self, key: &str, value: &str) -> Result<(), String> {
         look::save(&self.path, key, value)
     }

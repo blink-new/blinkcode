@@ -304,11 +304,18 @@ impl AgentHost {
         for text in said.messages.drain(..) {
             self.emit(EventBody::Notice { text });
         }
+        said.faults.drain(..).for_each(|text| self.note_on_set_up(text));
         self.limit_context(&mut said);
         said
     }
 
-    /// For moments nobody waits for, such as a notification.
+    /// About what the person set up themselves. It can wait until they ask, if somebody keeps it.
+    pub fn note_on_set_up(&self, text: String) {
+        if !self.shared.parts.surroundings.keeps_note(&text) {
+            self.emit(EventBody::Notice { text });
+        }
+    }
+
     /// Takes over hooks of changed settings.
     pub async fn hear_of_hooks(&self) {
         let around = Arc::clone(&self.shared.parts.surroundings);
@@ -319,6 +326,7 @@ impl AgentHost {
         }
     }
 
+    /// For moments nobody waits for, such as a notification.
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
@@ -350,7 +358,7 @@ impl AgentHost {
         if let Some(reason) = said.block.filter(|_| wakes) {
             self.deliver(Input::Note(format!("A hook in the background reports: {reason}")));
         }
-        for text in said.context.into_iter().chain(said.messages) {
+        for text in said.context.into_iter().chain(said.messages).chain(said.faults) {
             self.deliver(Input::Aside(format!("A hook in the background says: {text}")));
         }
     }

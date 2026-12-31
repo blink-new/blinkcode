@@ -633,6 +633,7 @@ impl App {
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
             Asked::Status => self.effects.push(Effect::Status),
+            Asked::Hooks => self.effects.push(Effect::Hooks),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
         true

@@ -46,6 +46,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
+    builtin("context", &[], "", "What fills the window of the model, and what your own set-up adds"),
     builtin("model", &["models"], "name", "Go on with another model"),
     builtin(
         "effort",
@@ -59,7 +60,8 @@ pub const BUILTINS: &[Builtin] = &[
         "mode",
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
-    builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
+    builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
+    builtin("trust", &["mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
     builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
     builtin("plan", &[], "", "The plan of the agent, as you approved it"),
@@ -117,6 +119,7 @@ pub enum Asked {
     Status,
     Usage,
     Trust,
+    Hooks,
     Theme(String),
     Changes(Since),
     /// The next key is for this action.
@@ -160,6 +163,8 @@ pub fn read(line: &str) -> Asked {
         "redo" => Asked::Redo,
         "agents" => Asked::Agents,
         "trust" => Asked::Trust,
+        "hooks" => Asked::Hooks,
+        "context" => Asked::Engine(Command::Context),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
             Some((name, ..)) => Asked::Keys(name),
             None => Asked::Wrong("A key for what? /keys and a space lists it".into()),

@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     exit::Exit,
-    out::{error, note},
+    out::{self, error, note},
     session::{self, Assembled, Failure, Held, Live, Request},
 };
 
@@ -611,7 +611,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         return;
     }
     match &event.body {
-        EventBody::Notice { text } => note(text),
+        EventBody::Notice { text } => note(&out::short(text)),
         EventBody::Goal { goal } if goal.rounds == 0 => {
             note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));
         }

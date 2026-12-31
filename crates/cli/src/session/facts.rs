@@ -21,7 +21,7 @@ const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blin
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     // A bare run reads none on purpose, so there is nothing to say about them.
     if !ground.cli.bare {
-        ground.instructions.problems().into_iter().for_each(|text| ground.notes.add(text));
+        ground.instructions.problems().into_iter().for_each(|text| ground.notes.set_up(text));
     }
     let model = &ground.provider.model;
     let own = ground.config.settings().models.get(model).and_then(|own| own.context_window);
@@ -29,7 +29,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (opening, shortened) = Beginning::of(ground).text(&ground.instructions, &ground.config, window);
     for file in shortened {
         let file = file.display();
-        ground.notes.add(format!(
+        ground.notes.set_up(format!(
             "{file} is too long for {model}. It gets the start and the end, and can open the file."
         ));
     }

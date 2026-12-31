@@ -24,7 +24,7 @@ use super::{
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
-    walls::without_effect(config).into_iter().for_each(|text| notes.add(text));
+    walls::without_effect(config).into_iter().for_each(|text| notes.set_up(text));
     let build = |cautious| {
         Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
             .trusting(config, ground.waits.is_empty())
@@ -377,7 +377,7 @@ mod tests {
                 company: vec![at("company")],
                 managed: Vec::new(),
             };
-            let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap());
+            let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap(), false);
             let rules = Rules::new(
                 Arc::clone(&live),
                 Both { usual: walls.clone(), careful: walls },

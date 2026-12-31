@@ -21,7 +21,7 @@ use blinkcode_protocol::cut::{cut, share_of};
 use globset::{GlobBuilder, GlobMatcher};
 
 use crate::{
-    Config, HeldBack, Level, Levels, Origin,
+    Config, HeldBack, Level, Levels, Origin, Severity,
     check::{Check, clean, fields_of, nearest},
     files::{self, Stamp, Unread},
     front,
@@ -677,9 +677,8 @@ impl Reader {
                 }));
             }
         }
-        entry.notes.extend(
-            check.problems.iter().map(|problem| format!("Line {}: {}", problem.origin.line, problem.message)),
-        );
+        let wrong = check.problems.iter().filter(|problem| problem.severity != Severity::Hint);
+        entry.notes.extend(wrong.map(|problem| format!("Line {}: {}", problem.origin.line, problem.message)));
         entry.text = body;
         if !asked || entry.state != InstructionState::Loaded {
             return;

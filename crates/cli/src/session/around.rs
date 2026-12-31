@@ -19,7 +19,6 @@ use super::{
     draft::Refuses,
     extensions,
     facts::{self, Beginning},
-    setup,
 };
 
 const REVIEW: &str = "review";
@@ -184,7 +183,7 @@ impl Surroundings for Around {
         };
         let notes = Notes::new(true);
         for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
-            notes.add(format!(
+            notes.speak_up(format!(
                 "{} {} is new or changed. It is off until you say yes to it.",
                 held.kind, held.name
             ));
@@ -192,7 +191,9 @@ impl Surroundings for Around {
         let net = Net::new(blinkcode_net::Settings::from_env());
         // Only the list counts from now on. The variables stay those of the start.
         let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &Vec::new(), &notes);
-        Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
+        let (now, later): (Vec<_>, Vec<_>) = notes.into_kept().into_iter().partition(|note| note.speaks_up);
+        later.into_iter().for_each(|note| self.live.take(note));
+        Some(HooksNow { list: hooks.list, notes: now.into_iter().map(|note| note.text).collect() })
     }
 
     fn opening(&self, window: u64) -> Option<String> {
@@ -210,9 +211,8 @@ impl Surroundings for Around {
         Some(text)
     }
 
-    fn tells_setup(&self, tokens: u64) -> bool {
-        let config = self.config();
-        setup::is_news(&config.paths().data, &config.project().main, tokens)
+    fn keeps_note(&self, text: &str) -> bool {
+        self.live.keeps(text)
     }
 
     fn forgotten(&self, agent_id: Option<&str>) {

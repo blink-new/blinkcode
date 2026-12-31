@@ -11,7 +11,7 @@ use std::{
 use blinkcode_account::{
     Account, AccountError, ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, choose_key,
 };
-use blinkcode_config::{Config, Options, Paths, Severity};
+use blinkcode_config::{Config, Instructions, Options, Paths, Severity};
 use blinkcode_net::{Net, Settings};
 use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::Masker;
@@ -233,6 +233,7 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     if config.problems().is_empty() && rules.problems().is_empty() {
         found.add("settings", State::Good, "every file can be read");
     }
+    extensions(found, &config);
     for rules in config.company_rules() {
         found.add("company", State::Note, format!("{}: {}", rules.source, rules.says.join("; ")));
     }
@@ -252,6 +253,28 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         found.add("trust", State::Note, says);
     }
     Some(config)
+}
+
+/// Skills, agents, commands and instruction files. The program works without the ones that are left
+/// out, so none of it is a problem of its own.
+fn extensions(found: &mut Findings, config: &Config) {
+    let all = config.find_extensions(&[]);
+    let (hints, wrong): (Vec<_>, Vec<_>) =
+        all.problems().iter().partition(|problem| problem.severity == Severity::Hint);
+    for problem in wrong {
+        found.add("skills", State::Note, format!("{}: {}", problem.origin, problem.message));
+    }
+    // Skills are made for many programs, and most have keys of the others.
+    if let Some(first) = hints.first() {
+        let more =
+            if hints.len() > 1 { format!(" And {} more like it.", hints.len() - 1) } else { String::new() };
+        let says = format!("Only to know: {}: {}{more}", first.origin, first.message);
+        found.add("skills", State::Note, says);
+    }
+    let instructions = Instructions::load(config, &session::refuses(config));
+    for problem in instructions.problems() {
+        found.add("files", State::Note, problem);
+    }
 }
 
 /// Asks the system, because a folder made with `sudo` looks like any other.

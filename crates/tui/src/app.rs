@@ -34,6 +34,7 @@ use crate::{
     input::{Code, Input, Key},
     menu::{self, Menu},
     meter::Meter,
+    pages,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
@@ -283,6 +284,8 @@ pub enum Effect {
     Changes(Since),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
+    /// Collect the hooks that count; answer with [`App::show_hooks`].
+    Hooks,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
     SaveKey {
         key: String,
@@ -692,6 +695,7 @@ impl App {
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
             }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
+            EventBody::Context { report } => self.transcript.page(&pages::context(&report)),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
             }
@@ -947,8 +951,7 @@ impl App {
         let mut page = String::from("**This session**\n\n| | |\n|---|---|\n");
         let mut row = |name: &str, value: &str| {
             if !value.is_empty() {
-                let value = text::exact(value).replace('|', "\\|").replace('\n', " ");
-                page.push_str(&format!("| {name} | {value} |\n"));
+                page.push_str(&format!("| {name} | {} |\n", pages::cell(value)));
             }
         };
         row("Version", env!("CARGO_PKG_VERSION"));
@@ -958,6 +961,27 @@ impl App {
         row("Thinking", self.effort.map_or("", draw::effort_name));
         row("Mode", draw::mode_name(self.mode));
         more.iter().for_each(|(name, value)| row(name, value));
+        self.transcript.page(&page);
+    }
+
+    /// The hooks that count, and all that the model was told beside the words of the person.
+    pub fn show_hooks(&mut self, hooks: &[(String, String)]) {
+        let mut page = String::from("**Hooks**\n\n");
+        if hooks.is_empty() {
+            page.push_str("No hook runs in this session.\n");
+        } else {
+            page.push_str("| | |\n|---|---|\n");
+        }
+        for (event, what) in hooks {
+            let [event, what] = [event, what].map(|text| pages::cell(text));
+            page.push_str(&format!("| {event} | {what} |\n"));
+        }
+        for (at, told) in self.transcript.told().enumerate() {
+            if at == 0 {
+                page.push_str("\n**What the model was told beside your words**\n");
+            }
+            page.push_str(&format!("\n{}\n", pages::block(told)));
+        }
         self.transcript.page(&page);
     }
 

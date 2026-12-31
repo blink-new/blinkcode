@@ -8,10 +8,9 @@ use std::{
 
 use blinkcode_config::{Config, HeldBack, RunFile};
 use blinkcode_tui::{self as tui, Trusted};
-use serde_json::Value;
 use similar::TextDiff;
 
-use super::status;
+use super::status::{self, About};
 
 /// Longer than any session takes to start. It only keeps a thread from waiting for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -23,15 +22,14 @@ pub struct Waiting(Arc<(Mutex<Option<Held>>, Condvar)>);
 struct Held {
     config: Config,
     things: Vec<HeldBack>,
-    /// The first line of the session.
-    start: Value,
+    about: About,
 }
 
 impl Waiting {
     /// Remember what waits, and say it as the screen shows it.
-    pub fn hold(&self, config: Config, things: Vec<HeldBack>, start: Value) -> tui::HeldBack {
+    pub fn hold(&self, config: Config, things: Vec<HeldBack>, about: About) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things, start });
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things, about });
         self.0.1.notify_all();
         shown
     }
@@ -39,11 +37,20 @@ impl Waiting {
     /// What `/status` says. Somebody who asks while the session starts gets the answer once it has,
     /// so this belongs on a thread of its own.
     pub fn status(&self) -> Vec<(String, String)> {
+        self.ask(|held| status::rows(&held.about, &held.config))
+    }
+
+    /// The hooks that count, and what runs at which moment.
+    pub fn hooks(&self) -> Vec<(String, String)> {
+        self.ask(|held| held.about.hooks.clone())
+    }
+
+    fn ask(&self, about: impl Fn(&Held) -> Vec<(String, String)>) -> Vec<(String, String)> {
         let (held, started) = &*self.0;
         let held = held.lock().unwrap_or_else(PoisonError::into_inner);
         let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
         let (held, _) = held.unwrap_or_else(PoisonError::into_inner);
-        held.as_ref().map_or_else(Vec::new, |held| status::rows(&held.start, &held.config))
+        held.as_ref().map_or_else(Vec::new, about)
     }
 
     /// The person said yes to these, by their place in what the screen was given.

@@ -1,28 +1,66 @@
-//! The settings as they are now. A file that is saved in an editor counts at the next call.
+//! The settings as they are now, and what there is to say about them. A file that is saved in an
+//! editor counts at the next call.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use blinkcode_config::{Config, Severity};
+use blinkcode_config::{Behavior, Config, Level, Origin, Severity};
 use blinkcode_permissions::RuleSet;
 
+use super::Note;
+use crate::out;
+
 /// Shared by all that ask what holds in a session.
-pub struct Live(Mutex<State>);
+pub struct Live {
+    /// Somebody looks at a screen, where notes about their set-up wait until they ask.
+    has_screen: bool,
+    state: Mutex<State>,
+}
 
 struct State {
     config: Arc<Config>,
     /// What the person should hear about, and has not yet.
     news: Vec<String>,
+    /// Notes about the person's own files and settings.
+    set_up: Vec<Waiting>,
+    /// The line that counts them was shown.
+    was_counted: bool,
+    /// The person has just saved a file, so they want to hear about it.
+    was_saved: bool,
     /// The company's rules can't be read any more. Nothing goes through unasked until they can.
     broken: Option<String>,
 }
 
+struct Waiting {
+    text: String,
+    is_counted: bool,
+}
+
+impl State {
+    fn take(&mut self, note: Note) {
+        let text = out::short(&note.text);
+        if note.speaks_up {
+            self.news.push(text);
+        } else if !self.set_up.iter().any(|known| known.text == text) {
+            self.set_up.push(Waiting { text, is_counted: false });
+        }
+    }
+}
+
 impl Live {
-    pub fn new(config: Config) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(State { config: Arc::new(config), news: Vec::new(), broken: None })))
+    pub fn new(config: Config, has_screen: bool) -> Arc<Self> {
+        let state = State {
+            config: Arc::new(config),
+            news: Vec::new(),
+            set_up: Vec::new(),
+            was_counted: false,
+            was_saved: false,
+            broken: None,
+        };
+        Arc::new(Self { has_screen, state: Mutex::new(state) })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Looks at the dates of the files, and reads them only when one is new.
@@ -36,14 +74,23 @@ impl Live {
                 if old.settings().sandbox != state.config.settings().sandbox {
                     state.news.push("The new settings of `sandbox` count from the next session.".into());
                 }
-                let known = |text: &String| said(&old).any(|old| old == *text);
-                let new: Vec<String> = said(&state.config).filter(|text| !known(text)).collect();
-                state.news.extend(new);
+                let (before, now) = (said(&old), said(&state.config));
+                let is_mended = |text: &str| {
+                    let is_it = |note: &Note| out::short(&note.text) == text;
+                    before.iter().any(is_it) && !now.iter().any(is_it)
+                };
+                state.set_up.retain(|note| !is_mended(&note.text));
+                now.into_iter().filter(|note| !before.contains(note)).for_each(|note| state.take(note));
+                state.was_saved = true;
             }
             Err(error) => {
                 let text = error.to_string();
                 if state.broken.as_ref() != Some(&text) {
-                    state.news.push(format!("{text}. Until that is mended, every call is asked about."));
+                    let told = format!(
+                        "{}. Until that is mended, every call is asked about.",
+                        text.trim_end_matches('.')
+                    );
+                    state.news.push(out::short(&told));
                     state.broken = Some(text);
                 }
             }
@@ -62,28 +109,125 @@ impl Live {
         self.is_broken() || careful(&config)
     }
 
-    /// Something the person should hear, as soon as there is something else to show.
+    /// Something that changes what is allowed, as soon as there is something else to show.
     pub fn tell(&self, text: String) {
-        self.state().news.push(text);
+        self.take(Note { text, speaks_up: true });
     }
 
-    /// Mistakes that came in since the last time. Each is told once.
+    pub fn take(&self, note: Note) {
+        self.state().take(note);
+    }
+
+    /// Keeps a note about the person's set-up until they ask. False without a screen, where nobody
+    /// can ask.
+    pub fn keeps(&self, text: &str) -> bool {
+        if self.has_screen {
+            self.take(Note { text: text.to_owned(), speaks_up: false });
+        }
+        self.has_screen
+    }
+
+    /// What came in since the last time. On a screen the notes about the set-up are one line, once
+    /// in a session and again when the person has saved a file that brings new ones.
     pub fn news(&self) -> Vec<String> {
-        std::mem::take(&mut self.state().news)
+        let mut state = self.state();
+        let mut news = std::mem::take(&mut state.news);
+        let was_saved = std::mem::take(&mut state.was_saved);
+        if self.has_screen && state.was_counted && !was_saved {
+            return news;
+        }
+        let new: Vec<_> = state.set_up.iter_mut().filter(|note| !note.is_counted).collect();
+        let count = new.len();
+        let texts = new.into_iter().map(|note| {
+            note.is_counted = true;
+            note.text.clone()
+        });
+        let texts: Vec<String> = texts.collect();
+        if !self.has_screen {
+            news.extend(texts);
+        } else if count > 0 {
+            state.was_counted = true;
+            let notes = if count == 1 { "note" } else { "notes" };
+            news.push(format!("{count} {notes} about your set-up · /doctor"));
+        }
+        news
+    }
+
+    /// Every note about the set-up, for somebody who asks.
+    pub fn set_up(&self) -> Vec<String> {
+        self.state().set_up.iter().map(|note| note.text.clone()).collect()
     }
 }
 
-/// The problems a person should know, one line each.
-pub fn said(config: &Config) -> impl Iterator<Item = String> + '_ {
+/// What is wrong in the settings and the rules. Hints are only for `doctor`.
+pub fn said(config: &Config) -> Vec<Note> {
     let problems = config.problems().iter().filter(|problem| problem.severity != Severity::Hint);
+    let mut notes: Vec<Note> =
+        problems.map(|problem| note_on(problem.severity, &problem.origin, &problem.message)).collect();
     let rules = RuleSet::from_config(config);
-    let of_rules = rules.problems().iter().filter(|problem| problem.severity != Severity::Hint);
-    let of_rules: Vec<String> =
-        of_rules.map(|problem| format!("{}: {}", problem.origin, problem.message)).collect();
-    problems.map(|problem| format!("{}: {}", problem.origin, problem.message)).chain(of_rules)
+    for problem in rules.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
+        let mut note = note_on(problem.severity, &problem.origin, &problem.message);
+        // It counts as the one that was meant, or it protects from nothing.
+        note.speaks_up |= problem.behavior != Behavior::Allow && problem.suggestion.is_none();
+        notes.push(note);
+    }
+    notes
+}
+
+/// A mistake in a file. One that takes away a protection speaks up, and so does the company's.
+pub fn note_on(severity: Severity, origin: &Origin, message: &str) -> Note {
+    let speaks_up = severity == Severity::Unsafe || origin.level == Level::Company;
+    Note { text: format!("{origin}: {message}"), speaks_up }
 }
 
 /// Whether one of the settings or rules that protect the person can't be read.
 pub fn careful(config: &Config) -> bool {
     RuleSet::from_config(config).careful()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "only tests use this")]
+mod tests {
+    use blinkcode_config::{Options, Paths};
+
+    use super::*;
+
+    #[test]
+    fn notes_about_the_set_up_are_one_line_and_come_again_only_after_a_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        for name in ["config", "data", "home", "project"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        let paths = Paths {
+            config: at("config"),
+            data: at("data"),
+            company: vec![at("company")],
+            home: Some(at("home")),
+            managed: Vec::new(),
+        };
+        let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap(), true);
+        let one = |text: &str| assert!(live.keeps(text));
+        assert!(live.news().is_empty());
+        one("a");
+        one("a");
+        one("b");
+        live.tell("This is off.".into());
+        assert_eq!(live.news(), ["This is off.", "2 notes about your set-up · /doctor"]);
+        one("c");
+        assert!(live.news().is_empty(), "once is enough");
+        assert_eq!(live.set_up(), ["a", "b", "c"]);
+
+        let file = at("config/settings.json");
+        std::fs::write(&file, r#"{"modle": "x"}"#).unwrap();
+        live.now();
+        assert_eq!(live.news(), ["2 notes about your set-up · /doctor"], "c was never counted");
+        assert!(live.set_up()[3].contains("Did you mean `model`?"));
+        std::fs::write(&file, "{ }").unwrap();
+        live.now();
+        assert_eq!((live.news().len(), live.set_up().len()), (0, 3), "it is mended");
+        std::fs::write(&file, r#"{"permissions": {"dny": 1}, "sandbox": {"what": 1}}"#).unwrap();
+        live.now();
+        assert!(live.news().iter().any(|text| text.contains("`what` isn't a setting")), "it speaks up");
+    }
 }
