@@ -1522,10 +1522,10 @@ impl App {
         if is_no && !self.questions.was_shown() {
             return self.stop();
         }
-        let counts = is_no || self.questions.is_armed() && !key.repeat && !key.burst;
-        // Once it takes answers, typing is the answer in one's own words. Enter still has to
-        // stand alone.
-        let is_armed = is_no || self.questions.is_armed() && (counts || key.code != Code::Enter);
+        let counts = is_no || self.questions.is_armed() && key.is_alone();
+        // Once it takes answers, typing is the answer in one's own words. The end of a paste is no Enter.
+        let is_text = key.code != Code::Enter || !(key.repeat || key.burst);
+        let is_armed = is_no || self.questions.is_armed() && is_text;
         let is_new = self.questions.is_last_page_new();
         if is_armed && let Some(ask) = self.questions.asked() {
             let sends = matches!(key.code, Code::Enter | Code::Char('1'..='9'));
@@ -1541,7 +1541,11 @@ impl App {
         }
         let is_first = self.draft.is_empty();
         let answer = match key.code {
-            _ if !matches!(key.code, Code::Enter | Code::Escape) && self.questions.words().is_some() => {
+            _ if !matches!(
+                key,
+                Key { code: Code::Enter, shift: false, .. } | Key { code: Code::Escape, .. }
+            ) && self.questions.words().is_some() =>
+            {
                 if let Some(words) = self.questions.words() {
                     match key.code {
                         Code::Up if !words.go_row(false) => self.questions.leave_words(),
@@ -1627,7 +1631,7 @@ impl App {
         let is_empty = self.draft.is_empty();
         // Esc leaves everything as it is, so it counts at once.
         let is_no = key.code == Code::Escape && !key.repeat && covers;
-        let counts = is_no || self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
+        let counts = is_no || self.panel_is_armed() && key.is_alone() && (covers || is_empty);
         let Some(panel) = &mut self.panel else { return };
         if let What::Takeover(_, shown @ Some(_)) = &mut panel.what {
             match key.code {
