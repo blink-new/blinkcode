@@ -104,13 +104,20 @@ async fn a_session_begins_with_the_first_command() {
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("To go on: blinkcode --resume").unwrap();
 
+    // Nobody has told the model yet, so it reads that with the first prompt, once.
     let terminal = open(&stage, &["--continue"], &[]);
     terminal.wait_for("42 apples").unwrap();
+    stage.model.push(Reply::text("I see apples."));
+    say(&terminal, "what was that?");
+    terminal.wait_for("I see apples.").unwrap();
+    let request = stage.asked().remove(0)["messages"].to_string();
+    assert_eq!(request.matches("<own-command>").count(), 1, "{request}");
+    assert!(request.contains("42 apples") && request.contains("what was that?"), "{request}");
     assert_eq!(leave(terminal), 0);
     let terminal = begin(&stage);
     terminal.type_text("/resume ").unwrap();
     let screen = terminal.wait_for("just now").unwrap();
-    assert!(screen.marks("! echo $((40 + 2)) apples"), "{screen}");
+    assert!(screen.marks("what was that?"), "{screen}");
 }
 
 /// The person edits a file with `!` while a command of the agent runs, in the same terminal. Undo takes back

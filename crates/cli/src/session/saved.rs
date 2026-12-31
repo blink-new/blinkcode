@@ -94,6 +94,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         agents: replay.agents,
         crew: replay.crew.into_iter().map(earlier).collect(),
         commands: replay.commands.into_iter().map(earlier_command).collect(),
+        own: replay.own,
         schedules: replay.schedules,
         goal: replay.goal,
         swarm: replay.swarm,

@@ -91,6 +91,13 @@ impl AgentHost {
         spawn_blocking(move || files.state()).await.ok().flatten()
     }
 
+    /// The program that ran these is gone, and no prompt has taken them along.
+    pub(crate) fn tell_own(&self, commands: &[(String, String)]) {
+        for (command, output) in commands {
+            self.deliver(Input::Own(told(&self.shared.masker.mask(command), output)));
+        }
+    }
+
     async fn drive_own(
         self: &Arc<Self>,
         id: &str,
