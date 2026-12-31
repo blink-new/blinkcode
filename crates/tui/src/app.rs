@@ -152,6 +152,8 @@ pub struct App {
     is_editing_plan: bool,
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
+    /// Up was the last key, and there was no earlier prompt yet.
+    asked_for_older: bool,
     models: Vec<commands::Choice>,
     /// What the project would run, and may not yet.
     held: HeldBack,
@@ -294,6 +296,7 @@ impl App {
             is_editing_plan: false,
             confirmed_message: None,
             custom: Vec::new(),
+            asked_for_older: false,
             models: Vec::new(),
             held: HeldBack::default(),
             look: Look::default(),

@@ -33,6 +33,7 @@ impl App {
     }
 
     fn key(&mut self, key: Key) {
+        self.asked_for_older = false;
         if key.ctrl && !key.alt && self.control_key(key) || self.scroll_key(key) {
             return;
         }
@@ -487,9 +488,14 @@ impl App {
         let newer = std::mem::replace(&mut self.history, prompts);
         self.history.retain(|prompt| !newer.contains(prompt));
         self.history.extend(newer);
+        if std::mem::take(&mut self.asked_for_older) {
+            self.older();
+        }
     }
 
     fn older(&mut self) {
+        // Right after the start they may not have been read yet. Then they come a moment later.
+        self.asked_for_older = self.history.is_empty();
         let next = self.browsing.unwrap_or(self.history.len()).checked_sub(1);
         if let Some(at) = next {
             if self.browsing.is_none() {

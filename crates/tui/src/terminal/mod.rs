@@ -339,7 +339,10 @@ impl Window<'_> {
                     app.found_sessions(asked, sessions);
                     self.is_dirty = true;
                 }
-                Message::History(prompts) => app.set_history(prompts),
+                Message::History(prompts) => {
+                    app.set_history(prompts);
+                    self.is_dirty = true;
+                }
                 Message::Models(models) => app.set_models(models),
                 Message::Look(look) => {
                     app.set_look(look);
