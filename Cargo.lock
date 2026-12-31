@@ -429,6 +429,7 @@ dependencies = [
  "blinkcode-config",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-testkit",
  "http",
  "process-wrap",
  "rmcp",
