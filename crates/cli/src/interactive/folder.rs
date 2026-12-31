@@ -208,7 +208,7 @@ impl Host for Folder {
             show(choices(&catalog), true);
             let begun = Instant::now();
             let mut pause = LOOK_AGAIN;
-            while catalog.age().is_none() {
+            while catalog.age().is_none() && begun.elapsed() < LAST_LOOK {
                 std::thread::sleep(pause);
                 if pause == LOOK_AGAIN && begun.elapsed() > FIRST_MODELS {
                     // Nobody is told to wait any more. On a slow line they still come.
@@ -235,10 +235,12 @@ fn choices(catalog: &Catalog) -> Vec<Choice> {
 }
 
 /// So long the screen says that the first list of models is still coming, and so often somebody looks for it.
-/// After that they look less often, for as long as the program runs: without a network it never comes.
+/// After that they look less often, and in the end no more: a session asks for the list once and gives up after 20
+/// seconds, and each session on the screen has a search of its own.
 const FIRST_MODELS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 const LOOK_LATER: Duration = Duration::from_secs(2);
+const LAST_LOOK: Duration = Duration::from_secs(2 * 60);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
