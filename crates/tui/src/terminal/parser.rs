@@ -945,6 +945,7 @@ mod tests {
         assert_eq!(typed(&read(b"\x1b[49:33;2u\x1b[47;2u\x1b[97;2;65u")), "!/A");
         assert_eq!(typed(&read(b"\x1b[0;;229u\x1b[0;;104:105u")), "åhi");
         assert_eq!(read(b"\x1b[118;9u"), [Report::Input(Input::PasteKey)]);
+        assert_eq!([one(b"\x16"), one(b"\x1b[118;5u")], [ctrl('v'); 2]);
         assert_eq!(one(b"\x1b[1;9D").code, Code::Home);
         assert_eq!(one(b"\x1b[127;9u"), ctrl('u'));
         assert_eq!([one(b"\x7f").code, one(b"\x08").code], [Code::Backspace; 2]);
