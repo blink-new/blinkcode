@@ -27,7 +27,7 @@ impl SystemKeychain {
         let store = windows_native_keyring_store::Store::new();
         #[cfg(not(windows))]
         let store = zbus_secret_service_keyring_store::Store::new();
-        let store: Arc<keyring_core::CredentialStore> = store.map_err(|error| Self::why(error))?;
+        let store: Arc<keyring_core::CredentialStore> = store.map_err(Self::why)?;
         keyring_core::Entry::new_in_store(&store, "blinkcode", account).map_err(words)
     }
 }
