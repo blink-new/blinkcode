@@ -4,9 +4,9 @@
 
 mod support;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Key, Reply};
 use serde_json::{Value, json};
-use support::*;
+use support::{person::*, *};
 
 const STREAM: [&str; 2] = ["--output-format", "stream-json"];
 
@@ -234,4 +234,29 @@ async fn settings_of_a_provider_reach_its_requests() {
     let retry = lines.iter().find(|line| line["type"] == "retrying").unwrap();
     assert!(retry["reason"].as_str().unwrap().contains("nothing came for 1 seconds"), "{retry}");
     assert_eq!(ended.result()["result"], "In time.");
+}
+
+/// F-0386: while the next try waits, the screen counts down and says why, and Enter doesn't wait for
+/// it. A server that takes a request and then says nothing gets a line of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_counts_down_and_enter_tries_at_once() {
+    // Five minutes, so that only the key can bring the second try.
+    let full = json!({"error": {"message": "Too many people at once."}});
+    let stage = Stage::new([Reply::error(529, full).with_header("retry-after", "300")]).await;
+    stage.model.push(Reply::text("Here I am.").with_pause(std::time::Duration::from_secs(12)));
+    let terminal = open(&stage, &[], &[]);
+    say(&terminal, "Hello?");
+    let left = |screen: &str| {
+        let line = screen.lines().find(|line| line.contains("Trying again in"))?;
+        line.contains("Too many people at once.").then(|| line.trim().to_owned())
+    };
+    terminal.wait_until("the reason and the clock", |screen| left(screen).is_some()).unwrap();
+    let first = left(&terminal.screen()).unwrap();
+    terminal.wait_until("the clock to go on", |screen| left(screen).is_some_and(|now| now != first)).unwrap();
+    assert!(terminal.screen().contains("enter to try now"), "{}", terminal.screen());
+    assert_eq!(stage.model.requests().iter().filter(|request| request.method == "POST").count(), 1);
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Nothing from the model for").unwrap();
+    terminal.wait_for("Here I am.").unwrap();
+    leave(terminal);
 }
