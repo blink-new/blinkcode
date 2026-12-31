@@ -432,18 +432,18 @@ pub enum UncoveredReason {
 impl std::fmt::Display for UncoveredReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Ignored => "large folder that can be made again",
+            Self::Ignored => "large folder that can be recreated",
             Self::Excluded => "excluded in your settings",
             Self::VersionControl => "belongs to version control",
             Self::TooLarge => "too large to keep a copy",
             Self::TooManyFiles => "the project has too many files",
             Self::Unreadable => "it can't be read",
-            Self::Busy => "it kept changing while it was saved",
+            Self::Busy => "kept changing during the save",
             Self::NoSpace => "no space left for undo",
-            Self::NotReady => "the project was not saved yet",
+            Self::NotReady => "the project hasn't been saved yet",
             Self::Forgotten => "older changes were cleaned up",
-            Self::OnlyOnline => "its content is only online",
-            Self::TooWide => "a whole home folder is never looked through",
+            Self::OnlyOnline => "available online only",
+            Self::TooWide => "Blink Code never scans the entire home folder",
         })
     }
 }

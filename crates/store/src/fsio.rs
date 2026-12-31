@@ -172,10 +172,10 @@ pub(crate) fn disk_problem(error: &io::Error) -> String {
     use io::ErrorKind::*;
     match error.kind() {
         StorageFull => "the disk is full".into(),
-        QuotaExceeded => "your disk quota is used up".into(),
-        ReadOnlyFilesystem | PermissionDenied => "the data folder can't be written to".into(),
-        StaleNetworkFileHandle => "the network disk is gone".into(),
-        _ => format!("the disk gave an error ({error})"),
+        QuotaExceeded => "disk quota exceeded".into(),
+        ReadOnlyFilesystem | PermissionDenied => "can't write to the data folder".into(),
+        StaleNetworkFileHandle => "the network drive is unavailable".into(),
+        _ => format!("disk error ({error})"),
     }
 }
 
