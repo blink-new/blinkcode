@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # Prepares a fresh cloud Linux box for building and testing Blink Code.
-# Removes every login first: a tested agent must never find an account to act on.
+# NEVER FOR YOUR OWN COMPUTER: it removes every login first, because a tested agent must never find an account to act on.
 set -euo pipefail
+
+if [ ! -f /etc/throwaway-machine ]; then
+  echo "box-setup.sh deletes every login on the machine it runs on: ~/.ssh, ~/.aws, ~/.kube, ~/.config/gh, ~/.claude, ~/.codex, the cookies and passwords of all browsers, and more." >&2
+  echo "Nothing was changed, because this machine isn't marked as one to throw away; only for such a machine, mark it with: sudo touch /etc/throwaway-machine" >&2
+  exit 1
+fi
 
 pkill -f '[c]hrome' || true
 rm -rf ~/.config/gh ~/.git-credentials ~/.netrc ~/.npmrc ~/.aws ~/.azure ~/.kube ~/.docker \
