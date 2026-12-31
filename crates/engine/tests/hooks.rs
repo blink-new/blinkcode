@@ -7,7 +7,7 @@ mod support;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use blinkcode_api::ToolOutput;
-use blinkcode_engine::{Hook, HookAction, Hooks};
+use blinkcode_engine::{CallToJudge, Hook, HookAction, Hooks, Judge, Judgement, Ruling};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{Command, Event, EventBody, HookOutcome, PermissionMode, TurnOutcome};
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
@@ -184,6 +184,41 @@ async fn a_hook_can_not_say_yes_to_what_only_a_person_may_allow() {
     scene.stage.rules.asks.lock().unwrap().push("Delete".into());
     scene.stage.play("go").await;
     assert_eq!((scene.stage.tools[0].count(), scene.told("y").len()), (0, 1));
+}
+
+/// Says yes to everything.
+struct SaysYes;
+
+#[async_trait::async_trait]
+impl Judge for SaysYes {
+    fn models(&self) -> Vec<String> {
+        vec!["judge".into()]
+    }
+
+    async fn judge(&self, _: &CallToJudge) -> Judgement {
+        Judgement { ruling: Ruling::Run, paid: Vec::new() }
+    }
+}
+
+/// A hook that wants the person to decide gets the person. In `auto` no judge steps in between,
+/// neither for a call the rules ask about nor for one they allow.
+#[tokio::test]
+async fn a_hook_that_wants_the_person_gets_them_and_not_the_judge() {
+    let wants = json!({"hookSpecificOutput": {"permissionDecision": "ask"}});
+    for (is_asked_about, has_hook, runs) in [(true, false, 1), (true, true, 0), (false, true, 0)] {
+        let mut scene = Scene::new([bash("ls"), say("done")], |folder| {
+            if has_hook { vec![saving("PreToolUse", "Bash", &folder.join("x"), &wants)] } else { Vec::new() }
+        })
+        .with(FakeTool::echo("Bash"));
+        scene.stage.attended = false;
+        scene.stage.mode = PermissionMode::Auto;
+        scene.stage.judge = Some(Arc::new(SaysYes));
+        if is_asked_about {
+            scene.stage.rules.asks.lock().unwrap().push("Bash".into());
+        }
+        scene.stage.play("list").await;
+        assert_eq!(scene.stage.tools[0].count(), runs, "{is_asked_about} {has_hook}");
+    }
 }
 
 /// CC-633, CC-645

@@ -1111,6 +1111,10 @@ fn kept_of(node: Node, level: Level) -> Node {
         }
         put(&mut kept, &format!("enabled.{kind}"), switches);
     }
+    // What the person's judge must stop protects too, though no project may write it.
+    if let Some(stop) = rest.at(&["autoMode", "stop"]).filter(|_| level != Level::Project) {
+        put(&mut kept, "autoMode.stop", stop.clone());
+    }
     kept
 }
 
@@ -1261,6 +1265,8 @@ fn protect(merged: &mut Node, sources: &[Source], cautious: bool, policies: &Pol
     if cautious || policies.company_rules_only() {
         only_company(merged, "permissions.allow");
         only_company(merged, "permissions.additionalDirectories");
+        only_company(merged, "autoMode.allow");
+        only_company(merged, "autoMode.trusted");
     }
     if cautious || policies.sandbox_required() {
         OPENINGS.iter().for_each(|path| only_company(merged, path));

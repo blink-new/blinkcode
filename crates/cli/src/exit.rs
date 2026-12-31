@@ -22,6 +22,8 @@ pub enum Exit {
     OutOfTime = 10,
     /// `blinkcode review` found something.
     Findings = 11,
+    /// The judge of `auto` stopped so much that the run ended.
+    Judge = 12,
     /// Ctrl+C: 128 + 2.
     Interrupted = 130,
     /// Whoever read our output went away: 128 + 13.
@@ -57,6 +59,7 @@ impl Exit {
             Self::Schema => "schema",
             Self::OutOfTime => "out_of_time",
             Self::Findings => "findings",
+            Self::Judge => "judge",
             Self::Interrupted => "interrupted",
             Self::ReaderGone => "reader_gone",
             Self::Terminated => "terminated",
@@ -88,6 +91,7 @@ impl Exit {
                     Self::Unavailable
                 }
                 Some(ErrorKind::Refused) => Self::Refused,
+                Some(ErrorKind::Judge) => Self::Judge,
                 _ => Self::Failed,
             },
         }

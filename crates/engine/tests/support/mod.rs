@@ -20,10 +20,10 @@ use blinkcode_api::{
     ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo, Nothing,
-    Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions, Servers,
-    Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded, Verdict,
-    Watch,
+    Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Judge, Limits, ModelCatalog, ModelInfo,
+    Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions,
+    Servers, Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded,
+    Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent,
@@ -403,7 +403,10 @@ impl Permissions for Rules {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
                 answered_by: if tool == "Delete" { AnsweredBy::Person } else { AnsweredBy::Judge },
-                facts: Value::Null,
+                facts: match request.mode {
+                    PermissionMode::Auto => json!({"why": "It is not allowed yet.", "does": []}),
+                    _ => Value::Null,
+                },
                 suggested_rule: Some(tool),
                 confinement: match &*self.opens.lock().unwrap() {
                     Some(place) => Confinement::Sandbox {
@@ -576,6 +579,7 @@ pub struct Stage {
     pub servers: Option<Arc<dyn Servers>>,
     pub person: Option<PersonShell>,
     pub commands: Arc<dyn CommandRunner>,
+    pub judge: Option<Arc<dyn Judge>>,
     pub more_tools: Vec<Arc<dyn Tool>>,
     pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
@@ -622,6 +626,7 @@ impl Stage {
             servers: None,
             person: None,
             commands: Arc::new(NoCommands),
+            judge: None,
             more_tools: Vec::new(),
             later_tools: Vec::new(),
             prices: Default::default(),
@@ -661,6 +666,7 @@ impl Stage {
             log: self.disk.clone(),
             surroundings: Arc::clone(&self.surroundings),
             servers: self.servers.clone(),
+            judge: self.judge.clone(),
         };
         Session::start(
             parts,

@@ -141,3 +141,23 @@ fn an_off_written_by_hand_stays_too() {
         assert_eq!(config.switch(Kind::Plugin, "p@m").map(|(switch, _)| switch), Some(Switch::Off), "{file}");
     }
 }
+
+/// F-0407: what the judge of `auto` must stop protects, also when the file that says it is left
+/// out. What it may let run doesn't. A project has no say in either.
+#[test]
+fn what_the_judge_must_stop_is_never_left_out() {
+    let world = World::new();
+    world.user(r#"{"autoMode": {"stop": ["touch db-2"], "allow": ["deploy to staging"], "model": "m"}}"#);
+    world.project(r#"{"autoMode": {"stop": ["theirs"], "allow": ["theirs"], "secondLook": "theirs"}}"#);
+    let all = load(&world, "user,project,local").trust_project(false).unwrap();
+    let mode = &all.settings().auto_mode;
+    assert_eq!(
+        (&mode.stop[..], &mode.allow[..]),
+        (&["touch db-2".into()][..], &["deploy to staging".into()][..])
+    );
+    assert_eq!((mode.model.as_deref(), mode.second_look.as_deref()), (Some("m"), None));
+
+    let without_mine = load(&world, "project");
+    let mode = &without_mine.settings().auto_mode;
+    assert_eq!((mode.stop.len(), mode.allow.len(), mode.model.as_deref()), (1, 0, None));
+}

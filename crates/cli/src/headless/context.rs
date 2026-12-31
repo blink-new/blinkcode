@@ -61,6 +61,7 @@ pub fn costs(report: &UsageReport) -> String {
             Some(id) => format!("agent {id}, {}", part.task.lines().next().unwrap_or_default()),
             None => "main agent".into(),
         };
+        let who = if part.judges { format!("the judge of auto, for the {who}") } else { who };
         let calls = if part.calls == 1 { "1 call".into() } else { format!("{} calls", part.calls) };
         line(part.usd, part.usage.input + part.usage.output, format!("{who}: {}, {calls}", part.model));
     }

@@ -34,6 +34,8 @@ settings! {
 
         /// What tools may do.
         permissions "permissions": Permissions = Join, Anyone;
+        /// The judge that answers in your place in the mode `auto`.
+        auto_mode "autoMode": AutoMode = Join, Person;
         /// What commands may touch.
         sandbox "sandbox": Sandbox = Join, Anyone;
         /// Commands to run at certain moments, by event.
@@ -170,6 +172,20 @@ settings! {
         additional_directories "additionalDirectories": Vec<String> = Join, Trusted;
         /// Nobody can use the mode that never asks.
         disable_bypass "disableBypass": bool = TrueWins, Anyone;
+    }
+
+    /// The judge that answers in your place in the mode `auto`. A project can't change any of it.
+    pub struct AutoMode {
+        /// The decision model that judges first. `off` leaves the first look out.
+        model "model": Option<String> = Replace, Person;
+        /// The language model that looks again at what was raised. `off` asks you instead.
+        second_look "secondLook": Option<String> = Replace, Person;
+        /// Repositories, hosts and buckets that count as yours, in plain words.
+        trusted "trusted": Vec<String> = Join, Person;
+        /// What may run besides, in plain words.
+        allow "allow": Vec<String> = Join, Person;
+        /// What must stop besides, in plain words.
+        stop "stop": Vec<String> = Join, Person;
     }
 
     /// What commands may touch. The system enforces it.

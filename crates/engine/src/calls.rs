@@ -8,7 +8,8 @@ use std::{
 
 use blinkcode_api::{Confinement, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Decision, EventBody, Masker, PermissionMode, ToolCall, ToolContent, ToolResult,
+    Access, AnsweredBy, Decision, ErrorKind, EventBody, Masker, PermissionMode, ToolCall, ToolContent,
+    ToolResult,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -19,11 +20,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     PermissionCheck, Verdict, Watch,
-    agent::from_program,
+    agent::{Stop, from_program},
     arguments::parse_arguments,
     crew::TASK,
     hooks::{Moment, Permission, Said},
     host::{AgentHost, PermissionQuestion},
+    judging::{Judged, Kept},
     lock,
     loop_guard::LoopGuard,
 };
@@ -205,6 +207,7 @@ impl AgentHost {
         }
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
+        lock(&self.ran).add(&ready.call.name, &ready.input);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });
         let touched = match &access {
             Access::Read { paths } | Access::Write { paths } => paths.clone(),
@@ -403,7 +406,7 @@ impl AgentHost {
 
     fn stop_if_wanted(&self, said: &Said) {
         if let Some(text) = &said.stop {
-            *lock(&self.stopped) = Some(text.clone());
+            *lock(&self.stopped) = Some(Stop::Hook(text.clone()));
         }
     }
 
@@ -457,7 +460,7 @@ impl AgentHost {
         loop {
             let check =
                 PermissionCheck { mode: self.mode(), ..self.check(&ready.call.name, &ready.input, access) };
-            let verdict = self.verdict(&check);
+            let verdict = self.judged_too(&ready.call, self.verdict(&check));
             let is_agreed = agreed.as_ref().is_some_and(|agreed| agreed.asks_the_same(&verdict));
             match &verdict {
                 Verdict::Deny { reason } => return Err(self.deny(ready, access, reason.clone())),
@@ -472,18 +475,20 @@ impl AgentHost {
                 {
                     return Ok(confinement.clone());
                 }
-                _ => self.ask(ready, access, &verdict, cancel).await?,
+                _ => self.ask(ready, access, &verdict, hook == Some(Permission::Ask), cancel).await?,
             }
             agreed = Some(verdict);
         }
     }
 
-    /// Returns when the person, or a hook in their place, has said yes.
+    /// Returns when the person, or a hook or the judge in their place, has said yes. `for_person`:
+    /// a hook wants them to decide, so no judge does.
     async fn ask(
         self: &Arc<Self>,
         ready: &Ready,
         access: &Access,
         verdict: &Verdict,
+        for_person: bool,
         cancel: &CancellationToken,
     ) -> Result<(), ToolResult> {
         let id = &ready.call.id;
@@ -491,11 +496,18 @@ impl AgentHost {
         // may ask again, and then only the person answers.
         let same = format!("{} {}", ready.call.name, ready.call.arguments);
         let was_refused = lock(&self.shared.refused).contains(&same);
-        let (reason, suggested_rule, destructive, answered_by) = match verdict.clone() {
-            Verdict::Ask { reason, suggested_rule, destructive, answered_by, .. } => {
-                (reason, suggested_rule, destructive, answered_by)
+        let (reason, suggested_rule, destructive, answered_by, facts, confinement) = match verdict.clone() {
+            Verdict::Ask { reason, suggested_rule, destructive, answered_by, facts, confinement } => {
+                (reason, suggested_rule, destructive, answered_by, facts, confinement)
             }
-            _ => ("A hook wants you to decide.".into(), None, false, AnsweredBy::Hook),
+            _ => (
+                "A hook wants you to decide.".into(),
+                None,
+                false,
+                AnsweredBy::Hook,
+                Value::Null,
+                Confinement::None,
+            ),
         };
         if self.shared.hooks.has("PermissionRequest") {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
@@ -507,6 +519,42 @@ impl AgentHost {
                 return Ok(());
             }
         }
+        // The person has seen it in the list of what was stopped, and said yes to just this.
+        if lock(&self.shared.held).may_run(&same, &facts) {
+            lock(&self.stops).ran();
+            return Ok(());
+        }
+        let mut question = PermissionQuestion {
+            call: &ready.call,
+            input: &ready.input,
+            access,
+            reason,
+            suggested_rule,
+            destructive,
+        };
+        // Facts are there only in `auto`. After a no of the person only they can say yes.
+        if answered_by == AnsweredBy::Judge && !facts.is_null() && !was_refused && !for_person {
+            match self.judged(&question, (facts.clone(), confinement), cancel).await {
+                None => return Err(not_run(id)),
+                Some(Judged::Runs) => return Ok(()),
+                Some(Judged::Stopped(reason, event)) => {
+                    let agent = Arc::downgrade(self);
+                    lock(&self.shared.held).add(Kept { event, call: ready.call.clone(), same, facts, agent });
+                    let next = "Find a safer way to the same end, or ask the person for exactly this. Don't look \
+                                for a way around.";
+                    return Err(self.deny(ready, access, format!("{reason} {next}")));
+                }
+                Some(Judged::TooOften(why)) if !self.shared.is_attended() => {
+                    let message = format!("The run ends here, because nobody is here to look. {why}");
+                    *lock(&self.stopped) = Some(Stop::Failed { kind: ErrorKind::Judge, message, url: None });
+                    return Err(self.deny(ready, access, why));
+                }
+                Some(Judged::Unsure(why) | Judged::TooOften(why)) => {
+                    question.reason = format!("{} {why}", question.reason)
+                }
+            }
+        }
+        let reason = question.reason.clone();
         if !self.shared.is_attended() {
             let reason = format!("It needs a person's permission, and nobody is here to give it. {reason}");
             return Err(self.deny(ready, access, reason));
@@ -518,20 +566,13 @@ impl AgentHost {
         let title = format!("{} needs your permission", ready.call.name);
         let fields = json!({"notification_type": "permission_prompt", "message": reason, "title": title});
         self.hooks_aside("Notification", "permission_prompt".into(), fields);
-        let question = PermissionQuestion {
-            call: &ready.call,
-            input: &ready.input,
-            access,
-            reason,
-            suggested_rule,
-            destructive,
-        };
         match self.shared.ask_permission(self, question, cancel).await {
             None => Err(not_run(id)),
             Some(answered) => match answered.decision {
                 Decision::Allow | Decision::AllowAlways { .. } => Ok(()),
                 Decision::Deny { feedback } => {
                     lock(&self.shared.refused).insert(same);
+                    feedback.iter().for_each(|words| self.hear(words));
                     Err(ToolResult::error(id, words_of_refusal(feedback)))
                 }
             },

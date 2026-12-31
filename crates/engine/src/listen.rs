@@ -182,6 +182,7 @@ impl Call<'_> {
             usage,
             cost,
             context_window: self.info.context_window,
+            judges: false,
         });
         let usd = cost.map_or(0.0, |cost| cost.usd);
         self.tell_carried(&usage, usd * share_of_reading(self.info.price, &usage));

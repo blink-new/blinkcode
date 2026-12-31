@@ -255,6 +255,19 @@ async fn claude_gets_its_own_form_with_marks_for_the_cache() {
     );
 }
 
+/// A helper that was measured in one form keeps to it, with the same key and list of models. An
+/// endpoint that doesn't speak it is asked in its own.
+#[tokio::test]
+async fn a_helper_can_choose_the_form() {
+    let server = FakeModel::start([Reply::text("yes"), Reply::text("yes")]).await.unwrap();
+    let model = "anthropic/claude-haiku-5.5";
+    for (id, path) in [("blink", "/chat/completions"), ("anthropic", "/messages")] {
+        collect(&client(preset(id, server.url())).speaking(Format::Chat), hello(model)).await;
+        let sent = server.requests().pop().unwrap();
+        assert!(sent.path.ends_with(path), "{id}: {}", sent.path);
+    }
+}
+
 /// MODEL-210, MODEL-216: each request has a mark where the one before it wrote the cache, and
 /// besides the marks it begins with the same bytes.
 #[tokio::test]

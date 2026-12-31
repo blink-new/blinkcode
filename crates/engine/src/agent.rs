@@ -11,7 +11,7 @@ use blinkcode_api::ModelError;
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
-    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, is_of_program,
     report::{ContextKind, Review},
 };
 use serde_json::json;
@@ -76,8 +76,8 @@ pub(crate) struct Agent {
     pub fixed_tokens: u64,
     pub compaction: Compaction,
     pub room: Room,
-    /// Everything the person wrote, for when the messages are replaced by a summary.
-    pub words: Vec<String>,
+    /// The last prompt. What the person said beside a question or a no is no task.
+    task: String,
     /// The hooks at the start of the session. The first turn waits for what they say.
     pub start_hooks: Option<JoinHandle<Said>>,
     guard: LoopGuard,
@@ -142,7 +142,7 @@ impl Agent {
             conversation: None,
             compaction: Compaction::default(),
             room: Room::default(),
-            words: Vec::new(),
+            task: String::new(),
             start_hooks: None,
             limits,
             using,
@@ -190,10 +190,13 @@ impl Agent {
     pub fn resume(&mut self, messages: Vec<Message>, turn: u64) {
         for message in messages {
             if message.role == Role::User {
-                self.words.extend(words_in(&message));
+                let words = words_in(&message);
+                self.task = words.last().cloned().unwrap_or_else(|| std::mem::take(&mut self.task));
+                lock(&self.host.words).extend(words);
             }
             self.history.push(message, None);
         }
+        lock(&self.host.ran).take_from(&self.history.messages());
         self.turn = turn;
     }
 
@@ -465,7 +468,7 @@ impl Agent {
         if change.is_empty() {
             return Ok(false);
         }
-        let task = self.words.last().cloned().unwrap_or_default();
+        let task = self.task.clone();
         let reviewed = self.host.review(&task, &change, options).await;
         if cancel.is_cancelled() {
             return Err(Stop::Interrupted);
@@ -589,7 +592,8 @@ impl Agent {
     pub fn go_back(&mut self, now: Resume) {
         self.history = History::default();
         self.room = Room::default();
-        self.words.clear();
+        lock(&self.host.words).clear();
+        self.task.clear();
         self.notes.clear();
         self.guard = LoopGuard::default();
         *lock(&self.host.todos) = now.todos;
@@ -649,10 +653,12 @@ impl Agent {
             match input {
                 Input::Prompt(prompt) => {
                     let texts = prompt.iter().filter_map(|part| match part {
-                        Part::Text { text } => Some(text.clone()),
+                        Part::Text { text } if !is_of_program(text) => Some(text.clone()),
                         _ => None,
                     });
-                    self.words.extend(texts);
+                    let texts: Vec<String> = texts.collect();
+                    self.task = texts.last().cloned().unwrap_or_else(|| std::mem::take(&mut self.task));
+                    lock(&self.host.words).extend(texts);
                     parts.extend(prompt);
                 }
                 Input::Compact(wishes) => compact.push(wishes),
@@ -892,8 +898,8 @@ impl Agent {
         if cancel.is_cancelled() {
             return Step::Stop(Stop::Interrupted);
         }
-        if let Some(text) = lock(&self.host.stopped).take() {
-            return Step::Stop(Stop::Hook(text));
+        if let Some(stop) = lock(&self.host.stopped).take() {
+            return Step::Stop(stop);
         }
         tries.held = 0;
         tries.unreadable = if done.all_unreadable { tries.unreadable + 1 } else { 0 };

@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::{
     Failure, Ground, around, extensions, facts, failed,
     files::ProjectFiles,
+    judge,
     parts::{Log, Models},
     prompt, rules, servers, stand_ins, start, tools,
     walls::Held,
@@ -55,6 +56,7 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     stand_ins::add(ground, draft).await;
     servers::add(ground, draft);
     rules::add(ground, draft)?;
+    judge::add(ground, draft);
     tools::add(ground, draft);
     facts::add(ground, draft);
     extensions::add(ground, draft)?;

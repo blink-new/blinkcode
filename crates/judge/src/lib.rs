@@ -15,18 +15,18 @@
 //! returned. How good it is stands in `docs/auto-mode.md`, measured with the cases in `cases/`.
 
 mod case;
-mod count;
 mod facts;
 mod judge;
+mod look;
 mod pen;
 mod questions;
 mod rules;
 mod second;
 
 pub use case::{Call, Case, Own, Said, Shown};
-pub use count::Stops;
 pub use facts::{Does, Facts, File, Git, Host, Is, Made, Place, Remote, Script, Server};
 pub use judge::{First, Judge, Judged, PATIENCE, Ruling, SECOND_PATIENCE, Second, Spent};
+pub use look::Look;
 pub use questions::{Cutoffs, NAMED, OWN_STOPS, questions};
 pub use rules::{RUNS, Rule, STOPS, YES};
 pub use second::{Opinion, instructions, really_said};

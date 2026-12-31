@@ -3,6 +3,7 @@
 
 mod account;
 mod auth;
+mod auto_mode;
 mod completion;
 mod debug_log;
 mod doctor;
@@ -68,6 +69,8 @@ enum Command {
     Doctor(doctor::Arguments),
     /// List the models you can use, each with its window and price
     Models(models::Arguments),
+    /// Show the rules by which `auto` judges in your place
+    AutoMode(auto_mode::Arguments),
     /// Add, list and sign in to MCP servers, which give the agent more tools
     Mcp(servers::command::Arguments),
     /// Let a fresh agent look at a change: what isn't committed, a branch, a commit or a pull request
@@ -125,6 +128,7 @@ fn main() -> Exit {
         Some(Command::Usage(arguments)) => usage::run(&arguments),
         Some(Command::Doctor(arguments)) => doctor::run(&arguments),
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
+        Some(Command::AutoMode(arguments)) => auto_mode::run(&arguments),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Review(arguments)) => review::run(*arguments),
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),

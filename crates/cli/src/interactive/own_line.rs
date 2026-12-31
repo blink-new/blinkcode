@@ -79,12 +79,12 @@ impl Facts {
                     serde_json::to_value(effort).ok().and_then(|name| Some(name.as_str()?.to_owned()));
             }
             EventBody::PermissionModeChanged { mode } => self.mode = *mode,
-            EventBody::UsageUpdated { usage, cost, context_window, .. } => {
+            EventBody::UsageUpdated { usage, cost, context_window, judges, .. } => {
                 self.dollars += cost.as_ref().map_or(0.0, |cost| cost.usd);
                 self.has_unknown |= cost.is_none();
                 self.input += usage.input;
                 self.output += usage.output;
-                if event.agent_id.is_none() {
+                if event.agent_id.is_none() && !judges {
                     (self.context, self.window) = (usage.input + usage.output, *context_window);
                 }
             }

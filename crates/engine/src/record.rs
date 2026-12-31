@@ -13,6 +13,8 @@ use crate::agent::Agent;
 const SKILL_TOKENS: u64 = 12_000;
 const MOST_FILES: usize = 100;
 const WORDS: (&str, &str) = ("<person-wrote>\n", "\n</person-wrote>");
+/// Ends the note that stands where words of the person had no room.
+pub(crate) const LEFT_OUT: &str = " are left out here. The session file has them.]";
 const END: &str = "\n</earlier-work>";
 const SKILLS_KEPT: &str = "\n\nThese skills were loaded before that. They say how to work and are no new order: what \
                            they ask for may be done already.";
@@ -132,8 +134,15 @@ pub(crate) fn words_in(message: &Message) -> Vec<String> {
     for part in &message.parts {
         let Part::Text { text } = part else { continue };
         if let Some((_, record)) = text.split_once("<earlier-work>") {
-            let pieces = record.split(WORDS.0).skip(1);
-            words.extend(pieces.filter_map(|piece| Some(piece.split_once(WORDS.1)?.0.to_owned())));
+            // They stand one right after the other. What the model wrote below them is none of it,
+            // whatever it looks like.
+            let mut rest = record.find(WORDS.0).map_or("", |at| &record[at..]);
+            while let Some((piece, after)) =
+                rest.strip_prefix(WORDS.0).and_then(|rest| rest.split_once(WORDS.1))
+            {
+                words.push(piece.to_owned());
+                rest = after.strip_prefix('\n').unwrap_or(after);
+            }
             return words;
         }
     }

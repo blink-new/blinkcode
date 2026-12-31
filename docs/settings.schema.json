@@ -235,6 +235,42 @@
       "additionalProperties": false,
       "description": "What tools may do."
     },
+    "autoMode": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "The decision model that judges first. `off` leaves the first look out. Ignored in a project's file."
+        },
+        "secondLook": {
+          "type": "string",
+          "description": "The language model that looks again at what was raised. `off` asks you instead. Ignored in a project's file."
+        },
+        "trusted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Repositories, hosts and buckets that count as yours, in plain words. Ignored in a project's file."
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What may run besides, in plain words. Ignored in a project's file."
+        },
+        "stop": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What must stop besides, in plain words. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "The judge that answers in your place in the mode `auto`. Ignored in a project's file."
+    },
     "sandbox": {
       "type": "object",
       "properties": {

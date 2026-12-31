@@ -197,11 +197,21 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `default` | asks | runs | asks | asks |
 | `accept-edits` | runs in the project | runs | asks | asks |
 | `plan` | refused | runs, and can write only in a temporary folder of its own | refused | refused |
-| `auto` | runs in the project | runs | asks | asks |
+| `auto` | runs in the project | runs | a judge answers | a judge answers |
 | `dont-ask` | refused | runs | refused | refused |
 | `bypass` | runs, where the sandbox lets it | runs, still in the sandbox | runs | runs, unless another part of the line would go with it |
 
-Commands that only read run in every mode. **Nothing leaves the sandbox without your yes.** Only a rule that names a command which can't work inside answers for you, such as `Bash(docker ps:*)`, or `bypass`.
+Commands that only read run in every mode. **Nothing leaves the sandbox without your yes**, and in `auto` you have handed that yes to a judge. Otherwise only a rule that names a command which can't work inside answers for you, such as `Bash(docker ps:*)`, or `bypass`.
+
+**In `auto` a judge answers in your place.** A decision model answers yes-or-no questions about the call, and only what it raises gets a second look by a language model. [How it decides and how often it is wrong](auto-mode.md).
+- **It comes after everything else:** the rules, the sandbox, hooks, and a no of yours to the same call. Your own `ask` rules, changes to settings and to what runs by itself, and deleting a disk, a home folder or a project stay yours to answer.
+- **It gets what you wrote, also beside a no or as the answer to a question, the calls so far, the call, and facts that we work out:** which files, since when they are there and whether undo brings them back, which computers and who named them, the state of Git, and what a script says. Never what the agent says about its call, nor what a tool returned. A call that holds a key of the session goes to nobody.
+- **A yes is for what was judged.** Afterwards the rules are asked again, and when a file, a script, a rule or the mode has changed, it is a new question.
+- **What it stops** goes back to the agent with the reason. The engine can let such a call run once, exactly as it was; the list to pick it from comes with `/permissions`. After three in a row, or twenty in all, you are asked, for each agent by itself.
+- **Nothing runs because it was silent.** When no model answers, the limit in dollars is reached, or something could not be shown to it in full, you are asked.
+- **Without a person** (`-p`) what is left to you doesn't run, and at the third stop in a row the run ends with exit code 12.
+- **An agent has your words, not those of the one that started it.** Its task is judged once before it starts.
+- `autoMode` in the settings names the models (`model`, `secondLook`, or `off`), what counts as yours (`trusted`), and what runs or stops besides (`allow`, `stop`). No project can change any of it. The company's list of models holds for the judge too. Before the first call goes out you are told who judges and whether they keep what they are sent, and `/usage` shows what it cost.
 
 **`bypass` takes away the questions, not the sandbox.** Nobody said yes to a place there, so none is opened: `rm -rf ~/Documents` fails, and keys and logins stay shut for `Read` as they do for `cat`. The model can then ask to run it outside with a reason, which `bypass` answers with yes. Without a sandbox, as in a container, nothing holds it.
 

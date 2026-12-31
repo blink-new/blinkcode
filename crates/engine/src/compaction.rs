@@ -21,7 +21,7 @@ use crate::{
     host::AgentHost,
     listen::{Call, Heard},
     lock,
-    record::{StartText, skills_in},
+    record::{LEFT_OUT, StartText, skills_in},
     retry::{Failures, Next},
 };
 
@@ -299,7 +299,7 @@ impl Agent {
     /// The person's words, with the middle ones left out when there are far too many.
     fn fitting_words(&self, room: u64) -> Vec<String> {
         let each = room / 3;
-        let words: Vec<String> = self.words.iter().map(|text| cut_middle(text, each)).collect();
+        let words: Vec<String> = lock(&self.host.words).iter().map(|text| cut_middle(text, each)).collect();
         let Some((first, rest)) = words.split_first() else { return Vec::new() };
         let mut left = room.saturating_sub(estimate_tokens(first));
         let mut kept: Vec<String> = Vec::new();
@@ -313,9 +313,7 @@ impl Agent {
         }
         let left_out = rest.len() - kept.len();
         if left_out > 0 {
-            kept.push(format!(
-                "[{left_out} messages in between are left out here. The session file has them.]"
-            ));
+            kept.push(format!("[{left_out} messages in between{LEFT_OUT}"));
         }
         kept.push(first.clone());
         kept.reverse();
@@ -413,12 +411,7 @@ fn cut_middle(text: &str, most_tokens: u64) -> String {
     let keep = (text.len() as u64 * most_tokens / size / 2) as usize;
     let head = (0..=keep).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
     let tail = (text.len() - keep..=text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
-    format!(
-        "{}\n[{} bytes are left out here. The session file has them.]\n{}",
-        &text[..head],
-        tail - head,
-        &text[tail..]
-    )
+    format!("{}\n[{} bytes{LEFT_OUT}\n{}", &text[..head], tail - head, &text[tail..])
 }
 
 #[cfg(test)]

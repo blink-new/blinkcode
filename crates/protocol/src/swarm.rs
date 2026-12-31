@@ -542,7 +542,13 @@ mod tests {
         let cost = Some(Cost { usd, reported: true });
         event(
             Some(agent),
-            EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 },
+            EventBody::UsageUpdated {
+                model: "m".into(),
+                usage: Usage::default(),
+                cost,
+                context_window: 1,
+                judges: false,
+            },
         )
     }
 

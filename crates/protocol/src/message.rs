@@ -71,6 +71,15 @@ pub const PROGRAM_MARKS: [&str; 5] =
 /// A command the person ran themselves, and what it printed.
 pub const OWN_COMMAND: &str = "<own-command>\n";
 
+/// Around a text that is in the person's message and was written by somebody else: they pasted it, or
+/// picked it from what an agent offered.
+pub const BROUGHT: (&str, &str) = ("<pasted>\n", "\n</pasted>");
+
+/// Whether the program put this text into a message, and not the person.
+pub fn is_of_program(text: &str) -> bool {
+    PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark))
+}
+
 impl Message {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
         Self { role, parts: vec![Part::Text { text: text.into() }] }
@@ -119,9 +128,7 @@ impl Message {
     /// that begins with one of its marks.
     pub fn words_of_person(&self) -> impl Iterator<Item = &str> {
         self.parts.iter().filter_map(|part| match part {
-            Part::Text { text } if !PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)) => {
-                Some(text.as_str())
-            }
+            Part::Text { text } if !is_of_program(text) => Some(text.as_str()),
             _ => None,
         })
     }

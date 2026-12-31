@@ -12,6 +12,7 @@ mod extensions;
 mod facts;
 mod files;
 mod ground;
+mod judge;
 mod live;
 mod notes;
 pub mod offered;

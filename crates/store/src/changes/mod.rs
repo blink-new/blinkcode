@@ -150,6 +150,12 @@ impl ChangeJournal {
         self.core.state()
     }
 
+    /// How many files at this path or below it are saved, so that a rewind can bring them back.
+    /// Zero as long as the project is still being saved.
+    pub fn saved_at(&self, path: &Path) -> usize {
+        self.core.saved_at(path)
+    }
+
     /// Bring what is saved up to date before a command that may write. Keep the watch until
     /// the command has ended, also for one that goes on in the background.
     ///

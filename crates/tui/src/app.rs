@@ -342,16 +342,17 @@ impl App {
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
         match event.body {
-            EventBody::UsageUpdated { model, usage, cost, context_window } => {
+            EventBody::UsageUpdated { model, usage, cost, context_window, judges } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
                     agent.spent.add(cost);
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
+                let name = if judges { Some("the judge of auto".to_owned()) } else { name };
                 self.meter.add(name.as_deref(), &model, usage, cost);
                 self.tokens_this_turn += usage.output;
-                if is_main {
+                if is_main && !judges {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
                 }

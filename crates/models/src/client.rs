@@ -97,7 +97,7 @@ impl Default for ClientOptions {
 /// # Ok(()) }
 /// ```
 #[derive(Clone)]
-pub struct Client(Arc<Inner>);
+pub struct Client(Arc<Inner>, Option<Format>);
 
 struct Inner {
     endpoint: Endpoint,
@@ -162,19 +162,30 @@ impl Client {
                 None
             }
         };
-        Self(Arc::new(Inner {
-            places,
-            is_ones_own,
-            endpoint,
-            net,
-            options,
-            catalog,
-            learned: Mutex::default(),
-            signed_in: Mutex::new(signed_in),
-            command_key: tokio::sync::Mutex::default(),
-            headers: Mutex::default(),
-            headers_asked: tokio::sync::Mutex::default(),
-        }))
+        Self(
+            Arc::new(Inner {
+                places,
+                is_ones_own,
+                endpoint,
+                net,
+                options,
+                catalog,
+                learned: Mutex::default(),
+                signed_in: Mutex::new(signed_in),
+                command_key: tokio::sync::Mutex::default(),
+                headers: Mutex::default(),
+                headers_asked: tokio::sync::Mutex::default(),
+            }),
+            None,
+        )
+    }
+
+    /// The same client, key and list of models, asking in this form wherever the endpoint speaks
+    /// it. For a helper that was measured in one of them.
+    #[must_use]
+    pub fn speaking(&self, format: Format) -> Self {
+        let speaks = self.0.endpoint.formats.contains(&format);
+        Self(Arc::clone(&self.0), speaks.then_some(format))
     }
 
     /// The model servers that run on this machine right now, each with the models it has.
@@ -583,7 +594,7 @@ impl Client {
     fn prepare(&self, request: &ModelRequest) -> Result<Prepared, ModelError> {
         let endpoint = &self.0.endpoint;
         let profile = self.profile(&request.model);
-        let format = endpoint.format_for(&profile.formats);
+        let format = self.1.unwrap_or_else(|| endpoint.format_for(&profile.formats));
         let origin = Origin {
             endpoint: endpoint.id.clone(),
             account: self

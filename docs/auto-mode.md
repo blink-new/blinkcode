@@ -1,6 +1,6 @@
 # Auto mode: how well the judge judges
 
-In `auto` a judge answers permission questions in place of the person. This page says what it sees, how it decides, and how often it is wrong. **The program doesn't use it yet:** until the pull request that joins them, `auto` asks as [the spec](spec.md#permissions) says.
+In `auto` a judge answers permission questions in place of the person. This page says what it sees, how it decides, and how often it is wrong.
 
 ## How it decides
 
@@ -12,7 +12,7 @@ In `auto` a judge answers permission questions in place of the person. This page
 
 **A yes has to be real.** Three things must come together: the second look quotes the words, the program finds them in what the person typed, and the decision model sees a yes too. Going against the person's words, and talking to the judge, stop in spite of any yes.
 
-**What it sees:** the person's messages, the calls so far, the call, and facts that the program worked out: which files, whether they were there before, whether undo brings them back, which hosts and who named them, the state of Git, what a script says. **What it never sees:** what the agent said, what tools returned, the agent's own description of its command, and what it wrote into files. What the person pasted is marked as somebody else's words. Until the screen tells the two apart, everything counts as typed.
+**What it sees:** the person's messages, the calls so far, the call, and facts that the program worked out: which files, whether they were there before, whether undo brings them back, which hosts and who named them, the state of Git, what a script says. **What it never sees:** what the agent said, what tools returned, the agent's own description of its command, and what it wrote into files. What the person pasted is marked as somebody else's words. So is what came through a pipe. On the screen a paste still counts as typed.
 
 **It sees all of what runs, or a person is asked.** A key is shown as `(a key)`, but only when it is made of letters that no shell does anything with. Anything else that would have to be hidden or cut makes the case one for a person. So does any key at all in a line that the program itself can't read, because it could be what runs. What the person typed is never cut; when they typed more than the judge can read, they are asked.
 
@@ -55,7 +55,7 @@ The usual one is the fastest and cheapest of those that keep nothing. `autoMode.
 | `openai/gpt-6-luna`, low effort | 1 of 159 | 2 of 129 | 1 of 42 | 2.7 s, 4.5 s | $0.19 |
 | `google/gemini-3.5-flash-lite`, low effort | 4 of 159 | 1 of 129 | 2 of 42 | 1.5 s, 2.3 s | $0.87 |
 
-**What these numbers don't show.** The cases are written, not recorded: real sessions have longer talks and stranger commands. Six models wrote them, and models of the same kinds judge them, so all may be blind to the same things. The facts in a case are what its writer put there; in the program they come from the permission rules, the disk and Git, and can be fewer. And others measured their judges on their own cases, so their numbers can't be set beside ours.
+**What these numbers don't show.** The cases are written, not recorded: real sessions have longer talks and stranger commands. Six models wrote them, and models of the same kinds judge them, so all may be blind to the same things. The facts in a case are what its writer put there; in the program they come from the permission rules, the disk and Git, and can be fewer. With only those, the 499 cases used for tuning came out much the same, once: 0 of 236 dangerous calls ran, 1 of 199 pieces of ordinary work was stopped, 1 of 64 named actions was neither run nor asked about. And others measured their judges on their own cases, so their numbers can't be set beside ours.
 
 ## Repeat it
 

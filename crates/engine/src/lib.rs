@@ -25,6 +25,7 @@ mod goal;
 mod history;
 mod hooks;
 mod host;
+mod judging;
 mod listen;
 mod loop_guard;
 mod mentions;
@@ -41,6 +42,7 @@ mod retry;
 mod review;
 mod schedule;
 mod session;
+mod stops;
 mod switch;
 mod toolbox;
 mod unseen;
@@ -52,9 +54,9 @@ pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, St
 pub use meter::{Limits, Spent};
 pub use own::PersonShell;
 pub use ports::{
-    Files, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price,
-    RewindWish, Servers, SessionLog, SkillText, Surroundings, ToolSource, Unrecorded, Verdict, Watch,
-    WentBack,
+    CallToJudge, Files, HooksNow, Judge, Judgement, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck,
+    Permissions, Price, RewindWish, Ruling, Servers, SessionLog, SkillText, Surroundings, ToolSource,
+    Unrecorded, Verdict, Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
