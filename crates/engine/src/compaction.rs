@@ -9,14 +9,14 @@ use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::ModelError;
 use blinkcode_models::{estimate_message, estimate_tokens};
-use blinkcode_protocol::{ErrorKind, EventBody, FinishReason, Message, ModelRequest, Role};
+use blinkcode_protocol::{ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role};
 use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     ModelInfo, RetryPolicy,
-    agent::{Agent, MARGIN, Stop},
+    agent::{Agent, MARGIN, NO_TOOLS, Stop, from_program, writes_a_call},
     hooks::Moment,
     host::AgentHost,
     listen::{Call, Heard},
@@ -329,7 +329,7 @@ fn too_long(message: String) -> Stop {
 pub(crate) async fn ask_beside(
     host: &AgentHost,
     info: &ModelInfo,
-    request: ModelRequest,
+    mut request: ModelRequest,
     input: u64,
 ) -> Result<String, String> {
     let attempts = host.shared.retry.attempts.min(SUMMARY_TRIES);
@@ -345,9 +345,15 @@ pub(crate) async fn ask_beside(
         let error = match call.make(request.clone(), reservation, &never).await {
             Heard::Finished { draft, reason, .. } => {
                 let answer = draft.finish(reason);
-                // A call in it is never run, and half a summary would lose the other half.
-                if answer.has_text() && !answer.has_calls() && reason == FinishReason::Stop {
-                    return Ok(answer.message.plain_text().trim().to_owned());
+                // A call in it is never run, also one written as text, and half a summary would lose
+                // the other half.
+                let words = answer.message.plain_text();
+                let is_call = answer.has_calls() || writes_a_call(&words);
+                if answer.has_text() && !is_call && reason == FinishReason::Stop {
+                    return Ok(words.trim().to_owned());
+                }
+                if is_call && let Some(last) = request.messages.last_mut() {
+                    Arc::make_mut(last).parts.push(Part::Text { text: from_program(NO_TOOLS) });
                 }
                 without_text += 1;
                 if without_text == 2 {

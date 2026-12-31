@@ -122,13 +122,75 @@ fn a_notice_leaves_the_first_screen_there() {
     insta::assert_snapshot!(screen.text());
 }
 
+/// The receipt says `u undo`: the key does it, and a word that begins with u is only a word.
+#[test]
+fn u_after_a_turn_undoes_and_words_stay_whole() {
+    use blinkcode_protocol::Command;
+    use blinkcode_tui::{Code, Input, Key};
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    let play = |app: &mut App, session: &str, is_wanted: &dyn Fn(&str) -> bool| {
+        for line in fs::read_to_string(format!("{folder}/{session}.jsonl")).unwrap().lines() {
+            if is_wanted(line) {
+                app.event(serde_json::from_str::<Event>(line).unwrap());
+            }
+        }
+    };
+    let start = || {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        play(&mut app, "receipt", &|_| true);
+        app.take_commands();
+        app
+    };
+    let press = |app: &mut App, letter: char| app.input(Input::Key(Key::new(Code::Char(letter))));
+    let shown = |app: &mut App| {
+        let mut screen = Screen::new(80, 40);
+        app.settle_for_picture(&mut screen);
+        screen.text()
+    };
+    let plan = |app: &mut App| play(app, "undo", &|line| line.contains("rewind_planned"));
+
+    let mut app = start();
+    press(&mut app, 'u');
+    assert_eq!(app.take_commands(), [Command::PlanRewind { to_event: None }]);
+    plan(&mut app);
+    assert!(shown(&mut app).contains("Undo files and conversation"));
+
+    // The plan comes in the middle of a word, or before its second letter.
+    for letters_before in [1, 3] {
+        let mut app = start();
+        for (at, letter) in "update".chars().enumerate() {
+            if at == letters_before {
+                plan(&mut app);
+            }
+            press(&mut app, letter);
+        }
+        let shown = shown(&mut app);
+        assert!(shown.contains("› update") && !shown.contains("Undo files"), "{shown}");
+    }
+}
+
+/// Half an amount is a wrong amount, so the model's name gives way to it.
+#[test]
+fn the_money_is_whole_in_every_window() {
+    for cols in 24..=120 {
+        let shown = screen("receipt", cols, 34);
+        let last = shown.lines().rev().find(|row| row.contains('$')).unwrap_or_default().trim_end();
+        let is_whole = ["$0.006", "$0.006 of $2.00"].iter().any(|amount| last.ends_with(amount));
+        assert!(is_whole, "{cols} columns: {last}");
+    }
+}
+
 /// CC-178: somebody can ask for the list before the models are there, as in the first session of all.
 #[test]
 fn the_list_of_models_opens_and_grows_when_they_come() {
     use blinkcode_tui::{Choice, Code, Input, Key};
     let models = |names: &[&str]| {
-        let model =
-            |name: &&str| Choice { value: (*name).into(), label: None, detail: "200k context".into() };
+        let model = |name: &&str| Choice {
+            value: (*name).into(),
+            label: None,
+            detail: "200k context".into(),
+            is_blind: false,
+        };
         names.iter().map(model).collect::<Vec<_>>()
     };
     let shown = |app: &mut App| {
@@ -190,6 +252,35 @@ fn the_judge_has_its_own_line_and_fills_no_context() {
     let line =
         shown.lines().find(|line| line.contains("the judge of auto")).unwrap_or_else(|| panic!("{shown}"));
     assert!(line.contains("decides") && !line.contains("works"), "{line}");
+}
+
+/// F-0593: Up right after the start, before the file with the earlier prompts was read.
+#[test]
+fn an_earlier_prompt_comes_when_it_was_read() {
+    use blinkcode_tui::{Code, Input, Key};
+    let press = |app: &mut App, code: Code| app.input(Input::Key(Key::new(code)));
+    let shown = |app: &mut App| {
+        let mut screen = Screen::new(80, 24);
+        app.draw(&mut screen);
+        screen.text()
+    };
+    let earlier = || vec!["rename the module".to_owned(), "count the refunds".to_owned()];
+    let mut app = App::new(blinkcode_tui::Options::default());
+    "my draft".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
+    assert!(shown(&mut app).contains("› my draft"));
+    press(&mut app, Code::Up);
+    assert!(shown(&mut app).contains("› my draft"), "there is nothing earlier yet");
+    app.set_history(earlier());
+    assert!(shown(&mut app).contains("› count the refunds"), "{}", shown(&mut app));
+    press(&mut app, Code::Down);
+    assert!(shown(&mut app).contains("› my draft"), "{}", shown(&mut app));
+    // Whoever goes on writing meanwhile keeps what they write.
+    let mut app = App::new(blinkcode_tui::Options::default());
+    shown(&mut app);
+    press(&mut app, Code::Up);
+    press(&mut app, Code::Char('a'));
+    app.set_history(earlier());
+    assert!(shown(&mut app).contains("› a"), "{}", shown(&mut app));
 }
 
 /// TUI-105

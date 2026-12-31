@@ -386,3 +386,33 @@ async fn every_agent_has_a_list_of_its_own() {
     let reminded = stage.requests().last().unwrap().messages.last().unwrap().plain_text();
     assert!(reminded.contains("write the docs") && !reminded.contains("count the files"), "{reminded}");
 }
+
+/// Words for an agent that has not begun yet are a part of its first request. The order is forced
+/// here: the second agent has no place until the first one is let go.
+#[tokio::test]
+async fn words_that_come_before_the_first_request_go_along_with_it() {
+    let gate = Arc::new(Notify::new());
+    let mut stage = stage([tasks(&["apples".into(), "pears".into()]), say("ok")])
+        .with(FakeTool::echo("Read").reads().waits_for(&gate));
+    stage.agents.limits = CrewLimits { parallel: 1, ..CrewLimits::default() };
+    for part in ["apples", "pears"] {
+        when(&stage, part, [call(&[("r", "Read", "{}")]), say("seen")]);
+    }
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let begun = wait_for(&session, "the first at work", runs("Read")).await.agent_id.unwrap();
+    let waiting = if begun == "a1" { "a2" } else { "a1" };
+    session.send(Command::AgentMessage { agent_id: waiting.into(), text: "only the red ones".into() }).await;
+    gate.notify_one();
+    wait_for(&session, "the second at work", runs("Read")).await;
+    gate.notify_one();
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    let told: Vec<String> = stage
+        .requests()
+        .iter()
+        .filter(|request| format!("{:?}", request.messages).contains("only the red ones"))
+        .map(|request| request.messages.last().unwrap().plain_text())
+        .collect();
+    assert_eq!(told.len(), 2, "its first request and the one after its call");
+    assert!(told[0].contains("only the red ones"), "{told:?}");
+}

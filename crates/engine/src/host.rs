@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
     agent::Stop,
+    asides::RunLimits,
     crew::{Crew, held_to},
     hooks::HookSet,
     judging::{Held, Ran},
@@ -45,6 +46,7 @@ pub(crate) struct Shared {
     pub parts: Parts,
     pub outbox: Outbox,
     pub meter: Arc<Meter>,
+    pub limits: RunLimits,
     /// Who used what, for the person who asks.
     pub usage: Mutex<UsageReport>,
     pub masker: Masker,
@@ -61,7 +63,7 @@ pub(crate) struct Shared {
     pub crew: Crew,
     /// What runs now and can be stopped alone.
     pub switches: Arc<Switches>,
-    /// What every new conversation begins with, and the same without instruction files.
+    /// What the conversation of an agent begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
     /// What we add to every beginning: kinds of agents, and tools that are only named.
@@ -71,6 +73,7 @@ pub(crate) struct Shared {
     pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
+    pub own_addresses: bool,
     /// The model for agents, when the person set one.
     pub agent_model: Option<String>,
     /// Calls the person said no to. An agent isn't asked about the same one again.
@@ -542,6 +545,17 @@ impl AgentHost {
         inbox.len() < before
     }
 
+    /// Until the person has said something new.
+    pub async fn until_prompt(&self) {
+        loop {
+            let woken = self.woken.notified();
+            if self.has_prompt() {
+                return;
+            }
+            woken.await;
+        }
+    }
+
     pub fn has_prompt(&self) -> bool {
         lock(&self.inbox).iter().any(|input| matches!(input, Input::Prompt(_)))
     }
@@ -684,6 +698,13 @@ impl SessionHost for AgentHost {
 
     fn find_tools(&self, query: &str) -> Vec<ToolSpec> {
         self.tools.find(query)
+    }
+
+    fn folder_changed(&self, folder: &Path) {
+        // An agent has a shell of its own, which is nobody else's business.
+        if self.id.is_none() {
+            self.emit(EventBody::FolderChanged { folder: folder.display().to_string() });
+        }
     }
 
     fn background_started(&self, id: &str, title: &str) {

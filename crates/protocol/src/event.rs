@@ -185,6 +185,11 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         judges: bool,
     },
+    /// The shell of the main agent is in this folder now. The next command begins there, one of
+    /// the person too.
+    FolderChanged {
+        folder: String,
+    },
     /// The person runs a command themselves. What it prints comes as `ToolOutputDelta` with this id.
     OwnStarted {
         id: String,
