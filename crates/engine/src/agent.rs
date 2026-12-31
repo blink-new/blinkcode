@@ -828,8 +828,10 @@ impl Agent {
 
     /// The provider answered without them, so it was them that it refused.
     fn say_what_was_withheld(&self, withheld: Withheld) {
-        let tools = self.history.tools_of(&withheld.calls).join(" and ");
-        self.host.emit(EventBody::Withheld { call_ids: withheld.calls });
+        let tools = self.history.tools_of(&withheld).join(" and ");
+        if let Some(message) = withheld.number {
+            self.host.emit(EventBody::Withheld { message });
+        }
         let text = format!(
             "The provider refused to read what {tools} had returned last. The work goes on without it, and the model \
              knows."

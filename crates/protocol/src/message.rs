@@ -115,15 +115,13 @@ impl Message {
         }
     }
 
-    /// Takes out the results of these calls, because a provider refuses to read them. Whoever
-    /// replays a session does the same.
-    pub fn withhold(&mut self, calls: &[String]) {
+    /// Takes out its results, because a provider refuses to read them. Whoever replays a session
+    /// does the same.
+    pub fn withhold(&mut self) {
         const WITHHELD: &str = "[The provider refused to pass this result on to you, so it was left out. Don't fetch \
                                 the same again. If the task needs it, say so to the person.]";
         for part in &mut self.parts {
-            if let Part::ToolResult(result) = part
-                && calls.contains(&result.call_id)
-            {
+            if let Part::ToolResult(result) = part {
                 result.content = vec![ToolContent::Text { text: WITHHELD.into() }];
             }
         }

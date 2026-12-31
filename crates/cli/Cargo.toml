@@ -17,6 +17,7 @@ blinkcode-engine.workspace = true
 blinkcode-mcp.workspace = true
 blinkcode-models.workspace = true
 blinkcode-net.workspace = true
+blinkcode-permissions.workspace = true
 blinkcode-protocol.workspace = true
 blinkcode-sandbox.workspace = true
 blinkcode-store.workspace = true
@@ -47,6 +48,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 blinkcode-testkit.workspace = true
 flate2 = "1"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
+rusqlite = "0.44"
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 tokio-util.workspace = true

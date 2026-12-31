@@ -171,7 +171,7 @@ impl AgentHost {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         }
         // From here on it can also be ended alone.
-        let held = self.shared.switches.hold(&id, cancel.child_token());
+        let held = self.shared.switches.hold(self.id.as_deref(), &id, cancel.child_token());
         let cancel = held.stop.clone();
         let (live, mut pieces) = mpsc::unbounded_channel();
         let mut context = self.context(&id, live, &cancel);

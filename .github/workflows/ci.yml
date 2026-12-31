@@ -80,8 +80,16 @@ jobs:
       # A real keychain for the sign-in tests. macOS and Windows have theirs.
       - if: env.LATER != 'true' && runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq dbus gnome-keyring
+      # What the profile of the queue does differently stands in `.config/nextest.toml`.
       - if: env.LATER != 'true'
         run: cargo nextest run --workspace --locked --no-fail-fast
+        env:
+          NEXTEST_PROFILE: ${{ github.event_name == 'merge_group' && 'queue' || 'default' }}
+      - if: always() && env.LATER != 'true' && github.event_name == 'merge_group'
+        shell: bash
+        run: |
+          report=target/nextest/queue/junit.xml
+          [ ! -e "$report" ] || cargo run -q -p xtask --locked -- shaky "$report" | tee -a "$GITHUB_STEP_SUMMARY"
       - if: env.LATER != 'true' && runner.os == 'macOS'
         run: cargo nextest run -p blinkcode-sandbox --locked --run-ignored only -E 'binary(load)' --no-capture
 

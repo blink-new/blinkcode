@@ -198,7 +198,7 @@ fn settings() -> Vec<PathBuf> {
 }
 
 /// The folders with what counts in every project: our settings, those of the person that all
-/// agents share, and our cache with the locks of the sandbox. Commands can read them, because the
+/// agents share, and our cache with that of each project. Commands can read them, because the
 /// scripts of skills lie there too.
 pub(crate) fn kept() -> Vec<Kept> {
     let shared = homes().into_iter().flat_map(|home| [".claude", ".agents"].map(|name| home.join(name)));

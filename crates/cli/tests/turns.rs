@@ -282,6 +282,9 @@ async fn marks_of_models_in_a_file_arrive_whole() {
 async fn what_a_provider_refuses_to_read_blocks_no_later_turn() {
     let stage = Stage::new([]).await;
     stage.write("exploit.log", "x31xc0 shell code");
+    stage.write("notes.txt", "seven plums");
+    // This model gives every call the same id, and only the refused result goes.
+    stage.model.push(read_call(&stage, "c1", "notes.txt"));
     let no = json!({"error": {"code": "CONTENT_POLICY_BLOCKED", "message": "This content was blocked."}});
     stage.model.push(read_call(&stage, "c1", "exploit.log"));
     stage.model.push(Reply::error(403, no));
@@ -293,8 +296,10 @@ async fn what_a_provider_refuses_to_read_blocks_no_later_turn() {
     let second = stage.run(&["-p", "And now?", "--resume", id]).await;
     assert_eq!(second.stdout, "Still here.\n", "{}", second.stderr);
     let asked = stage.asked();
-    let has = |request: &Value| request.to_string().contains("shell code");
-    assert_eq!(asked.iter().map(has).collect::<Vec<_>>(), [false, true, false, false]);
+    let have =
+        |words: &str| asked.iter().map(|request| request.to_string().contains(words)).collect::<Vec<_>>();
+    assert_eq!(have("shell code"), [false, false, true, false, false]);
+    assert_eq!(have("seven plums"), [false, true, true, true, true]);
 }
 
 /// F-0225: nothing is asked of a model for it, and the parts add up.
