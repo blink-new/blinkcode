@@ -406,14 +406,20 @@ async fn agents_of_a_killed_program_can_be_gone_on_with() {
     let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
     let mut talk = Talk::with(&mut child);
     let id = talk.until("session_started").await["session_id"].as_str().unwrap().to_owned();
-    // They get their names in the order in which they happen to begin.
-    let mut names = BTreeMap::new();
-    for _ in 0..20 {
-        let begun = talk.until("agent_started").await;
-        names.insert(begun["name"].as_str().unwrap().to_owned(), begun["id"].as_str().unwrap().to_owned());
+    // They get their names in the order in which they happen to begin, and the first can be done before the last
+    // one starts.
+    let (mut names, mut done) = (BTreeMap::new(), Vec::new());
+    while names.len() < 20 || done.is_empty() {
+        let event = talk.either(&["agent_started", "agent_finished"]).await;
+        let id = event["id"].as_str().unwrap().to_owned();
+        if event["type"] == "agent_started" {
+            names.insert(event["name"].as_str().unwrap().to_owned(), id);
+        } else {
+            done.push(id);
+        }
     }
-    let done = talk.until("agent_finished").await["id"].clone();
-    assert_eq!(done, names["basket 0"].as_str());
+    assert_eq!(done, [names["basket 0"].clone()]);
+    let done = done.remove(0);
     // The main one, twenty agents, and basket 1 after it has read.
     stage.until_asked(1 + 20 + 1).await;
     child.kill().await.unwrap();
