@@ -11,6 +11,10 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 - The mouse: click whatever a key can choose, and mark text to copy it as it was written. `screen.mouse: false` leaves the mouse to the terminal.
 - What you paste is marked as somebody else's words, so nothing in it can count as your yes.
 
+### Changed
+
+- Whoever has many skills gets faster and cheaper answers: their list has at most 4,000 tokens in each request, where it could have 20,000. It has every name, and the descriptions of the skills used last. The model finds the others by words.
+
 ### Fixed
 
 - With `--plain`, pasted lines are one prompt. Before, each line was one, and a line with `/exit` or `yes` in it had an effect.
