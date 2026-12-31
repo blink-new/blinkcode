@@ -59,10 +59,10 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     cash_desk::add(ground, draft);
     servers::add(ground, draft);
     rules::add(ground, draft)?;
-    judge::add(ground, draft);
     tools::add(ground, draft);
     facts::add(ground, draft);
     extensions::add(ground, draft)?;
+    judge::add(ground, draft);
     swarm::add(ground, draft);
     prompt::add(ground, draft)?;
     around::add(ground, draft);

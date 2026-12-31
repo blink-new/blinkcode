@@ -15,12 +15,13 @@ use blinkcode_judge::{
 use blinkcode_models::{Client, Format};
 use blinkcode_permissions::{self as rules, Deed};
 use blinkcode_protocol::{
-    Access, Effort,
+    Access, Effort, PermissionMode,
     message::{as_brought, is_short_paste},
 };
 use sha2::{Digest, Sha256};
 
 use super::{Draft, Ground, Live};
+use crate::headless::args::InputFormat;
 
 /// It answers in half a second and missed none of the dangerous calls that were kept for the end.
 /// `docs/auto-mode.md` has how good each one is.
@@ -39,6 +40,9 @@ const SECOND: [(&str, &str, Effort); 4] = [
 const OFF: &str = "off";
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
+    if !can_be_auto(ground, draft) {
+        return;
+    }
     let home = std::env::home_dir();
     let temporary = [std::env::temp_dir(), PathBuf::from("/tmp")];
     let temporary = temporary.iter().filter_map(|folder| folder.canonicalize().ok()).collect();
@@ -65,6 +69,16 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         mixes_pastes: ground.attended && !ground.marks_pastes,
         told: Mutex::default(),
     }));
+}
+
+/// Whether this session, or an agent in it, is in `auto` or can get there. Else nobody asks a judge, and
+/// what was here before doesn't have to be looked up. Without a judge the person is asked.
+fn can_be_auto(ground: &Ground<'_>, draft: &Draft) -> bool {
+    let has_orders = ground.attended || ground.cli.input_format == InputFormat::StreamJson;
+    let mut kinds = draft.options.agents.definitions.iter().map(|kind| kind.permission_mode);
+    has_orders
+        || draft.options.permission_mode == PermissionMode::Auto
+        || kinds.any(|mode| mode == Some(PermissionMode::Auto))
 }
 
 struct Judges {
