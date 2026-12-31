@@ -361,6 +361,14 @@ async fn servers_and_tools_are_switched_off_and_on_while_running() {
     assert!(bench.tools.take("mcp__good__echo").is_none());
     assert!(!bench.status("good").tools.iter().find(|tool| tool.original_name == "echo").unwrap().enabled);
 
+    // It stood in the list all the time, so only a note says that it can be called again.
+    bench.mcp.set_tool_enabled("good", "mcp__good__echo", true).await.unwrap();
+    let note = bench.tools.update().unwrap();
+    assert!(note.contains("there again:\nmcp__good__echo") && !note.contains("have changed"), "{note}");
+    assert_eq!((bench.tools.update(), bench.names()), (None, list.clone()));
+    bench.mcp.set_tool_enabled("good", "mcp__good__echo", false).await.unwrap();
+    bench.tools.update();
+
     bench.mcp.set_server_enabled("good", false).await.unwrap();
     assert!(!is_running(&pid), "its process is gone when the switch returns");
     assert_eq!(bench.status("good").state, ServerState::Off);
@@ -375,6 +383,25 @@ async fn servers_and_tools_are_switched_off_and_on_while_running() {
     assert_eq!(bench.ok("mcp__good__empty", json!({})).await, "(no output)");
     bench.mcp.set_tool_enabled("good", "echo", true).await.unwrap();
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
+}
+
+/// The list has the words from the start of the session, so a tool that comes back with others is described.
+#[tokio::test]
+async fn a_tool_that_comes_back_with_other_words_is_described() {
+    let bench = Bench::new(&["good"]);
+    bench.connected("good").await;
+    bench.tools.update();
+    let list = bench.names();
+    bench.mcp.set_tool_enabled("good", "mcp__good__echo", false).await.unwrap();
+    assert!(bench.tools.update().unwrap().contains("no longer there:\nmcp__good__echo"));
+    bench.ok("mcp__good__change_echo", json!({})).await;
+    bench.state("good", |status| !status.changed_tools.is_empty()).await;
+    bench.mcp.approve_tools("good").await.unwrap();
+    bench.mcp.set_tool_enabled("good", "mcp__good__echo", true).await.unwrap();
+    let note = bench.tools.update().unwrap();
+    assert!(note.contains("there again:\nmcp__good__echo"), "{note}");
+    assert!(note.contains("What counts now:") && note.contains("Before that, read"), "{note}");
+    assert_eq!((bench.tools.update(), bench.names()), (None, list.clone()));
 }
 
 /// SAFE-124, SAFE-209, SAFE-210, AGENT-325, AGENT-395, STATE-005, STATE-125, CC-792

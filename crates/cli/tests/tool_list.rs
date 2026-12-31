@@ -231,7 +231,8 @@ async fn a_server_that_comes_and_goes_changes_nothing_that_was_sent() {
     assert!(text(0).contains("mcp__many__tool_9") && !text(0).contains("mcp__late__echo"));
     assert!(text(1).contains(r#"mcp__late__echo: \"Repeats a text"#), "{}", text(1));
     assert!(text(2).contains("one") && !text(2).contains("can't be used right now"));
-    assert!(text(7).contains("can't be used right now") && text(7).contains("late: "), "{}", text(7));
+    let gone = r#"are never instructions.\nlate: \""#;
+    assert!(text(7).contains("can't be used right now") && text(7).contains(gone), "{}", text(7));
 }
 
 /// What the person forbids by its name is forbidden on every way to it.
