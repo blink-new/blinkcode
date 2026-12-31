@@ -252,7 +252,8 @@ async fn the_screen_says_that_it_waits_for_another_session() {
     wait_for_words(&terminal, why);
     terminal.wait_for("Waiting for another call").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Stopped after").unwrap();
+    let screen = terminal.wait_for("Stopped after").unwrap();
+    assert!(!screen.contains("Waiting for another call"), "{screen}");
     assert_eq!(asked(&stage).len(), 2, "nothing was sent");
 
     say(&terminal, "once more");

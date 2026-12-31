@@ -5,12 +5,12 @@
 //! two sessions cross one together. The least counts when its program was killed in the middle.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -169,7 +169,22 @@ impl Waiting {
 #[derive(Debug)]
 struct Alive {
     name: String,
+    path: PathBuf,
     _file: File,
+}
+
+/// The files that this very program keeps locked. Nobody asks the system about these: on a network disk a program
+/// can get its own lock a second time, and lose it when it closes the second handle.
+static OURS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn ours() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    OURS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        ours().remove(&self.path);
+    }
 }
 
 impl Alive {
@@ -185,7 +200,8 @@ impl Alive {
             let _ = fs::remove_file(path);
             return None;
         }
-        Some(Self { name, _file: file })
+        ours().insert(path.clone());
+        Some(Self { name, path, _file: file })
     }
 
     fn lives(locks: &Path, name: &str) -> Option<bool> {
@@ -193,7 +209,11 @@ impl Alive {
         if !name.starts_with(Self::START) || name.contains(['/', '\\']) {
             return None;
         }
-        let file = OpenOptions::new().read(true).write(true).open(locks.join(name)).ok()?;
+        let path = locks.join(name);
+        if ours().contains(&path) {
+            return Some(true);
+        }
+        let file = OpenOptions::new().read(true).write(true).open(path).ok()?;
         match file.try_lock() {
             Ok(()) => Some(false),
             Err(TryLockError::WouldBlock) => Some(true),
@@ -833,6 +853,26 @@ mod tests {
         }
     }
 
+    /// A program knows that it lives, and never asks about its own file: here that one is another by now, which
+    /// nobody holds. Also not for the page that shows what was spent, which reads the book by itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_never_asks_whether_it_lives_itself() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let program = computer.program();
+        let Room::Yes(call) = program.set_aside(&day(5.0), Some(1.0), |_| 4.0) else { panic!() };
+        let file = program.locks().join(program.name().unwrap());
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, "").unwrap();
+        for reader in [&program, &computer.program()] {
+            assert_eq!(reader.read().unwrap().waiting[0].lives, Some(true));
+            assert_eq!(reader.totals().unwrap().today_usd, 0.0, "it still runs");
+        }
+        assert!(matches!(program.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait(_)));
+        kill(&program, call);
+        assert_eq!(program.read().unwrap().waiting[0].lives, Some(false));
+    }
+
     /// One small file for each program, and none for those that are gone and owe nothing.
     #[test]
     fn locks_of_programs_that_are_gone_are_swept_away() {
@@ -851,6 +891,13 @@ mod tests {
         spend(&computer.program(), &day(9.0), 1.0);
         assert_eq!(files(), 3, "that of the living one, of the killed one with its call, and its own");
         assert_eq!(Alive::lives(&lives.locks(), "../spending.json"), None);
+        // One that another program holds, which only the system knows.
+        let name = format!("{}other.lock", Alive::START);
+        let file = File::create(lives.locks().join(&name)).unwrap();
+        file.try_lock().unwrap();
+        assert_eq!(Alive::lives(&lives.locks(), &name), Some(true));
+        drop(file);
+        assert_eq!(Alive::lives(&lives.locks(), &name), Some(false));
     }
 
     /// The book as version 0.1.2 knows it.
