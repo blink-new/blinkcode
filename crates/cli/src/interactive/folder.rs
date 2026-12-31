@@ -151,8 +151,10 @@ impl Host for Folder {
                 .map_err(|why| format!("{why}. /resume and a space lists them")),
             SessionWish::Fork => {
                 let store = store()?;
-                let new = NewSession { cwd: self.path.clone(), ..NewSession::default() };
-                let copy = store.fork(&current(&store)?, ForkPoint::End, new).map_err(said)?;
+                let id = current(&store)?;
+                let title = store.name_of_copy(&id).ok();
+                let new = NewSession { cwd: self.path.clone(), title, ..NewSession::default() };
+                let copy = store.fork(&id, ForkPoint::End, new).map_err(said)?;
                 Ok(SessionReply::Go(copy.id().to_string()))
             }
             SessionWish::Rename(name) => {
