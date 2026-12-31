@@ -174,6 +174,21 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// The person runs a command themselves. What it prints comes as `ToolOutputDelta` with this id.
+    OwnStarted {
+        id: String,
+        command: String,
+    },
+    OwnFinished {
+        id: String,
+        how: OwnEnd,
+        /// Only when it ended by itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// What the model gets to read, cut like the output of its own commands.
+        output: String,
+        duration_ms: u64,
+    },
     /// What of the call before this was there because of a skill or a server.
     Carried {
         parts: Vec<CarriedPart>,
@@ -376,6 +391,17 @@ pub enum HookOutcome {
     Blocked,
     /// The hook itself did not work. The action went on, unless the hook is set to block then.
     Failed,
+}
+
+/// How a command of the person came to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnEnd {
+    /// By itself. Without an exit code it could not be started, and the output says why.
+    Ended,
+    Stopped,
+    /// It goes on, and is listed with the background commands of the session.
+    InBackground,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
