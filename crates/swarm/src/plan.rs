@@ -150,9 +150,12 @@ const PLAIN: &str = "one line without hidden characters";
 /// A person reads the commands and files of a plan before they say yes. So nothing in them may be
 /// swallowed or turned around by a terminal, or look like the next line.
 fn is_plain(text: &str) -> bool {
+    // U+200D may stay: it holds the parts of an emoji together.
     let is_hidden = |letter: char| {
-        matches!(letter, '\u{ad}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
-            || matches!(letter, '\u{2060}'..='\u{2069}' | '\u{feff}')
+        matches!(letter, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200c}' | '\u{feff}')
+            || matches!(letter, '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
+            // Empty letters of Korean, and a copy of ASCII that nothing shows.
+            || matches!(letter, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{e0000}'..='\u{e007f}')
     };
     !text.chars().any(|letter| letter.is_control() || is_hidden(letter))
 }
@@ -330,7 +333,20 @@ mod tests {
             whole.check = Some(hidden.into());
             assert!(matches!(judge(&whole), Judgement::Faults(_)), "{hidden:?}");
         }
-        assert!(is_plain("cargo test -p größe -- --exact 'é 👩‍💻'"));
+        for hidden in [
+            '\u{61c}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{180e}',
+            '\u{200c}',
+            '\u{3164}',
+            '\u{e0000}',
+            '\u{e0041}',
+            '\u{e007f}',
+        ] {
+            assert!(!is_plain(&format!("cargo{hidden} test")), "{hidden:?}");
+        }
+        assert!(is_plain("cargo test -p größe -- --exact 'é 👩‍💻 한글'"));
     }
 
     /// AGENT-145: a name becomes a folder and a ref, on every system. One that can't is refused
