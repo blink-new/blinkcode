@@ -434,6 +434,14 @@ impl App {
             let hint = text::shorten(&hint, place.width - col - 1);
             screen.put(place.left + col + 1, top + row - skipped, place.right, &hint, SOFT.on(Paper::Field));
         }
+        if self.has_covered_draft() && rows.len() == 1 {
+            const WAITS: &str = "Your draft waits, esc brings it back";
+            let from = place.right.saturating_sub(text::width(WAITS));
+            let used = self.what_may_follow().map_or(0, |hint| text::width(&hint) + 1);
+            if place.left + col + used + 3 < from {
+                screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
+            }
+        }
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
         let above = self.draw_pictures(screen, place, first);
@@ -552,7 +560,8 @@ impl App {
     fn draw_menu(&self, screen: &mut Screen, place: &Place, above: usize, below: std::ops::Range<usize>) {
         let Some(menu) = self.menu.as_ref().filter(|_| self.questions.is_empty()) else { return };
         let (rows, mark) = menu.rows(place.width.saturating_sub(2));
-        let is_below = rows.len() + 1 < below.len();
+        // By the most it can have: it never changes sides while it gets shorter.
+        let is_below = crate::menu::MOST_ROWS + 1 < below.len();
         let (top, end) = if is_below {
             (below.start + 1, below.end)
         } else {

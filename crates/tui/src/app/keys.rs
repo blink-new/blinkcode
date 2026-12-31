@@ -23,7 +23,7 @@ const BY_HAND_MS: u64 = 15;
 const CLICK_MS: u64 = 300;
 /// More than this is a file, and not a command.
 const LONGEST_COMMAND: usize = 16 * 1024;
-/// How many results a list asks for.
+/// How many files a list asks for.
 pub const RESULTS: usize = 50;
 
 impl App {
@@ -283,6 +283,10 @@ impl App {
         if matches!(self.panel, Some(Panel { what: What::Takeover(_, Some(_)), .. })) {
             return false;
         }
+        if self.menu.is_some() && self.questions.is_empty() && self.agent_list.is_none() && !key.shift {
+            // The list over the prompt has them.
+            return false;
+        }
         match key.code {
             Code::PageUp if !is_reading_question => self.transcript.scroll(-page),
             Code::PageDown if !is_reading_question => self.transcript.scroll(page),
@@ -351,6 +355,8 @@ impl App {
                 self.commands.push(Command::RetryNow);
             }
             Code::Enter if is_plain => self.send(),
+            // The field says that Esc brings it back, so it must not stop the work.
+            Code::Escape if self.has_covered_draft() => self.uncover_draft(),
             // Its place is kept for the next look.
             Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
             Code::Escape if self.transcript.is_scrolled() => self.transcript.go_to_end(),
@@ -446,6 +452,11 @@ impl App {
         }
         self.draft.take();
         start.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+    }
+
+    /// Something was being written before a key began a command.
+    pub(super) fn has_covered_draft(&self) -> bool {
+        self.covered.as_ref().is_some_and(|draft| !draft.is_empty())
     }
 
     pub(super) fn uncover_draft(&mut self) {
@@ -1096,8 +1107,11 @@ impl App {
             return;
         }
         if kind == Kind::Argument && is("resume", self.command_name()) {
+            let is_all = query.trim().is_empty();
             if let Some(menu) = &mut self.menu {
                 menu.is_searching = true;
+                menu.nothing =
+                    Some(if is_all { "No earlier sessions in this folder" } else { "No session matches" });
             }
             self.effects.push(Effect::FindSessions { asked: self.asked, query });
             return;
@@ -1121,12 +1135,12 @@ impl App {
         let found = if matches!(kind, Kind::Command | Kind::Skill) {
             Some(nearest_first(&query, &all))
         } else {
-            fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false)
+            fuzzy::best(&query, all.iter().map(Item::sought), all.len(), || false)
         };
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
             Some(found) if !query.is_empty() => found,
-            _ => (0..all.len().min(if is_choice { usize::MAX } else { RESULTS })).collect(),
+            _ => (0..all.len()).collect(),
         };
         // Enter right away changes nothing.
         let name = self.command_name();
@@ -1134,8 +1148,13 @@ impl App {
             all.iter().position(|item| self.is_in_use(name, item.value.as_ref().unwrap_or(&item.label)))
         });
         let more_come = is("model", name) && self.more_models_come;
+        let nothing = match name {
+            _ if kind != Kind::Argument || is("model", name) => None,
+            _ if is("statusline", name) => Some("No such part. Enter has the agent write a line like this"),
+            _ => Some("Nothing matches"),
+        };
         if let Some(menu) = &mut self.menu {
-            menu.holds(all.len());
+            menu.nothing = nothing;
             menu.grows(more_come);
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), is_new);
             if !menu.has_moved() {
@@ -1218,6 +1237,7 @@ impl App {
             Code::Down => menu.go(true),
             Code::Char('p') if key.ctrl => menu.go(false),
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
+            Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
             Code::Escape => {
                 self.menu = None;
                 if is_history {
@@ -1226,6 +1246,8 @@ impl App {
                 self.uncover_draft();
             }
             Code::Tab => self.take_item(false),
+            // There is nothing to choose from at all, and the list says so.
+            Code::Enter if menu.kind == Kind::Argument && menu.query.is_empty() && menu.count() == 0 => {}
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 // In a sentence Enter sends, unless somebody has chosen in the list. A command whose letters
                 // only happen to be in what was typed isn't taken either.
@@ -1597,7 +1619,7 @@ fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
     };
     let mut found: Vec<_> = all.iter().enumerate().filter_map(near).collect();
     found.sort_unstable();
-    found.into_iter().take(RESULTS).map(|(_, index)| index).collect()
+    found.into_iter().map(|(_, index)| index).collect()
 }
 
 /// Is `name` this command, or another word for it?
@@ -1710,6 +1732,83 @@ mod tests {
         assert!(!of("/bcd")[1].contains("nearest"), "{:?}", of("/bcd"));
         assert!(of("/doc")[2].contains("Status"), "the beginning is enough: {:?}", of("/doc"));
         assert!(of("/skill-cr")[0].contains("skill-creator"), "{:?}", of("/skill-cr"));
+    }
+
+    fn typed(app: &mut App, keys: &[Code]) {
+        for code in keys {
+            app.set_time(app.now + 100);
+            app.input(Input::Key((*code).into()));
+        }
+    }
+
+    fn letters(text: &str) -> Vec<Code> {
+        text.chars().map(Code::Char).collect()
+    }
+
+    /// Page by page through a long list, and not beyond its ends.
+    #[test]
+    fn a_list_has_pages() {
+        let mut app = App::new(Options::default());
+        app.set_commands(skills());
+        typed(&mut app, &letters("/"));
+        let at = |app: &App| app.menu.as_ref().unwrap().selected;
+        typed(&mut app, &[Code::PageUp]);
+        assert_eq!(at(&app), 0);
+        typed(&mut app, &[Code::PageDown, Code::PageDown, Code::PageUp]);
+        assert_eq!(at(&app), 8);
+        typed(&mut app, &[Code::PageDown; 60]);
+        assert_eq!(at(&app), BUILTINS.len() + 300 - 1);
+    }
+
+    /// The list is as high as what is in it, and says how many more there are.
+    #[test]
+    fn the_list_has_no_empty_rows_and_counts_all() {
+        let mut app = App::new(Options::default());
+        app.set_commands(skills());
+        let mut rows = |text: &str| {
+            app.draft.clear();
+            typed(&mut app, &letters(text));
+            let menu = app.menu.take().unwrap();
+            menu.rows(80).0.iter().map(|line| line.text.trim_end().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(rows("/undo").len(), 1, "{:?}", rows("/undo"));
+        assert_eq!(rows("/qqqq").len(), 1);
+        let all = rows("/");
+        assert_eq!(all[8], format!("{} more ↓", BUILTINS.len() + 300 - 8), "{all:?}");
+        assert!(all.iter().all(|row| !row.is_empty()), "{all:?}");
+    }
+
+    /// Whoever has no earlier session hears that, and Enter has nothing to choose.
+    #[test]
+    fn a_list_without_sessions_says_so() {
+        let mut app = App::new(Options::default());
+        typed(&mut app, &letters("/resume "));
+        let said = |app: &App| app.menu.as_ref().unwrap().rows(80).0[0].text.clone();
+        app.found_sessions(app.asked, Vec::new());
+        assert_eq!(said(&app), "No earlier sessions in this folder");
+        typed(&mut app, &[Code::Enter]);
+        assert_eq!(
+            (said(&app).as_str(), app.take_commands().len()),
+            ("No earlier sessions in this folder", 0)
+        );
+        typed(&mut app, &letters("zebra"));
+        app.found_sessions(app.asked, Vec::new());
+        assert_eq!(said(&app), "No session matches");
+    }
+
+    /// What was being written waits while a key opens the commands, and one Esc brings it back.
+    #[test]
+    fn a_draft_waits_for_a_command_and_comes_back() {
+        let mut app = App::new(Options::default());
+        app.event(Event { seq: 1, at: 0, agent_id: None, body: EventBody::TurnStarted { turn: 1 } });
+        typed(&mut app, &letters("fix the loader"));
+        app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('p')) }));
+        assert!(app.has_covered_draft() && app.menu.is_some());
+        typed(&mut app, &letters("effort "));
+        app.menu = None;
+        typed(&mut app, &[Code::Escape]);
+        assert_eq!((app.draft.text(), app.has_covered_draft()), ("fix the loader", false));
+        assert!(app.take_commands().is_empty(), "the work goes on");
     }
 
     #[test]
