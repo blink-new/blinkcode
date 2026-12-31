@@ -512,21 +512,27 @@ impl App {
         self.search(String::new());
     }
 
-    /// The modes in the order of what may happen without a question. The one without any
-    /// limits isn't one key away.
+    /// The modes in the order of what may happen without a question. The one that never asks is there
+    /// only for who started with it, because one key must not lead there.
     fn next_mode(&mut self) {
-        const MODES: [PermissionMode; 4] = [
+        const MODES: [PermissionMode; 5] = [
             PermissionMode::Default,
             PermissionMode::AcceptEdits,
             PermissionMode::Plan,
             PermissionMode::Auto,
+            PermissionMode::Bypass,
         ];
         let now = self.wanted_mode.unwrap_or(self.mode);
         let at = MODES.iter().position(|mode| *mode == now).map_or(0, |at| at + 1);
         let mut next = MODES.iter().cycle().skip(at).take(MODES.len());
-        let Some(mode) = next.find(|mode| !self.options.forbidden_modes.contains(mode)) else { return };
+        let Some(mode) = next.find(|mode| self.may_choose(**mode)) else { return };
         self.wanted_mode = Some(*mode);
         self.commands.push(Command::SetPermissionMode { mode: *mode });
+    }
+
+    fn may_choose(&self, mode: PermissionMode) -> bool {
+        !self.options.forbidden_modes.contains(&mode)
+            && (mode != PermissionMode::Bypass || self.began_with_all)
     }
 
     fn send(&mut self) {
@@ -967,9 +973,8 @@ impl App {
             Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
             _ => None,
         };
-        let forbidden = &self.options.forbidden_modes;
         let is_allowed = |value: &str| match commands::read(&format!("/{name} {value}")) {
-            Asked::Engine(Command::SetPermissionMode { mode }) => !forbidden.contains(&mode),
+            Asked::Engine(Command::SetPermissionMode { mode }) => self.may_choose(mode),
             _ => true,
         };
         let choices = commands::choices(name).iter().filter(|(value, _)| is_allowed(value));

@@ -156,6 +156,8 @@ pub struct App {
     effort: Option<Effort>,
     mode: PermissionMode,
     mode_is_known: bool,
+    /// The session was started with full access. Only then does the engine let it go back to that.
+    began_with_all: bool,
     transcript: Transcript,
     questions: Questions,
     meter: Meter,
@@ -466,6 +468,7 @@ impl App {
             has_clock: false,
             effort: None,
             mode: PermissionMode::Default,
+            began_with_all: false,
             transcript: Transcript::default(),
             questions: Questions::default(),
             meter,
@@ -588,6 +591,16 @@ impl App {
         }
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
+        match &event.body {
+            EventBody::SessionStarted { permission_mode: mode, .. } => {
+                self.began_with_all = *mode == PermissionMode::Bypass;
+            }
+            // In a session that goes on, what holds now comes after all that was, and has no number.
+            EventBody::PermissionModeChanged { mode } if event.seq == 0 => {
+                self.began_with_all = *mode == PermissionMode::Bypass;
+            }
+            _ => {}
+        }
         match event.body {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();

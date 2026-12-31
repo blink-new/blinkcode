@@ -176,6 +176,8 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
             ("plan", "Reads and thinks, and ends with a plan"),
             ("auto", "Works in the sandbox by itself, asks to leave it"),
             ("dont-ask", "Runs what your rules allow, and refuses the rest"),
+            // Shown only to who started with it. For anybody else the engine refuses it.
+            ("bypass", "Never asks, also not outside the sandbox"),
         ],
         _ => &[],
     }
@@ -280,11 +282,8 @@ pub fn read(line: &str) -> Asked {
         "model" => Asked::Engine(Command::SetModel { model: rest.to_owned() }),
         "effort" => read_word::<Effort>(rest)
             .map_or_else(|| wrong(builtin), |effort| Asked::Engine(Command::SetEffort { effort })),
-        "mode" => match read_word::<PermissionMode>(rest) {
-            // The mode that never asks isn't one word away.
-            Some(PermissionMode::Bypass) | None => wrong(builtin),
-            Some(mode) => Asked::Engine(Command::SetPermissionMode { mode }),
-        },
+        "mode" => read_word::<PermissionMode>(rest)
+            .map_or_else(|| wrong(builtin), |mode| Asked::Engine(Command::SetPermissionMode { mode })),
         _ => Asked::Unknown,
     }
 }
@@ -313,7 +312,6 @@ mod tests {
             read("/mode accept-edits"),
             Asked::Engine(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits })
         );
-        assert!(matches!(read("/mode bypass"), Asked::Wrong(_)), "TUI-275");
         assert!(matches!(read("/effort"), Asked::Wrong(_)));
         assert_eq!(read("/etc/hosts is wrong"), Asked::Unknown, "TUI-240");
     }
@@ -325,7 +323,6 @@ mod tests {
                 assert!(matches!(read(&format!("/{name} {value}")), Asked::Engine(_)), "/{name} {value}");
             }
         }
-        assert!(!choices("mode").iter().any(|(value, _)| *value == "bypass"), "TUI-275");
     }
 
     #[test]
