@@ -314,7 +314,9 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     std::fs::write(&settings, text).unwrap();
     let ended = stage.end(keychain.command(stage, &["mcp", "get", "old"]), None).await;
     assert!(
-        ended.stdout.contains("The saved key is missing or unreadable on this computer"),
+        ended
+            .stdout
+            .contains("The saved key is missing or unreadable on this computer. Add the server again."),
         "{}{}",
         ended.stdout,
         ended.stderr
@@ -340,7 +342,7 @@ async fn a_copied_reference_opens_and_deletes_nothing() {
         let all: Vec<Value> = serde_json::from_str(&ok(&["mcp", "list", "--json"]).await).unwrap();
         all.into_iter().map(|server| (server["name"].to_string(), server)).collect::<HashMap<_, _>>()
     };
-    let refused = "Saved keys can't be used from files others can edit";
+    let refused = "Saved keys can't be used from files others can edit. Add the server again.";
 
     let entry = json!({"command": test_server(), "args": ["good"], "env": {"GIVEN_TOKEN": "hunter2json", "LOG": log}});
     ok(&["mcp", "add-json", "--scope", "user", "tool", &entry.to_string()]).await;
