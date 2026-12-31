@@ -350,6 +350,8 @@ pub enum Effect {
     WriteLine(String),
     /// Read the themes from files; answer with [`App::set_themes`].
     FindThemes,
+    /// Show what is new.
+    Changelog,
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].

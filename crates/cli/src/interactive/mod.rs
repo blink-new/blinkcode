@@ -8,7 +8,9 @@ mod commands;
 mod earlier;
 mod effort;
 mod folder;
+mod ideas;
 mod look;
+mod news;
 mod own_line;
 mod paying;
 mod preview;
@@ -180,6 +182,7 @@ fn one_session(
     {
         setup.history = Some(paths.data.join("history.jsonl"));
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
+        news::once(&paths.data).into_iter().for_each(|news| inbox.news(news));
     }
     setup.host = Arc::new(Folder::new(here, waiting.clone(), paying.clone()));
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
@@ -379,6 +382,7 @@ async fn relay(
 ) -> Over {
     let mut now = match start(&args).await {
         Ok(mut started) => {
+            inbox.payer(Some(started.client.endpoint().title().to_owned()));
             paying.hold(started.payer.take());
             Current::show(started, &inbox, &waiting)
         }
@@ -386,6 +390,7 @@ async fn relay(
             let body = EventBody::Error { kind: ErrorKind::Internal, message: message.clone(), url: None };
             paying.hold(None);
             if exit == Exit::SignIn {
+                inbox.payer(None);
                 inbox.trouble(Paying::no_start(&message));
             }
             inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
@@ -397,7 +402,12 @@ async fn relay(
     background.is_now(&now.started);
     // Beside the first frames: nobody should find out by typing in vain.
     let (asked, answered) = (paying.clone(), inbox.clone());
-    tokio::spawn(async move { asked.trouble().await.into_iter().for_each(|help| answered.trouble(help)) });
+    tokio::spawn(async move {
+        let help = asked.trouble().await;
+        // The answer names the plan as well.
+        asked.plan().into_iter().for_each(|plan| answered.payer(Some(plan)));
+        help.into_iter().for_each(|help| answered.trouble(help));
+    });
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });

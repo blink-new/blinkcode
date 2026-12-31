@@ -48,6 +48,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
+    builtin("changelog", &["release-notes", "news"], "", "What is new in this version and those before"),
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
     builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
     builtin("model", &["models"], "name", "Go on with another model"),
@@ -183,6 +184,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
 pub enum Asked {
     Help,
     Status,
+    Changelog,
     Usage,
     Login,
     Logout,
@@ -233,6 +235,7 @@ pub fn read(line: &str) -> Asked {
         "logout" => Asked::Logout,
         "plan" => Asked::Plan,
         "status" => Asked::Status,
+        "changelog" => Asked::Changelog,
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,

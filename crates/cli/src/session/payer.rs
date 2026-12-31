@@ -33,6 +33,8 @@ pub struct Payer {
     waiting: Mutex<Option<ChosenKey>>,
     /// What has to change before a call can be paid.
     wanted: Mutex<Option<WaitFor>>,
+    /// The plan of the account, once it has said so.
+    plan: Mutex<Option<String>>,
     /// The person said that the key in the variable doesn't count in this session.
     passes_over: AtomicBool,
 }
@@ -62,6 +64,7 @@ impl Payer {
             now: Mutex::new(now),
             waiting: Mutex::default(),
             wanted: Mutex::default(),
+            plan: Mutex::default(),
             passes_over: AtomicBool::default(),
         }))
     }
@@ -132,12 +135,21 @@ impl Payer {
         self.now().source == KeySource::Variable
     }
 
+    /// `Blink Max`: the plan as [`Self::trouble`] heard of it.
+    pub fn plan(&self) -> Option<String> {
+        let plan = lock(&self.plan).clone()?;
+        let mut letters = plan.chars();
+        let first = letters.next()?.to_uppercase();
+        Some(format!("Blink {first}{}", letters.as_str()))
+    }
+
     /// What is wrong with this sign-in, asked before anybody has typed in vain. `None` when it works.
     pub async fn trouble(&self) -> Option<Help> {
         let key = self.now().key.clone();
         match self.account.standing(&key).await {
             Ok(standing) => {
                 *lock(&self.wanted) = wanted(&standing);
+                *lock(&self.plan) = standing.key.plan.clone();
                 self.help_of(standing.next_step(self.account.hosts())?, None)
             }
             Err(error) => Some(self.help_for(&error)),

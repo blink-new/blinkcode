@@ -13,7 +13,7 @@ use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{Choice, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
 use ignore::WalkBuilder;
 
-use super::{changes, look, paying::Paying, trust::Waiting};
+use super::{changes, ideas, look, news, paying::Paying, trust::Waiting};
 use crate::{models, presence};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -174,6 +174,14 @@ impl Host for Folder {
 
     fn other_model(&self, is_local: bool) -> Result<bool, String> {
         self.paying.other_model(is_local)
+    }
+
+    fn idea(&self) -> Option<String> {
+        Some(ideas::about(&self.path))
+    }
+
+    fn changelog(&self) -> String {
+        news::all()
     }
 
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {

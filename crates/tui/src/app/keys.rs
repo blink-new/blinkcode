@@ -742,6 +742,7 @@ impl App {
                 self.effects.push(Effect::SignOut);
             }
             Asked::Status => self.effects.push(Effect::Status),
+            Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
         true

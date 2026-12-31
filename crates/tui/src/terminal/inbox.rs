@@ -38,6 +38,13 @@ pub enum Message {
     Written,
     /// There is no terminal any more.
     Gone,
+    /// Who is paid for the model, or `None` when nobody is signed in.
+    Payer(Option<String>),
+    /// What the empty prompt can suggest.
+    Idea(String),
+    News(String),
+    /// A page over the conversation: its title, and its words in Markdown.
+    Show(String, String),
     /// The next one before the first session, with its number.
     Page(u64, Box<Page>),
     /// Files for the list that asked. Later answers to the same question aren't the first.
@@ -163,6 +170,21 @@ impl Inbox {
     pub fn close(&self) {
         self.lock().closed = true;
         self.0.changed.notify_one();
+    }
+
+    /// Who is paid for the model, such as `Blink Max` or `OpenRouter`. `None` when nobody is signed in.
+    pub fn payer(&self, payer: Option<String>) {
+        self.system(Message::Payer(payer));
+    }
+
+    /// What came with the version that runs for the first time, in a few words.
+    pub fn news(&self, news: String) {
+        self.system(Message::News(news));
+    }
+
+    /// Open a page over the conversation, with words in Markdown.
+    pub fn show(&self, title: &str, markdown: String) {
+        self.system(Message::Show(title.to_owned(), markdown));
     }
 
     /// The settings have been read.

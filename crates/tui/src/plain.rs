@@ -406,6 +406,7 @@ impl Plain {
                 | Asked::Switch(_)
                 | Asked::Theme(_)
                 | Asked::Status
+                | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
                 | Asked::Line(_)

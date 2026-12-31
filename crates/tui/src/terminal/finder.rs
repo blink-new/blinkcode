@@ -131,6 +131,16 @@ pub trait Host: Send + Sync {
         Err("There is no other model here".into())
     }
 
+    /// What the empty prompt can suggest at the start. It may take a moment.
+    fn idea(&self) -> Option<String> {
+        None
+    }
+
+    /// For `/changelog`, in Markdown.
+    fn changelog(&self) -> String {
+        String::new()
+    }
+
     /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.
     fn trust(&self, _which: &[usize]) -> Result<Trusted, String> {
         Err("Nothing can be trusted here".into())
