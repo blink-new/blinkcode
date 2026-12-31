@@ -92,8 +92,13 @@ async fn gateway(models: &[&str]) -> FakeModel {
     for path in ["/v1/responses", "/v1/messages", "/anthropic/v1/messages", "/model/info"] {
         service.route(path, Reply::error(404, json!({})));
     }
-    service.push(Reply::error(400, json!({"error": {"message": "messages is required"}})));
+    looked_at(&service);
     service
+}
+
+/// Each look at a gateway asks it once with nothing, and hears what is missing.
+fn looked_at(service: &FakeModel) {
+    service.push(Reply::error(400, json!({"error": {"message": "messages is required"}})));
 }
 
 /// The first prompt after the first screen is answered. That is what each way has to lead to.
@@ -147,6 +152,125 @@ async fn without_a_sign_in_a_pasted_key_answers() {
     // A test has no keychain, and says so.
     assert!(raw.contains("OPENROUTER_API_KEY"), "the way to keep it is named");
     assert_eq!(leave(terminal), 0);
+}
+
+fn openrouter_at(service: &FakeModel) -> Value {
+    json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", service.url())}}})
+}
+
+/// Without Blink, and without a model that somebody has chosen.
+async fn alone(stage: &Stage, args: &[&str], stdin: Option<&str>) -> Ended {
+    let mut command = stage.command(args);
+    command.env_remove("BLINK_API_KEY").env_remove("BLINKCODE_MODEL").env(NO_LOCAL.0, NO_LOCAL.1);
+    // The computer of the test may well have a keychain, and then nobody is at the bus it is asked at.
+    command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nobody/is/here");
+    stage.end(command, stdin).await
+}
+
+/// 2N2: `login openrouter` saved whatever was pasted, and the next start asked for a key again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_is_checked_when_it_is_saved_and_answers_at_the_next_start() {
+    let (stage, other) = (Stage::new([]).await, gateway(&["z-ai/glm-5.4", "tiny"]).await);
+    settings(&stage, &openrouter_at(&other));
+    let login = ["login", "openrouter", "--with-key", "--in-file"];
+    let kept = stage.home.path().join("blinkcode/data/provider-keys.json");
+    let list = Reply::json(json!({"data": [{"id": "tiny"}, {"id": "z-ai/glm-5.4"}]}));
+    other.route("/v1/models", refusal(401, "invalid_api_key"));
+    let refused = alone(&stage, &login, Some("hello")).await;
+    assert_eq!(refused.code, Some(3), "{}{}", refused.stdout, refused.stderr);
+    assert!(refused.stderr.contains("OpenRouter refused this key"), "{}", refused.stderr);
+    assert!(!kept.exists(), "and it is not saved");
+
+    other.route("/v1/models", list);
+    let saved = alone(&stage, &login, Some("sk-or-v1-mine")).await;
+    assert_eq!(saved.code, Some(0), "{}", saved.stderr);
+    assert!(saved.stdout.contains("New sessions use openrouter:z-ai/glm-5.4."), "{}", saved.stdout);
+    looked_at(&other);
+    let status = alone(&stage, &["auth", "status"], None).await;
+    assert_eq!(status.code, Some(0), "{}", status.stderr);
+    let says =
+        "Your model openrouter:z-ai/glm-5.4 runs on your OpenRouter key, saved in a file only you can read";
+    assert!(status.stdout.contains(says), "{}", status.stdout);
+    looked_at(&other);
+    let doctor = alone(&stage, &["doctor"], None).await;
+    assert!(
+        doctor.stdout.contains(says) && doctor.stdout.contains("OpenRouter accepts your key"),
+        "{}",
+        doctor.stdout
+    );
+    assert!(
+        !doctor.stdout.contains("PROBLEM") && !doctor.stdout.contains("not signed in"),
+        "{}",
+        doctor.stdout
+    );
+    for ended in [&saved, &status, &doctor] {
+        assert!(!format!("{}{}", ended.stdout, ended.stderr).contains("sk-or-v1-mine"));
+    }
+
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")]);
+    first_answer(&terminal, &other);
+    assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-mine");
+    assert_eq!(leave(terminal), 0);
+
+    // It ends at the provider, and that is said where somebody looks.
+    other.route("/v1/models", refusal(401, "invalid_api_key"));
+    let status = alone(&stage, &["auth", "status"], None).await;
+    assert_eq!(status.code, Some(3), "{}", status.stdout);
+    assert!(status.stderr.contains("Save another one: blinkcode login openrouter"), "{}", status.stderr);
+    let doctor = alone(&stage, &["doctor"], None).await;
+    assert!(
+        doctor.stdout.contains("PROBLEM") && doctor.stdout.contains("refused this key"),
+        "{}",
+        doctor.stdout
+    );
+}
+
+/// 2N2: a key that an earlier version has saved, without a model beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_has_a_saved_key_is_set_up() {
+    let (stage, other) = (Stage::new([]).await, gateway(&["z-ai/glm-5.4", "tiny"]).await);
+    settings(&stage, &openrouter_at(&other));
+    let data = stage.home.path().join("blinkcode/data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("provider-keys.json"), r#"{"openrouter": "sk-or-v1-older"}"#).unwrap();
+    let status = alone(&stage, &["auth", "status"], None).await;
+    assert_eq!(status.code, Some(0), "{}", status.stderr);
+    assert!(
+        status.stdout.contains("Your OpenRouter key is saved in a file only you can read"),
+        "{}",
+        status.stdout
+    );
+    let nobody = ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nobody/is/here");
+    let here = [NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), nobody];
+    let script = alone(&stage, &["-p", "hi"], None).await;
+    assert_eq!(script.code, Some(3), "{}", script.stdout);
+    assert!(script.stderr.contains("--model openrouter:MODEL   (its key is saved)"), "{}", script.stderr);
+    // One that no longer works is said on the first page, with all of the ways.
+    other.route("/v1/models", refusal(401, "invalid_api_key"));
+    let terminal = open(&stage, &[], &here);
+    terminal.wait_for("Your saved key: OpenRouter refused this key").unwrap();
+    terminal.wait_for("How do you want to connect?").unwrap();
+    drop(terminal);
+    other.route("/v1/models", Reply::json(json!({"data": [{"id": "tiny"}, {"id": "z-ai/glm-5.4"}]})));
+    looked_at(&other);
+    let terminal = open(&stage, &[], &here);
+    first_answer(&terminal, &other);
+    wait_for_model(&terminal, "glm-5.4");
+    assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-older");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// 2N2: a name that nobody has, and a network that is gone, lose no key without a word.
+#[tokio::test]
+async fn a_key_that_nobody_can_check_is_saved_with_a_word() {
+    let stage = Stage::new([]).await;
+    settings(&stage, &json!({"providers": {"openai": {"baseUrl": "http://127.0.0.1:9/v1"}}}));
+    let saved = alone(&stage, &["login", "openai", "--with-key", "--in-file"], Some("sk-proj-mine")).await;
+    assert_eq!(saved.code, Some(0), "{}", saved.stderr);
+    assert!(saved.stderr.contains("Couldn't check the key. OpenAI: "), "{}", saved.stderr);
+    let wrong = alone(&stage, &["login", "opnai", "--with-key", "--in-file"], Some("sk-proj-mine")).await;
+    assert_eq!(wrong.code, Some(2), "{}", wrong.stderr);
+    assert!(wrong.stderr.contains("There is no provider \"opnai\"") && wrong.stderr.contains("openai"));
 }
 
 /// Three providers whose keys begin alike, the first of them listening. A key can't be taken back from the
@@ -266,6 +390,7 @@ async fn without_a_network_the_sign_in_says_so_at_once() {
 #[tokio::test]
 async fn a_computer_without_a_keychain_is_told_in_words() {
     let stage = Stage::new([]).await;
+    stage.has_openai_nowhere();
     let mut command = stage.command(&["login", "openai", "--with-key"]);
     // The computer of the test may well have one, so nobody is at the bus it is asked at.
     command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nobody/is/here");

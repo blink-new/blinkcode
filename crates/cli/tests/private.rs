@@ -68,6 +68,8 @@ fn command(stage: &Stage, layout: &[(&str, &str)], args: &[&str]) -> Command {
     let mut command = stage.command(args);
     command.env_remove("BLINKCODE_HOME").env_remove("BLINK_API_KEY");
     command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
+    // Nobody in a test asks the real OpenAI whether a key works.
+    command.env("https_proxy", "http://127.0.0.1:9");
     command.envs(layout.iter().map(|(name, folder)| (name, stage.home.path().join(folder))));
     command
 }

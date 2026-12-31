@@ -15,10 +15,7 @@ use blinkcode_account::{
     WaitFor, choose_key, clean_pasted_key, open_browser,
 };
 use blinkcode_config::{Config, Edit, Level};
-use blinkcode_models::{
-    Client, ClientOptions, Endpoint, Key,
-    look::{Asked, Kind, look_at},
-};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tui::Entrance;
@@ -28,26 +25,17 @@ use crate::{
     account::{self, Failure, Here},
     exit::Exit,
     headless::args::RunArgs,
-    login, out, provider_key,
+    login, out,
+    provider_check::{models_with, to_begin},
+    provider_key,
     session::{DEFAULT_MODEL, other_provider},
 };
 use page::{Answer, Found, Local, Page, Variable};
 use whose::{Whose, whose};
 use window::{Did, Window};
 
-/// The model at each provider to begin with, by a part of its name, the best guess first. All of
-/// them are good at calling tools.
-const TO_BEGIN: [(&str, &[&str]); 9] = [
-    ("anthropic", &["claude-sonnet-5", "claude-sonnet", "claude-haiku", "claude"]),
-    ("openai", &["gpt-6.2-sol", "gpt-6-luna", "gpt-6", "gpt-5"]),
-    ("openrouter", &["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4", "z-ai/glm-5"]),
-    ("vercel", &["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4", "zai/glm-5"]),
-    ("deepseek", &["deepseek-v4.1-flash", "deepseek-v4", "deepseek-chat", "deepseek"]),
-    ("moonshot", &["kimi-k3.2-flash", "kimi-k3", "kimi"]),
-    ("zai", &["glm-5.4", "glm-5", "glm"]),
-    ("google", &["gemini-4", "gemini-3", "gemini"]),
-    ("minimax", &["minimax-m4", "minimax-m"]),
-];
+pub use whose::all as providers;
+
 /// How often a page that waits looks again.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(600);
@@ -64,10 +52,12 @@ pub fn at_the_start(args: &mut RunArgs, config: &Config, entrance: &Entrance) ->
     if !can_type || !needs_blink(args, config) || !is_signed_out(args, config) {
         return None;
     }
+    // A model of Blink that somebody has chosen is not exchanged for another one without a word.
+    let is_open = args.model.is_none() && config.settings().model.is_none();
     let mut chosen = None;
     let exit = account::run(async |here| {
         let mut asking = Asking::new(&here, entrance).await?;
-        chosen = asking.all_ways().await?;
+        chosen = asking.all_ways(is_open).await?;
         Ok(if chosen.is_some() { Exit::Done } else { Exit::SignIn })
     });
     match chosen {
@@ -99,7 +89,9 @@ pub fn other_model(is_local: bool, entrance: &Entrance) -> Result<Option<String>
 
 /// The three ways in words, for a run that nobody can be asked in.
 pub async fn for_a_script(config: &Config) -> String {
-    page::for_a_script(&look_around(&Environment::of_this_process(), config).await)
+    let mut found = look_around(&Environment::of_this_process(), config).await;
+    found.saved = provider_key::all_saved(config).await.into_iter().next().map(|(endpoint, _)| endpoint.id);
+    page::for_a_script(&found)
 }
 
 /// `provider:model` brings a key of its own. Names at the Blink gateway have a slash before any
@@ -137,6 +129,7 @@ async fn look_around(environment: &Environment, config: &Config) -> Found {
     let ollama = if cfg!(windows) { "ollama.exe" } else { "ollama" };
     Found {
         variables: variables.collect(),
+        saved: None,
         local: local_models(config).await,
         has_ollama: std::env::split_paths(path).any(|folder| folder.join(ollama).is_file()),
         free: None,
@@ -189,8 +182,12 @@ impl<'a> Asking<'a> {
         })
     }
 
-    async fn all_ways(&mut self) -> Result<Option<Chosen>, Failure> {
-        let mut trouble = None;
+    async fn all_ways(&mut self, is_open: bool) -> Result<Option<Chosen>, Failure> {
+        let mut trouble = match if is_open { self.saved().await } else { Ok(None) } {
+            Ok(Some(model)) => return Ok(Some(Chosen::Model(model))),
+            Ok(None) => None,
+            Err(failure) => Some(failure.words),
+        };
         let mut signed_in: Option<SignedIn> = None;
         loop {
             let page = page::ways(&self.found).with_trouble(trouble.take());
@@ -234,6 +231,23 @@ impl<'a> Asking<'a> {
                 Err(failure) => trouble = Some(failure.words),
             }
         }
+    }
+
+    /// Whoever has saved a key of their own is set up: a model of that provider is chosen for them.
+    async fn saved(&mut self) -> Result<Option<String>, Failure> {
+        let mut trouble = Ok(None);
+        for (endpoint, found) in provider_key::all_saved(&self.here.config).await {
+            let Some(key) = &found.key else { continue };
+            match self.model_of(&endpoint, key).await {
+                Ok(Some(model)) => return self.remember(&endpoint.id, &model).map(Some),
+                Ok(None) => return Ok(None),
+                Err(failure) if trouble.is_ok() => {
+                    trouble = Err(Failure::new(format!("Your saved key: {}", failure.words), failure.exit));
+                }
+                Err(_) => {}
+            }
+        }
+        trouble
     }
 
     /// In the browser, with this page beside it. `None` when the person went back.
@@ -399,29 +413,8 @@ impl<'a> Asking<'a> {
         let title = endpoint.title().to_owned();
         let asking = page::waiting(format!("Asking {title} whether this key works …"), &[]);
         self.window()?.show(&asking);
-        let asked = Asked {
-            base_url: endpoint.base_url.parse()?,
-            key: Some(key.clone()),
-            key_header: None,
-            headers: endpoint.headers.clone(),
-            query: endpoint.query.clone(),
-            format: endpoint.formats.first().copied(),
-        };
-        let seen = look_at(&asked, &Net::new(blinkcode_net::Settings::from_env())).await;
-        let models = match seen {
-            Ok(seen) => seen.models,
-            Err(trouble) if matches!(trouble.kind, Kind::NoList) => Vec::new(),
-            // What the provider says about it often has a part of the key in it.
-            Err(trouble) if trouble.kind == Kind::WrongKey => {
-                return Err(Failure::new(format!("{title} refused this key"), Exit::SignIn));
-            }
-            Err(trouble) => return Err(Failure::new(format!("{title}: {}", trouble.message), Exit::SignIn)),
-        };
-        let mut names: Vec<String> = models
-            .iter()
-            .filter(|model| model.tools != Some(false) && !model.decides)
-            .map(|model| model.id.clone())
-            .collect();
+        let names = models_with(endpoint, key).await;
+        let mut names = names.map_err(|problem| Failure::new(problem.words, Exit::SignIn))?;
         if let Some(model) = to_begin(&endpoint.id, &names) {
             return Ok(Some(model));
         }
@@ -483,37 +476,4 @@ impl<'a> Asking<'a> {
 
 fn is_free(done: &SignedIn) -> bool {
     done.standing.as_ref().is_ok_and(|standing| standing.key.is_free)
-}
-
-/// Of those that are there. Routes such as `:batch` answer much later, and are never meant.
-fn to_begin(provider: &str, names: &[String]) -> Option<String> {
-    let (_, wanted) = TO_BEGIN.iter().find(|(name, _)| *name == provider)?;
-    wanted.iter().find_map(|part| {
-        let fits = |name: &&String| {
-            let name = name.to_lowercase();
-            name.contains(part) && !name.contains(':') && !name.contains("vision") && !name.contains("embed")
-        };
-        // The shortest is the plain one, without a date or a variant behind it.
-        names.iter().filter(fits).min_by_key(|name| name.len()).cloned()
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_first_model_is_the_plain_one_that_is_there() {
-        let names = |all: &[&str]| all.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
-        let router = names(&[
-            "deepseek/deepseek-v4.1-flash-1214:batch",
-            "deepseek/deepseek-v4.1-flash-1214",
-            "deepseek/deepseek-v4.1-flash",
-            "z-ai/glm-5.4",
-        ]);
-        assert_eq!(to_begin("openrouter", &router).as_deref(), Some("deepseek/deepseek-v4.1-flash"));
-        assert_eq!(to_begin("openrouter", &names(&["z-ai/glm-5.4"])).as_deref(), Some("z-ai/glm-5.4"));
-        assert_eq!(to_begin("openrouter", &names(&["other/one"])), None);
-        assert_eq!(to_begin("bedrock", &names(&["claude"])), None, "nobody guesses there");
-    }
 }

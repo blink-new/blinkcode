@@ -68,6 +68,8 @@ pub struct Variable {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Found {
     pub variables: Vec<Variable>,
+    /// A provider whose key is saved, for a script.
+    pub saved: Option<String>,
     pub local: Vec<Local>,
     pub has_ollama: bool,
     /// Who is signed in already and has no plan with models.
@@ -172,9 +174,12 @@ pub fn waiting(question: impl Into<String>, hints: &[&str]) -> Page {
 
 /// The same three ways for a script, each with the line to type.
 pub fn for_a_script(found: &Found) -> String {
-    let own = match found.variables.first() {
-        Some(one) => format!("blinkcode -p \"…\" --model {}:MODEL   ({} is set)", one.provider, one.name),
-        None => {
+    let own = match (&found.saved, found.variables.first()) {
+        (Some(id), _) => format!("blinkcode -p \"…\" --model {id}:MODEL   (its key is saved)"),
+        (None, Some(one)) => {
+            format!("blinkcode -p \"…\" --model {}:MODEL   ({} is set)", one.provider, one.name)
+        }
+        (None, None) => {
             "OPENROUTER_API_KEY=… blinkcode -p \"…\" --model openrouter:deepseek/deepseek-v4.1-flash".into()
         }
     };
