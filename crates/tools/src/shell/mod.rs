@@ -369,7 +369,8 @@ impl Bash {
             && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
         {
             running.take_fresh();
-            let after = if context.session.outlives_the_answer() { "" } else { ", also when you are done" };
+            let stays = running.can_stay() && !context.session.outlives_the_answer();
+            let after = if stays { ", also when you are done" } else { "" };
             notes.push_str(&format!(
                 "[something it started goes on as {0}{after}; KillShell stops it{1}]\n",
                 running.id,

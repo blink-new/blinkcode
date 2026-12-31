@@ -281,12 +281,17 @@ impl Running {
         self.input.send(input).await.is_ok()
     }
 
+    /// The end of its terminal ends what runs in one.
+    pub fn can_stay(&self) -> bool {
+        !self.terminal
+    }
+
     /// Whether it stays when the session is over: something that a finished command left behind, as a
     /// shell would leave it, and with `wanted` also what the model sent to the background.
     fn stays(&self, wanted: bool) -> bool {
         match self.phase() {
-            Phase::LeftRunning(_) => true,
-            Phase::Running => wanted && lock(&self.facts).wanted,
+            Phase::LeftRunning(_) => self.can_stay(),
+            Phase::Running => wanted && lock(&self.facts).wanted && self.can_stay(),
             Phase::Ended(_) => false,
         }
     }

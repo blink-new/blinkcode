@@ -223,7 +223,7 @@ async fn leave(run: &Run, report: &mut Report, is_done: bool) {
         note(&format!("{} goes on after this run: {command}.{end}{}", left.id, file.unwrap_or_default()));
     }
     for (id, title) in &report.late {
-        note(&format!("{id} took longer than its time and ends with this run: {title}"));
+        note(&format!("{id} still ran and ends with this run: {title}"));
     }
 }
 
