@@ -374,6 +374,7 @@ dependencies = [
  "blinkcode-net",
  "blinkcode-protocol",
  "blinkcode-sandbox",
+ "blinkcode-swarm",
  "blinkcode-testkit",
  "blinkcode-tools",
  "futures-core",
@@ -555,10 +556,17 @@ dependencies = [
 name = "blinkcode-swarm"
 version = "0.1.1"
 dependencies = [
+ "async-trait",
+ "blinkcode-api",
  "blinkcode-config",
  "blinkcode-protocol",
  "regex",
+ "rustix",
+ "serde",
+ "serde_json",
  "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

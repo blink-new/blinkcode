@@ -4,6 +4,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_api::FileJournal;
+use blinkcode_protocol::PermissionMode;
 
 use crate::{
     PermissionCheck, Permissions, Verdict,
@@ -49,8 +50,14 @@ impl AgentHost {
     /// What the rules say about a call of this agent.
     pub(crate) fn verdict(&self, check: &PermissionCheck<'_>) -> Verdict {
         let session = &self.shared.parts.permissions;
+        // What nobody may be asked about is refused below, by the rules of the place. Here only a no
+        // that somebody wrote down counts.
+        let mode = match check.mode {
+            PermissionMode::DontAsk => PermissionMode::Default,
+            mode => mode,
+        };
         if !Arc::ptr_eq(session, &self.place.permissions)
-            && let no @ Verdict::Deny { .. } = session.check(check)
+            && let no @ Verdict::Deny { .. } = session.check(&PermissionCheck { mode, ..*check })
         {
             return no;
         }

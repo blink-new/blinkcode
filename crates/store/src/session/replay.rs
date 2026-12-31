@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 use blinkcode_protocol::{
-    Cost, EventBody, Goal, GoalEnd, Message, Part, PermissionMode, Role, Schedule, ToolCall, ToolResult,
-    Usage,
+    Cost, Event, EventBody, Goal, GoalEnd, Message, Part, PermissionMode, Role, Schedule, Swarm, ToolCall,
+    ToolResult, Usage,
     cut::gap,
     event::Todo,
     message::{as_brought, brought},
@@ -12,7 +12,7 @@ use blinkcode_protocol::{
     report::UsageReport,
 };
 
-use super::{EventKind, SessionReader};
+use super::{EventKind, Record, SessionReader};
 use crate::Result;
 
 /// The state of a session, worked out from its events.
@@ -60,6 +60,9 @@ pub struct Replay {
     pub spent: BTreeMap<String, Spent>,
     /// The same by agent, skill and server.
     pub usage: UsageReport,
+    /// The last swarm of the session, whoever's conversation this is. A fork has none: its copies of
+    /// the project belong to the session it comes from.
+    pub swarm: Option<Swarm>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -114,11 +117,13 @@ pub(crate) fn visible(reader: &SessionReader, upto: usize) -> Result<Vec<Range<u
 pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>) -> Result<Replay> {
     let mut state = Replay::default();
     let mut standing = Vec::new();
-    for at in (0..upto).filter(|&p| matches!(reader.kind(p), Some(EventKind::State | EventKind::Usage))) {
+    let is_state =
+        |at: &usize| matches!(reader.kind(*at), Some(EventKind::State | EventKind::Usage | EventKind::Swarm));
+    for at in (0..upto).filter(is_state) {
         for record in reader.records(at..at + 1)? {
             let ours = record.agent_id.as_deref() == agent_id;
-            let paid_here = record.seq > reader.header().copied();
-            if paid_here || reader.kind(at) != Some(EventKind::Usage) {
+            let is_own = record.seq > reader.header().copied();
+            if is_own || reader.kind(at) != Some(EventKind::Usage) {
                 state.settle(record.known(), ours);
                 if let Some(body) = record.known() {
                     state.usage.take(record.agent_id.as_deref(), body);
@@ -126,6 +131,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             }
             if let Some(body) = record.known().filter(|body| ours && stands(body)) {
                 standing.push((at, body.clone()));
+            }
+            if is_own {
+                state.follow_swarm(reader, record);
             }
         }
     }
@@ -315,6 +323,21 @@ fn answer_every_call(
 }
 
 impl Replay {
+    /// A swarm is state and not conversation: going back in the conversation doesn't undo it.
+    fn follow_swarm(&mut self, reader: &SessionReader, record: Record) {
+        let is_step = matches!(record.known(), Some(EventBody::Swarm(_)));
+        if !is_step && self.swarm.is_none() {
+            return;
+        }
+        // The beginning of a long text is better than no step at all.
+        let whole = if is_step { reader.whole(&record).ok() } else { None };
+        let record = whole.unwrap_or(record);
+        if let Some(body) = record.known().cloned() {
+            let event = Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body };
+            Swarm::follow(&mut self.swarm, &event);
+        }
+    }
+
     fn stand(&mut self, bodies: impl Iterator<Item = (usize, EventBody)>) {
         let mut shown = BTreeMap::new();
         for (_, body) in bodies {

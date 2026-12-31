@@ -98,6 +98,8 @@ pub enum EventKind {
     Usage,
     /// The start of a session or turn, a permission, the to-do list, the model, effort or mode.
     State,
+    /// A step of a swarm.
+    Swarm,
     /// What the person said beside a no or as an answer.
     Heard,
     /// The end of what comes from another agent or another computer.
@@ -107,7 +109,7 @@ pub enum EventKind {
 impl EventKind {
     fn from_byte(byte: u8) -> Option<Self> {
         use EventKind::*;
-        [
+        let all = [
             Other,
             Prompt,
             Message,
@@ -118,11 +120,11 @@ impl EventKind {
             Rewound,
             Usage,
             State,
+            Swarm,
             Heard,
             BroughtIn,
-        ]
-        .get(usize::from(byte))
-        .copied()
+        ];
+        all.get(usize::from(byte)).copied()
     }
 }
 

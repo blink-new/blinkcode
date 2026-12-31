@@ -885,3 +885,37 @@ fn an_offset_file_that_lies_is_not_believed() {
         assert_eq!(reader.prompts().unwrap().len(), 100);
     }
 }
+
+/// The last swarm comes back with its long texts and what it has cost, applying its result is a
+/// point to go back to, and a fork doesn't take the copies of the first session as its own.
+#[test]
+fn a_session_remembers_its_swarm_and_a_fork_has_none() {
+    use blinkcode_protocol::{Cost, SwarmPlan, SwarmStep, SwarmTask, Usage, swarm::Attempt};
+    let place = Place::new();
+    let session = place.start();
+    let step = |step: SwarmStep| add(&session, EventBody::Swarm(step));
+    add(&session, user("hello"));
+    step(SwarmStep::Planning { id: "s1".into(), job: "all".into(), agent: "a1".into() });
+    let tasks = vec![SwarmTask { name: "a".into(), ..SwarmTask::default() }];
+    let plan = SwarmPlan { tasks, budget_usd: 3.0, ..SwarmPlan::default() };
+    step(SwarmStep::Started { plan, home: "/copies".into(), base: "b0".into(), left_out: vec![] });
+    let (task, model) = ("a".to_owned(), "m".to_owned());
+    step(SwarmStep::TaskStarted { task: task.clone(), agent: "a2".into(), model, attempt: Attempt::First });
+    let cost = Some(Cost { usd: 0.25, reported: true });
+    let paid =
+        EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 };
+    assert!(session.append(Some("a2"), paid).unwrap().unsaved.is_none());
+    let output = "every line of a long output\n".repeat(2_000);
+    step(SwarmStep::TaskReturned { task, reason: "it failed".into(), output: output.clone() });
+    step(SwarmStep::Applying);
+
+    let reader = session.reader().unwrap();
+    let swarm = reader.replay(None).unwrap().swarm.unwrap();
+    assert_eq!((swarm.home.as_str(), swarm.usd), ("/copies", 0.25));
+    assert_eq!(swarm.progress[0].problem.as_ref().unwrap().1, output);
+    let points: Vec<String> = reader.prompts().unwrap().into_iter().map(|point| point.text).collect();
+    assert_eq!(points, ["hello", "/swarm apply"]);
+
+    let fork = place.store.fork(session.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    assert_eq!(fork.reader().unwrap().replay(None).unwrap().swarm, None);
+}

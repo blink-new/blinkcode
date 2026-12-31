@@ -9,17 +9,34 @@
 //! judge(plan) ─▶ next(state) ─▶ Home::copy ─▶ a worker ─▶ Home::work ─▶ bring ─▶ check ─▶ keep
 //! ```
 //!
+//! [`run`] is the loop that does this. It knows agents and commands only as a [`Crew`], which the
+//! engine implements.
+//!
 //! The state is [`Swarm`](blinkcode_protocol::Swarm), worked out from the events of the session.
 
 mod claim;
+mod command;
 mod copying;
+mod crew;
+mod files;
+mod folder;
+mod guess;
 mod home;
+mod landing;
 mod plan;
 mod proof;
+mod run;
 mod schedule;
+mod tools;
+mod words;
 
 pub use claim::Claim;
-pub use home::{Change, Conflict, Delivered, Delivery, Entry, Home, Made, Mode, Work};
+pub use command::run_to_end;
+pub use crew::{Crew, Done, Hire, Kept, Place, Price, Ran, Role, Words, Working};
+pub use files::CopyFiles;
+pub use guess::likely;
+pub use home::{Change, Conflict, Delivered, Delivery, Entry, Home, Made, Mode, Work, real};
 pub use plan::{Judgement, MOST_AT_ONCE, MOST_TASKS, judge, tidy};
 pub use proof::tests_gone;
+pub use run::{REPAIRS, Settings, run, summary};
 pub use schedule::{LAST_START, Next, Start, attempt_after, blocked, next};
