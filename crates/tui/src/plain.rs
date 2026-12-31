@@ -255,7 +255,9 @@ impl Plain {
             return self.line(&text, now);
         }
         match self.waiting.first() {
-            None => {
+            // Something else to do than what is offered. The offer is there again at the next start.
+            None | Some(Waiting::Takeover(..)) => {
+                self.waiting.clear();
                 self.say(format!("{} lines came at once, so they are one prompt.", together.len()));
                 self.commands.push(Command::Prompt { parts: vec![Part::brought(&text)] });
             }
