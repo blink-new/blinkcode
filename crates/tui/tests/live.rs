@@ -228,7 +228,8 @@ fn a_theme_is_seen_before_it_is_chosen() {
 }
 
 /// 2K4: a theme with a ground of its own has a cursor that can be seen on it. The terminal's own was chosen for
-/// another ground, and it comes back with that and at the end.
+/// another ground, and it comes back with that and at the end. On Windows it stays as it is.
+#[cfg(not(windows))]
 #[test]
 fn the_cursor_can_be_seen_on_the_ground_of_a_theme() {
     let mut played = play("first-start", &[], light());

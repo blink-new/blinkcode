@@ -1132,7 +1132,8 @@ impl Window<'_> {
     /// The terminal's own cursor was chosen for the terminal's ground, and nobody sees it on another one.
     fn color_cursor(&mut self) {
         let color = self.theme.ground().filter(|_| self.theme.paints()).map(|ground| ground.text);
-        if color != self.cursor_color && self.kind.is_modern() {
+        // The console of older Windows never passes on that the cursor is the person's own again.
+        if color != self.cursor_color && self.kind.is_modern() && !cfg!(windows) {
             self.codes.extend(modes::cursor_color(color));
             self.cursor_color = color;
         }
