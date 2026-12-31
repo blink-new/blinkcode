@@ -27,6 +27,7 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 - An effort that is chosen right after the first start is shown.
 - Enter during a countdown to the next try makes that try at once, also when something was typed and deleted.
 - A prompt and a setting are kept also when you leave right after them.
+- What a command of your own printed stands in the conversation once, without the words that go to the model with it.
 - When the program is ended from outside, it says how to come back to the session.
 - `--inline`: over a slow line rows no longer come twice after the window got another size, and after Ctrl+Z the prompt stands below what the shell has printed.
 

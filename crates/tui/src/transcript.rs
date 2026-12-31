@@ -8,7 +8,7 @@ use std::ops::Range;
 use blinkcode_protocol::{
     Access, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
-    message::PROGRAM_MARKS,
+    message::{OWN_COMMAND, PROGRAM_MARKS},
     report::FileCount,
 };
 use serde_json::Value;
@@ -1456,9 +1456,17 @@ fn own_parts(parts: &[Part]) -> Vec<&Part> {
         Part::Text { text } => PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)),
         _ => false,
     };
-    // A message of one part is somebody's words, also when they begin like that.
+    // A message of one part is somebody's words, also when they begin like that. What a command of the person
+    // printed can come alone, and stands on the screen as that already.
     let only_one = parts.len() == 1;
-    parts.iter().filter(|part| !is_ours(part) || (only_one && !is_note(part))).collect()
+    parts
+        .iter()
+        .filter(|part| !is_ours(part) || (only_one && !is_note(part) && !is_own_command(part)))
+        .collect()
+}
+
+fn is_own_command(part: &Part) -> bool {
+    matches!(part, Part::Text { text } if text.starts_with(OWN_COMMAND) && text.ends_with("</own-command>"))
 }
 
 const PROGRAM_NOTE: &str = "<program-note>";
