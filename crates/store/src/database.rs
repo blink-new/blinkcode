@@ -82,15 +82,17 @@ mod tests {
         let first = Db::open(place.path()).unwrap();
         first.fact("any").unwrap();
         let number = std::fs::metadata(place.path().join("undo-v1.sqlite")).unwrap().ino();
-        let locks = || {
-            let all = std::fs::read_to_string("/proc/locks").unwrap();
-            let ours = format!(":{number} ");
-            all.lines().filter(|line| line.contains(&ours)).count()
+        let ours = format!(":{number} ");
+        // While others take and let go of locks, a reading of the list can miss some that are there.
+        let is_locked = || {
+            (0..200).any(|_| {
+                std::fs::read_to_string("/proc/locks").unwrap().lines().any(|line| line.contains(&ours))
+            })
         };
-        assert!(locks() > 0);
+        assert!(is_locked());
         let second = Db::open(place.path()).unwrap();
         drop(second);
-        assert!(locks() > 0, "another program could take the database for unused");
+        assert!(is_locked(), "another program could take the database for unused");
         drop(first);
     }
 }

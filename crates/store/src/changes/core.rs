@@ -116,6 +116,9 @@ impl Core {
         let project =
             roots.first().cloned().ok_or_else(|| StoreError::Changes("no project folder".into()))?;
         let db = Db::open(&dir)?;
+        if !limits.lasts {
+            db.never_wait_for_the_disk()?;
+        }
         let repository = Repository::new(&project, dir.join("git"));
         let core = Self {
             ready: AtomicBool::new(db.fact("ready")? == 1),
@@ -1303,7 +1306,7 @@ impl Core {
             self.forget(change)?;
             return Err(StoreError::Changes(format!("{e}. Everything is as it was before")));
         }
-        let run = fsio::this_run().unwrap_or_default();
+        let run = self.limits.lasts.then(|| fsio::this_run().unwrap_or_default());
         let done = "UPDATE changes SET done = 1, owed = ?1 WHERE id = ?2";
         locked(&self.db).db.execute(done, params![run, change])?;
         let event = self.append_rewound(change, body)?;
@@ -1317,8 +1320,10 @@ impl Core {
                 let _ = db.db.execute("UPDATE changes SET owed = NULL WHERE id = ?1", [change]);
             }
         };
-        let thread = std::thread::Builder::new().name("undo-sync".into()).spawn(sync);
-        *locked(&self.syncing) = thread.ok();
+        if self.limits.lasts {
+            let thread = std::thread::Builder::new().name("undo-sync".into()).spawn(sync);
+            *locked(&self.syncing) = thread.ok();
+        }
         let restored = repository.into_iter().chain(targets.into_iter().map(|t| t.0)).collect();
         Ok(RewindReport { restored, kept, event: Some(event) })
     }
@@ -1958,6 +1963,33 @@ mod tests {
         let error = core.apply(&seen, None, "c", vec![change]).unwrap_err().to_string();
         assert!(error.contains("too large to be kept for undo"), "{error}");
         assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "old");
+    }
+
+    /// What goes away in the next moment is never forced to the disk. That takes many seconds while
+    /// others write a lot, and the end of the program waits for it.
+    #[test]
+    fn only_what_lasts_waits_for_the_disk() {
+        for lasts in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, session, root) = start(dir.path());
+            let limits = ChangeLimits { lasts, ..ChangeLimits::default() };
+            let core =
+                Core::open(store.data().join("changes/p"), session, vec![root.clone()], limits).unwrap();
+            let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
+            core.apply(&Mutex::default(), None, "c", vec![change]).unwrap();
+            let plan = core.plan(1, RewindScope::Files).unwrap();
+            core.rewind(&plan, OnConflict::Stop).unwrap();
+            assert!(!root.join("a").exists());
+            assert_eq!(locked(&core.syncing).is_some(), lasts);
+            let waits = |db: &Db| db.db.query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0));
+            assert_eq!(waits(&locked(&core.db)).unwrap() > 0, lasts);
+            if !lasts {
+                assert!(
+                    locked(&core.db).owed().unwrap().is_empty(),
+                    "the next start has nothing to make good"
+                );
+            }
+        }
     }
 
     /// While the first look runs, a command that doesn't wait is told that it isn't covered.

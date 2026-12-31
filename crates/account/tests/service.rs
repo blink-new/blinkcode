@@ -207,7 +207,7 @@ async fn waiting_ends_when_the_money_is_there() {
     }
     let account = self::account(&paid);
     let done = account
-        .wait_for(&key, WaitFor::MoneyAbove(Dollars(5.0)), short, Duration::from_secs(20))
+        .wait_for(&key, WaitFor::MoneyAbove(Dollars(5.0)), short, blinkcode_testkit::HANGS)
         .await
         .unwrap();
     assert_eq!(done.credits.unwrap().balance, Dollars(30.0));

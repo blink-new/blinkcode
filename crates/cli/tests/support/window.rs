@@ -5,7 +5,6 @@ use std::{
     collections::HashSet,
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
 };
 
 use blinkcode_testkit::{FakeModel, Reply};
@@ -15,7 +14,7 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
 };
 
-use super::{MODEL, Stage, last_text, said, text_of};
+use super::{HANGS, MODEL, Stage, last_text, said, text_of};
 
 /// The first words of the request for a summary.
 pub const WANTS_SUMMARY: &str = "This conversation is getting too long";
@@ -274,9 +273,9 @@ impl Person {
     pub async fn wait(&mut self, what: &str, fits: impl Fn(&Value) -> bool) -> Value {
         loop {
             // It only ends a test that would go on for ever: a long turn says something all the time.
-            let line = match tokio::time::timeout(Duration::from_secs(20), self.lines.next_line()).await {
+            let line = match tokio::time::timeout(HANGS, self.lines.next_line()).await {
                 Ok(line) => line.unwrap(),
-                Err(_) => panic!("20 s of silence before {what}: {:?}", self.errors()),
+                Err(_) => panic!("silence before {what}: {:?}", self.errors()),
             };
             let Some(line) = line else {
                 panic!("the program ended before {what}: {:?}", self.errors());
