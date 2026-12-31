@@ -101,6 +101,9 @@ pub struct Dialect {
     pub eager_tools: bool,
     /// Google and Amazon want the version of the Messages form in the body.
     pub version_in_body: Option<String>,
+    /// The server unpacks requests that came with gzip, up to this many bytes when unpacked. A longer
+    /// one goes as it is.
+    pub gzip_up_to: Option<usize>,
     /// Added to every request as it is.
     pub body: Map<String, Value>,
 }
@@ -124,6 +127,7 @@ impl fmt::Debug for Dialect {
             .field("refuses", &self.refuses)
             .field("eager_tools", &self.eager_tools)
             .field("version_in_body", &self.version_in_body)
+            .field("gzip_up_to", &self.gzip_up_to)
             .field("body_keys", &self.body.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -148,6 +152,7 @@ impl Default for Dialect {
             refuses: Vec::new(),
             eager_tools: false,
             version_in_body: None,
+            gzip_up_to: None,
             body: Map::new(),
         }
     }
@@ -356,6 +361,8 @@ impl Endpoint {
         self.models_url = None;
         self.key_url = None;
         self.generation_url = None;
+        // Whatever stands there now may not unpack.
+        self.dialect.gzip_up_to = None;
         self
     }
 

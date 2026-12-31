@@ -454,6 +454,54 @@ async fn a_field_the_server_refuses_is_left_out_from_then_on() {
     assert_eq!(sent, [(true, true), (false, true), (false, false), (false, false)]);
 }
 
+/// Only a server that says so gets a packed request, and only up to the length it unpacks. The scripted
+/// server reads it like any other, so what arrives is what was meant.
+#[tokio::test]
+async fn a_long_request_goes_packed_where_the_server_takes_it() {
+    let long = |letters: usize| request("m", vec![Message::user("a word ".repeat(letters / 7))]);
+    for (id, letters, is_packed) in [
+        ("blink", 50_000, true),
+        ("blink", 20, false),
+        ("blink", 1_100_000, false),
+        ("openrouter", 50_000, false),
+    ] {
+        let server = FakeModel::start([Reply::text("a")]).await.unwrap();
+        ask(&client(preset(id, server.url())), long(letters)).await;
+        let sent = server.requests().remove(0);
+        let how = (sent.header("content-encoding") == Some("gzip"), sent.body["messages"].to_string().len());
+        assert!(how.0 == is_packed && how.1 > letters - 7, "{id}, {letters}: {how:?}");
+        let size: usize = sent.header("content-length").unwrap().parse().unwrap();
+        assert_eq!(size < letters / 5, is_packed, "{id}, {letters}: {size}");
+    }
+    let company = Endpoint::blink().moved_to("https://gateway.corp/v1");
+    assert_eq!(company.dialect.gzip_up_to, None, "nobody knows what stands there");
+}
+
+/// Something on the way may not unpack. Then the same request goes once more as it is, and so do all
+/// after it. What was refused for another reason is said as ever.
+#[tokio::test]
+async fn a_packed_request_nobody_can_read_goes_out_unpacked() {
+    let refusal = || Reply::error(400, json!({"error": {"message": "The body is no JSON."}}));
+    let server = FakeModel::start([refusal(), Reply::text("a"), Reply::text("b"), refusal()]).await.unwrap();
+    let client = client(preset("blink", server.url()));
+    let long = || request("m", vec![Message::user("a word ".repeat(1_000))]);
+    ask(&client, long()).await;
+    ask(&client, long()).await;
+    let (_, error) = collect(&client, long()).await;
+    assert!(error.is_some_and(|error| error.to_string().contains("no JSON")));
+    let packed: Vec<bool> =
+        server.requests().iter().map(|request| request.header("content-encoding").is_some()).collect();
+    assert_eq!(packed, [true, false, false, false]);
+
+    // A refusal for any other reason has nothing to do with it.
+    let too_much = Reply::error(400, json!({"error": {"message": "You asked for too much."}}));
+    let server = FakeModel::start([too_much]).await.unwrap();
+    let client = self::client(preset("blink", server.url()));
+    let (_, error) = collect(&client, long()).await;
+    assert!(error.is_some_and(|error| error.to_string().contains("too much")));
+    assert_eq!(server.requests().len(), 1);
+}
+
 /// MODEL-146
 #[tokio::test]
 async fn reasoning_the_server_can_no_longer_read_is_left_out_once() {

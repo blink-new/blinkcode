@@ -18,6 +18,8 @@ pub(crate) struct Touched {
     not_changed: BTreeSet<PathBuf>,
     /// Files its commands changed. Which ones isn't known here.
     by_commands: usize,
+    /// After one of them nobody could look in time.
+    is_unsure: bool,
     /// The last command, and how it ended.
     last: Option<(String, i32)>,
 }
@@ -35,8 +37,10 @@ impl Touched {
         }
     }
 
-    pub fn ran(&mut self, changed: usize) {
-        self.by_commands += changed;
+    /// `None` when nobody could say in time how many files it changed.
+    pub fn ran(&mut self, changed: Option<usize>) {
+        self.by_commands += changed.unwrap_or_default();
+        self.is_unsure |= changed.is_none();
     }
 
     pub fn ended(&mut self, command: &str, exit_code: i32) {
@@ -70,6 +74,9 @@ impl Touched {
         if self.by_commands > 0 {
             text.push_str(&format!(" Its commands made {} changes to files.", self.by_commands));
         }
+        if self.is_unsure {
+            text.push_str(" Its commands may have changed files; nobody could look in time.");
+        }
         if !self.not_changed.is_empty() {
             let (many, names) = (count(self.not_changed.len()), names(&self.not_changed, folder));
             text.push_str(&format!(" It tried to change {many} and could not: {names}."));
@@ -100,6 +107,19 @@ fn names(files: &BTreeSet<PathBuf>, folder: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_nobody_saw_is_not_left_out() {
+        let mut touched = Touched::default();
+        touched.ran(Some(0));
+        assert_eq!(touched.in_words(Path::new("/work")), "");
+        touched.ran(Some(2));
+        touched.ran(None);
+        assert_eq!(
+            touched.in_words(Path::new("/work")),
+            " Its commands made 2 changes to files. Its commands may have changed files; nobody could look in time."
+        );
+    }
 
     #[cfg(unix)]
     #[test]

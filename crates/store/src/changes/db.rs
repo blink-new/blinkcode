@@ -484,6 +484,7 @@ pub(crate) fn reason_name(reason: UncoveredReason) -> &'static str {
         NotReady => "not_ready",
         Forgotten => "forgotten",
         OnlyOnline => "only_online",
+        TooWide => "too_wide",
     }
 }
 
@@ -500,6 +501,7 @@ fn reason_of(name: &str) -> UncoveredReason {
         NotReady,
         Forgotten,
         OnlyOnline,
+        TooWide,
     ]
     .into_iter()
     .find(|reason| reason_name(*reason) == name)
