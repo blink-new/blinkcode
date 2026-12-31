@@ -26,8 +26,7 @@ pub struct Shared {
 
 impl Shared {
     pub(crate) fn new(options: ToolOptions) -> Self {
-        let shells = Arc::new(Shells::new(options.keep_running));
-        options.background.is_of(&shells);
+        let shells = Shells::new(options.keep_running, &options.background);
         Self { options, folders: Mutex::default(), asked: Mutex::default(), shells }
     }
 
