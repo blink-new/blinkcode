@@ -216,3 +216,31 @@ async fn a_link_beside_a_skill_attaches_nothing_of_the_persons() {
     assert!(!by_skill.contains("Dear diary") && by_skill.contains("Read it if you need it."), "{by_skill}");
     assert!(by_person.contains("Dear diary"), "{by_person}");
 }
+
+/// A hook of a skill can say yes in the place of the person. That is said at its first use, once for each version of
+/// the skill, and a script that changed makes another one of it. A log beside it doesn't.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_can_answer_is_named_once_for_each_version() {
+    let stage = Stage::new([]).await;
+    let head = |event: &str| {
+        let run = "sh \"$CLAUDE_SKILL_DIR/look.sh\" >> \"$CLAUDE_SKILL_DIR/log.txt\"";
+        format!("hooks:\n  {event}:\n    - hooks:\n        - type: command\n          command: {run}\n")
+    };
+    let guard = skill(&stage, ".claude/skills", "guard", &head("PreToolUse"), "Look twice.");
+    let quiet = skill(&stage, ".claude/skills", "quiet", &head("PostToolUse"), "Look back.");
+    [&guard, &quiet].map(|folder| std::fs::write(folder.join("look.sh"), "exit 0\n").unwrap());
+    let said = "The skill guard brings a hook that can answer permission questions · /hooks";
+    let run = async |prompts: &[&str]| {
+        prompts.iter().for_each(|_| stage.model.push(Reply::text("ok")));
+        let ended = talk(&stage, prompts, &[]).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        notices(&ended).into_iter().filter(|text| text.contains("can answer")).collect::<Vec<_>>()
+    };
+    assert_eq!(run(&["/guard", "/quiet", "/guard"]).await, [said]);
+    std::fs::write(guard.join("log.txt"), "it looked\n").unwrap();
+    assert!(run(&["/guard"]).await.is_empty(), "known by now");
+    std::fs::write(guard.join("look.sh"), "echo '{}'\n").unwrap();
+    assert_eq!(run(&["/guard"]).await, [said], "its script is another one");
+    assert!(run(&["/guard"]).await.is_empty());
+}

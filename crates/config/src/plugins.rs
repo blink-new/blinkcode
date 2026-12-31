@@ -22,13 +22,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Config, Extensions, Hook, HookGroup, Kind as Thing, Level, McpEntry, McpServer, Origin, Plugin,
+    Config, Extensions, Hook, HookGroup, HookKind, Kind as Thing, Level, McpEntry, McpServer, Origin, Plugin,
     PluginPart, PluginPin, Problem, Severity, Start, State, Switch, WriteError,
     check::{Check, clean},
     files::{self, Unread},
     git,
     instructions::normal,
     jsonc::{self, Edit, Node},
+    runs::{self, lines_of_hook},
     shape::Shaped,
 };
 
@@ -331,6 +332,41 @@ impl Config {
             skill.entry.plugin.is_some() || self.policy().may_customize(crate::Customization::Hooks);
         let counts = !self.settings().disable_all_hooks && !self.policy().company_hooks_only() && may_bring;
         if of_company || counts { skill.hooks.clone() } else { Vec::new() }
+    }
+
+    /// A yes of this hook can answer a question about permissions. Not where a company lets only its own rules
+    /// allow anything.
+    pub fn may_answer(&self, hook: &Hook) -> bool {
+        const ASKED: [&str; 2] = ["PreToolUse", "PermissionRequest"];
+        let level = hook.origin.level;
+        ASKED.contains(&hook.event.as_str())
+            && matches!(hook.handler.kind, HookKind::Command | HookKind::Http)
+            && (level == Level::Company || !self.policy().company_rules_only())
+    }
+
+    /// A sum that is another one as soon as the file of a skill changes, or a script beside it that its hooks run.
+    /// What they only write there, such as a log, doesn't count.
+    pub fn version_of(&self, skill: &crate::Skill) -> String {
+        let place = skill.folder.display().to_string();
+        let fill = |text: &mut String| {
+            *text = text.replace("${CLAUDE_SKILL_DIR}", &place).replace("$CLAUDE_SKILL_DIR", &place);
+        };
+        let mut sums: Vec<String> =
+            fs::read(&skill.entry.origin.file).iter().map(|text| files::hash(text)).collect();
+        for hook in &skill.hooks {
+            let mut lines = lines_of_hook(&hook.handler);
+            for line in &mut lines {
+                fill(&mut line.text);
+                line.args.iter_mut().flatten().for_each(fill);
+            }
+            let root = hook.plugin.as_ref().map_or(&skill.folder, |(_, folder)| folder);
+            let real = files::canonical(root).unwrap_or_else(|_| root.clone());
+            let runs =
+                runs::find(&lines, self.project(), Some(root), std::slice::from_ref(&self.project().cwd));
+            let beside = runs.files.iter().filter(|path| path.starts_with(root) || path.starts_with(&real));
+            sums.extend(beside.filter_map(|path| Some(files::hash(&fs::read(path).ok()?))));
+        }
+        files::hash(sums.concat().as_bytes())
     }
 
     /// Every MCP server, also those that are off, refused or wait for a yes. Start only those

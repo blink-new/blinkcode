@@ -32,6 +32,7 @@ mod settings;
 mod stand_ins;
 mod start;
 mod swarm;
+mod told_hooks;
 mod tools;
 mod trial;
 mod used_skills;

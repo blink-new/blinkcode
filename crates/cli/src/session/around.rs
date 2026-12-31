@@ -19,7 +19,7 @@ use super::{
     draft::Refuses,
     extensions,
     facts::{self, Beginning},
-    used_skills,
+    told_hooks, used_skills,
 };
 
 const REVIEW: &str = "review";
@@ -105,6 +105,19 @@ impl Around {
         self.said.lock().unwrap_or_else(PoisonError::into_inner).insert(text.to_owned())
     }
 
+    /// A hook of a skill can say yes in the place of the person. That is said when such a skill is used for the first
+    /// time, and again when anything of it has changed.
+    fn says_of_a_hook(&self, skill: &Skill, config: &Config) -> Option<String> {
+        let is_theirs = skill.entry.origin.level != Level::Company;
+        if !(is_theirs && config.hooks_of_skill(skill).iter().any(|hook| config.may_answer(hook))) {
+            return None;
+        }
+        let (name, data) = (&skill.entry.name, &config.paths().data);
+        let is_news = !self.remembers || told_hooks::is_news(data, name, &config.version_of(skill));
+        is_news
+            .then(|| format!("The skill {name} brings a hook that can answer permission questions · /hooks"))
+    }
+
     /// For a name that no skill has, which may be words about the task.
     fn no_skill(&self, name: &str) -> String {
         let found = self.found.find_skills(name, MOST_FOUND);
@@ -156,6 +169,7 @@ impl Around {
         let rights = rights.or_else(|| why_not(skill, plugin)).filter(|text| self.is_first(text));
         let (hooks, mut says) =
             extensions::hooks_of_skill((&config, &self.live), &self.found, &self.cwd, skill);
+        says.extend(self.says_of_a_hook(skill, &config));
         let model = skill.model.clone().and_then(extensions::own_model);
         if let (Some(asked), None) = (&skill.model, &model) {
             says.push(format!(
