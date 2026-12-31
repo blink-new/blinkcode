@@ -62,7 +62,7 @@ impl Changed {
 }
 
 /// Somebody looks over the shoulder, or the screen is shared.
-fn holds_secrets(path: &str) -> bool {
+pub fn holds_secrets(path: &str) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
     if name == ".env" || name == ".envrc" || name.starts_with(".env.") {
         return !["example", "sample", "template", "dist"].iter().any(|ending| name.ends_with(ending));

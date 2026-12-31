@@ -334,7 +334,7 @@ impl Host for ThisFolder {
         show(known, false);
     }
 
-    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) -> Vec<String> {
         let mut folders = vec![Path::new(".").to_path_buf()];
         while let Some(folder) = folders.pop() {
             let mut piece = Vec::new();
@@ -349,9 +349,10 @@ impl Host for ThisFolder {
                 }
             }
             if !found(piece) {
-                return;
+                break;
             }
         }
+        Vec::new()
     }
 }
 
