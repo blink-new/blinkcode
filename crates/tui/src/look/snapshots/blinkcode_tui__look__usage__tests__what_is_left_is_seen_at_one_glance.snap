@@ -1,0 +1,15 @@
+---
+source: crates/tui/src/look/usage.rs
+expression: "text(&usage(Some(account())), &meter(19_000), 88)"
+---
+Plan credits    █████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   38% used
+                930 of 1,500 left, resets Jan 14, + 40 extra
+
+Context         █████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   10% full
+                19k of 200k
+
+This session    0.8 credits   6 prompts, 3m 05s, 42k tokens
+
+Last 7 days     ▂▂▂  ▅▅▅  ···  ▃▃▃  ███  ▂▂▂  ▄▄▄   18.1 credits
+                Fri  Sat  Sun  Mon  Tue  Wed  Thu
+                Model One 71%   Model Two 29%

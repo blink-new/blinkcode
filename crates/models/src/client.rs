@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io::Write as _,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -10,13 +11,14 @@ use std::{
 
 use blinkcode_api::{ModelClient, ModelError, ModelStream};
 use blinkcode_net::{
-    Net,
+    Net, NetError, Sent,
     reqwest::{
         RequestBuilder, Response,
         header::{HeaderName, HeaderValue},
     },
 };
 use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Part, Secret, model::Effort};
+use flate2::{Compression, write::GzEncoder};
 use serde_json::{Map, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -39,6 +41,8 @@ use crate::{
 const MOST_CORRECTIONS: usize = 5;
 /// The slowest upload we wait for, in bytes a second.
 const SLOWEST_UPLOAD: u64 = 10_000;
+/// Less than this fits into one packet anyway.
+const SMALLEST_PACKED: usize = 1_400;
 /// The largest page of an error we read.
 const LARGEST_REFUSAL: usize = 1024 * 1024;
 const LARGEST_BODY: usize = crate::sse::MAX_EVENT_BYTES;
@@ -198,6 +202,77 @@ struct Learned {
     reasoning_from: HashMap<String, usize>,
     /// What each conversation was told already. Some notices would come with every call.
     told: HashSet<(Option<String>, String)>,
+    packing: Packing,
+}
+
+/// Whether requests go packed. What stands between us and the service may not be able to read that, and says so
+/// in any way.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Packing {
+    /// Nobody knows before the service has answered a packed one, and there is one try to find out.
+    #[default]
+    Untried,
+    Works,
+    /// It works, but the last request failed for some other reason. Until one is answered they go as they are,
+    /// which leaves no doubt.
+    Paused,
+    /// For the rest of the session.
+    Off,
+}
+
+fn how_to_start(provider: &str) -> Option<&'static str> {
+    Some(match provider {
+        "ollama" => "Start it with `ollama serve`, or open the app.",
+        "lmstudio" => "Start it with `lms server start`, or in the app.",
+        "llamacpp" => "Start it with `llama-server -m <model file>`.",
+        "vllm" => "Start it with `vllm serve <model>`.",
+        _ => return None,
+    })
+}
+
+/// What a refusal says about a packed request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// It is in the form the service has for errors, about something else. So the request was read.
+    Read,
+    /// It can't be read. While a new version of the service is put in place, an older one may say so later on.
+    Unreadable,
+    /// Anybody may have said it, for any reason.
+    Nothing,
+}
+
+fn told(status: u16, said: &[u8]) -> Told {
+    let text = String::from_utf8_lossy(said).to_lowercase();
+    let is_about_reading =
+        ["gzip", "encoding", "compress", "decode", "parse", "json"].iter().any(|word| text.contains(word));
+    let has_its_form = || {
+        serde_json::from_slice::<Value>(said)
+            .is_ok_and(|said| said.get("error").is_some_and(Value::is_object))
+    };
+    match status {
+        415 => Told::Unreadable,
+        400 | 422 if is_about_reading => Told::Unreadable,
+        _ if has_its_form() => Told::Read,
+        _ => Told::Nothing,
+    }
+}
+
+/// Those that a proxy gives for a request it can't read, and the ones for a fault of its own.
+fn may_be_about_packing(status: u16) -> bool {
+    !(400..500).contains(&status) || matches!(status, 400 | 403 | 411 | 413 | 415 | 422)
+}
+
+/// When a request began, and when its answer did.
+#[derive(Clone, Copy)]
+struct Begun {
+    at: Instant,
+    first_byte: Duration,
+}
+
+fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut packed = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::default());
+    packed.write_all(body)?;
+    packed.finish()
 }
 
 /// One request, ready to send.
@@ -408,6 +483,14 @@ impl Client {
         }
     }
 
+    /// Opens the connection in the background, so that the next request finds it ready. For when a
+    /// person comes, and needs a running Tokio runtime. No key is sent.
+    pub fn open_early(&self) {
+        let Ok(url) = self.resolve(&self.0.endpoint.base_url, "") else { return };
+        let net = self.0.net.clone();
+        tokio::spawn(async move { net.open_early(&url).await });
+    }
+
     /// Refreshes the model list in the background when it is older than this. Needs a running
     /// Tokio runtime. If it fails, the old list stays.
     pub fn keep_models_fresh(&self, older_than: Duration) {
@@ -436,7 +519,7 @@ impl Client {
             .iter()
             .find_map(|path| answer.at(path)?.as_f64())
             .filter(|usd| usd.is_finite() && *usd >= 0.0);
-        Ok(usd.map(|usd| Cost { usd, reported: true }))
+        Ok(usd.map(Cost::reported))
     }
 
     async fn get_json(&self, url: &str, needs_key: bool) -> Result<Value, ModelError> {
@@ -452,7 +535,7 @@ impl Client {
         let http = self.0.net.client(&url).await.map_err(|error| place.unreachable(error))?;
         let request = self.with_headers(http.get(&url), key.as_ref(), Format::Chat)?;
         let request = request.timeout(Duration::from_secs(20));
-        let response = request.send().await.map_err(|e| place.unreachable(self.0.net.explain(&url, &e)))?;
+        let response = self.ask(request, &url).await.map_err(|error| place.unreachable(error))?;
         if let Some(error) = self.0.net.redirected(&response) {
             return Err(place.unreachable(error));
         }
@@ -473,7 +556,7 @@ impl Client {
         let http = self.0.net.client(&url).await.map_err(|error| place.unreachable(error))?;
         let request = http.post(&url).header("content-type", "application/json").body(body.to_string());
         let request = self.with_headers(request, key.as_ref(), Format::Chat)?;
-        let response = request.send().await.map_err(|e| place.unreachable(self.0.net.explain(&url, &e)))?;
+        let response = self.ask(request, &url).await.map_err(|error| place.unreachable(error))?;
         if let Some(error) = self.0.net.redirected(&response) {
             return Err(place.unreachable(error));
         }
@@ -486,10 +569,19 @@ impl Client {
         }
     }
 
+    /// All requests here share the connection that was quicker to open.
+    async fn ask(&self, request: RequestBuilder, url: &str) -> Result<Response, NetError> {
+        let request = request.build().map_err(|error| self.0.net.explain(url, &error))?;
+        self.0.net.send(request).await
+    }
+
     fn resolve(&self, url: &str, model: &str) -> Result<String, ModelError> {
         let endpoint = &self.0.endpoint;
         endpoint.resolve(url, model, |name| (self.0.options.variables)(name)).map_err(|name| {
-            let message = format!("{} needs {name}. Set this variable and start again.", endpoint.title());
+            let message = format!(
+                "{} requires {name}. Set this environment variable and restart Blink Code.",
+                endpoint.title()
+            );
             ModelError::BadRequest { message }
         })
     }
@@ -500,6 +592,7 @@ impl Client {
             url: safe_address(url),
             model: model.to_owned(),
             sign_in: self.how_to_sign_in(key.is_some()),
+            start: how_to_start(&self.0.endpoint.id),
             masker: Masker::new(
                 key.cloned().into_iter().chain(self.fetched_headers().values().map(Secret::new)),
             ),
@@ -510,11 +603,13 @@ impl Client {
         let id = &self.0.endpoint.id;
         match &self.0.endpoint.key {
             Key::Command(command) => {
-                format!("Its key comes from `{}`. Run it to see what is wrong.", command.join(" "))
+                format!("The key comes from `{}`. Run the command to check for errors.", command.join(" "))
             }
             _ if id == "blink" => "Sign in again with `blinkcode login`.".into(),
             _ if has_key => format!("Save another key with `blinkcode login {id}`."),
-            _ => format!("Name the variable that holds its key: `apiKeyEnv` of the provider `{id}`."),
+            _ => format!(
+                "Set `apiKeyEnv` for `{id}` to the name of the environment variable that holds your key."
+            ),
         }
     }
 
@@ -544,7 +639,7 @@ impl Client {
                     }
                     None => Err(ModelError::SignIn {
                         message: format!(
-                            "There is no key for {}. Set {}.",
+                            "No key found for {}. Set {}.",
                             endpoint.title(),
                             names.join(" or ")
                         ),
@@ -568,7 +663,7 @@ impl Client {
         let key = printed.trim();
         // What it printed is not shown, because it may be half a key.
         if key.is_empty() || key.contains(char::is_whitespace) {
-            return Err(self.gave_none(command, "key", "it did not print one word"));
+            return Err(self.gave_none(command, "key", "the output must be a single word"));
         }
         let key = Secret::new(key);
         self.0.options.masker.add([key.clone()]);
@@ -579,7 +674,7 @@ impl Client {
     fn gave_none(&self, command: &[String], what: &str, why: &str) -> ModelError {
         let name = command.first().map(String::as_str).unwrap_or_default();
         ModelError::SignIn {
-            message: format!("`{name}` gave no {what} for {}: {why}.", self.0.endpoint.title()),
+            message: format!("`{name}` returned no {what} for {}: {why}", self.0.endpoint.title()),
         }
     }
 
@@ -594,10 +689,10 @@ impl Client {
         let run = run.output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
-            .map_err(|_| failed("it took longer than 30 seconds"))?
+            .map_err(|_| failed("the command timed out after 30 s"))?
             .map_err(|error| failed(&error.to_string()))?;
         if !output.status.success() {
-            return Err(failed(&format!("it ended with {}", output.status)));
+            return Err(failed(&format!("the command exited with {}", output.status)));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -722,6 +817,30 @@ impl Client {
         Ok(Prepared { format, url, body, size: size + size / 8 + 4_096, names, origin, profile, model })
     }
 
+    /// A packed request failed. Says whether the same one has to go out at once as it is: when somebody says
+    /// that it can't be read, or while nobody knows that packing works here. That is once for each request, for
+    /// nothing goes packed after it.
+    fn doubt_packing(&self, was_packed: bool, told: Told) -> bool {
+        let mut learned = self.learned();
+        // Another one that was on its way with this one may have found out already.
+        let is_unknown = matches!(learned.packing, Packing::Untried | Packing::Off);
+        let goes_again = was_packed && (told == Told::Unreadable || is_unknown);
+        if goes_again {
+            learned.packing = Packing::Off;
+        } else if was_packed {
+            learned.packing = Packing::Paused;
+        }
+        goes_again
+    }
+
+    /// The service has answered.
+    fn trust_packing(&self, was_packed: bool) {
+        let mut learned = self.learned();
+        if learned.packing == Packing::Paused || (was_packed && learned.packing == Packing::Untried) {
+            learned.packing = Packing::Works;
+        }
+    }
+
     /// Sends it and waits for the first sign of life.
     async fn send(
         &self,
@@ -738,36 +857,50 @@ impl Client {
             message: format!("The request can't be written: {error}."),
         })?;
         let bytes = body.len();
+        // On a slow line the upload is a good part of the wait, and text gets to less than half.
+        let is_packed =
+            endpoint.dialect.gzip_up_to.is_some_and(|most| (SMALLEST_PACKED..=most).contains(&bytes))
+                && matches!(self.learned().packing, Packing::Untried | Packing::Works)
+                && !self.0.net.is_opened_on_the_way();
+        if is_packed {
+            body = gzip(&body).map_err(|error| ModelError::BadRequest {
+                message: format!("Couldn't compress the request: {error}"),
+            })?;
+        }
         let patience = Duration::from_secs(endpoint.first_byte_seconds + body.len() as u64 / SLOWEST_UPLOAD);
         let request = http
             .post(&prepared.url)
             .header("content-type", "application/json")
-            .header("accept", "text/event-stream")
-            .body(body);
+            .header("accept", "text/event-stream");
+        let request = if is_packed { request.header("content-encoding", "gzip") } else { request };
+        let sent = body.len();
+        let request = request.body(body);
         let request = self.with_headers(request, key, prepared.format)?;
-        tracing::debug!(target: "model", url = place.url, model = place.model, bytes, "asking");
-        let response = match tokio::time::timeout(patience, request.send()).await {
+        tracing::debug!(target: "model", url = place.url, model = place.model, bytes, sent, "asking");
+        let mut response = match tokio::time::timeout(patience, self.ask(request, &prepared.url)).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
+                let was_unreadable = self.doubt_packing(is_packed, Told::Nothing);
                 self.0.net.renew().await;
-                let error = place.unreachable(self.0.net.explain(&prepared.url, &error));
+                let error = place.unreachable(error);
                 tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
-                return Err(error.into());
+                return Err(Refused { was_unreadable, ..error.into() });
             }
             Err(_) => {
+                let was_unreadable = self.doubt_packing(is_packed, Told::Nothing);
                 self.0.net.renew().await;
                 let message = format!(
-                    "{} did not begin to answer in {} seconds ({}).",
+                    "{} didn't start responding within {} s ({})",
                     endpoint.title(),
                     patience.as_secs(),
                     place.url
                 );
-                return Err(ModelError::Unavailable {
+                let error = ModelError::Unavailable {
                     message: place.clean(&message),
                     retry_after: None,
                     status: None,
-                }
-                .into());
+                };
+                return Err(Refused { was_unreadable, ..error.into() });
             }
         };
         let status = response.status().as_u16();
@@ -777,11 +910,20 @@ impl Client {
         }
         let is_page = header(&response, "content-type").is_some_and(|kind| kind.contains("text/html"));
         if response.status().is_success() && !is_page {
+            self.trust_packing(is_packed);
+            response.extensions_mut().insert(Begun { at: started, first_byte: started.elapsed() });
             return Ok(response);
         }
         let mut refusal = refusal(&response);
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
         refusal.sent = bytes;
+        let was_unreadable = match told(status, &refusal.body) {
+            Told::Read if !is_page => {
+                self.trust_packing(is_packed);
+                false
+            }
+            told => may_be_about_packing(status) && self.doubt_packing(is_packed, told),
+        };
         let mut error = place.refused(&refusal);
         if is_without_tools(&refusal) {
             error = self.needs_tools(&place.model);
@@ -791,6 +933,7 @@ impl Client {
             no_such_model: is_no_model(&refusal),
             unreadable_call: unreadable_call(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
+            was_unreadable,
         })
     }
 
@@ -844,17 +987,16 @@ impl Client {
             let mut learned = self.learned();
             let from = learned.reasoning_from.insert(conversation, request.messages.len());
             // It was left out already, so something else is wrong.
-            return (from != Some(request.messages.len())).then(|| {
-                format!(
-                    "{provider} no longer takes the earlier thinking of this conversation, so it is left out."
-                )
-            });
+            return (from != Some(request.messages.len()))
+                .then(|| format!("{provider} no longer accepts earlier reasoning, so Blink Code omits it"));
         }
         let own = self.own(&request.model);
         let field = refused_field(&said, &prepared.body)
             .filter(|field| !own.is_some_and(|own| own.fields.contains_key(field)))?;
         let added = self.learned().refused.entry(request.model.clone()).or_default().insert(field.clone());
-        added.then(|| format!("{provider} does not take the field `{field}`, so it is left out from now on."))
+        added.then(|| {
+            format!("{provider} doesn't accept `{field}`, so Blink Code will omit it from future requests")
+        })
     }
 
     pub(crate) async fn open(&self, mut request: ModelRequest) -> Result<ModelStream, Refused> {
@@ -898,6 +1040,8 @@ impl Client {
                         key = self.key(true).await?;
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);
+                    } else if refused.was_unreadable {
+                        tracing::debug!(target: "model", "once more, unpacked");
                     } else {
                         return Err(refused);
                     }
@@ -936,8 +1080,9 @@ impl Client {
         notices.iter().for_each(|notice| to.notice(notice));
         let is_json = header(&response, "content-type").is_some_and(|kind| kind.contains("json"));
         let packed = header(&response, "content-encoding").filter(|how| how != "identity");
-        // Only servers people run themselves cut a prompt without a word.
-        let local = self.0.endpoint.is_local();
+        // Only servers people run themselves cut a prompt without a word. Of all others the log tells.
+        let may_cut = self.0.endpoint.is_started_here();
+        let is_counted = may_cut || tracing::enabled!(target: "model", tracing::Level::DEBUG);
         let mut reading = Reading::new(format, &profile, to, place.clone());
         reading.ends_without_reason = self.0.endpoint.dialect.ends_without_reason;
         let live = Live {
@@ -948,7 +1093,8 @@ impl Client {
             silent: Duration::ZERO,
             whole: is_json.then(Vec::new),
             packed,
-            estimate: if local { estimate_request(request) } else { 0 },
+            estimate: if is_counted { estimate_request(request) } else { 0 },
+            may_cut,
             model: request.model.clone(),
             conversation: request.conversation.clone(),
             client: self.clone(),
@@ -987,11 +1133,19 @@ pub(crate) struct Refused {
     unreadable_call: Option<String>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
+    /// It went packed, and somebody on the way may not have been able to read that.
+    was_unreadable: bool,
 }
 
 impl From<ModelError> for Refused {
     fn from(error: ModelError) -> Self {
-        Self { error, no_such_model: false, unreadable_call: None, body: String::new() }
+        Self {
+            error,
+            no_such_model: false,
+            unreadable_call: None,
+            body: String::new(),
+            was_unreadable: false,
+        }
     }
 }
 
@@ -1167,6 +1321,8 @@ struct Live {
     packed: Option<String>,
     /// How many tokens we think we sent, or 0 when it doesn't matter.
     estimate: u64,
+    /// See [`Endpoint::is_started_here`].
+    may_cut: bool,
     model: String,
     conversation: Option<String>,
     client: Client,
@@ -1175,10 +1331,39 @@ struct Live {
 }
 
 impl Live {
+    /// One line for `--debug` when the first word comes, thinking and calls included. Everything counts
+    /// from the beginning of the request.
+    fn tell_times(&mut self, item: &Result<ModelEvent, ModelError>) {
+        let is_word = matches!(
+            item,
+            Ok(ModelEvent::TextDelta { .. }
+                | ModelEvent::ReasoningDelta { .. }
+                | ModelEvent::ToolCallStart { .. })
+        );
+        if !is_word {
+            return;
+        }
+        let id = header(&self.response, "x-generation-id").unwrap_or_default();
+        let sent = self.response.extensions().get::<Sent>().copied().unwrap_or_default();
+        let Some(begun) = self.response.extensions_mut().remove::<Begun>() else { return };
+        let ms = |time: Duration| time.as_millis() as u64;
+        tracing::debug!(
+            target: "model",
+            model = self.model,
+            connected_ms = ms(sent.connected),
+            sent_ms = ms(sent.whole),
+            first_byte_ms = ms(begun.first_byte),
+            first_word_ms = ms(begun.at.elapsed()),
+            id,
+            "times"
+        );
+    }
+
     async fn next(&mut self) -> Option<Result<ModelEvent, ModelError>> {
         loop {
             if let Some(item) = self.reading.ready.pop_front() {
                 let item = self.look_at(item);
+                self.tell_times(&item);
                 if self.was_told(&item) {
                     continue;
                 }
@@ -1223,6 +1408,9 @@ impl Live {
                 if *name != self.model && name == self.client.name_there(&self.model) =>
             {
                 return Ok(ModelEvent::Start { model: Some(self.model.clone()), id: id.clone() });
+            }
+            Ok(ModelEvent::Usage { usage, .. }) if !self.may_cut && was_cut(self.estimate, usage) => {
+                tracing::debug!(target: "model", counted = usage.input, estimate = self.estimate, "fewer tokens than expected");
             }
             Ok(ModelEvent::Usage { usage, .. }) if was_cut(self.estimate, usage) => {
                 let text = format!(

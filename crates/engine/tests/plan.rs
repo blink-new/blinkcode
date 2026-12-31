@@ -83,6 +83,49 @@ async fn words_right_after_an_interrupt_are_not_lost() {
     assert!(last.ends_with("in two steps please"), "{last}");
 }
 
+/// Esc on a plan ends the turn. The model hears that nobody approved it and that nothing ran: a plan can't have
+/// partly run.
+#[tokio::test]
+async fn a_plan_that_was_closed_ran_nothing() {
+    let stage = stage([propose("p1"), say("In two steps.")]);
+    let session = stage.start();
+    session.send(prompt_of("move it")).await;
+    wait_for(&session, "the plan", is_proposed).await;
+    session.send(Command::Interrupt).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Interrupted);
+    assert!(events.iter().any(|event| matches!(event.body, EventBody::PlanAnswered { approved: false, .. })));
+    session.send(prompt_of("in two steps please")).await;
+    until_turn_ends(&session).await;
+    let asked = stage.requests();
+    let told: Vec<_> = asked[1].messages.iter().flat_map(|message| &message.parts).collect();
+    let told = told.iter().find_map(|part| match part {
+        blinkcode_protocol::Part::ToolResult(result) => Some(text_of(result)),
+        _ => None,
+    });
+    let told = told.unwrap().to_owned();
+    assert!(told.contains("did not approve") && told.contains("nothing was changed"), "{told}");
+    assert!(!told.contains("partly run") && !told.contains("user") && !told.contains(" you"), "{told}");
+}
+
+/// The time a person thinks about a plan is theirs, and not that of the call.
+#[tokio::test(start_paused = true)]
+async fn thinking_about_a_plan_is_no_time_of_the_call() {
+    let stage = stage([propose("p1"), say("Done.")]);
+    let session = stage.start();
+    session.send(prompt_of("move it")).await;
+    let id = id_of(wait_for(&session, "the plan", is_proposed).await.body);
+    tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+    let answer = PlanAnswer::Approve { mode: PermissionMode::Default, plan: None };
+    session.send(Command::AnswerPlan { request_id: id, answer }).await;
+    let events = until_turn_ends(&session).await;
+    let took = events.iter().find_map(|event| match event.body {
+        EventBody::ToolFinished { duration_ms, .. } => Some(duration_ms),
+        _ => None,
+    });
+    assert!(took.unwrap() < 90_000, "{took:?}");
+}
+
 /// F-0620: what the person wrote into the plan is what the model gets, and what is kept.
 #[tokio::test]
 async fn a_plan_the_person_changed_is_the_one_that_counts() {

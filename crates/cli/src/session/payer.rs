@@ -6,25 +6,42 @@ use std::sync::{
 };
 
 use blinkcode_account::{
-    Account, AccountError, ActiveProfile, ChosenKey, Dollars, Environment, Hosts, KeyKind, KeyRequest,
-    KeySource, NextStep, NoKey, Profiles, Standing, WaitFor, choose_key,
+    Account as Service, AccountError, ActiveProfile, ChosenKey, Dollars, Environment, Hosts, KeyKind,
+    KeyRequest, KeySource, NextStep, NoKey, Profiles, Standing, WaitFor, choose_key,
 };
 use blinkcode_config::Config;
 use blinkcode_models::Client;
-use blinkcode_net::Net;
+use blinkcode_net::{FailureKind, Net};
 use blinkcode_protocol::ErrorKind;
-use blinkcode_tui::{Answer, Help, SignedIn};
+use blinkcode_tui::{
+    Answer, Help, SignedIn,
+    usage::{Account, Allowance, KeyLimit},
+};
+use jiff::{Timestamp, tz::TimeZone};
 
 use super::{Failure, usage};
 use crate::{auth, whose_key};
 
+/// `Max`: `GET /key` writes the name of a plan small.
+fn with_capital(plan: &str) -> String {
+    let mut letters = plan.chars();
+    letters.next().map_or_else(String::new, |first| format!("{}{}", first.to_uppercase(), letters.as_str()))
+}
+
+/// `Jan 14`, on this computer's clock.
+fn day(time: &str) -> Option<String> {
+    let time: Timestamp = time.parse().ok()?;
+    Some(time.to_zoned_datetime(TimeZone::system()).strftime("%b %-d").to_string())
+}
+
 const NO_MONEY: &str = "Your AI balance and your plan credits are used up.";
+const TOO_LITTLE: &str = "What is left doesn't cover this call.";
 
 /// The sign-in to Blink that a session runs on.
 pub struct Payer {
     /// Everything of this session that sends a Blink key. Agents have clones of them.
     clients: Vec<Client>,
-    account: Account,
+    account: Service,
     config: Config,
     /// `--profile`
     named: Option<String>,
@@ -33,6 +50,8 @@ pub struct Payer {
     waiting: Mutex<Option<ChosenKey>>,
     /// What has to change before a call can be paid.
     wanted: Mutex<Option<WaitFor>>,
+    /// The plan of the account, once it has said so.
+    plan: Mutex<Option<String>>,
     /// The person said that the key in the variable doesn't count in this session.
     passes_over: AtomicBool,
 }
@@ -56,12 +75,13 @@ impl Payer {
         let now = choose(config, named.clone(), false).map_err(usage)?;
         Ok(Some(Self {
             clients,
-            account: Account::new(net.clone(), hosts),
+            account: Service::new(net.clone(), hosts),
             config: config.clone(),
             named,
             now: Mutex::new(now),
             waiting: Mutex::default(),
             wanted: Mutex::default(),
+            plan: Mutex::default(),
             passes_over: AtomicBool::default(),
         }))
     }
@@ -132,12 +152,49 @@ impl Payer {
         self.now().source == KeySource::Variable
     }
 
+    /// What `/usage` shows of the account. What one question can't answer is left out, and the others stand.
+    pub async fn account(&self) -> Result<Account, AccountError> {
+        let key = self.now().key.clone();
+        let (standing, plan) = tokio::join!(self.account.standing(&key), self.account.plan(&key));
+        let standing = standing?;
+        let page =
+            standing.credits.map(|_| self.account.hosts().add_money_page(self.now().workspace_id.as_deref()));
+        let (info, plan) = (&standing.key, plan.ok().flatten().unwrap_or_default());
+        let allowance = plan.allowance().map(|(limit, used)| Allowance {
+            limit: limit.0,
+            used: used.0,
+            new_on: plan.credits_reset_at.as_deref().and_then(day),
+        });
+        Ok(Account {
+            plan: plan.name.or_else(|| info.plan.as_deref().map(with_capital)),
+            allowance,
+            credits_left: standing.credits.map(|credits| credits.plan_credits.0),
+            extra: plan.credits_extra.map(|extra| extra.0),
+            balance: standing.credits.map(|credits| credits.balance.0),
+            key: info.limit.zip(info.limit_remaining).map(|(limit, left)| KeyLimit {
+                limit: limit.0,
+                left: left.0,
+                new_on: info.limit_resets_at.as_deref().and_then(day),
+            }),
+            spent: Some([info.spent_today.0, info.spent_this_week.0, info.spent_this_month.0]),
+            page: page.map(|page| page.to_string()),
+            workspace: standing.workspace.map(|workspace| workspace.name),
+        })
+    }
+
+    /// `Blink Max`: the plan as [`Self::trouble`] heard of it.
+    pub fn plan(&self) -> Option<String> {
+        let plan = lock(&self.plan).clone()?;
+        Some(format!("Blink {}", with_capital(&plan)))
+    }
+
     /// What is wrong with this sign-in, asked before anybody has typed in vain. `None` when it works.
     pub async fn trouble(&self) -> Option<Help> {
         let key = self.now().key.clone();
         match self.account.standing(&key).await {
             Ok(standing) => {
                 *lock(&self.wanted) = wanted(&standing);
+                *lock(&self.plan) = standing.key.plan.clone();
                 self.help_of(standing.next_step(self.account.hosts())?, None)
             }
             Err(error) => Some(self.help_for(&error)),
@@ -167,13 +224,13 @@ impl Payer {
             // There is some money, and this call wants more than that.
             ErrorKind::Payment if standing.credits.is_some() => {
                 let usual = hosts.add_money_page(workspace.as_deref()).to_string();
-                Help { page: page.or(Some(usual)), ..with_ways(NO_MONEY, Answer::OpenAndWait) }
+                Help { page: page.or(Some(usual)), ..with_ways(TOO_LITTLE, Answer::OpenAndWait) }
             }
             ErrorKind::Payment => {
                 Help { page, ..with_ways("This key may not pay for the call.", Answer::SignIn) }
             }
             ErrorKind::SignIn => self.dead(),
-            _ => with_ways("The model did not answer. Your sign-in is fine.", Answer::TryAgain),
+            _ => with_ways("The model didn't respond. You're still signed in.", Answer::TryAgain),
         }
     }
 
@@ -184,7 +241,13 @@ impl Payer {
         }
         let now = self.now().clone();
         match self.account.standing(&now.key).await {
-            Ok(standing) => standing.next_step(self.account.hosts()).map(|step| step.to_string()),
+            Ok(standing) => {
+                let hosts = self.account.hosts();
+                let step = standing.next_step(hosts).map(|step| step.to_string());
+                let has_some = kind == ErrorKind::Payment && standing.credits.is_some();
+                let page = hosts.add_money_page(now.workspace_id.as_deref());
+                step.or_else(|| has_some.then(|| format!("{TOO_LITTLE} Add money: {page}")))
+            }
             Err(error) => Some(auth::what_helps(&error, self.account.hosts(), &now)),
         }
     }
@@ -204,7 +267,7 @@ impl Payer {
                 let words = format!("{} can't be used for AI: {error}", self.place());
                 with_ways(&words, Answer::SignIn)
             }
-            _ => with_ways(&format!("Blink can't be reached. {error}"), Answer::TryAgain),
+            _ => out_of_reach(error),
         }
     }
 
@@ -296,9 +359,40 @@ pub fn with_ways(words: &str, first: Answer) -> Help {
     Help { words: words.into(), page: None, ways: vec![first, Answer::OwnKey, Answer::Local] }
 }
 
+pub fn is_offline(error: &AccountError) -> bool {
+    matches!(error, AccountError::Network(error) if error.kind == FailureKind::Offline)
+}
+
+/// Without a network another provider is just as far away.
+fn out_of_reach(error: &AccountError) -> Help {
+    if is_offline(error) {
+        let words = "This computer is offline. Only a model that runs on it can answer now.";
+        return Help { words: words.into(), page: None, ways: vec![Answer::TryAgain, Answer::Local] };
+    }
+    with_ways(&format!("Blink can't be reached. {error}"), Answer::TryAgain)
+}
+
 fn choose(config: &Config, profile: Option<String>, passes_over: bool) -> Result<ChosenKey, NoKey> {
     let active = ActiveProfile::at(config.paths().data.join("profile")).get()?;
     let request = KeyRequest { key: None, profile, active };
     let environment = if passes_over { Environment::default() } else { Environment::of_this_process() };
     choose_key(&request, &environment, &Profiles::of_this_person()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use blinkcode_net::NetError;
+
+    use super::*;
+
+    /// 2N10: a key of another provider is no way on without a network, and a model here is one.
+    #[test]
+    fn without_a_network_no_provider_is_offered() {
+        let error = |kind| AccountError::Network(NetError { kind, message: "It can't be reached".into() });
+        let offline = out_of_reach(&error(FailureKind::Offline));
+        assert_eq!(offline.ways, [Answer::TryAgain, Answer::Local]);
+        assert!(offline.words.contains("offline"), "{}", offline.words);
+        let silent = out_of_reach(&error(FailureKind::Network));
+        assert_eq!(silent.ways, [Answer::TryAgain, Answer::OwnKey, Answer::Local]);
+    }
 }

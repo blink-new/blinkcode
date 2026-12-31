@@ -16,12 +16,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ModelInfo, RetryPolicy,
-    agent::{Agent, NO_TOOLS, Stop, from_program, margin, writes_a_call},
+    agent::{Agent, NO_TOOLS, Stop, from_program, longest_answer, margin, writes_a_call},
     fit::within,
     hooks::Moment,
     host::{AgentHost, Wanted},
     listen::{Call, Heard},
     lock,
+    meter::Wish,
     record::{StartText, skills_in},
     retry::{Failures, Next},
     steps,
@@ -86,6 +87,9 @@ fn most(info: &ModelInfo) -> u64 {
     window.saturating_sub(answer + margin(window)).max(1)
 }
 
+/// Tokens of a prompt that is too long to be read at once: its beginning and its end.
+const GLANCE: u64 = 8_000;
+
 /// How much of what comes in at once stays, in tokens as we guess them.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Fit {
@@ -94,6 +98,8 @@ pub(crate) struct Fit {
     /// What loses something is made this long. That is less, so that the window isn't full at
     /// once and the next step has room.
     pub shortened: u64,
+    /// Texts get no more of that than this, where the model can open the whole of each.
+    pub texts: u64,
 }
 
 /// What an agent remembers about making room.
@@ -418,12 +424,20 @@ impl Agent {
         self.room_beside(used, free)
     }
 
+    /// The same for what the person sends. The file is there to be read, so of a text that is too long the
+    /// model gets as much as shows what it is. Without a tool for that it gets what there is room for.
+    pub(crate) fn room_for_prompt(&self) -> Fit {
+        let texts = if self.host.tools.has("Read") { GLANCE } else { u64::MAX };
+        Fit { texts, ..self.room_for_unread() }
+    }
+
     fn room_beside(&self, used: u64, free: u64) -> Fit {
         let left = most(&self.info()).saturating_sub(used);
         let share = free * UNREAD_PERCENT / 100;
         Fit {
             whole: self.history.in_our_count(left.max(share)),
             shortened: self.history.in_our_count(share.min(left.max(share / 2))),
+            texts: u64::MAX,
         }
     }
 
@@ -471,6 +485,7 @@ impl Agent {
             plan: plan.map(|plan| within(&plan, limit * PLAN_PERCENT / 100)),
             todos: &lock(&self.host.todos).clone(),
             background: background.iter().map(|(id, title)| format!("{id}: {title}")).collect(),
+            agents: self.host.who_can_be_asked(),
             in_the_middle,
         }
         .write();
@@ -518,7 +533,8 @@ impl Agent {
         request.messages.push(Arc::new(Message::user(text)));
         let host = Arc::clone(&self.host);
         let (info, input) = (info.clone(), self.context_tokens().min(info.context_window));
-        let task = tokio::spawn(async move { ask_beside(&host, &info, request, input).await });
+        let cached = if *using == self.using { self.surely_cached(input) } else { 0 };
+        let task = tokio::spawn(async move { ask_beside(&host, &info, request, (input, cached)).await });
         Job { upto: self.upto(why), task }
     }
 }
@@ -532,7 +548,7 @@ pub(crate) async fn ask_beside(
     host: &AgentHost,
     info: &ModelInfo,
     mut request: ModelRequest,
-    input: u64,
+    (input, cached): (u64, u64),
 ) -> Result<String, String> {
     let attempts = host.shared.retry.attempts.min(SUMMARY_TRIES);
     // The work goes on without a summary, so nobody waits long for one.
@@ -542,9 +558,17 @@ pub(crate) async fn ask_beside(
     let mut failures = Failures::default();
     let mut without_text = 0;
     loop {
-        let reservation = host.purses.reserve(info, input, input * 9 / 10).await?;
+        let wish = Wish {
+            price: host.shared.parts.catalog.dearest(&request.model, input),
+            input,
+            cached,
+            output: request.max_output_tokens.unwrap_or_else(|| longest_answer(info, input)).into(),
+        };
+        let reservation = host.purses.reserve(wish).await?;
         let call = Call { host, info, input, live: false };
-        let error = match call.make(request.clone(), reservation, &never).await {
+        let most = reservation.most_output.or(request.max_output_tokens);
+        let asked = ModelRequest { max_output_tokens: most, ..request.clone() };
+        let error = match call.make(asked, reservation, &never).await {
             Heard::Finished { draft, reason, .. } => {
                 let answer = draft.finish(reason);
                 // A call in it is never run, also one written as text, and half a summary would lose

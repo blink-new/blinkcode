@@ -68,8 +68,8 @@ pub fn writable(path: &Path, name: &str) -> Result<(), ToolError> {
         return Ok(());
     }
     Err(ToolError::Failed(format!(
-        "{name} is write-protected and was left as it is. In a project under Perforce, `p4 edit {name}` opens it. \
-         Otherwise ask the person before you take the protection away."
+        "{name} is write-protected and hasn't changed. Use `p4 edit {name}` in Perforce, or \
+         ask the person before you remove the write protection."
     )))
 }
 

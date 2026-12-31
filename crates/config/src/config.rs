@@ -25,7 +25,7 @@ use crate::{
     pull_request::View,
     secrets::has_secret,
     shape::{Field, SCHEMA_ADDRESS, Shape, Shaped, Who},
-    start::{Checker, Item, approve_files, keep_contents},
+    start::{Checker, Item, Met, approve_files, keep_contents},
     trust::{self, Folder, Trust},
 };
 
@@ -55,6 +55,8 @@ pub struct Options {
     pub pull_request: Option<PullRequest>,
     pub(crate) session: Folder,
     pub(crate) session_edits: Vec<Edit>,
+    /// What the person's own scripts held when this session met them.
+    pub(crate) met: Met,
 }
 
 impl Options {
@@ -76,6 +78,7 @@ impl Options {
             pull_request: None,
             session: Folder::default(),
             session_edits: Vec::new(),
+            met: Met::default(),
         }
     }
 }
@@ -144,14 +147,14 @@ pub enum WriteError {
     #[error("{file}: {message}", file = .file.display())]
     Refused { file: PathBuf, message: String },
     #[error(
-        "This looks like it holds a key or password, and the file is shared with everyone who has the project. It was not saved."
+        "Blink Code didn't save this value because it looks like a key or password. Everyone with the project can read this file."
     )]
     Secret,
     #[error(
-        "This holds a key. Keep it in the keychain, or in a variable and write `${{NAME}}`. It was not saved."
+        "Blink Code didn't save this value because it contains a key. Store the key in the keychain or an environment variable and reference the variable as `${{NAME}}`."
     )]
     Key,
-    #[error("could not save {0}")]
+    #[error("couldn't save {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
     Policy(#[from] PolicyError),
@@ -184,6 +187,12 @@ impl Config {
             .then_some(new))
     }
 
+    /// Reads everything again, also when no settings file is new: a script that a hook runs may have
+    /// changed, which is found only by reading it.
+    pub fn look_again(&self) -> Result<Self, PolicyError> {
+        Loader::new(self.options.clone(), Some(self)).load()
+    }
+
     /// The same options in another folder, for `/cd`.
     pub fn move_to(&self, cwd: impl Into<PathBuf>) -> Result<Self, PolicyError> {
         let mut options = self.options.clone();
@@ -204,6 +213,13 @@ impl Config {
 
     pub fn paths(&self) -> &Paths {
         &self.options.paths
+    }
+
+    /// The script that a hook starts with, when nothing is there. For somebody who asks; nothing is run.
+    pub fn missing_script(&self, hook: &Hook) -> Option<PathBuf> {
+        let line = crate::runs::lines_of_hook(&hook.handler).pop()?;
+        let plugin = hook.plugin.as_ref().map(|(_, folder)| folder.as_path());
+        crate::runs::missing(&line, &self.project, plugin, self.paths().home.as_deref())
     }
 
     pub fn project(&self) -> &Project {
@@ -341,6 +357,10 @@ impl Config {
         self.origin_at(&key.split('.').collect::<Vec<_>>())
     }
 
+    pub(crate) fn value_at(&self, key: &str) -> Option<Value> {
+        self.merged.at(&key.split('.').collect::<Vec<_>>()).map(Node::to_value)
+    }
+
     pub(crate) fn text_of(&self, origin: &Origin) -> Option<&str> {
         let is_it = |source: &&Source| source.level == origin.level && source.file == origin.file;
         self.sources.iter().find(is_it).map(|source| &*source.text)
@@ -355,6 +375,14 @@ impl Config {
             Some(source) => Origin { level: source.level, file: source.file.clone(), line: node.line },
             None => Origin::default(),
         }
+    }
+
+    /// What our own files set. Somebody who set up another program didn't ask us for anything.
+    pub(crate) fn set_for_us(&self) -> Vec<Value> {
+        let ours = self.sources.iter().filter(|source| {
+            source.file.parent().and_then(Path::file_name).is_none_or(|folder| folder != ".claude")
+        });
+        ours.map(|source| source.node.to_value()).collect()
     }
 
     /// The keys a level sets, by file. Rules and the policy have words of their own.
@@ -685,6 +713,10 @@ pub(crate) fn company_texts(paths: &Paths) -> Result<CompanyTexts, PolicyError> 
             found.stamps.push((file.clone(), Stamp::of(&file)));
             match read_text(&file) {
                 Ok(text) => found.texts.push((file, text, index == 0)),
+                // Whatever took the place of the company's rules, it doesn't mean that there are none.
+                Err(Unread::Missing) if file.is_dir() => {
+                    return Err(refuse(&file, "it is a folder, not a file".into()));
+                }
                 Err(Unread::Missing) => {}
                 Err(Unread::Unusable(why)) => return Err(refuse(&file, why)),
             }
@@ -705,6 +737,7 @@ struct Loader<'a> {
     stamps: Vec<(PathBuf, Option<Stamp>)>,
     managed: Vec<Option<String>>,
     view: Option<Arc<View>>,
+    persons: Vec<PathBuf>,
 }
 
 impl<'a> Loader<'a> {
@@ -725,6 +758,7 @@ impl<'a> Loader<'a> {
         let stamps = vec![(options.paths.trust(), Stamp::of(&options.paths.trust()))];
         let trust = Trust::load(&options.paths, &project, &options.session, &mut problems);
         Self {
+            persons: options.paths.persons(),
             options,
             previous,
             trust,
@@ -837,6 +871,16 @@ impl<'a> Loader<'a> {
         Ok(address)
     }
 
+    /// The level of the files in a folder of the project.
+    ///
+    /// Whoever works in the home folder has their own files where a project has its files. They stay the
+    /// person's: what lies there counts in every project, or could.
+    fn level_in(&self, folder: &Path, usual: Level) -> Level {
+        // The build of a pull request can have its checkout as the home folder.
+        let is_persons = self.view.is_none() && self.persons.iter().any(|own| own == folder);
+        if is_persons { Level::User } else { usual }
+    }
+
     /// Reads the person's own files. Says whether other tools' files are wanted.
     fn person(&mut self, user: &Path) -> bool {
         let before = self.sources.len();
@@ -854,27 +898,31 @@ impl<'a> Loader<'a> {
     fn project(&mut self, claude: bool) {
         let mut folders = self.project.folders();
         for folder in &folders {
-            self.mcp_json(&folder.join(".mcp.json"));
+            let level = self.level_in(folder, Level::Project);
+            self.mcp_json(level, &folder.join(".mcp.json"));
             if claude {
-                self.file(Level::Project, &folder.join(".claude/settings.json"), true);
+                self.file(level, &folder.join(".claude/settings.json"), true);
             }
-            self.file(Level::Project, &folder.join(".blinkcode/settings.json"), false);
+            self.file(level, &folder.join(".blinkcode/settings.json"), false);
         }
         // A pull request doesn't bring anybody's own settings.
         if self.project.main != self.project.root && self.view.is_none() {
             folders.insert(0, self.project.main.clone());
         }
         for folder in &folders {
+            let level = self.level_in(folder, Level::ProjectLocal);
             if claude {
-                self.file(Level::ProjectLocal, &folder.join(".claude/settings.local.json"), true);
+                self.file(level, &folder.join(".claude/settings.local.json"), true);
             }
-            self.file(Level::ProjectLocal, &folder.join(".blinkcode/settings.local.json"), false);
+            self.file(level, &folder.join(".blinkcode/settings.local.json"), false);
         }
     }
 
     fn file(&mut self, level: Level, file: &Path, foreign: bool) {
-        // Started in the home folder, its `.claude` is the person's and not a project's.
-        if self.sources.iter().any(|source| source.file == file) {
+        // Started in the home folder, or where a link of the person leads, it was read as theirs already.
+        let real = files::canonical(file).ok();
+        let is_same = |known: &Path| known == file || real.is_some() && files::canonical(known).ok() == real;
+        if self.sources.iter().any(|source| is_same(&source.file)) {
             return;
         }
         self.stamps.push((file.into(), Stamp::of(file)));
@@ -897,7 +945,8 @@ impl<'a> Loader<'a> {
 
     fn text(&self, level: Level, file: &Path) -> Result<String, Unread> {
         if !level.is_project() {
-            return read_text(file);
+            // Nor does a home folder inside the checkout give the author of a pull request a say.
+            return read_text(&if self.view.is_some() { self.seen(file) } else { file.to_owned() });
         }
         let file = self.seen(file);
         let text = read_text(&file)?;
@@ -910,15 +959,15 @@ impl<'a> Loader<'a> {
     }
 
     /// `.mcp.json` holds what `mcpServers` holds in the settings.
-    fn mcp_json(&mut self, file: &Path) {
+    fn mcp_json(&mut self, level: Level, file: &Path) {
         // Nothing in it only protects.
-        if !self.options.levels.has(Level::Project) {
+        if !self.options.levels.has(level) {
             return;
         }
         self.stamps.push((file.into(), Stamp::of(file)));
-        match self.text(Level::Project, file) {
+        match self.text(level, file) {
             Ok(text) => self.document(
-                Level::Project,
+                level,
                 file,
                 text,
                 |mut root| {
@@ -932,7 +981,7 @@ impl<'a> Loader<'a> {
             Err(Unread::Missing) => {}
             Err(Unread::Unusable(why)) => {
                 self.report(
-                    Level::Project,
+                    level,
                     file,
                     0,
                     format!("The MCP servers can't be read: {why}."),
@@ -1054,6 +1103,8 @@ impl<'a> Loader<'a> {
     /// are. True when something was taken out.
     fn hold_changed(&mut self, merged: &mut Node, settings: &Settings) -> bool {
         let checker = Checker {
+            paths: &self.options.paths,
+            met: &self.options.met,
             project: &self.project,
             trust: &self.trust,
             data: &self.options.paths.data,
@@ -1127,9 +1178,9 @@ impl<'a> Loader<'a> {
         }
         for source in &self.sources {
             for member in source.node.get("hooks").map(Node::members).unwrap_or_default() {
-                if let Some(message) = unknown_event(&member.key) {
+                if let Some((severity, message)) = unknown_event(&member.key) {
                     let origin = Origin { level: source.level, file: source.file.clone(), line: member.line };
-                    self.problems.push(Problem { severity: Severity::Warning, origin, message });
+                    self.problems.push(Problem { severity, origin, message });
                 }
             }
         }
@@ -1253,6 +1304,10 @@ fn remove_at(root: &mut Node, path: &[String]) {
     }
 }
 
+/// At these moments a hook can refuse something. One that is missing there leaves a gap like a missing
+/// `deny` rule.
+pub const GUARDING_EVENTS: [&str; 3] = ["PreToolUse", "PermissionRequest", "UserPromptSubmit"];
+
 /// The moments a hook can wait for.
 const EVENTS: &[&str] = &[
     "PreToolUse",
@@ -1295,12 +1350,20 @@ const EVENTS: &[&str] = &[
 ];
 
 /// A hook under a misspelled event would guard nothing, and nobody would notice.
-pub(crate) fn unknown_event(event: &str) -> Option<String> {
-    if EVENTS.contains(&event) {
+pub(crate) fn unknown_event(event: &str) -> Option<(Severity, String)> {
+    if is_event(event) {
         return None;
     }
-    let hint = nearest(event, EVENTS.iter().copied()).map(|near| format!(" Did you mean `{near}`?"));
-    Some(format!("There is no event `{}`, so its hooks never run.{}", clean(event), hint.unwrap_or_default()))
+    let near = nearest(event, EVENTS.iter().copied());
+    let hint = near.map(|near| format!(" Did you mean `{near}`?")).unwrap_or_default();
+    let guards = near.is_some_and(|near| GUARDING_EVENTS.contains(&near));
+    let severity = if guards { Severity::Gap } else { Severity::Warning };
+    Some((severity, format!("There is no event `{}`, so its hooks never run.{hint}", clean(event))))
+}
+
+/// Whether hooks can wait for it, here or in the program their format comes from.
+pub fn is_event(event: &str) -> bool {
+    EVENTS.contains(&event)
 }
 
 /// A project can't start sessions in a mode that doesn't ask, trusted or not.

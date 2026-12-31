@@ -1,6 +1,6 @@
 //! OpenAI Chat Completions, as spoken by nearly everybody, each a little differently.
 
-use blinkcode_protocol::{ToolSpec, Usage};
+use blinkcode_protocol::{PaidInCredits, ToolSpec, Usage};
 use serde_json::{Map, Value, json};
 
 use super::{Call, Decoder, Emitter, Trouble, data_url, is_closed, object, string, tool_schema};
@@ -627,9 +627,12 @@ pub(super) fn read_cost(usage: &Value, to: &mut Emitter) {
     {
         to.reported_cost(usd);
     }
-    if let Some(notice) = usage.text("notice") {
-        to.notice(notice);
+    let credits = usage.at("credits").and_then(Value::as_f64);
+    if let Some(credits) = credits.filter(|credits| credits.is_finite() && *credits > 0.0) {
+        to.paid(PaidInCredits { credits, whole: usage.text("paid_with") != Some("both") });
     }
+    // Its `notice` explains the prices with every call. Nobody wants that in a conversation, and a session
+    // would keep it: `paid` says all that is needed.
 }
 
 impl Decoder for Reader {

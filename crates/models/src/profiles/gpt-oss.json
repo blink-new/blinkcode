@@ -11,7 +11,7 @@
   "edit": "replace",
   "output_tokens": 32768,
   "system_midway": false,
-  "review": true,
+  "review": false,
   "tool_call_marks": ["<|channel|>commentary"],
   "think_tags": false
 }

@@ -28,9 +28,28 @@ pub struct PlanCredits(pub f64);
 impl fmt::Display for PlanCredits {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Rounded down: a call needs at least one whole credit.
-        let shown = (self.0 * 10.0).floor() / 10.0;
-        write!(f, "{shown} plan credit{}", if shown == 1.0 { "" } else { "s" })
+        let tenths = (self.0 * 10.0).floor() as i64;
+        let rest = match tenths.unsigned_abs() % 10 {
+            0 => String::new(),
+            rest => format!(".{rest}"),
+        };
+        let sign = if tenths < 0 { "-" } else { "" };
+        let end = if tenths == 10 { "" } else { "s" };
+        write!(f, "{sign}{}{rest} plan credit{end}", with_commas(tenths.unsigned_abs() / 10))
     }
+}
+
+/// `1,026,521`.
+fn with_commas(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// What `GET /key` says.
@@ -85,7 +104,7 @@ impl KeyInfo {
 pub struct Credits {
     /// The AI balance: pays the provider's list price.
     pub balance: Dollars,
-    /// Used when the balance can't pay, at a higher rate and with a least charge for each call.
+    /// Used when the balance can't pay, at a higher rate.
     pub plan_credits: PlanCredits,
 }
 
@@ -101,6 +120,70 @@ impl Credits {
     /// A call needs money in the balance, or at least one plan credit.
     pub fn can_pay(&self) -> bool {
         self.balance.0 > 0.0 || self.plan_credits.0 >= 1.0
+    }
+}
+
+/// How often the credits of a plan are new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Every {
+    Week,
+    Month,
+}
+
+/// The credits that come with a plan, as `GET /api/v1/plan` says it. What the service doesn't say is
+/// `None`: an older one leaves out everything from `credits_limit` on.
+///
+/// The day on which the subscription renews is left out on purpose. A yearly plan renews in months while
+/// its credits are new every month.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Plan {
+    /// Such as `Max 30,000`.
+    pub name: Option<String>,
+    /// The size of the plan as it is sold, for its name. What can be spent is `credits_limit`: credits
+    /// that were carried over make it larger, and a trial has less.
+    pub credits: Option<PlanCredits>,
+    pub every: Option<Every>,
+    /// What can be spent until the credits are new. See [`Self::allowance`].
+    pub credits_limit: Option<PlanCredits>,
+    /// Of `credits_limit`, since it was new.
+    pub credits_used: Option<PlanCredits>,
+    /// When the credits are new again, as the service writes it. `None` also when they won't be, because
+    /// a payment is due or the plan ends before.
+    pub credits_reset_at: Option<String>,
+    /// What is left beside the allowance, such as a bonus. [`Credits::plan_credits`] has both together,
+    /// so it says nothing about the allowance.
+    pub credits_extra: Option<PlanCredits>,
+}
+
+impl Plan {
+    /// The limit and what is used of it, for a bar. `None` unless the service says both: the size of the
+    /// plan never stands in for the limit.
+    pub fn allowance(&self) -> Option<(PlanCredits, PlanCredits)> {
+        self.credits_limit.filter(|limit| limit.0 > 0.0).zip(self.credits_used)
+    }
+
+    /// `Some(None)` is the Free plan, which has no allowance for a model here.
+    pub(crate) fn read(answer: &Value) -> Option<Option<Self>> {
+        let plan = answer.get("plan")?.as_object()?;
+        let text = |name: &str| plan.get(name)?.as_str().map(str::to_owned);
+        let credits = |name: &str| plan.get(name).and_then(number).map(PlanCredits);
+        if text("id").as_deref() == Some("free") {
+            return Some(None);
+        }
+        let every = match plan.get("credits_every").and_then(Value::as_str) {
+            Some("week") => Some(Every::Week),
+            Some("month") => Some(Every::Month),
+            _ => None,
+        };
+        Some(Some(Self {
+            name: text("name"),
+            credits: credits("credits"),
+            every,
+            credits_limit: credits("credits_limit"),
+            credits_used: credits("credits_used"),
+            credits_reset_at: text("credits_reset_at"),
+            credits_extra: credits("credits_extra"),
+        }))
     }
 }
 
@@ -151,9 +234,9 @@ impl Standing {
     pub fn advice(&self, hosts: &Hosts) -> Option<String> {
         let credits = self.credits.filter(|credits| credits.balance.0 <= 0.0 && credits.can_pay())?;
         Some(format!(
-            "Your AI balance is empty, so {} pay. An agent uses them up quickly, because each call costs at \
-             least 0.1. The AI balance pays the provider's own price: {}",
-            credits.plan_credits,
+            "Your AI balance is empty, so your plan credits pay: {} left. They pay 3.33 times the provider's \
+             price, and the AI balance pays the provider's own: {}",
+            with_commas(credits.plan_credits.0 as u64),
             self.add_money_page(hosts)
         ))
     }
@@ -199,25 +282,25 @@ impl NextStep {
 impl fmt::Display for NextStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SignIn => f.write_str("Sign in again: /login, or `blinkcode login`."),
+            Self::SignIn => f.write_str("Sign in again with /login or `blinkcode login`"),
             Self::ChoosePlan { page } => {
                 write!(f, "The Free plan can't run models here. Choose a plan: {page}")
             }
             Self::OtherModel { page } => {
-                write!(f, "Pick another model with /model, or choose a bigger plan: {page}")
+                write!(f, "Choose another model with /model or upgrade your plan: {page}")
             }
             Self::AddMoney { page } => write!(f, "Add money to your AI balance: {page}"),
-            Self::AskOwner { again_at: None } => f.write_str("An owner of the workspace can change this."),
+            Self::AskOwner { again_at: None } => f.write_str("A workspace owner can change this"),
             Self::AskOwner { again_at: Some(when) } => {
                 write!(
                     f,
-                    "The limit of this key is used up. It starts again at {when}, or an owner can raise it."
+                    "This key has reached its limit. It resets at {when}, or a workspace owner can raise it."
                 )
             }
             Self::ApproveKey => f.write_str(
-                "Allow this key on this network, by the email you got or in the console. Then try again.",
+                "Approve this key for this network from the email or in the console. Then try again.",
             ),
-            Self::TryAgain => f.write_str("Try again in a moment."),
+            Self::TryAgain => f.write_str("Try again in a moment"),
         }
     }
 }

@@ -23,7 +23,7 @@ pub(crate) use lock::Lock;
 pub(crate) use reader::Paths;
 pub use reader::SessionReader;
 pub(crate) use replay::visible;
-pub use replay::{AgentLeft, Replay, Spent};
+pub use replay::{AgentLeft, CommandLeft, Replay, Spent};
 pub(crate) use writer::remove;
 pub use writer::{Appended, OutputFile, SaveProblem, SessionWriter};
 
@@ -101,6 +101,8 @@ pub enum EventKind {
     State,
     /// A step of a swarm.
     Swarm,
+    /// A goal, or one more round of it.
+    Goal,
 }
 
 impl EventKind {
@@ -118,6 +120,7 @@ impl EventKind {
             Usage,
             State,
             Swarm,
+            Goal,
         ];
         all.get(usize::from(byte)).copied()
     }

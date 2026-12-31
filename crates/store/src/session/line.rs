@@ -140,14 +140,18 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         | "plan_proposed"
         | "plan_answered"
         | "folder_changed"
+        | "own_started"
         | "withheld"
-        | "goal"
         | "goal_ended"
         | "scheduled"
         | "unscheduled"
+        | "background_started"
+        | "background_finished"
+        | "background_left"
         | "permission_requested"
         | "permission_resolved" => EventKind::State,
         "swarm" => EventKind::Swarm,
+        "goal" => EventKind::Goal,
         _ => EventKind::Other,
     }
 }
@@ -173,14 +177,18 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         | EventBody::PlanProposed { .. }
         | EventBody::PlanAnswered { .. }
         | EventBody::FolderChanged { .. }
+        | EventBody::OwnStarted { .. }
         | EventBody::Withheld { .. }
-        | EventBody::Goal { .. }
         | EventBody::GoalEnded { .. }
         | EventBody::Scheduled { .. }
         | EventBody::Unscheduled { .. }
+        | EventBody::BackgroundStarted { .. }
+        | EventBody::BackgroundFinished { .. }
+        | EventBody::BackgroundLeft { .. }
         | EventBody::PermissionRequested { .. }
         | EventBody::PermissionResolved { .. } => EventKind::State,
         EventBody::Swarm(_) => EventKind::Swarm,
+        EventBody::Goal { .. } => EventKind::Goal,
         _ => EventKind::Other,
     }
 }

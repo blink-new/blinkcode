@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_api::{Confinement, ToolContext, ToolError};
+use blinkcode_api::{Confinement, ToolContext, ToolError, holds_a_home};
 
 use crate::{
     place::{Folder, Place},
@@ -68,11 +68,11 @@ impl Shared {
             if places.get(index) != Some(path) {
                 let path = path.display();
                 return Err(ToolError::Failed(format!(
-                    "{path} leads somewhere else than when this call was allowed. Nothing was done; call again."
+                    "{path} points to a different location than it did at approval, so nothing ran. Try the call again."
                 )));
             }
             if is_hidden(path, self.confinement(path.real(), context)) {
-                return Err(ToolError::Failed(format!("{} may not be read.", path.display())));
+                return Err(ToolError::Failed(format!("Read access denied for {}", path.display())));
             }
         }
         Ok(places)
@@ -113,7 +113,11 @@ pub fn absolute(given: &str, folder: &Path) -> Result<PathBuf, ToolError> {
     let path = match text.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => match std::env::home_dir() {
             Some(home) => home.join(rest.trim_start_matches(['/', '\\'])),
-            None => return Err(ToolError::Failed("`~` is unknown here, use the full path".into())),
+            None => {
+                return Err(ToolError::Failed(
+                    "Can't find the home folder for `~`. Use the full path.".into(),
+                ));
+            }
         },
         _ => folder.join(text),
     };
@@ -236,7 +240,7 @@ fn similar(path: &Place, folder: &Path, project: &Path, confinement: &Confinemen
         let alike = names.iter().filter(|(there, _)| alike(there, name));
         found.extend(alike.map(|(there, _)| folder.join(there)));
     }
-    if found.is_empty() {
+    if found.is_empty() && !holds_a_home(project) {
         let until = Instant::now() + TIME_TO_LOOK;
         let wanted = squeeze(name);
         let mut elsewhere: Vec<PathBuf> =

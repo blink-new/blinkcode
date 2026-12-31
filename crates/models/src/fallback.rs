@@ -92,7 +92,8 @@ impl ModelClient for Fallback {
             }
             let answer = self.ask(place.at, &request).await;
             if let Err(Refused { error, no_such_model, .. }) = &answer {
-                if *no_such_model || error.retry_after().is_some_and(|wait| wait > LONG_WAIT) {
+                let is_gone = *no_such_model || matches!(error, ModelError::NotRunning { .. });
+                if is_gone || error.retry_after().is_some_and(|wait| wait > LONG_WAIT) {
                     place.failures = PATIENCE;
                 } else if let ModelError::Offline { .. } = error {
                     // The next one is just as far away.

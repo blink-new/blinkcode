@@ -51,9 +51,9 @@ pub(crate) struct InCopy {
 impl Permissions for InCopy {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
         match self.judge(request) {
-            Verdict::Ask { reason, .. } if request.mode == PermissionMode::DontAsk => {
-                Verdict::Deny { reason: format!("It would need a yes, and this mode asks nobody. {reason}") }
-            }
+            Verdict::Ask { reason, .. } if request.mode == PermissionMode::DontAsk => Verdict::Deny {
+                reason: format!("This needs approval, and this mode doesn't ask for it. {reason}"),
+            },
             verdict => verdict,
         }
     }

@@ -6,11 +6,13 @@ use serde::Deserialize;
 use crate::{
     choices::{self, Choice},
     diff::Diff,
-    format,
+    look::{
+        frame::{self, ledger},
+        signs::VERBS,
+    },
     question::fold,
     style::{SOFT, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::{VERBS, ledger},
 };
 
 /// Something a project brings that runs, opens or pays for something.
@@ -64,6 +66,7 @@ pub struct Question {
     at: Option<usize>,
     /// Those that got a yes of their own.
     trusted: Vec<usize>,
+    /// Pages scrolled in what would run.
     pub scroll: usize,
 }
 
@@ -78,14 +81,11 @@ pub enum Outcome {
 
 /// The one line that says so, wherever the person is.
 pub fn notice(held: &HeldBack) -> String {
-    let (what, are) = match held.things.len() {
-        1 => ("1 thing".to_owned(), "is"),
-        count => (format!("{count} things"), "are"),
+    let (what, are, them) = match held.things.len() {
+        1 => ("1 item".to_owned(), "is", "it"),
+        count => (format!("{count} items"), "are", "them"),
     };
-    format!(
-        "{what} this project would run {are} off. /trust shows {}",
-        if are == "is" { "it" } else { "them" }
-    )
+    format!("{what} from this project {are} off until you trust {them} · /trust")
 }
 
 impl Question {
@@ -142,21 +142,39 @@ impl Question {
     }
 
     fn title(&self) -> String {
-        match (self.at, self.held.things.as_slice()) {
-            (Some(at), things) => format!("Trust this? {} of {}", at + 1, things.len()),
-            (None, [_]) => "This project brings something that would run".to_owned(),
-            (None, things) => format!(
-                "This project brings {} that would run",
-                format::plural(things.len(), "thing", "things")
+        let things = &self.held.things;
+        let count = things.len();
+        if let Some(at) = self.at {
+            return format!("Trust this? {} of {count}", at + 1);
+        }
+        match things.as_slice() {
+            [one] if one.kind == "Hook" => "This project has a hook that runs on its own".into(),
+            [one] if one.kind == "Server" => "This project has a server that runs on its own".into(),
+            [one] => format!(
+                "Trust this project's {}?",
+                match one.kind.as_str() {
+                    "Status" => "status line".into(),
+                    "Rights" => "permissions".into(),
+                    "" => "settings".into(),
+                    kind => kind.to_ascii_lowercase(),
+                }
             ),
+            _ if things.iter().all(|thing| matches!(thing.kind.as_str(), "Hook" | "Server")) => {
+                format!("This project has {count} hooks or servers that run on their own")
+            }
+            _ => format!("Review {count} settings from this project"),
         }
     }
 
     /// The rows of the screen, and which of them carries the mark of the chosen action.
     pub fn rows(&self, selected: usize, armed: bool, width: usize, height: usize) -> (Vec<Line>, usize) {
         let mut out = vec![Line::new(&text::shorten(&self.title(), width), TEXT.bold())];
-        let what = if self.is_about_one() { "It is off" } else { "They are off" };
-        out.push(Line::new(&text::shorten(&format!("{what}. Everything else works meanwhile"), width), SOFT));
+        let what = if self.is_about_one() {
+            "It's off until you trust it"
+        } else {
+            "They're off until you trust them"
+        };
+        out.push(Line::new(&text::shorten(&format!("{what}. Everything else still works."), width), SOFT));
         out.push(Line::default());
         let shown = match self.at {
             Some(at) => self.held.things.get(at..=at).unwrap_or_default(),
@@ -170,11 +188,13 @@ impl Question {
             thing.rows(width, &mut body);
         }
         let choices = self.choices();
-        let room = height.saturating_sub(out.len() + 1 + choices.len()).max(1);
+        let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
+        let room = height.saturating_sub(out.len() + 1 + choices.len() + keys).max(1);
         out.extend(fold(body, room, self.scroll, width));
         out.push(Line::default());
         let mark = out.len() + selected;
         out.extend(choices::rows(&choices, selected, armed, width));
+        choices::end(&mut out, choices::keys("choose", "leave", armed, width), height);
         (out, mark)
     }
 }
@@ -182,7 +202,7 @@ impl Question {
 impl Held {
     pub fn rows(&self, width: usize, out: &mut Vec<Line>) {
         let name = Line::new(&text::shorten(&text::exact(&self.name), width / 3), SOFT);
-        let indent = Line::new(&" ".repeat(VERBS), TEXT);
+        let indent = frame::indent();
         // The whole command, however long: what is cut off is what could hurt.
         let one_line = text::exact(&self.what).replace('\n', " ");
         let room = width.saturating_sub(VERBS + name.width() + 2);
@@ -204,7 +224,8 @@ impl Held {
 impl HeldFile {
     pub fn rows(&self, width: usize, out: &mut Vec<Line>) {
         let diff = self.change.as_deref().map(|change| Diff::parse(&self.path, change));
-        let mut result = Line::new(if self.is_new { "new  " } else { "changed since your yes  " }, SOFT);
+        let mut result =
+            Line::new(if self.is_new { "new  " } else { "changed since you trusted it  " }, SOFT);
         match &diff {
             Some(diff) => result.push_line(&diff.summary()),
             None => result.push("not text", WARN),
@@ -269,8 +290,9 @@ mod tests {
                 assert!(rows[mark].text.contains("Leave them off"));
                 seen += &text(&rows);
             }
-            for at in 0..6 {
-                assert!(seen.contains(&format!("format-{at}.sh")), "{at} at {width}x{height}");
+            let (all, _) = Question::new(held(6)).rows(0, true, width, 10_000);
+            for row in all.iter().filter(|row| !row.text.contains("enter choose")) {
+                assert!(seen.contains(row.text.trim_end()), "{} at {width}x{height}", row.text);
             }
         }
     }

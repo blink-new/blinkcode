@@ -29,10 +29,10 @@ use crate::{
     agent::{Agent, from_program},
     asides::RunLimits,
     compaction::ask_beside,
-    crew::{Crew, TASK},
+    crew::{Crew, TASK, ended_with_the_program},
     goal::{self, After, Pursuit},
     hooks::{Exports, HookSet},
-    host::{AgentHost, Input, Shared, Wanted},
+    host::{AgentHost, Asking, Input, Shared, Wanted},
     lock,
     meter::Meter,
     outbox::Outbox,
@@ -165,6 +165,10 @@ pub struct Resume {
     pub agents: u64,
     /// The same agents one by one.
     pub crew: Vec<EarlierAgent>,
+    /// Background commands that ran when the program ended, and nobody has heard of that yet.
+    pub commands: Vec<EarlierCommand>,
+    /// What the person ran before the first prompt, and what it printed. The model reads it with that prompt.
+    pub own: Vec<(String, String)>,
     /// Its last swarm, which can go on.
     pub swarm: Option<Swarm>,
     /// It was held in another program, so its model has not read `opening`. It goes in front of
@@ -188,6 +192,15 @@ pub struct EarlierAgent {
     pub model: String,
     /// False for one that was at work when the program ended.
     pub is_done: bool,
+}
+
+/// A background command that the program before this one started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierCommand {
+    pub id: String,
+    pub title: String,
+    /// It may still run, without anybody watching it. Any other ended with that program.
+    pub goes_on: bool,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -252,10 +265,12 @@ impl Session {
             cwd: options.cwd.clone(),
             attended: options.attended,
             is_alone: AtomicBool::new(false),
+            is_prepared: AtomicBool::new(false),
             mode: Mutex::new(mode),
             may_bypass: mode == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
+            asking: Asking::default(),
             last_request: AtomicU64::new(0),
             parts,
         });
@@ -307,6 +322,11 @@ impl Session {
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
             host.tell_cut_off(&resume.crew);
+            host.tell_own(&resume.own);
+            if let Some(text) = ended_with_the_program(&resume.commands) {
+                host.emit(EventBody::Notice { text });
+            }
+            agent.earlier = resume.commands;
             agent.resume(resume.messages, resume.turn);
             agent.opening_due |= resume.needs_opening;
         }
@@ -363,10 +383,20 @@ impl Session {
         }
     }
 
+    /// Tells everybody something about the session that didn't happen in it.
+    pub fn tell(&self, body: EventBody) {
+        self.shared.outbox.emit(None, body);
+    }
+
     /// The next event, or `None` after the session has ended. Can be dropped and called again
     /// without losing one.
     pub async fn next_event(&self) -> Option<Event> {
         self.shared.outbox.next().await
+    }
+
+    /// Takes the keys of this session out of text that didn't come through it, such as a saved output.
+    pub fn masker(&self) -> Masker {
+        self.shared.masker.clone()
     }
 
     /// The settings changed: these hooks count from now on.
@@ -551,7 +581,7 @@ impl Desk {
                 let report = lock(&shared.usage).clone();
                 self.host.emit(EventBody::Usage { report });
             }
-            Command::Context => match &self.resting {
+            Command::Context => match &mut self.resting {
                 Some(agent) => agent.show_filling(),
                 // It looks before its next request.
                 None => self.host.deliver(Input::Look),
@@ -642,6 +672,11 @@ impl Desk {
                     EventBody::Rewound { files, .. } => files.clone(),
                     _ => Vec::new(),
                 };
+                // Before a goal was set there was none, or another one. That rests, as after a new start.
+                let text = |goal: &Option<Pursuit>| goal.as_ref().map(|goal| goal.goal.text.clone());
+                if conversation && text(&self.goal) != now.goal.as_ref().map(|goal| goal.text.clone()) {
+                    (self.goal, self.goal_rests) = (now.goal.clone().map(Pursuit::new), true);
+                }
                 shared.outbox.pass_on(event);
                 if !changed.is_empty() {
                     shared.evidence.changed();
@@ -724,11 +759,12 @@ impl Desk {
         if self.host.has_look() {
             agent.show_filling();
         }
-        let changes = self.schedules.turn_ended(outcome, &agent.history.last_answer());
+        let (answer, why) = (agent.history.last_answer(), agent.last_error.clone().unwrap_or_default());
+        let changes = self.schedules.turn_ended(outcome, &answer, &why);
         self.host.purses.limit_round(None);
         self.host.shared.is_alone.store(false, Ordering::Relaxed);
         self.tell(Ok(changes));
-        let next = self.after_goal_round(outcome, &agent.history.last_answer());
+        let next = self.after_goal_round(outcome, &answer, &why);
         self.resting = Some(agent);
         self.held = outcome != TurnOutcome::Done;
         self.take_in_own();
@@ -765,7 +801,7 @@ impl Desk {
                     request.messages.push(Arc::new(Message { role: Role::User, parts: parts.into() }));
                     let info = host.shared.parts.catalog.info(&request.model);
                     let size = estimate_request(&request);
-                    ask_beside(&host, &info, request, size).await
+                    ask_beside(&host, &info, request, (size, 0)).await
                 }
                 None => Err("there is no conversation yet".into()),
             };
@@ -793,10 +829,11 @@ impl Desk {
     fn hear_goal(&mut self, words: &str) {
         let is_running = self.goal.as_ref().is_some_and(|goal| goal.is_running);
         match (goal::wish(words), &mut self.goal) {
+            ("help", _) => self.say(&goal::how()),
             ("" | "stop" | "go on", None) => self.say("There is no goal. Set one: /goal all tests pass"),
             ("", Some(goal)) => {
                 let goal = goal.goal.clone();
-                self.host.emit(EventBody::Goal { goal });
+                self.host.emit(EventBody::Goal { goal, begins: false });
             }
             ("stop", Some(_)) if is_running => {
                 let prompts = self.host.interrupt();
@@ -807,7 +844,7 @@ impl Desk {
             ("go on", Some(goal)) => {
                 goal.go_on(self.host.shared.evidence.now());
                 self.goal_rests = false;
-                self.begin_round();
+                self.begin_round(false);
             }
             (_, Some(_)) if !self.goal_rests => {
                 self.say("There is a goal already. End it first: /goal stop");
@@ -816,16 +853,16 @@ impl Desk {
                 Err(problem) => self.say(&problem),
                 Ok(goal) => {
                     (self.goal, self.goal_rests) = (Some(goal), false);
-                    self.begin_round();
+                    self.begin_round(true);
                 }
             },
         }
     }
 
     /// Shows the goal with its limits, and starts a round unless another turn runs.
-    fn begin_round(&mut self) {
+    fn begin_round(&mut self, begins: bool) {
         let Some(goal) = &self.goal else { return };
-        self.host.emit(EventBody::Goal { goal: goal.goal.clone() });
+        self.host.emit(EventBody::Goal { goal: goal.goal.clone(), begins });
         if self.running.is_none() {
             let words = goal.round("");
             self.start_round(words);
@@ -842,28 +879,33 @@ impl Desk {
     }
 
     /// The words for the next round, when a turn has ended and there is a goal to work on.
-    fn after_goal_round(&mut self, outcome: TurnOutcome, answer: &str) -> Option<String> {
+    fn after_goal_round(&mut self, outcome: TurnOutcome, answer: &str, why: &str) -> Option<String> {
         let goal = self.goal.as_mut().filter(|_| !self.goal_rests)?;
         if !goal.is_running {
             // The person asked for something in between, and the goal goes on after it. When that didn't come to
             // its end, neither does the goal go on by itself.
             let (end, reason) = match outcome {
                 TurnOutcome::Done => return Some(goal.round("")),
-                TurnOutcome::Interrupted => (GoalEnd::Stopped, "you stopped it"),
-                TurnOutcome::Failed => (GoalEnd::Failed, "the turn before its next round failed"),
-                TurnOutcome::TurnLimit | TurnOutcome::BudgetLimit => {
-                    (GoalEnd::Limit, "the turn before its next round reached a limit")
+                TurnOutcome::Interrupted => (GoalEnd::Stopped, "you stopped it".into()),
+                TurnOutcome::Failed => {
+                    (GoalEnd::Failed, format!("the turn before its next round failed: {why}"))
+                }
+                TurnOutcome::BudgetLimit => {
+                    (GoalEnd::Limit, format!("the turn before its next round met a limit. {why}"))
+                }
+                TurnOutcome::TurnLimit => {
+                    (GoalEnd::Limit, "the turn before its next round reached its limit of steps".into())
                 }
             };
-            self.end_goal(end, reason.into(), false);
+            self.end_goal(end, reason, false);
             return None;
         }
         let now_known = self.host.shared.evidence.standing_since(goal.since);
-        let after = goal.after(outcome, answer, &now_known);
+        let after = goal.after(outcome, answer, &now_known, why);
         match after {
             After::Round(words) => {
                 let goal = goal.goal.clone();
-                self.host.emit(EventBody::Goal { goal });
+                self.host.emit(EventBody::Goal { goal, begins: false });
                 Some(words)
             }
             After::End { end, reason, proved } => {

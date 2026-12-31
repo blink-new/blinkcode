@@ -11,6 +11,17 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+/// Nothing of anybody's. While a command runs, the sandbox lays such folders where a file or folder is
+/// missing that nobody may make then.
+fn is_empty_folder(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none())
+}
+
+/// Whether something of somebody's is there, also a link that leads nowhere.
+pub(crate) fn is_there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() || !is_empty_folder(path))
+}
+
 /// What tells that a file changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stamp {
@@ -21,9 +32,10 @@ pub(crate) struct Stamp {
 }
 
 impl Stamp {
-    /// `None` when there is no such file.
+    /// `None` when there is no such file. An empty folder is none.
     pub fn of(path: &Path) -> Option<Self> {
-        fs::metadata(path).ok().map(|meta| Self::new(&meta))
+        let meta = fs::metadata(path).ok()?;
+        (!meta.is_dir() || !is_empty_folder(path)).then(|| Self::new(&meta))
     }
 
     fn new(meta: &fs::Metadata) -> Self {
@@ -59,7 +71,7 @@ impl Content {
     }
 }
 
-/// Reads the start of a file. Never waits for a pipe or a device, and reads again when the
+/// Reads the start of a file. An empty folder in its place counts as missing. Never waits for a pipe or a device, and reads again when the
 /// file changed meanwhile or the system was short of something for a moment.
 pub(crate) fn read(path: &Path, limit: u64) -> Result<Content, Unread> {
     let mut last = String::new();
@@ -76,8 +88,10 @@ pub(crate) fn read(path: &Path, limit: u64) -> Result<Content, Unread> {
                 }
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => return Err(Unread::Missing),
                 io::ErrorKind::PermissionDenied => {
-                    return Err(Unread::Unusable("you have no right to read it".into()));
+                    return Err(Unread::Unusable("permission denied when reading this file".into()));
                 }
+                // It can be gone again by now, too.
+                io::ErrorKind::InvalidInput if !is_there(path) => return Err(Unread::Missing),
                 io::ErrorKind::InvalidInput => return Err(Unread::Unusable(error.to_string())),
                 _ => last = error.to_string(),
             },
@@ -171,22 +185,37 @@ fn follow(path: &Path) -> io::Result<PathBuf> {
 
 /// How long one program may hold a lock before the others give up on it.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// No pause counts for more.
+const LONGEST_PAUSE: Duration = Duration::from_millis(50);
 
 /// Does something while no other program of ours does the same to `target`.
 pub(crate) fn locked<T>(data: &Path, target: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    locked_with(PATIENCE, data, target, work)
+    locked_with(PATIENCE, short_pause, data, target, work)
+}
+
+/// Gives how long it was, which can be more than was asked for.
+fn short_pause() -> Duration {
+    let start = Instant::now();
+    std::thread::sleep(Duration::from_millis(2));
+    start.elapsed()
+}
+
+/// The true name of a file, and where its lock is.
+fn lock_of(data: &Path, target: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let name = settled(&follow(target)?);
+    let lock = format!("{}.lock", &hash(name.to_string_lossy().as_bytes())[..16]);
+    Ok((name, data.join("locks").join(lock)))
 }
 
 fn locked_with<T>(
     patience: Duration,
+    mut pause: impl FnMut() -> Duration,
     data: &Path,
     target: &Path,
     work: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
-    let folder = data.join("locks");
-    fs::create_dir_all(&folder)?;
-    let name = settled(&follow(target)?);
-    let path = folder.join(format!("{}.lock", &hash(name.to_string_lossy().as_bytes())[..16]));
+    fs::create_dir_all(data.join("locks"))?;
+    let (name, path) = lock_of(data, target)?;
     let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
     // Whoever gets the lock marks the file with the time. As long as that changes the others get
     // on, however many there are, and it is worth to wait.
@@ -196,10 +225,8 @@ fn locked_with<T>(
         match lock.try_lock() {
             Ok(()) => break,
             Err(fs::TryLockError::WouldBlock) if waited < patience => {
-                let start = Instant::now();
-                std::thread::sleep(Duration::from_millis(2));
                 // A computer that sleeps or stands still is nobody's fault, so a pause counts little.
-                waited += start.elapsed().min(Duration::from_millis(50));
+                waited += pause().min(LONGEST_PAUSE);
                 let now = mark();
                 if now != seen {
                     (seen, waited) = (now, Duration::ZERO);
@@ -255,41 +282,54 @@ mod tests {
     use super::*;
 
     /// Many programs that each take a moment add up to more than one waits. As long as they get on,
-    /// nobody gives up; a program that sits on the lock is named.
+    /// nobody gives up; a program that sits on the lock is named. The pauses are the test's own, so it
+    /// makes no difference how busy the computer is.
     #[test]
     fn a_lock_is_waited_for_as_long_as_others_get_on() {
+        const TURNS: u64 = 12;
+        const PAUSES_IN_A_TURN: u64 = 5;
         let folder = tempfile::tempdir().unwrap();
         let (data, target) = (folder.path().join("data"), folder.path().join("file"));
-        let patience = Duration::from_millis(400);
-        let take = |work: Duration| {
-            locked_with(patience, &data, &target, || {
-                std::thread::sleep(work);
-                Ok(())
-            })
+        let path = lock_of(&data, &target).unwrap().1;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let hold = || {
+            let lock = File::create(&path).unwrap();
+            lock.try_lock().unwrap();
+            lock
         };
-        std::thread::scope(|scope| {
-            let all: Vec<_> = (0..12).map(|_| scope.spawn(|| take(Duration::from_millis(100)))).collect();
-            for one in all {
-                one.join().unwrap().unwrap();
+        // Longer than one turn and much shorter than all of them.
+        let patience = LONGEST_PAUSE * 8;
+
+        // Eleven others have it one after the other, and each marks the file when its turn begins.
+        let (mut held, mut pauses) = (Some(hold()), 0);
+        let others_get_on = || {
+            pauses += 1;
+            if pauses % PAUSES_IN_A_TURN == 0 {
+                let turn = pauses / PAUSES_IN_A_TURN;
+                match held.take().filter(|_| turn < TURNS) {
+                    Some(lock) => {
+                        lock.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(turn)).unwrap();
+                        held = Some(lock);
+                    }
+                    None => held = None,
+                }
             }
-        });
-        let (holds, held) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        std::thread::scope(|scope| {
-            let (data, target) = (&data, &target);
-            scope.spawn(move || {
-                locked_with(patience, data, target, || {
-                    holds.send(()).unwrap();
-                    released.recv().ok();
-                    Ok(())
-                })
-            });
-            held.recv().unwrap();
-            let refused = take(Duration::ZERO).unwrap_err();
-            assert!(refused.to_string().contains("another program is changing it"), "{refused}");
-            drop(release);
-        });
-        take(Duration::ZERO).unwrap();
+            // However long it really was, it counts no more than this.
+            LONGEST_PAUSE * 100
+        };
+        locked_with(patience, others_get_on, &data, &target, || Ok(())).unwrap();
+        assert_eq!(pauses, TURNS * PAUSES_IN_A_TURN);
+
+        let (held, mut pauses) = (hold(), 0);
+        let nothing_happens = || {
+            pauses += 1;
+            LONGEST_PAUSE
+        };
+        let refused = locked_with(patience, nothing_happens, &data, &target, || Ok(())).unwrap_err();
+        assert!(refused.to_string().contains("another program is changing it"), "{refused}");
+        assert_eq!(pauses, 8);
+        drop(held);
+        locked(&data, &target, || Ok(())).unwrap();
     }
 
     /// AGENT-287, AGENT-288: folders, pipes, devices and broken links never hold us up.
@@ -298,7 +338,8 @@ mod tests {
     fn strange_files_are_refused_at_once() {
         let folder = tempfile::tempdir().unwrap();
         let at = |name: &str| folder.path().join(name);
-        fs::create_dir(at("folder")).unwrap();
+        fs::create_dir_all(at("folder/inside")).unwrap();
+        fs::create_dir(at("empty")).unwrap();
         std::os::unix::fs::symlink("nowhere", at("broken")).unwrap();
         std::os::unix::fs::symlink("self", at("self")).unwrap();
         std::os::unix::fs::symlink("/dev/zero", at("zero")).unwrap();
@@ -307,6 +348,8 @@ mod tests {
             assert!(matches!(read(&at(name), 100), Err(Unread::Unusable(_))), "{name}");
         }
         assert_eq!(read(&at("none"), 100), Err(Unread::Missing));
+        assert_eq!(read(&at("empty"), 100), Err(Unread::Missing), "nothing of anybody's");
+        assert!(Stamp::of(&at("empty")).is_none() && Stamp::of(&at("folder")).is_some());
     }
 
     #[test]

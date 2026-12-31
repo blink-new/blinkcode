@@ -110,8 +110,8 @@ impl WebFetch {
 
 fn private(host: &str) -> ToolError {
     ToolError::Failed(format!(
-        "{host} is this machine or a private network, which WebFetch doesn't open. Use `curl` in Bash if the \
-         person wants that."
+        "WebFetch can't access {host} because it's on this computer or a private network. Use `curl` in Bash \
+         only if the user requested that access."
     ))
 }
 
@@ -145,10 +145,10 @@ impl Tool for WebFetch {
             None => {
                 let page = tokio::select! {
                     page = tokio::time::timeout(LONGEST, self.fetch(url.clone())) => page.map_err(|_| {
-                        ToolError::Failed(format!("{url} did not answer within {} s.", LONGEST.as_secs()))
+                        ToolError::Failed(format!("No response from {url} after {} s", LONGEST.as_secs()))
                     })??,
                     () = context.cancel.cancelled() => {
-                        return Err(ToolError::Interrupted("the page was not read".into()));
+                        return Err(ToolError::Interrupted("Page request interrupted".into()));
                     }
                 };
                 let mut kept = lock(&self.kept);
@@ -239,7 +239,7 @@ impl WebFetch {
         let status = response.status();
         if !status.is_success() {
             let hint = match status.as_u16() {
-                401 | 403 => " It wants a login, or no programs.",
+                401 | 403 => " The site requires sign-in or blocks automated requests.",
                 404 | 410 => " Check the address, or search for the page.",
                 429 => " It gets too many requests; try later.",
                 _ => "",
@@ -317,7 +317,7 @@ fn understand(
     }
     let base = url.clone();
     let page = guarded(move || super::page::read(&text, &base))
-        .ok_or_else(|| ToolError::Failed(format!("{url} is a page that can't be read.")))?;
+        .ok_or_else(|| ToolError::Failed(format!("Couldn't read the page at {url}")))?;
     let mut head = head;
     if !page.title.is_empty() {
         head.push_str(&format!("\nTitle: {}", page.title));

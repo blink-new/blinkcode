@@ -111,6 +111,9 @@ pub struct Dialect {
     pub late_tools: bool,
     /// Google and Amazon want the version of the Messages form in the body.
     pub version_in_body: Option<String>,
+    /// The server unpacks requests that came with gzip, up to this many bytes when unpacked. A longer
+    /// one goes as it is.
+    pub gzip_up_to: Option<usize>,
     /// Added to every request as it is.
     pub body: Map<String, Value>,
 }
@@ -136,6 +139,7 @@ impl fmt::Debug for Dialect {
             .field("eager_tools", &self.eager_tools)
             .field("late_tools", &self.late_tools)
             .field("version_in_body", &self.version_in_body)
+            .field("gzip_up_to", &self.gzip_up_to)
             .field("body_keys", &self.body.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -162,6 +166,7 @@ impl Default for Dialect {
             eager_tools: false,
             late_tools: false,
             version_in_body: None,
+            gzip_up_to: None,
             body: Map::new(),
         }
     }
@@ -250,6 +255,8 @@ pub struct Endpoint {
     /// Tells about a key, free of charge. For providers that show their list of models to everybody,
     /// so that reading it says nothing about the key.
     pub key_url: Option<String>,
+    /// The page where a person makes a key.
+    pub keys_page: Option<String>,
     pub key: Key,
     /// How long a key a program printed is used before it is asked again. Absent, five minutes.
     pub key_seconds: Option<u64>,
@@ -323,6 +330,7 @@ impl Default for Endpoint {
             models_url: None,
             key_url: None,
             keeps_nothing: false,
+            keys_page: None,
             key: Key::None,
             key_seconds: None,
             key_header: None,
@@ -385,7 +393,10 @@ impl Endpoint {
         self.key_url = None;
         // Whatever stands there now may read over the wish.
         self.dialect.zero_retention = false;
+        self.keys_page = None;
         self.generation_url = None;
+        // Whatever stands there now may not unpack.
+        self.dialect.gzip_up_to = None;
         self
     }
 
@@ -411,6 +422,12 @@ impl Endpoint {
     /// Whether it runs on this machine, as far as its address says.
     pub fn is_local(&self) -> bool {
         self.addresses().any(|url| url.contains("127.0.0.1") || url.contains("localhost"))
+    }
+
+    /// Whether whoever sits here has started the server, and can start it with a larger window. Blink is
+    /// never such a server, wherever its address leads.
+    pub fn is_started_here(&self) -> bool {
+        self.id != "blink" && self.is_local()
     }
 
     /// A server on this machine that wants no key belongs to whoever sits here. Nobody sends them a

@@ -20,8 +20,8 @@ pub async fn add(ground: &Ground<'_>, draft: &mut Draft) {
     draft.parts.model = Arc::new(Fallback::new(draft.handles.providers.clone(), found));
 }
 
-/// Those of the settings, each with the name its provider knows the model by, in their order. One that can't be used here is left out and named:
-/// it must not keep anybody from working with the first.
+/// Those of the settings, each with the name its provider knows the model by, in their order. One that can't
+/// be used here is left out and named: it must not keep anybody from working with the first.
 async fn find(
     cli: &RunArgs,
     config: &Config,
@@ -36,7 +36,7 @@ async fn find(
             let named = client.full_name(named);
             match config.policy().model(main, client.name_there(&named)) {
                 Ok(()) => found.push((client.clone(), named)),
-                Err(refusal) => notes.add(format!("{named} can't stand in: {refusal}")),
+                Err(refusal) => notes.set_up(format!("{named} can't stand in: {refusal}")),
             }
             continue;
         }
@@ -51,7 +51,7 @@ async fn find(
         };
         match usable.await {
             Ok(provider) => found.push((provider.client, provider.model)),
-            Err(failure) => notes.add(format!("{named} can't stand in: {}", failure.message)),
+            Err(failure) => notes.set_up(format!("{named} can't stand in: {}", failure.message)),
         }
     }
     found

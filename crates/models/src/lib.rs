@@ -41,5 +41,5 @@ pub use price::{Prices, Rates, Tier};
 pub use profile::{ChosenEffort, EditForm, Efforts, Profile, Replay, Temperature, Thinking};
 pub use providers::Providers;
 pub use reading::{decode, decode_pieces};
-pub use short::{full_name, short_names};
+pub use short::{RECOMMENDED, full_name, short_names};
 pub use sse::{EventTooLarge, MAX_EVENT_BYTES, SseEvent, SseReader};

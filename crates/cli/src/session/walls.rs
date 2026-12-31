@@ -13,6 +13,7 @@ use blinkcode_protocol::PermissionMode;
 use blinkcode_tools::{Formatters, Helper, lsp::Servers};
 
 use super::{
+    Note,
     extensions::is_own,
     trial::{SecondLook, Trial},
 };
@@ -135,8 +136,8 @@ impl Walls {
     pub fn needs_questions(&self) -> Option<&'static str> {
         let is_held = || self.is_on && self.why_unconfined().is_none() || is_in_a_container();
         (is_root() && !is_held()).then_some(
-            "As root, commands without questions only run in a sandbox or a container, and here is \
-             neither. Use another user, or another permission mode.",
+            "Running commands as root without approval requires a sandbox or container, and neither is available. \
+             Switch to another account or permission mode.",
         )
     }
 
@@ -193,7 +194,7 @@ impl Walls {
     pub fn held(&self, mode: PermissionMode, attended: bool) -> Held {
         let why = match self.confinement(mode, &Hold::sandbox(), &Closed::default()) {
             Ok(Confinement::Sandbox { .. }) => return Held::Sandbox,
-            Ok(Confinement::None) => "The sandbox is switched off in the settings.".into(),
+            Ok(Confinement::None) => "The sandbox is off in settings.".into(),
             Err(Refused::NeedsYes(why)) => why,
             Err(Refused::Never(why)) => return Held::NoneRuns(why),
         };
@@ -213,7 +214,7 @@ impl Walls {
             Hold::Outside if self.may_leave => return Ok(Confinement::None),
             Hold::Outside => {
                 return Err(Refused::Never(
-                    "The settings let no command run outside the sandbox (`sandbox.allowUnconfined`).".into(),
+                    "Settings block all commands outside the sandbox (`sandbox.allowUnconfined`).".into(),
                 ));
             }
             Hold::Sandbox { .. } if !self.is_on => return Ok(Confinement::None),
@@ -223,7 +224,7 @@ impl Walls {
             return Err(if self.may_leave {
                 Refused::NeedsYes(why.to_owned())
             } else {
-                Refused::Never(format!("{why} The settings let none run without the sandbox."))
+                Refused::Never(format!("{why} Settings block all commands without a sandbox."))
             });
         }
         let mut writable = vec![self.outputs.clone()];
@@ -297,19 +298,38 @@ fn is_below(path: &Path, places: &[PathBuf]) -> bool {
     places.iter().any(|place| path.starts_with(place) || known.starts_with(real(place)))
 }
 
-/// Settings that only open something, and don't. The person must not count on them.
-pub fn without_effect(config: &Config) -> Vec<String> {
+/// Settings that do nothing. Who wants to close something with one must hear that it stays open.
+/// One that only opens something can wait.
+pub fn without_effect(config: &Config) -> Vec<Note> {
     let network = &config.settings().sandbox.network;
     let mut told = Vec::new();
-    if (SandboxNetwork { unix_sockets: Vec::new(), ..network.clone() }) != SandboxNetwork::default() {
-        told.push("sandbox.network has no effect in this version, except for unixSockets.".to_owned());
+    let mut tell = |text: String, speaks_up| told.push(Note { text, speaks_up });
+    config.idle_settings().into_iter().for_each(|idle| tell(idle.says(), idle.is_relied_on));
+    let closes =
+        [("deniedDomains", !network.denied_domains.is_empty()), ("local", network.local == Some(false))];
+    for (name, _) in closes.into_iter().filter(|(_, is_set)| *is_set) {
+        tell(
+            format!(
+                "sandbox.network.{name} has no effect in this version. A command in the sandbox has no \
+                 network at all, and one that you let out of it reaches everything."
+            ),
+            true,
+        );
+    }
+    let opens = SandboxNetwork {
+        allowed_domains: network.allowed_domains.clone(),
+        local: network.local.filter(|is_open| *is_open),
+        ..SandboxNetwork::default()
+    };
+    if opens != SandboxNetwork::default() {
+        tell("sandbox.network has no effect in this version, except for unixSockets.".to_owned(), false);
     }
     for name in ["readable", "network.unixSockets"] {
         let of_project = places_of(config, name, |level| !is_own(level), &|text| text.into());
         if !of_project.is_empty() {
-            told.push(format!(
-                "sandbox.{name} counts only in your own settings, not in a file of the project."
-            ));
+            let text =
+                format!("sandbox.{name} counts only in your own settings, not in a file of the project.");
+            tell(text, false);
         }
     }
     told

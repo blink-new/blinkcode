@@ -1,0 +1,229 @@
+//! The modes at the screen: which ones there are for whom, and what is said about each.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't read its events should fail")]
+
+mod support;
+
+use blinkcode_protocol::{Command, PermissionMode};
+use blinkcode_tui::{App, Code, Effect, Key, Options};
+use serde_json::json;
+use support::*;
+
+fn starts_with(mode: &str) -> Person {
+    let mut person = Person::new();
+    person.sees(
+        None,
+        json!({"type": "session_started", "session_id": "ses_1", "cwd": "/work/shop", "model": "a/big",
+            "permission_mode": mode, "version": "0"}),
+    );
+    person
+}
+
+fn status(mode: &str, sandbox: bool) -> String {
+    let mut person = starts_with(mode);
+    person.size = (140, 40);
+    person.app.set_sandbox(sandbox);
+    person.types("/status");
+    person.press(Code::Enter)
+}
+
+/// F20: the sandbox can be left with approval in these modes.
+#[test]
+fn status_explains_approval_for_sandboxed_commands() {
+    for mode in ["default", "accept-edits", "auto"] {
+        let page = status(mode, true);
+        assert!(
+            page.contains("On · commands write only to allowed folders unless you or a rule approve more"),
+            "{page}"
+        );
+    }
+}
+
+/// F20: full access can leave the sandbox without asking.
+#[test]
+fn status_explains_full_access() {
+    let page = status("bypass", true);
+    assert!(
+        page.contains("On · commands can leave it without asking, if your settings allow (full access)"),
+        "{page}"
+    );
+}
+
+/// F20: Plan mode limits writes even inside the sandbox.
+#[test]
+fn status_explains_plan_mode() {
+    let page = status("plan", true);
+    assert!(page.contains("On · commands write only to a temporary folder"), "{page}");
+}
+
+/// F20: Allowed only requires a rule instead of asking.
+#[test]
+fn status_explains_allowed_only() {
+    let page = status("dont-ask", true);
+    assert!(page.contains("On · only a rule lets commands leave it"), "{page}");
+}
+
+/// F20: a missing sandbox takes precedence over the permission mode.
+#[test]
+fn status_explains_an_unavailable_sandbox() {
+    for mode in ["default", "bypass"] {
+        let page = status(mode, false);
+        assert!(page.contains("Off · any command that runs can change anything you can"), "{page}");
+    }
+}
+
+/// So many times Shift+Tab, and what each of them asks for.
+fn round(person: &mut Person, times: usize) -> Vec<PermissionMode> {
+    let next = |_| {
+        person.press(Key { shift: true, ..Key::new(Code::Tab) });
+        let Some(Command::SetPermissionMode { mode }) = person.sent().pop() else { panic!("no mode") };
+        person.sees(None, json!({"type": "permission_mode_changed", "mode": mode}));
+        mode
+    };
+    (0..times).map(next).collect()
+}
+
+/// F-0416, TUI-275: one key leads out of full access, and the same key leads back. Whoever didn't start
+/// with it finds it nowhere.
+#[test]
+fn full_access_is_there_for_who_started_with_it() {
+    use PermissionMode::{AcceptEdits, Auto, Bypass, Default, Plan};
+    let mut person = starts_with("bypass");
+    assert!(person.types("/mode ").contains("Full access    Doesn't ask"), "{}", person.screen());
+    assert_eq!(person.screen().lines().filter(|line| line.contains("in use")).count(), 1);
+    person.ctrl('u');
+    assert_eq!(round(&mut person, 6), [Default, AcceptEdits, Plan, Auto, Bypass, Default]);
+
+    let mut person = starts_with("default");
+    assert_eq!(round(&mut person, 5), [AcceptEdits, Plan, Auto, Default, AcceptEdits]);
+    assert!(!person.types("/mode ").contains("Full access"), "{}", person.screen());
+}
+
+/// A session that began with full access in an earlier program goes on without it, when the person
+/// didn't ask for it again.
+#[test]
+fn an_earlier_start_with_full_access_counts_no_more() {
+    let mut person = starts_with("bypass");
+    let now = json!({"seq": 0, "at": 0, "type": "permission_mode_changed", "mode": "default"});
+    person.app.event(serde_json::from_value(now).unwrap());
+    assert!(!round(&mut person, 5).contains(&PermissionMode::Bypass));
+    assert!(!person.types("/mode ").contains("Full access"), "{}", person.screen());
+}
+
+/// What the company forbids is in no round and in no list, also for who started with full access.
+#[test]
+fn a_forbidden_mode_stays_forbidden() {
+    let mut person = starts_with("bypass");
+    let forbidden_modes = vec![PermissionMode::Bypass, PermissionMode::Auto];
+    person.app =
+        App::new(Options { model: "a/big".into(), still: true, forbidden_modes, ..Options::default() });
+    person.sees(
+        None,
+        json!({"type": "session_started", "session_id": "ses_1", "cwd": "/work/shop", "model": "a/big",
+            "permission_mode": "bypass", "version": "0"}),
+    );
+    let modes = round(&mut person, 4);
+    assert!(!modes.contains(&PermissionMode::Bypass) && !modes.contains(&PermissionMode::Auto), "{modes:?}");
+    let screen = person.types("/mode ");
+    assert!(!screen.contains("Full access   ") && !screen.contains("Auto mode   "), "{screen}");
+}
+
+/// The words say what really happens, and that depends on whether commands have a sandbox. All of it can
+/// be read in a window of 80 columns.
+#[test]
+fn a_mode_says_what_it_does_with_commands() {
+    let mut person = starts_with("bypass");
+    person.size = (80, 24);
+    let with = person.types("/mode ");
+    for words in [
+        "Asks before edits, commands run sandboxed",
+        "Edits the project, commands run sandboxed",
+        "Proposes a plan without making changes",
+        "Works in the sandbox, asks to leave it",
+        "Commands run sandboxed, edits need a rule",
+        "Doesn't ask, even to leave the sandbox",
+    ] {
+        assert!(with.contains(words), "{words}: {with}");
+    }
+    assert!(with.contains("leave the sandbox   in use"), "{with}");
+    person.ctrl('u');
+    person.app.set_sandbox(false);
+    let without = person.types("/mode ");
+    assert!(
+        !without.contains("sandboxed") && without.contains("Asks before edits and commands"),
+        "{without}"
+    );
+}
+
+/// The names on the screen are the ones that are typed: a row that is taken stands in the prompt by its
+/// name, and the words of the settings still find it.
+#[test]
+fn a_mode_has_one_name_everywhere() {
+    let mut person = starts_with("default");
+    assert!(!person.types("/mo").contains("accept-edits"), "{}", person.screen());
+    person.ctrl('u');
+    assert!(person.types("/mode accept e").contains("Accept edits   "), "{}", person.screen());
+    assert!(person.press(Code::Tab).contains("/mode Accept edits"), "{}", person.screen());
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::SetPermissionMode { mode: PermissionMode::AcceptEdits }]);
+    assert!(person.types("/mode dont-a").contains("Allowed only   "), "{}", person.screen());
+}
+
+/// Opens the list of a row of `/config`, types these words and presses Enter.
+fn chooses(person: &mut Person, row: &str, typed: &str) {
+    person.types("/config");
+    person.press(Code::Enter);
+    while !person.screen().lines().any(|line| line.contains('›') && line.contains(row)) {
+        person.press(Code::Down);
+    }
+    person.waits(2_000);
+    person.press(Code::Enter);
+    person.types(typed);
+    person.waits(2_000);
+    person.press(Code::Enter);
+}
+
+fn saves(person: &mut Person) -> Vec<String> {
+    let effects = person.app.take_effects().into_iter();
+    effects
+        .filter_map(|effect| match effect {
+            Effect::Save { key, value } => Some(format!("{key}={value}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// F-0099: a choice on the page of the settings is kept once the engine has taken it over, and not before. One
+/// that it refuses is never written, also not by the next change.
+#[test]
+fn a_choice_is_kept_once_it_counts() {
+    let mut person = starts_with("default");
+    chooses(&mut person, "Mode ", "bypass");
+    assert_eq!((person.sent(), saves(&mut person)), (vec![], vec![]), "{}", person.screen());
+
+    let mut person = starts_with("default");
+    chooses(&mut person, "Mode ", "auto");
+    assert_eq!(person.sent(), [Command::SetPermissionMode { mode: PermissionMode::Auto }]);
+    assert!(saves(&mut person).is_empty(), "the engine hasn't said yes yet");
+    person.sees(None, json!({"type": "permission_mode_changed", "mode": "auto"}));
+    assert_eq!(saves(&mut person), ["permissions.defaultMode=auto"]);
+
+    // Refused, and the same mode comes later in another way.
+    let mut person = starts_with("default");
+    chooses(&mut person, "Mode ", "accept");
+    person.sees(None, json!({"type": "notice", "text": "The permission mode stays as it was."}));
+    round(&mut person, 1);
+    assert_eq!(saves(&mut person), Vec::<String>::new());
+
+    // The level of thinking waits for the same yes.
+    let mut person = starts_with("default");
+    chooses(&mut person, "Thinking", "low");
+    assert!(saves(&mut person).is_empty(), "the engine hasn't taken it over yet");
+    person.sees(None, json!({"type": "effort_changed", "effort": "low"}));
+    assert_eq!(saves(&mut person), ["effort=low"]);
+
+    // What counts already is only kept.
+    let mut person = starts_with("auto");
+    chooses(&mut person, "Mode ", "auto");
+    assert_eq!(saves(&mut person), ["permissions.defaultMode=auto"]);
+}

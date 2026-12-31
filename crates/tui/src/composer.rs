@@ -90,6 +90,7 @@ enum Last {
     #[default]
     Other,
     Typing,
+    Cutting,
 }
 
 /// A draft as it stands in a file.
@@ -303,6 +304,11 @@ impl Composer {
         }
     }
 
+    /// The cursor stays behind this place, or at the end when the text ends before it.
+    pub fn hold_behind(&mut self, from: usize) {
+        self.now.cursor = self.now.cursor.max(from).min(self.now.text().len());
+    }
+
     /// Take the text for sending. The next prompt starts with a clean slate.
     pub fn take(&mut self) -> Vec<Part> {
         let parts = self.parts();
@@ -377,6 +383,23 @@ impl Composer {
         self.insert_chip(chip);
     }
 
+    /// Put another one below this one, with its pastes and pictures.
+    pub fn append(&mut self, other: &Self) {
+        self.change(Last::Other);
+        self.now.cursor = self.now.text().len();
+        if !self.is_empty() {
+            self.insert(&"\n".into());
+        }
+        let mut from = 0;
+        for (at, letter) in other.text().char_indices() {
+            let Some(chip) = other.chip(letter) else { continue };
+            self.insert(&other.now.words.slice(from..at));
+            self.insert_chip(chip.clone());
+            from = at + letter.len_utf8();
+        }
+        self.insert(&other.now.words.slice(from..other.text().len()));
+    }
+
     fn insert_chip(&mut self, chip: Chip) {
         let number = FIRST_CHIP + self.chips.len() as u32;
         if let Some(letter) = char::from_u32(number).filter(|_| number <= LAST_CHIP) {
@@ -425,6 +448,13 @@ impl Composer {
 
     /// Returns false when the key means nothing to an editor.
     pub fn key(&mut self, key: Key) -> bool {
+        self.key_behind(key, 0)
+    }
+
+    /// The same, and a key that cuts back by words or by the line leaves what stands before `from`, as long as
+    /// there is something behind it.
+    pub fn key_behind(&mut self, key: Key, from: usize) -> bool {
+        let from = if from < self.now.cursor { from } else { 0 };
         let Key { code, ctrl, alt, shift, .. } = key;
         match (code, ctrl, alt) {
             (Code::Char(letter), false, false) => self.type_text(letter.encode_utf8(&mut [0; 4])),
@@ -438,10 +468,10 @@ impl Composer {
             (Code::Char('j'), true, false) => self.type_text("\n"),
             (Code::Backspace, false, false) | (Code::Char('h'), true, false) => self.delete(self.left()),
             (Code::Delete, false, false) | (Code::Char('d'), true, false) => self.delete(self.right()),
-            (Code::Backspace, _, _) => self.kill(self.word_left()),
-            (Code::Char('w'), true, false) => self.kill(self.blank_left()),
+            (Code::Backspace, _, _) => self.kill(self.word_left().max(from)),
+            (Code::Char('w'), true, false) => self.kill(self.blank_left().max(from)),
             (Code::Delete, _, _) | (Code::Char('d'), false, true) => self.kill(self.word_right()),
-            (Code::Char('u'), true, false) => self.kill(self.line_start(self.now.cursor)),
+            (Code::Char('u'), true, false) => self.kill(self.line_start(self.now.cursor).max(from)),
             (Code::Char('k'), true, false) => {
                 let end = self.line_end(self.now.cursor);
                 // At the end of a line it joins the next one.
@@ -451,8 +481,9 @@ impl Composer {
                 self.change(Last::Other);
                 self.insert(&self.cut.clone());
             }
-            (Code::Char('_' | '-'), true, false) if !shift => self.undo(),
-            (Code::Char('z'), true, true) | (Code::Char('_' | '-'), true, _) => self.redo(),
+            // A modern terminal names the key that is held, and on most keyboards `_` is `-` with Shift.
+            (Code::Char('_' | '-'), true, _) => self.undo(),
+            (Code::Char('z'), true, true) => self.redo(),
             (Code::Left, false, false) | (Code::Char('b'), true, false) => self.go(self.left()),
             (Code::Right, false, false) | (Code::Char('f'), true, false) => self.go(self.right()),
             (Code::Left, _, _) | (Code::Char('b'), false, true) => self.go(self.word_left()),
@@ -481,12 +512,18 @@ impl Composer {
         }
     }
 
-    /// Delete, and keep it for Ctrl+Y.
+    /// Delete, and keep it for Ctrl+Y. Cuts in a row are one, in the order in which they stood there.
     fn kill(&mut self, to: usize) {
         let (from, to) = (self.now.cursor.min(to), self.now.cursor.max(to));
         if from != to {
-            self.cut = self.now.words.slice(from..to);
+            let cut = self.now.words.slice(from..to);
+            let before =
+                if self.last == Last::Cutting { std::mem::take(&mut self.cut) } else { Words::default() };
+            let (mut first, second) = if self.now.cursor == from { (before, cut) } else { (cut, before) };
+            first.push(&second);
+            self.cut = first;
             self.delete(if self.now.cursor == from { to } else { from });
+            self.last = Last::Cutting;
         }
     }
 
@@ -598,6 +635,15 @@ impl Composer {
             .graphemes(true)
             .fold(0, |col, cluster| col + self.width_of(cluster, col));
         (col, at)
+    }
+
+    /// At most so many rows, those around the cursor, and its column and row in them.
+    pub fn rows_at_cursor(&mut self, width: usize, most: usize) -> ((usize, usize), Vec<Line>) {
+        let drawn = self.rows(width);
+        let (col, row) = self.place(&drawn);
+        let most = most.max(1);
+        let from = (row + 1).saturating_sub(most);
+        ((col, row - from), drawn.into_iter().skip(from).take(most).map(|row| row.line).collect())
     }
 
     /// Lay the text out. Always at least one row, and a last one for a cursor after the edge.
@@ -764,6 +810,27 @@ mod tests {
         assert_eq!(composer.full_text(), "/pictures/one.png", "TUI-201: one key makes it text again");
     }
 
+    /// TUI-268
+    #[test]
+    fn two_become_one_with_their_pastes_and_pictures() {
+        let image = |name: &str| Chip::image(name, &format!("/pictures/{name}"), "image/png", name.into());
+        let mut first = with("look ");
+        first.attach(image("one.png"));
+        let mut second = with("read ");
+        second.paste(&"line\n".repeat(30));
+        second.attach(image("two.png"));
+        second.type_text(" now");
+        first.append(&second);
+        first.type_text("!");
+        assert_eq!(first.for_editor(), "look [image one.png]\nread [pasted 30 lines][image two.png] now!");
+        let pictures = first.parts().into_iter().filter_map(|part| match part {
+            Part::Image { data, .. } => Some(data),
+            _ => None,
+        });
+        assert_eq!(pictures.collect::<Vec<_>>(), ["one.png", "two.png"]);
+        assert_eq!(first.words().pieces().iter().filter(|(_, is_brought)| *is_brought).count(), 1);
+    }
+
     /// TUI-235, TUI-236
     #[test]
     fn undo_takes_back_one_action_at_a_time() {
@@ -793,6 +860,35 @@ mod tests {
         }
         composer.redo();
         assert_eq!(composer.text(), "");
+    }
+
+    /// As in a shell: cuts in a row come back together, and anything else in between begins a new one.
+    #[test]
+    fn cuts_in_a_row_are_one() {
+        let mut composer = with("one two three");
+        ctrl(&mut composer, 'w');
+        ctrl(&mut composer, 'w');
+        assert_eq!(composer.text(), "one ");
+        ctrl(&mut composer, 'y');
+        assert_eq!(composer.text(), "one two three");
+        // Before the cursor and behind it, each at its own side.
+        composer.go(4);
+        ctrl(&mut composer, 'w');
+        ctrl(&mut composer, 'k');
+        assert_eq!(composer.text(), "");
+        ctrl(&mut composer, 'y');
+        assert_eq!(composer.text(), "one two three");
+        ctrl(&mut composer, 'w');
+        press(&mut composer, Code::Left);
+        ctrl(&mut composer, 'w');
+        ctrl(&mut composer, 'y');
+        assert_eq!(composer.text(), "one two ", "only the last one");
+        // Each of them is still a step to take back.
+        ctrl(&mut composer, 'w');
+        assert_eq!(composer.text(), "one  ");
+        ctrl(&mut composer, 'w');
+        composer.undo();
+        assert_eq!(composer.text(), "one  ");
     }
 
     /// TUI-231

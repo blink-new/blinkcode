@@ -110,7 +110,7 @@ impl Takeover {
             && let Some(store) = &self.store
             && let Err(error) = store.decline(&offered.from)
         {
-            say(inbox, format!("Your answer could not be saved, so you will be asked again: {error}"));
+            say(inbox, format!("Couldn't save your answer: {error}. Blink Code will ask again."));
         }
         self.too_late();
     }
@@ -154,7 +154,7 @@ impl Takeover {
         if let Some(store) = &self.store
             && let Err(error) = store.taken_over(&offered.from)
         {
-            say(inbox, format!("It could not be saved that you took this over: {error}"));
+            say(inbox, format!("Couldn't save the takeover: {error}"));
         }
         Some((ready.started, Command::Prompt { parts: words(&offered.from) }))
     }

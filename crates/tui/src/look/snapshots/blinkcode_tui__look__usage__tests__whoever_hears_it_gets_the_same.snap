@@ -1,0 +1,10 @@
+---
+source: crates/tui/src/look/usage.rs
+expression: "read_out(&usage(Some(account())), &meter(19_000)).join(\"\\n\")"
+---
+Paid by: Blink Max
+Plan credits: 38% used, 930 of 1,500 left, resets Jan 14
+Extra: 40 credits
+Context: 10% full, 19k of 200k
+This session: 0.8 credits, 6 prompts, 3m 05s
+Last 7 days: 18.1 credits, Model One 71%, Model Two 29%

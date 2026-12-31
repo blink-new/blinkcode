@@ -24,7 +24,7 @@ blinkcode-store.workspace = true
 blinkcode-tools = { path = "../tools" }
 blinkcode-tui.workspace = true
 blinkcode-update.workspace = true
-clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage", "wrap_help"] }
 clap_complete = { version = "4.6.12", default-features = false }
 crossterm = "0.29"
 ignore = "0.4"
@@ -34,6 +34,7 @@ serde.workspace = true
 serde_json.workspace = true
 similar = "3.3"
 tempfile.workspace = true
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
@@ -46,6 +47,7 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 base64 = "0.23"
 blinkcode-sandbox = { path = "../sandbox" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+blinkcode-permissions = { path = "../permissions" }
 blinkcode-testkit.workspace = true
 flate2 = "1"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }

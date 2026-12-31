@@ -14,6 +14,7 @@ cargo run -p xtask -- ledger              # which features and edge cases a test
 ```
 
 `scripts/dev/box-setup.sh` prepares a fresh Linux machine and creates `tester`, a user without any login.
+**Only for a machine you throw away: it deletes every login on it.** It refuses to run on any other.
 
 ## Layout
 
@@ -50,7 +51,7 @@ Add a row when you add a crate. Dependencies point one way: front ends → engin
 
 **A feature is done when its own end-to-end test passes.**
 - Test the real binary: `FakeModel` answers, `Terminal` types and reads the screen. Unit tests come on top; they don't replace it.
-- No test calls a paid model, needs a login, or reads the real home folder. Give each its own temporary home.
+- No test calls a paid model, needs a login, or reads the real home folder or the keychain. Give each its own temporary home. A build for tests stops before the real keychain; `Stage` gives it none, or a stand-in.
 - A bug fix starts with a test that fails.
 - Never weaken, skip or delete a test to get to green. Never use a fixed sleep: wait for a condition.
 - Name what a test proves in the comment above it: `/// F-0112, AGENT-315`. [docs/parity.md](docs/parity.md) has the lists; which rows are proved is worked out from the tests.
@@ -75,6 +76,8 @@ Add a row when you add a crate. Dependencies point one way: front ends → engin
 
 ## Pull requests
 
+- What people notice gets its lines in a file of its own in [changes](changes/README.md), and never in `CHANGELOG.md`.
+- No path of your own computer in a file or in the message of a commit: `/home/dev/…` stands for anybody's. CI refuses a name that `main` doesn't have.
 - One feature or fix, with its test. Branch names describe the change: `feat/session-resume`, `fix/sse-split-utf8`.
 - The title says what a user gets, in the form `feat(tui): …` or `fix(models): …`.
 - The body says what changed, how it was proved, and what is left out. A change to the screen shows it.

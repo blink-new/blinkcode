@@ -213,6 +213,44 @@ async fn an_agent_in_the_background_reports_once_and_wakes_the_model() {
     assert_eq!(stage.requests().len(), 5, "one report, one more turn");
 }
 
+/// The person speaks while two agents work. The model reads it at once, and both agents go on and report.
+#[tokio::test]
+async fn nobody_waits_for_agents_to_be_heard() {
+    let gate = Arc::new(Notify::new());
+    let two = json!({"prompt": "slow dig"}).to_string();
+    let other = json!({"prompt": "slow walk"}).to_string();
+    let stage = stage([call(&[("t1", "Task", &two), ("t2", "Task", &other)]), say("Blue.")]);
+    stage.model.answer_all_else(say("I see."));
+    let stage = stage.with(FakeTool::echo("Read").reads().waits_for(&gate));
+    for (words, end) in [("slow dig", "gold"), ("slow walk", "a mile")] {
+        when(&stage, words, [call(&[("r", "Read", "{}")]), say(end)]);
+    }
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let begins =
+        |body: &EventBody| matches!(body, EventBody::ToolStarted { call, .. } if call.name == "Read");
+    wait_for(&session, "the first", begins).await;
+    wait_for(&session, "the second", begins).await;
+    session.send(prompt_of("What colour is it?")).await;
+    // Neither agent is done when this turn ends.
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    let of_main = requests_with(&stage, "go");
+    let last = of_main[1].messages.last().unwrap().plain_text();
+    assert!(last.contains("What colour is it?"), "{last}");
+    let before = format!("{:?}", of_main[1].messages);
+    assert_eq!(before.matches("so it goes on in the background").count(), 2, "{before}");
+    assert!(!before.contains("gold") && !before.contains("a mile"), "{before}");
+    gate.notify_waiters();
+    for _ in 0..2 {
+        let is_done = |body: &EventBody| matches!(body, EventBody::AgentFinished { .. });
+        wait_for(&session, "a report", is_done).await;
+    }
+    session.idle().await;
+    let all: String =
+        requests_with(&stage, "go").last().unwrap().messages.iter().map(|m| m.plain_text()).collect();
+    assert!(all.contains("gold") && all.contains("a mile"), "{all}");
+}
+
 /// CC-704, AGENT-086, AGENT-088, AGENT-083
 #[tokio::test]
 async fn an_agent_can_be_stopped_and_gone_on_with() {
@@ -235,6 +273,7 @@ async fn an_agent_can_be_stopped_and_gone_on_with() {
     session.send(Command::AgentStop { agent_id: "a1".into() }).await;
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Done, "only the agent stopped");
+    assert_eq!(stopped(&events).len(), 2, "its command, and the call that started it");
     let main: Vec<ModelRequest> = requests_with(&stage, "\ngo");
     let stopped = &results(&main[1])[0];
     assert!(stopped.is_error && text_of(stopped).contains("was stopped by the person"));

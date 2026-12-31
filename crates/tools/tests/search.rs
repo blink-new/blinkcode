@@ -140,7 +140,10 @@ async fn hidden_folders_are_not_searched() {
     assert!(!bench.ok("Grep", json!({"pattern": "run"})).await.contains("secrets"));
     assert!(!bench.ok("Glob", json!({"pattern": "*.rs"})).await.contains("secrets"));
     assert!(
-        bench.err("Grep", json!({"pattern": "run", "path": "secrets"})).await.contains("may not be read")
+        bench
+            .err("Grep", json!({"pattern": "run", "path": "secrets"}))
+            .await
+            .contains("Read access denied for")
     );
 }
 
@@ -164,6 +167,43 @@ async fn a_search_passes_over_single_files() {
     assert!(named.contains("run"), "the call names it, so that was asked about: {named}");
     let names = bench.ok("Glob", json!({"pattern": "**/*"})).await;
     assert!(names.contains(".env") && !names.contains("refused.rs"), "{names}");
+}
+
+/// Rules name real paths, and a project can be reached through a link.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_is_left_out_stays_out_behind_a_link() {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = std::sync::Arc::clone(&asked);
+    let mut bench = Bench::with(move |options| {
+        options.passes_over = std::sync::Arc::new(move |_, _| {
+            let seen = std::sync::Arc::clone(&seen);
+            Box::new(move |path| {
+                seen.lock().unwrap().push(path.to_owned());
+                path.ends_with("src/refused.rs")
+            })
+        });
+    });
+    for file in ["src/main.rs", "src/refused.rs", "src/closed/key.rs"] {
+        bench.write(file, "run\n");
+    }
+    let real = bench.root().canonicalize().unwrap().join("src");
+    std::os::unix::fs::symlink(&real, bench.root().join("way")).unwrap();
+    bench.confinement = bench.confined();
+    let Confinement::Sandbox { unreadable, .. } = &mut bench.confinement else { unreachable!() };
+    unreadable.push(real.join("closed"));
+    for place in ["src", "way"] {
+        for (name, input) in [
+            ("Grep", json!({"pattern": "run", "path": place})),
+            ("Glob", json!({"pattern": "**/*.rs", "path": place})),
+        ] {
+            let found = bench.ok(name, input).await;
+            assert!(found.contains("main.rs"), "{name} in {place}: {found}");
+            assert!(!found.contains("refused") && !found.contains("key"), "{name} in {place}: {found}");
+        }
+    }
+    let asked = asked.lock().unwrap();
+    assert!(asked.iter().all(|path| path.starts_with(&real)), "only real paths: {asked:?}");
 }
 
 /// STATE-100, STATE-102, SAFE-115

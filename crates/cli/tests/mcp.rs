@@ -8,15 +8,6 @@ use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
 
-/// A program that is an MCP server. The word after it says how it behaves.
-fn test_server() -> String {
-    let test = std::env::current_exe().unwrap();
-    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
-    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
-    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
-    found.to_str().unwrap().to_owned()
-}
-
 fn servers(all: &[(&str, &str)]) -> String {
     let entries: serde_json::Map<String, Value> = all
         .iter()
@@ -93,15 +84,15 @@ async fn many_tools_are_named_and_loaded_when_they_are_needed() {
     assert!(names(&asked[3]).contains(&"mcp__big__tool_9"), "a call is enough to load one");
 }
 
-/// F-0208: a large set-up is named with its size at the first start, and then only when it grows.
-/// Ours stays small.
+/// F-0208: our own part of a request stays small, and what the person's adds is said only to
+/// somebody who asks. See `lived_in.rs` for that.
 #[tokio::test]
-async fn the_first_start_says_what_your_own_set_up_costs() {
+async fn our_own_part_is_small_and_a_large_set_up_is_no_news() {
     // Without a count of tokens, which would have to fit each request.
     let hello = || {
         Reply::chunks(vec![json!({"choices": [{"delta": {"content": "Hello."}, "finish_reason": "stop"}]})])
     };
-    let stage = Stage::new((0..5).map(|_| hello())).await;
+    let stage = Stage::new((0..2).map(|_| hello())).await;
     let ours = stage.run(&["-p", "hi"]).await;
     assert_eq!(ours.stderr, "", "nothing to say about an empty project");
     let first = stage.asked()[0].clone();
@@ -109,14 +100,8 @@ async fn the_first_start_says_what_your_own_set_up_costs() {
         estimate_tokens(&first["messages"].to_string()) + estimate_tokens(&first["tools"].to_string());
     assert!(tokens < 4_000, "{tokens} tokens");
 
-    let config = servers(&[("big", "many")]);
-    let args = ["-p", "hi", "--mcp-config", &config];
-    let told = stage.run(&args).await.stderr;
-    assert!(told.contains("Your own set-up adds about") && told.contains("the MCP server big 2"), "{told}");
-    assert_eq!(stage.run(&args).await.stderr, "", "once is enough");
     stage.write("AGENTS.md", &"Always say hello. ".repeat(900));
-    let told = stage.run(&args).await.stderr;
-    assert!(told.contains("AGENTS.md") && told.contains("the MCP server big 2"), "{told}");
+    let args = ["-p", "hi", "--mcp-config", &servers(&[("big", "many")])];
     assert_eq!(stage.run(&args).await.stderr, "");
 }
 
@@ -130,8 +115,8 @@ async fn a_bad_server_holds_nothing_up() {
     let args = ["-p", "go", "--mcp-config", &bad.to_string()];
     let ended = stage.run(&args).await;
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Here.\n"), "{}", ended.stderr);
-    assert!(ended.stderr.contains("MCP server mute still starts"), "{}", ended.stderr);
-    assert!(ended.stderr.contains("MCP server gone could not be started"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("MCP server mute is starting"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("MCP server gone couldn't start"), "{}", ended.stderr);
     assert!(names(&stage.asked()[0]).contains(&"mcp__good__echo"));
 }
 

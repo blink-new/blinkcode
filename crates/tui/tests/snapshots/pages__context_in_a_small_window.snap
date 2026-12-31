@@ -1,0 +1,27 @@
+---
+source: crates/tui/tests/pages.rs
+expression: person.screen()
+---
+
+    B   Blink Code   ~/code/orders
+
+
+        Context                                deepseek-v4
+
+        In use        █████████░░░░░░░░░░░░░░░   39% full
+                      76k of 200k, summarized at 180k
+
+        Context       % of the 76k in use
+        Tool results    44k    58%
+        Instructions    12k    16%   AGENTS.md
+        Conversation   9.5k    12%   answers 8.2k
+        MCP servers    6.4k     8%   mcp|github
+        Blink Code     3.2k     4%
+        Skills          500    <1%   names of your skills
+        Attached        100    <1%   pictures
+
+        • /compact makes about 47k tokens of room and
+
+        ↑↓ scroll    d every part    esc back     5 more ↓
+
+        deepseek-v4  ▸▸ Ask first on           39% context

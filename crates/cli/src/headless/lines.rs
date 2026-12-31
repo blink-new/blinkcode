@@ -105,7 +105,7 @@ fn is_urgent(command: &Command) -> bool {
 /// A line, and whether it is a prompt with a turn of its own.
 fn read(line: &str) -> Result<(Order, bool), String> {
     let line: Value =
-        serde_json::from_str(line).map_err(|error| format!("A line on stdin is not valid JSON: {error}"))?;
+        serde_json::from_str(line).map_err(|error| format!("Invalid JSON on stdin: {error}"))?;
     if line["type"] != "user" {
         let command = serde_json::from_value(line.clone())
             .map_err(|error| format!("A line on stdin is no command: {error}"))?;

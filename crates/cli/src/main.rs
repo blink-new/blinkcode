@@ -12,7 +12,9 @@ mod doctor;
 mod exit;
 mod first;
 mod headless;
+mod help;
 mod host;
+mod import;
 mod interactive;
 mod login;
 mod logout;
@@ -21,6 +23,7 @@ mod out;
 mod plan_credits;
 mod plugin;
 mod presence;
+mod provider_check;
 mod provider_key;
 mod purge;
 mod report;
@@ -34,10 +37,11 @@ mod uninstall;
 mod update;
 mod usage;
 mod whose_key;
+mod without_blink;
 
 use std::path::PathBuf;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use exit::Exit;
 use headless::args::RunArgs;
 
@@ -49,7 +53,6 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (early preview)");
 #[command(
     name = "blinkcode",
     version = VERSION,
-    disable_help_subcommand = true,
     args_conflicts_with_subcommands = true,
     after_help = headless::args::EXIT_CODES
 )]
@@ -68,43 +71,48 @@ struct Arguments {
 /// One line for each command. Its arguments are defined in its own file.
 #[derive(Subcommand)]
 enum Command {
-    /// Sign in with your browser, or with a key
+    /// Sign in with a browser or API key
     Login(login::Arguments),
-    /// Forget a sign-in on this computer
+    /// Remove a saved sign-in from this computer
     Logout(logout::Arguments),
-    /// Show, list and switch sign-ins
+    /// View and switch saved sign-ins
     Auth(auth::Arguments),
-    /// Show your plan, balance and limits, and what was spent
+    /// Show your plan, AI balance, limits and spending
     Usage(usage::Arguments),
-    /// Check the installation, settings, network and sign-in; it changes nothing
+    /// Check your installation, settings, network and sign-in without changing anything
     Doctor(doctor::Arguments),
-    /// List the models you can use, each with its window and price
+    /// List available models, context windows and prices
     Models(models::Arguments),
-    /// Add, list and sign in to MCP servers, which give the agent more tools
+    /// Manage MCP servers and their tools
     Mcp(servers::command::Arguments),
-    /// Drive sessions from another program, with JSON messages over stdin and stdout
+    /// Control sessions with JSON messages over stdin and stdout
     AppServer,
-    /// Let a fresh agent look at a change: what isn't committed, a branch, a commit or a pull request
+    /// Ask a new agent to review uncommitted changes, a branch, a commit or a pull request
     Review(Box<review::Arguments>),
-    /// Print a script with which your shell completes our commands and options
+    /// Generate a shell completion script
     Completion(completion::Arguments),
-    /// Destroy a copy of your project, and see undo bring it back
+    /// Try undo by deleting and restoring a copy of your project
     Dare(dare::Arguments),
-    /// Install, switch, update and remove plugins, and add places to get them from
+    /// Manage plugins and marketplaces
     #[command(alias = "plugins")]
     Plugin(plugin::Arguments),
-    /// Look for a new version, install it, or go back to the one before
+    /// Preview and import settings from OpenCode and Codex
+    Import(import::Arguments),
+    /// Check for updates, install a version or restore the previous one
     #[command(alias = "upgrade")]
     Update(update::Arguments),
-    /// Delete what is saved about one project: sessions, undo, notes and earlier prompts
+    /// Delete a project's saved sessions, undo history, notes and prompts
     Purge(purge::Arguments),
-    /// Report a problem: see all that would be sent, save it, or open the page with it
+    /// Preview a bug report, save it or open it in your browser
     Report(report::Arguments),
-    /// Remove Blink Code; your sessions and settings stay unless you say so
+    /// Uninstall Blink Code and keep sessions and settings by default
     Uninstall(uninstall::Arguments),
+    /// Show the version
+    #[command(hide = true)]
+    Version,
 }
 
-/// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
+/// `--version`, `--help` and `help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
     let given: Vec<_> = std::env::args_os().skip(1).collect();
     let is_plain = given.first().is_some_and(|first| !first.to_string_lossy().starts_with('-'));
@@ -112,16 +120,26 @@ fn main() -> Exit {
         && let command = Arguments::command()
         && let Some((typed, meant)) = typos::meant(
             &given,
-            command.get_subcommands().flat_map(clap::Command::get_name_and_visible_aliases),
+            command
+                .get_subcommands()
+                .filter(|command| !command.is_hide_set())
+                .flat_map(clap::Command::get_name_and_visible_aliases)
+                .chain(["help"]),
         )
     {
         out::error(&format!(
-            "There is no command {typed}. Did you mean `blinkcode {meant}`? To send the word to the agent, write \
+            "Unknown command {typed}. Try `blinkcode {meant}` or send the word to the agent with \
              `blinkcode -- {typed}`."
         ));
         return Exit::Usage;
     }
-    let arguments = Arguments::parse();
+    let matches = help::with(Arguments::command(), &given).get_matches();
+    let mut arguments = Arguments::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    if matches!(arguments.command, Some(Command::Version)) {
+        out::line(&format!("blinkcode {VERSION}"));
+        return Exit::Done;
+    }
+    arguments.screen.word_waits = typos::is_one_word(&given);
     if let Some(folder) = &arguments.folder
         && let Err(error) = std::env::set_current_dir(folder)
     {
@@ -150,9 +168,12 @@ fn main() -> Exit {
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
         Some(Command::Dare(arguments)) => dare::run(&arguments),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
+        Some(Command::Import(arguments)) => import::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Purge(arguments)) => purge::run(&arguments),
         Some(Command::Report(arguments)) => report::run(&arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
+        // It has answered above, before anything was read.
+        Some(Command::Version) => Exit::Done,
     }
 }

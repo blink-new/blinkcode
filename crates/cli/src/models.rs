@@ -58,7 +58,7 @@ pub fn run(arguments: &Arguments, usual: &RunArgs) -> Exit {
     })
 }
 
-fn is_free(model: &ModelInfo) -> bool {
+pub fn is_free(model: &ModelInfo) -> bool {
     model.prices.as_ref().is_none_or(|prices| prices.base == Rates::default())
 }
 

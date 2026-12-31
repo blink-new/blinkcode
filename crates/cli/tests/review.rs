@@ -5,7 +5,7 @@ mod support;
 
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
-use support::*;
+use support::{person::*, *};
 
 const FOUND: &str = "A date in the past gives a negative number.\n\n1. `dates.py:2`: days(3, 1) gives -2. Use abs().\n\nVERDICT: problems";
 const FINE: &str = "The change does what it says.\n\nVERDICT: ok";
@@ -119,6 +119,7 @@ async fn a_review_in_a_session_is_an_answer_like_any_other() {
     let stage = repository([Reply::text(FOUND), Reply::text("Repaired.")]).await;
     stage.write("AGENTS.md", "In a review, name every public function without a test.");
     stage.write("dates.py", BUG);
+    stage.has_models(&[(MODEL, 200_000), ("test/critic", 200_000)]);
     let settings = json!({"review": {"model": "test/critic"}}).to_string();
     let args = ["-p", "/review", "--output-format", "json", "--settings", &settings];
     let ended = stage.run(&args).await;
@@ -135,16 +136,37 @@ async fn a_review_in_a_session_is_an_answer_like_any_other() {
     assert_eq!(next["model"], MODEL);
 }
 
+/// F-0279: on the screen too, and a skill of the person with this name goes before ours.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_is_asked_for_on_the_screen() {
+    for (own, answer) in [(None, FOUND), (Some("Read it twice."), "I read it twice.")] {
+        let stage = repository([Reply::text(answer)]).await;
+        stage.write("dates.py", BUG);
+        if let Some(text) = own {
+            let folder = stage.home.path().join(".claude/skills/review");
+            std::fs::create_dir_all(&folder).unwrap();
+            let skill = format!("---\ndescription: How we review.\n---\n{text}\n");
+            std::fs::write(folder.join("SKILL.md"), skill).unwrap();
+        }
+        let terminal = open(&stage, ASKS, &[]);
+        terminal.wait_for("Ask first").unwrap();
+        say(&terminal, "/review");
+        terminal.wait_for(answer.lines().next().unwrap()).unwrap();
+        let asked = last_text(&stage.asked()[0]);
+        assert!(asked.contains(own.unwrap_or("+    return b - a")), "{asked}");
+    }
+}
+
 /// What can't be reviewed is said, and nothing is paid.
 #[tokio::test]
 async fn nothing_to_review_costs_nothing() {
     let stage = repository([]).await;
     let plain = Stage::new([]).await;
     for (ended, why) in [
-        (stage.run(&["review"]).await, "nothing changed since the last commit"),
+        (stage.run(&["review"]).await, "No changes since the last commit"),
         (stage.run(&["review", "--base", "nowhere"]).await, "no branch or commit \"nowhere\""),
         (stage.run(&["review", "--pr", "main"]).await, "is no pull request"),
-        (plain.run(&["review"]).await, "not in a Git repository"),
+        (plain.run(&["review"]).await, "isn't in a Git repository"),
     ] {
         assert_eq!(ended.code, Some(1), "{}", ended.stderr);
         assert!(ended.stderr.contains(why), "{}", ended.stderr);

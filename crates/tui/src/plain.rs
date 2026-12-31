@@ -5,28 +5,33 @@
 
 use std::{
     io::{self, BufRead, Write},
-    sync::mpsc,
+    sync::{Mutex, PoisonError, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use blinkcode_protocol::{
     Command, Decision, Event, EventBody, Message, OwnCommand, OwnEnd, Part, PermissionMode, PlanAnswer, Role,
-    Takeover,
+    Schedule, Takeover,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
 
 use crate::{
     commands::{self, Asked, BUILTINS},
-    format::{self, Spent},
-    plan,
+    format,
+    goals::{self, Goals},
+    look::{start::notes_in_words, usage::read_out},
+    meter::Meter,
+    own_folder::without_cd,
+    pages, plan,
     question::{Asker, Permission},
     takeover,
-    terminal::{Arrived, Ended, Inbox},
+    terminal::{Arrived, Ended, Host, Inbox},
     text,
     transcript::{describe, one_line},
     trust,
+    usage::Usage,
 };
 
 /// An answer that was begun before the question could be read isn't one.
@@ -54,16 +59,36 @@ enum Waiting {
 #[derive(Debug, Default)]
 pub struct Plain {
     waiting: Vec<Waiting>,
+    goals: Goals,
     asked_at: u64,
     titles: Vec<(String, String)>,
+    /// Where the session works.
+    folder: String,
+    /// Which call each open permission question is about.
+    asked_about: Vec<(String, String)>,
+    /// Calls the person said no to, or nothing until now.
+    declined: Vec<String>,
     out: Vec<String>,
     commands: Vec<Command>,
-    spent: Spent,
+    meter: Meter,
     last_answer: String,
     is_done: bool,
+    /// A list that only the program around it has.
+    wants: Option<Asked>,
     /// How many commands the person ran.
     own_count: u64,
     forbidden_modes: Vec<PermissionMode>,
+}
+
+/// With the sign at its end that a voice pauses at.
+fn sentence(text: &str) -> String {
+    if text.ends_with(['.', '!', '?', '…']) { text.to_owned() } else { format!("{text}.") }
+}
+
+/// The time that events carry.
+fn time_of_day() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(0)
 }
 
 impl Plain {
@@ -71,22 +96,47 @@ impl Plain {
         self.out.push(text.into());
     }
 
+    /// The newest call that runs and has this verb.
+    fn newest(&self, verb: &str) -> Option<String> {
+        self.titles.iter().rev().find(|(_, title)| title.starts_with(verb)).map(|(id, _)| id.clone())
+    }
+
     pub fn event(&mut self, event: &Event, now: u64) {
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
+        if let Some(said) = self.goals.hear(event) {
+            self.say(sentence(&said.text));
+        } else if let (EventBody::Goal { .. }, Some(progress)) = (&event.body, self.goals.progress(event.at))
+        {
+            // There is no row that shows it, so each round has a line.
+            self.say(sentence(&progress));
+        }
         match &event.body {
+            EventBody::GoalEnded { .. } => self.say("Your turn."),
             EventBody::MessageAdded { message } if message.role == Role::Assistant => {
                 self.answer(&who, message);
             }
+            EventBody::SessionStarted { cwd, .. } => self.folder.clone_from(cwd),
             EventBody::ToolStarted { call, title, .. } => {
-                let (verb, object) = describe(call, title);
+                let (verb, object) = describe(call, title, &self.folder);
                 self.say(format!("{who}{verb}: {object}"));
                 self.titles.push((call.id.clone(), format!("{verb} {object}")));
             }
-            EventBody::ToolFinished { call_id, result, duration_ms, .. } => {
+            EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 let at = self.titles.iter().position(|(id, _)| id == call_id);
                 let title = at.map(|at| self.titles.remove(at).1).unwrap_or_default();
-                if result.is_error {
+                if self.declined.contains(call_id) {
+                    self.declined.retain(|id| id != call_id);
+                    // It never started, so it can be without a title.
+                    self.say(match title.split(' ').next() {
+                        None | Some("") => format!("{who}Declined."),
+                        Some("Plan") => format!("{who}Plan not approved. Plan mode is still on."),
+                        Some("Ask") => format!("{who}Not answered: {title}"),
+                        Some(_) => format!("{who}Declined: {title}"),
+                    });
+                } else if display.as_ref().is_some_and(|display| display["stopped"] == true) {
+                    self.say(format!("{who}Stopped after {}: {title}", format::took(*duration_ms)));
+                } else if result.is_error {
                     self.say(format!("{who}Failed: {title}"));
                 } else if *duration_ms > 5_000 {
                     self.say(format!("{who}Done after {}: {title}", format::elapsed(*duration_ms)));
@@ -96,7 +146,7 @@ impl Plain {
                 self.say(format!("You run: {}. /stop stops it.", one_line(command)));
                 self.titles.push((id.clone(), one_line(command)));
             }
-            EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
+            EventBody::OwnFinished { id, how, exit_code, output, duration_ms, .. } => {
                 self.titles.retain(|(other, _)| other != id);
                 self.say(text::prose(output.trim_end()));
                 let took = format::took(*duration_ms);
@@ -125,11 +175,14 @@ impl Plain {
                     destructive: *destructive,
                     may_free_edits: false,
                     preview: None,
+                    is_new: false,
                 };
+                self.asked_about.push((request_id.clone(), call.id.clone()));
                 self.waiting.push(Waiting::Permission(Box::new(permission)));
                 self.ask_first(now, 1);
             }
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
+                self.declined.extend(self.newest("Ask "));
                 let (request_id, questions) = (request_id.clone(), questions.clone());
                 self.waiting.push(Waiting::Questions { request_id, questions, answers: Vec::new() });
                 self.ask_first(now, 1);
@@ -138,11 +191,25 @@ impl Plain {
                 let mut lines = vec!["The plan:".to_owned()];
                 lines.extend(text::prose(plan.trim()).lines().map(str::to_owned));
                 self.waiting.push(Waiting::Plan { request_id: request_id.clone(), lines });
+                self.declined.extend(self.newest("Plan "));
                 self.ask_first(now, 1);
             }
             EventBody::PlanAnswered { request_id, .. }
             | EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => {
+                if let EventBody::PermissionResolved { allowed: false, by, .. } = &event.body
+                    && by.starts_with("person")
+                    && let Some((_, call)) = self.asked_about.iter().find(|(id, _)| id == request_id)
+                {
+                    self.declined.push(call.clone());
+                }
+                let given = match &event.body {
+                    EventBody::QuestionAnswered { .. } => self.newest("Ask "),
+                    EventBody::PlanAnswered { approved: true, .. } => self.newest("Plan "),
+                    _ => None,
+                };
+                self.declined.retain(|id| Some(id) != given.as_ref());
+                self.asked_about.retain(|(id, _)| id != request_id);
                 let before = self.waiting.len();
                 self.waiting.retain(|waiting| waiting.id() != request_id);
                 if self.waiting.len() < before {
@@ -150,18 +217,30 @@ impl Plain {
                     self.ask_first(now, self.waiting.len());
                 }
             }
-            EventBody::UsageUpdated { cost, .. } => self.spent.add(*cost),
+            EventBody::UsageUpdated { model, usage, cost, context_window } => {
+                self.meter.add(event.agent_id.as_deref(), model, *usage, *cost);
+                if event.agent_id.is_none() {
+                    (self.meter.context, self.meter.window) = (usage.context(), *context_window);
+                }
+            }
             EventBody::Retrying { attempt, max_attempts, reason, .. } => {
-                self.say(format!("Trying again, {attempt} of {max_attempts}: {}", text::exact(reason)));
+                let count =
+                    if *max_attempts > 0 { format!(", {attempt} of {max_attempts}") } else { String::new() };
+                self.say(format!("Trying again{count}: {}", text::exact(reason)));
             }
             EventBody::AgentStarted { name, task, .. } => {
                 self.say(format!("Agent {} starts: {}", text::exact(name), text::prose(task)));
             }
-            EventBody::AgentFinished { id, ok, summary, .. } => {
-                let how = if *ok { "is done" } else { "failed" };
+            EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
+                let how = match (ok, stopped) {
+                    (true, _) => "is done",
+                    (false, true) => "was stopped",
+                    (false, false) => "failed",
+                };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
             EventBody::Notice { text } => self.say(text::prose(text)),
+            EventBody::Context { report } => self.out.extend(pages::context_lines(report)),
             EventBody::Error { message, url, .. } => {
                 let more = url.as_ref().map(|url| format!(" {url}")).unwrap_or_default();
                 self.say(format!("Error: {}{more}", text::prose(message)));
@@ -176,7 +255,7 @@ impl Plain {
             EventBody::TakeoverShown { shown } => {
                 self.say(format!("This would be sent to {}:", text::exact(&shown.host)));
                 self.say(text::exact(&shown.text));
-                self.say("That is all. Nothing has been sent. Type yes to go on, or no to start fresh.");
+                self.say("Nothing has been sent. Type yes to continue or no to start fresh.");
             }
             EventBody::TurnStarted { .. } => {
                 self.waiting.retain(|waiting| !matches!(waiting, Waiting::Takeover(..)));
@@ -188,6 +267,7 @@ impl Plain {
                     plan.conflicts.len(),
                     plan.uncovered.len()
                 ));
+                plan.notes.iter().for_each(|note| self.say(text::exact(note)));
                 self.commands.push(Command::Rewind {
                     to_event: plan.to_event,
                     files: true,
@@ -198,13 +278,16 @@ impl Plain {
             EventBody::TurnReceipt { receipt, .. } => {
                 for check in &receipt.checks {
                     let word = if check.exit_code == 0 { "Proved" } else { "Failed" };
-                    self.say(format!("{word}: {}, exit {}", one_line(&check.command), check.exit_code));
+                    let command = one_line(without_cd(&check.command, &self.folder));
+                    self.say(format!("{word}: {command}, exit {}", check.exit_code));
                 }
                 for claim in &receipt.unproved {
                     self.say(format!("Not proved: {}", text::prose(claim)));
                 }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.meter.prompts += 1;
+                self.meter.worked_ms += duration_ms;
                 let how = match outcome {
                     TurnOutcome::Done => "Finished",
                     TurnOutcome::Interrupted => "Stopped",
@@ -212,8 +295,8 @@ impl Plain {
                     TurnOutcome::TurnLimit => "Stopped at the turn limit",
                     TurnOutcome::BudgetLimit => "Stopped at the budget",
                 };
-                let (took, spent) = (format::took(*duration_ms), self.spent.text());
-                self.say(format!("{how} after {took}. {spent} so far. Your turn."));
+                let whose = if self.goals.is_round() { "" } else { " Your turn." };
+                self.say(format!("{how} after {}.{whose}", format::took(*duration_ms)));
             }
             _ => {}
         }
@@ -225,6 +308,17 @@ impl Plain {
             self.say(format!("{who}{}", text::prose(words.trim())));
             self.last_answer = words;
         }
+    }
+
+    fn say_plans(&mut self, only_loops: bool) {
+        let now = time_of_day();
+        let line = |schedule: &&Schedule| sentence(&goals::plan_in_words(schedule, now));
+        let lines: Vec<_> = self.goals.plans(only_loops).iter().map(line).collect();
+        if lines.is_empty() {
+            return self.say(sentence(if only_loops { goals::NO_LOOP } else { goals::NOTHING_PLANNED }));
+        }
+        self.out.extend(lines);
+        self.say("/schedule stop and the number in front takes one away.");
     }
 
     /// Say the first question, when the one that was first is gone or there was none.
@@ -370,7 +464,7 @@ impl Plain {
         if let Some(command) = line.strip_prefix('!').map(str::trim) {
             if command.is_empty() {
                 return self
-                    .say("Type a command after it, such as ! git status. It runs outside the sandbox.");
+                    .say("Type a command after !, such as ! git status. It runs outside the sandbox.");
             }
             self.own_count += 1;
             let own = OwnCommand::typed_by_the_person(format!("own{}", self.own_count), command);
@@ -386,34 +480,45 @@ impl Plain {
                 }
                 Asked::Help => {
                     self.say("Type what you want done and press enter. /stop stops the work.");
-                    self.say("! and a command runs it yourself, outside the sandbox.");
+                    self.say("Type ! before a command to run it outside the sandbox");
                     for builtin in BUILTINS {
                         self.say(format!("/{} {}: {}", builtin.name, builtin.argument, builtin.description));
                     }
                     return;
                 }
-                Asked::Usage => return self.say(format!("{} so far.", self.spent.text())),
+                Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
+                Asked::Planned { only_loops } => return self.say_plans(only_loops),
+                asked @ (Asked::Status | Asked::Hooks | Asked::Usage) => {
+                    self.wants = Some(asked);
+                    return;
+                }
                 Asked::Wrong(why) => return self.say(why),
                 Asked::Login | Asked::Logout => {
                     return self.say("Leave with /exit and run blinkcode login or blinkcode logout. blinkcode --continue comes back here.");
                 }
                 Asked::Copy
+                | Asked::Search(_)
                 | Asked::Redo
                 | Asked::Plan
                 | Asked::Agents
+                | Asked::Kinds
                 | Asked::Steps
                 | Asked::View(_)
                 | Asked::Trust
-                | Asked::Switch(_)
+                | Asked::New
+                | Asked::Session(_)
+                | Asked::Config(_)
                 | Asked::Theme(_)
-                | Asked::Status
+                | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
                 | Asked::Line(_)
+                | Asked::Skills
                 | Asked::Server(_) => {
                     return self.say("This needs the full screen.");
                 }
-                Asked::Unknown => {}
+                // A skill of the person's own may have the name. Only the engine knows them here.
+                Asked::Unknown | Asked::Elsewhere(_) => {}
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });
@@ -448,13 +553,13 @@ fn in_words(question: &Question) -> Vec<String> {
 impl Permission {
     /// The whole question, with everything that would run or change.
     fn in_words(&self) -> Vec<String> {
-        let mut lines = vec![format!("Permission needed: {}", self.title(400, 0).text.trim())];
+        let mut lines = vec![format!("Permission needed: {}", self.title("", 400, 0).text.trim())];
         let mut subject = Vec::new();
-        self.places(100_000, &mut subject);
-        self.subject(100_000, &mut subject);
+        self.places("", 100_000, &mut subject);
+        self.subject(None, 100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
-        self.facts(100_000, &mut facts);
+        self.facts(None, 100_000, &mut facts);
         lines.extend(facts.iter().map(|line| line.text.clone()));
         lines.push(self.how_to_answer());
         lines
@@ -463,11 +568,11 @@ impl Permission {
     fn how_to_answer(&self) -> String {
         match self.lasting_rule() {
             // One letter isn't enough for what can do harm.
-            _ if self.is_risky() => "Type yes in full to allow it once, or no.".to_owned(),
+            _ if self.is_risky() => "Type yes in full to approve once or no to decline".to_owned(),
             Some(rule) => {
-                format!("Type yes to allow it once, always to allow {rule} in this project, or no.")
+                format!("Type yes to approve once, always to allow {rule} in this project, or no to decline")
             }
-            None => "Type yes to allow it once, or no.".to_owned(),
+            None => "Type yes to approve once or no to decline".to_owned(),
         }
     }
 
@@ -488,6 +593,7 @@ impl Permission {
 /// Runs until the person leaves or the input ends.
 pub fn run_plain(
     inbox: &Inbox,
+    host: &dyn Host,
     forbidden_modes: Vec<PermissionMode>,
     mut send: impl FnMut(Command),
 ) -> io::Result<Ended> {
@@ -510,8 +616,25 @@ pub fn run_plain(
     let mut plain = Plain { forbidden_modes, ..Plain::default() };
     plain.say("Blink Code. Type what you want done and press enter. /help lists the commands.");
     let begun = Instant::now();
+    let mut knows_of_notes = false;
     let mut out = io::stdout();
     loop {
+        let rows = match plain.wants.take() {
+            Some(Asked::Status) => host.status(),
+            Some(Asked::Hooks) => {
+                host.hooks().iter().for_each(|row| plain.say(text::prose(&row.in_words())));
+                Vec::new()
+            }
+            Some(Asked::Usage) => {
+                let usage = Mutex::new(Usage::default());
+                let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);
+                host.usage(true, &|news| lock().learn(news));
+                read_out(&lock(), &plain.meter).into_iter().for_each(|line| plain.say(line));
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        rows.into_iter().for_each(|(name, value)| plain.say(text::prose(&format!("{name}: {value}"))));
         for text in plain.out.drain(..) {
             writeln!(out, "{text}")?;
         }
@@ -531,7 +654,15 @@ pub fn run_plain(
         for message in batch.system {
             match message {
                 Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
-                Arrived::WithoutSandbox => plain.say("There is no sandbox here."),
+                Arrived::Sandbox(false) => plain.say("There is no sandbox here."),
+                Arrived::Elsewhere(what, place) => {
+                    plain.say(format!("{what} · {place}"));
+                    knows_of_notes = true;
+                }
+                // More can be found a moment later. The number is said once.
+                Arrived::SetUp(notes) if !std::mem::replace(&mut knows_of_notes, true) => {
+                    plain.say(notes_in_words(notes));
+                }
                 _ => {}
             }
         }

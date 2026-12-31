@@ -27,6 +27,14 @@ pub enum Scope {
     Plugin,
 }
 
+impl Scope {
+    /// Whether an entry from there may use a key we keep. Only the person writes these two files.
+    /// In any other one a reference was copied, to get at a key of somebody else.
+    pub(crate) fn may_have_keys(self) -> bool {
+        matches!(self, Self::Local | Self::User)
+    }
+}
+
 /// One server as a settings file has it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerEntry {

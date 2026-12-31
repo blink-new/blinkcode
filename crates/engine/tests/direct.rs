@@ -33,7 +33,7 @@ async fn the_rules_of_the_session_hold() {
     assert!(!looked.is_error && looked.call_id == "call_Look", "{looked:?}");
     assert!(!text_of(&looked).contains("SECRETSECRET"), "keys are hidden here too: {looked:?}");
     for (name, arguments, why) in [
-        ("Change", "{}", "nobody is here to give it"),
+        ("Change", "{}", "this run can't ask for it"),
         ("Nothing", "{}", "There is no tool"),
         ("Look", "{", "can't be read"),
         ("Look", r#"{"bad": 1}"#, "is not known"),

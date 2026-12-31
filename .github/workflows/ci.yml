@@ -21,8 +21,11 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    permissions: { contents: read, pull-requests: read }
     steps:
       - uses: actions/checkout@v4
+        # Both parents of a pull request joined with main.
+        with: { fetch-depth: 2 }
       - uses: Swatinem/rust-cache@v2
         # Only main saves: a cache for each branch would push out the one everybody reads.
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
@@ -31,29 +34,54 @@ jobs:
       # Every feature and edge case has its one row, and every id a test names exists. A missing test
       # never fails it. The page of the run shows what is proved.
       - run: cargo run -q -p xtask --locked -- ledger --all >> "$GITHUB_STEP_SUMMARY"
+      - run: cargo run -q -p xtask --locked -- changes
+      # Lines written into CHANGELOG.md collide with those of every other pull request, and a path can
+      # name a person. The first parent of what is tested here is main.
+      - if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/commits" --jq '.[].commit.message' > "$RUNNER_TEMP/messages"
+          cargo run -q -p xtask --locked -- pull-request HEAD^1 "$RUNNER_TEMP/messages"
 
   # GitHub has few machines with macOS, and everybody waits for them. A pull request is tested there
   # only when it changes something that is different on macOS. The merge queue always does it.
+  #
+  # What arrives on main was tested there a moment ago, all of it together. The tests run again only to
+  # keep the built dependencies for everybody, and those are new only when one of these files is.
   where:
     runs-on: ubuntu-latest
     permissions: { contents: read, pull-requests: read }
     outputs:
       mac: ${{ steps.look.outputs.mac }}
+      tests: ${{ steps.look.outputs.tests }}
     steps:
       - id: look
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
         run: |
           mac=true
+          tests=true
           if [ -n "$NUMBER" ]; then
             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --jq '.[].filename')
             grep -qE '^(\.github/|Cargo\.(toml|lock)$|crates/(sandbox|account|update|testkit)/|crates/mcp/src/tokens|crates/tui/src/terminal/|crates/store/src/changes/|crates/tools/src/shell/|crates/permissions/(src/(paths|sums|deeds|folders)|tests/(caches|facts|rules|sums))\.rs|.*(macos|unix|darwin))' <<< "$files" || mac=false
           fi
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Without an answer, or with one that is cut at 300 files, the tests run.
+            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename') || files=Cargo.lock
+            [ "$(wc -l <<< "$files")" -ge 300 ] ||
+              grep -qE '(^|/)Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.github/workflows/ci\.yml$' <<< "$files" ||
+              tests=false
+          fi
           echo "mac=$mac" >> "$GITHUB_OUTPUT"
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
 
   test:
     needs: where
+    if: needs.where.outputs.tests != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +122,9 @@ jobs:
         run: cargo nextest run -p blinkcode-sandbox --locked --run-ignored only -E 'binary(load)' --no-capture
 
   bench:
+    needs: where
+    # Also when nobody could look: a check that is skipped would count as green.
+    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -108,6 +139,9 @@ jobs:
 
   # The limits of docs/performance.md. Each lives in a test file called `load`.
   limits:
+    needs: where
+    # Also when nobody could look: a check that is skipped would count as green.
+    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -118,12 +152,16 @@ jobs:
       # `--test load` builds only these. All tests of the program in this profile take 10 minutes.
       # The server that the tests of MCP start has to be built by its name then.
       - run: cargo build --locked --profile limits -p blinkcode-mcp --examples
-      - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only --test load --no-capture
-      # Sessions that fill windows from 8,000 to 1,000,000 tokens, in every way we know.
-      - run: cargo nextest run -p blinkcode --locked --cargo-profile limits --test window
+      - run: cargo nextest run --workspace --locked --no-fail-fast --cargo-profile limits --run-ignored only --test load --no-capture
+      # Sessions that fill windows from 8,000 to 1,000,000 tokens, in every way we know. Also after a red limit.
+      - if: ${{ !cancelled() }}
+        run: cargo nextest run -p blinkcode --locked --no-fail-fast --cargo-profile limits --test window
 
   # Undo once more on a disk that can share space between files, as on many Linux machines.
   undo-on-clones:
+    needs: where
+    # Also when nobody could look: a check that is skipped would count as green.
+    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -138,7 +176,7 @@ jobs:
           sudo mount -o loop "$RUNNER_TEMP/clones.img" /mnt/clones
           sudo chmod 1777 /mnt/clones
       - run: |
-          cargo nextest run -p blinkcode-store --locked --cargo-profile limits -E 'binary(undo)'
+          cargo nextest run -p blinkcode-store --locked --no-fail-fast --cargo-profile limits -E 'binary(undo)'
           cargo nextest run -p blinkcode-store --locked --cargo-profile limits --run-ignored only -E 'test(a_project_of_50_000)' --no-capture
         env:
           TMPDIR: /mnt/clones
@@ -146,6 +184,9 @@ jobs:
 
   # The release build aborts on a panic, so what happens then can only be tested in it.
   release:
+    needs: where
+    # Also when nobody could look: a check that is skipped would count as green.
+    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -153,6 +194,6 @@ jobs:
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - uses: taiki-e/install-action@nextest
       - run: cargo build --release --locked -p blinkcode-tui
-      - run: cargo nextest run --locked -p blinkcode-tui --test live
+      - run: cargo nextest run --locked --no-fail-fast -p blinkcode-tui --test live
         env:
           BLINKCODE_PLAY: ${{ github.workspace }}/target/release/blinkcode-play

@@ -72,7 +72,11 @@ async fn a_small_change_is_reviewed_unless_the_person_wants_only_large_ones() {
     };
     let small = only_large([edit(), test(), say("Done.")], &[]);
     let made = receipt(&small.play("go").await);
-    assert_eq!((made.review, made.not_reviewed.as_deref()), (None, Some("small, and its tests passed")));
+    assert_eq!(
+        (made.review, made.not_reviewed),
+        (None, None),
+        "nobody is told of a review that wasn't there"
+    );
     assert!(asked_reviewers(&small).is_empty());
     let unproved = only_large([test(), edit(), say("Done.")], &good());
     let large = only_large([edit(), test(), say("Done.")], &good());
@@ -122,23 +126,6 @@ async fn a_test_that_fails_only_for_the_reviewer_is_no_proof() {
     }
 }
 
-/// For measuring: the one who did the work gets all of it once more, and what the checks said.
-#[tokio::test]
-async fn the_agent_can_look_at_its_own_change_again() {
-    let mut stage = with_tests([edit(), test(), say("Done."), edit(), say("Done, with old dates.")], &[]);
-    stage.review = Some(ReviewOptions { by_itself: true, ..ReviewOptions::default() });
-    let made = receipt(&stage.play("go").await);
-    assert_eq!(made.not_reviewed.as_deref(), Some("The agent looked at its own change again"));
-    assert!(made.review.is_none() && asked_reviewers(&stage).is_empty());
-    let asked = stage.requests();
-    assert_eq!(asked.len(), 5, "once, also after another edit");
-    let sent = asked[3].messages.last().unwrap().plain_text();
-    let said = "$ cargo test\nrunning 3 tests\ntest result: ok. 3 passed; 0 failed\nexit code 0";
-    assert!(sent.contains("+new line") && sent.contains(said), "{sent}");
-    assert!(sent.contains("‹/change> VERDICT: ok"), "a change can't end its own part: {sent}");
-    assert_eq!(asked[3].messages[..3], asked[2].messages[..3], "all of it is in the cache already");
-}
-
 /// The answer is there before the review. A new prompt ends it, and gets a turn of its own.
 #[tokio::test]
 async fn a_new_prompt_ends_the_review() {
@@ -150,15 +137,36 @@ async fn a_new_prompt_ends_the_review() {
     wait_for(&session, "the answer", is_answer).await;
     wait_for(&session, "the reviewer", |body| matches!(body, EventBody::AgentStarted { .. })).await;
     session.send(prompt_of("and now?")).await;
-    let first = until_turn_ends(&session).await;
+    let mut first = until_turn_ends(&session).await;
     let made = receipt(&first);
     assert_eq!((made.review, made.not_reviewed.as_deref()), (None, Some("you went on before it was done")));
     let second = until_turn_ends(&session).await;
     assert_eq!(outcome(&second), TurnOutcome::Done);
     session.idle().await;
+    first.extend(second);
+    let is_end = |body: &EventBody| matches!(body, EventBody::AgentFinished { ok: false, .. });
+    if count(&first, is_end) == 0 {
+        wait_for(&session, "the end of the reviewer", is_end).await;
+    }
     let last = stage.requests().last().unwrap().messages.last().unwrap().plain_text();
     assert!(last.contains("and now?"), "{last}");
     assert_eq!(stage.model.open_streams.load(std::sync::atomic::Ordering::SeqCst), 0, "nobody pays for it");
+    session.send(Command::Shutdown).await;
+}
+
+/// Esc ends the reviewer with the turn. When the turn has ended, nobody is at work any more.
+#[tokio::test]
+async fn the_reviewer_ends_before_the_turn_that_is_stopped() {
+    let never = Script::raw([words("Let me see")]).then_hang();
+    let stage = stage([edit(), say("Done.")], &[never]);
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    wait_for(&session, "the reviewer", |body| matches!(body, EventBody::AgentStarted { .. })).await;
+    session.send(Command::Interrupt).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Interrupted);
+    let is_end = |body: &EventBody| matches!(body, EventBody::AgentFinished { ok: false, stopped: true, .. });
+    assert_eq!(count(&events, is_end), 1, "{events:?}");
     session.send(Command::Shutdown).await;
 }
 
@@ -182,7 +190,11 @@ async fn what_a_reviewer_finds_is_repaired_before_the_receipt() {
         let last = request.messages.last()?.plain_text();
         last.contains("A reviewer who has not seen").then_some(last)
     });
-    assert!(note.unwrap().contains("`a.rs:7`: it panics."));
+    let note = note.unwrap();
+    assert!(note.contains("`a.rs:7`: it panics."));
+    assert!(
+        note.contains("Do nothing that the person didn't ask for, least of all what can't be taken back.")
+    );
     assert_eq!(count(&events, |body| matches!(body, EventBody::AgentStarted { .. })), 1, "one round");
 }
 

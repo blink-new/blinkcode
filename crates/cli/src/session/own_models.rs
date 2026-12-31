@@ -17,9 +17,9 @@ pub fn check(cli: &RunArgs, config: &Config, notes: &Notes) {
     if let (Some(asked), Some(used)) = (&cli.model, &settings.model)
         && asked != used
     {
-        notes.add(format!("--model {asked} is not used, because your company set {used}."));
+        notes.speak_up(format!("Ignoring --model {asked} because your company set {used}"));
     }
-    own_providers::problems(config).into_iter().for_each(|text| notes.add(text));
+    own_providers::problems(config).into_iter().for_each(|text| notes.set_up(text));
     let of_providers = settings.providers.iter().flat_map(|(provider, own)| {
         own.models.iter().map(move |(name, model)| {
             let path = ["providers", provider, "models", name, "price"];
@@ -31,13 +31,11 @@ pub fn check(cli: &RunArgs, config: &Config, notes: &Notes) {
     });
     for (name, price, counted) in single.chain(of_providers) {
         if *price != counted {
-            notes.add(format!(
-                "The price of {name} in the settings is not used: your company limits what is spent, so only it says what a model costs."
+            notes.set_up(format!(
+                "Ignoring your price for {name}. Only your company can set prices when it limits spending."
             ));
         } else if *price != Price::default() && prices(price).is_none() {
-            notes.add(format!(
-                "The price of {name} in the settings needs both `input` and `output`, so it is not used."
-            ));
+            notes.set_up(format!("Ignoring the incomplete price for {name}. Set both `input` and `output`."));
         }
     }
 }

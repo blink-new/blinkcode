@@ -24,12 +24,12 @@ impl Schema {
         };
         let text = text.trim_start_matches('\u{feff}').trim().to_owned();
         let schema: Value =
-            serde_json::from_str(&text).map_err(|error| format!("The schema is not valid JSON: {error}"))?;
+            serde_json::from_str(&text).map_err(|error| format!("Invalid JSON in the schema: {error}"))?;
         if !schema.is_object() {
             return Err("The schema must be a JSON object.".into());
         }
-        let validator = jsonschema::validator_for(&schema)
-            .map_err(|error| format!("The schema is not valid: {error}"))?;
+        let validator =
+            jsonschema::validator_for(&schema).map_err(|error| format!("Invalid schema: {error}"))?;
         Ok(Self { text, validator })
     }
 

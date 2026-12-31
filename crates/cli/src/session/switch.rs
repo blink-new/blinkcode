@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blinkcode_models::Providers;
 use blinkcode_protocol::{Command, Masker};
 
-use super::{BLINK, Live, Notes, connect, other_provider, payer::Payer};
+use super::{BLINK, Live, Notes, connect, other_provider, parts::look_for_new, payer::Payer};
 use crate::headless::args::RunArgs;
 
 /// Gets a provider ready before the engine hears of its model, so that nothing there waits for a
@@ -41,6 +41,8 @@ impl Switch {
         let Command::SetModel { model: named } = &command else { return command };
         match self.name_of(named).await {
             Ok(model) => {
+                let (_, client, there) = self.providers.of(&model);
+                look_for_new(&client, there).await;
                 *self.now.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.providers.of(&model).0);
                 Command::SetModel { model }
             }

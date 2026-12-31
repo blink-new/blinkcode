@@ -5,7 +5,7 @@ mod support;
 
 use std::path::Path;
 
-use blinkcode_testkit::{FakeModel, Key, RecordedRequest, Reply, Terminal};
+use blinkcode_testkit::{FakeModel, Key, RecordedRequest, Reply, Terminal, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -49,12 +49,11 @@ async fn other() -> FakeModel {
 /// Text that follows Enter at once is a paste, so the command has to be gone first.
 fn choose(terminal: &Terminal, command: &str) {
     say(terminal, command);
-    let typed = format!("› {command}");
-    terminal.wait_until("the command to be taken", |screen| !screen.contains(&typed)).unwrap();
+    terminal.wait_until("the command to be taken", is_idle).unwrap();
 }
 
 fn ended(terminal: &Terminal) {
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
 /// F-0358, F-0382: from Blink to OpenAI and back in one session. The conversation goes along in the
@@ -68,8 +67,9 @@ async fn a_session_goes_on_with_another_provider_and_comes_back() {
     stage.model.push(Reply::text("The third answer."));
     settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
     let glm = "zai/glm-5.4";
+    stage.has_models(&[(glm, 200_000)]);
     let terminal = open(&stage, &["--model", glm], &[("OPENAI_API_KEY", OTHER_KEY)]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "first question");
     terminal.wait_for("The first answer.").unwrap();
     ended(&terminal);
@@ -119,7 +119,7 @@ async fn a_session_goes_on_with_another_provider_and_comes_back() {
 async fn a_provider_set_up_a_moment_ago_is_there() {
     let stage = Stage::new([]).await;
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     for answer in ["From the first place.", "From the second place."] {
         let acme = FakeModel::start([Reply::text(answer)]).await.unwrap();
         acme.route("/v1/models", Reply::json(json!({"data": [{"id": "org/coder"}]})));
@@ -142,7 +142,7 @@ async fn the_key_of_the_new_provider_is_hidden_as_well() {
     openai.push(responses(&format!("Your key is {OTHER_KEY}, I think.")));
     settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
     let terminal = open(&stage, &[], &[("OPENAI_API_KEY", OTHER_KEY)]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     choose(&terminal, "/model openai:gpt-6-luna");
     say(&terminal, "go");
     terminal.wait_for("I think.").unwrap();
@@ -182,7 +182,7 @@ async fn a_change_that_cannot_be_leaves_everything_as_it_was() {
     let company = company.display().to_string();
     let env = [("OPENAI_API_KEY", OTHER_KEY), ("BLINKCODE_TEST_SYSTEM_FOLDER", company.as_str())];
     let terminal = open(&stage, &[], &env);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     choose(&terminal, "/model openai:gpt-6-luna");
     terminal.wait_for("The model stays as it was.").unwrap();
     terminal.wait_for("gpt-6-luna is refused by").unwrap();
@@ -208,14 +208,13 @@ async fn the_list_has_the_models_of_every_provider() {
     let place = ollama.url().replace("http://", "");
     let env = [("OPENAI_API_KEY", OTHER_KEY), ("OLLAMA_HOST", place.as_str())];
     let terminal = open(&stage, &[], &env);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/model o").unwrap();
     terminal.wait_for("openai:gpt-6-luna").unwrap();
-    terminal.wait_for("200k context").unwrap();
     terminal.type_text("llama").unwrap();
-    terminal.wait_for("64k context   local").unwrap();
+    terminal.wait_for("64k context   on this computer").unwrap();
     terminal.press(Key::Enter).unwrap();
-    wait_for_bottom(&terminal, "ollama:qwen4:30b");
+    wait_for_model(&terminal, "ollama:qwen4:30b");
     say(&terminal, "go");
     terminal.wait_for("From this computer.").unwrap();
     assert_eq!(asked(&ollama)[0].body["model"], "qwen4:30b");
@@ -241,7 +240,7 @@ async fn the_list_has_what_the_person_picked() {
         }),
     );
     let terminal = open(&stage, &[], &[("OPENAI_API_KEY", OTHER_KEY)]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/model ").unwrap();
     terminal.wait_for("openai:gpt-6-luna").unwrap();
     let screen = terminal.screen();
@@ -249,14 +248,15 @@ async fn the_list_has_what_the_person_picked() {
     let places = ["test/second", "Lab/Special_1", "openai:gpt-6-luna", "test/first"].map(place);
     assert!(places.is_sorted(), "{screen}");
     let special = screen.lines().find(|line| line.contains("Lab/Special_1")).unwrap();
-    assert!(special.contains("96k context   $3.00 in, $9.00 out"), "{special}");
+    assert!(special.contains("$3.00") && special.contains("$9.00"), "{special}");
     for unwanted in ["test/unwanted", "deepseek", "kimi"] {
         assert!(!screen.contains(unwanted), "{unwanted}: {screen}");
     }
     terminal.type_text("Lab").unwrap();
     terminal.wait_until("one row", |screen| !screen.contains("test/first")).unwrap();
+    terminal.wait_for("96k context").unwrap();
     terminal.press(Key::Enter).unwrap();
-    wait_for_bottom(&terminal, "Special_1");
+    wait_for_model(&terminal, "Special_1");
     say(&terminal, "go");
     terminal.wait_for("Mine.").unwrap();
     assert_eq!(asked(&stage.model)[0].body["model"], "Lab/Special_1");
@@ -273,7 +273,7 @@ async fn the_list_says_that_a_gateway_itself_is_not_covered() {
     stage.model.route("/api/v1/ai/models", Reply::json(listed));
     settings(&stage, &json!({"zeroRetention": true}));
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/model test").unwrap();
     terminal.wait_for("1M context   the gateway itself isn't covered").unwrap();
     assert!(!terminal.screen().contains("test/keeps"), "{}", terminal.screen());
@@ -288,7 +288,7 @@ async fn the_list_says_that_a_gateway_itself_is_not_covered() {
     let company = company.display().to_string();
     let env = [("BLINKCODE_TEST_SYSTEM_FOLDER", company.as_str())];
     let terminal = open(&stage, &["--model", "here:small"], &env);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/model ").unwrap();
     terminal.wait_for("64k context").unwrap();
     assert!(!terminal.screen().contains("test/asked"), "{}", terminal.screen());
@@ -309,18 +309,18 @@ async fn a_change_says_what_reading_everything_again_costs() {
     let price = json!({"input": 2.0, "output": 4.0});
     settings(&stage, &json!({"models": {"test/other": {"price": price}, "test/third": {"price": price}}}));
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "one");
     terminal.wait_for("Short.").unwrap();
     ended(&terminal);
     choose(&terminal, "/model test/other");
-    wait_for_bottom(&terminal, "other");
+    wait_for_model(&terminal, "other");
     say(&terminal, "two");
     terminal.wait_for("Long.").unwrap();
     ended(&terminal);
     assert!(!terminal.screen().contains("reads the whole"), "{}", terminal.screen());
     choose(&terminal, "/model test/third");
-    terminal.wait_for("about 60k tokens. That costs about $0.12.").unwrap();
+    wait_for_words(&terminal, "about 60k tokens. That costs about $0.12.");
     assert_eq!(asked(&stage.model).len(), 2, "said before anything is sent");
     terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);

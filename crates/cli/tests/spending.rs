@@ -5,7 +5,7 @@ mod support;
 
 use std::{path::PathBuf, sync::Arc};
 
-use blinkcode_testkit::{RecordedRequest, Reply};
+use blinkcode_testkit::{FakeModel, RecordedRequest, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 use tokio::sync::Barrier;
@@ -115,6 +115,83 @@ async fn a_limit_for_a_day_holds_over_all_sessions() {
     assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Three."), "{}", ended.stderr);
 }
 
+/// F-0218: one long answer doesn't cross a limit for a day either, a person's own or the company's: no call may write
+/// more than the rest pays for. At $5 for a million tokens three cents are 6,000 of them.
+#[tokio::test]
+async fn no_answer_is_longer_than_the_day_allows() {
+    let most = |request: &RecordedRequest| request.body["max_tokens"].as_u64().unwrap();
+    for is_company in [false, true] {
+        let stage = Stage::new([says("One.", 0.07), says("Two.", 0.0), says("Three.", 0.03)]).await;
+        let company = stage.home.path().join("company");
+        std::fs::create_dir_all(&company).unwrap();
+        let run = async |usd: f64| {
+            if is_company {
+                let policy = json!({"policy": {"spending": {"dayUsd": usd}}});
+                std::fs::write(company.join("managed.json"), policy.to_string()).unwrap();
+            } else {
+                settings(&stage, &json!({"budget": {"dayUsd": usd}}));
+            }
+            let mut command = stage.command(&["-p", "go"]);
+            command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
+            stage.end(command, None).await.code
+        };
+        assert_eq!(run(100.0).await, Some(0));
+        assert_eq!(run(0.1).await, Some(0));
+        let requests = asked(&stage);
+        let (far, near) = (most(&requests[0]), most(&requests[1]));
+        assert!(near < far && near > 2_000 && near <= 6_000, "{far} and then {near}");
+        assert_eq!((run(0.1).await, run(0.1).await), (Some(0), Some(6)), "the company: {is_company}");
+        assert_eq!(asked(&stage).len(), 3);
+    }
+}
+
+/// F-0218: what costs nothing crosses no limit, so its answers are as long as without one, also when the limit is
+/// used up.
+#[tokio::test]
+async fn a_free_model_keeps_its_full_answers() {
+    let stage = Stage::new([says("One.", 1.0)]).await;
+    let server =
+        FakeModel::start((0..4).map(|_| finished(json!({"content": "Hi."}), "stop", None))).await.unwrap();
+    server.route("/v1/models", Reply::json(json!({"data": [{"id": "qwen4:30b"}]})));
+    let run = async |budget: Value, args: &[&str]| {
+        let mine = json!({"mine": {"baseUrl": format!("{}/v1", server.url())}});
+        settings(&stage, &json!({"budget": budget, "providers": mine}));
+        let ended = stage.run(&[&["-p", "go"], args].concat()).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    };
+    let free = ["--model", "mine:qwen4:30b"];
+    run(json!({}), &free).await;
+    run(json!({"dayUsd": 1}), &free).await;
+    run(json!({"dayUsd": 1}), &[]).await;
+    run(json!({"dayUsd": 1}), &free).await;
+    run(json!({"dayUsd": 1, "monthUsd": 1}), &free).await;
+    let asked = server.requests().into_iter().filter(|request| request.method == "POST");
+    let most: Vec<Value> = asked.map(|request| request.body["max_tokens"].clone()).collect();
+    assert!(most.len() == 4 && most.iter().all(|one| *one == most[0]), "{most:?}");
+}
+
+/// F-0218: what is shown as spent was spent. A call that still runs is held against the limit and not shown.
+#[tokio::test]
+async fn a_running_call_is_not_shown_as_spent() {
+    let gate = Arc::new(Barrier::new(2));
+    let stage = Stage::new([says("One.", 0.07), says("Two.", 0.02).waits_at(&gate)]).await;
+    settings(&stage, &json!({"budget": {"dayUsd": 5}}));
+    assert_eq!(stage.run(&["-p", "go"]).await.code, Some(0));
+    let look = async || {
+        while asked(&stage).len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let doctor = stage.run(&["doctor"]).await;
+        gate.wait().await;
+        doctor.stdout
+    };
+    let (ended, during) = tokio::join!(stage.run(&["-p", "go"]), look());
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(during.contains("$0.07 of $5.00 today, $0.07 this month"), "{during}");
+    let doctor = stage.run(&["doctor"]).await;
+    assert!(doctor.stdout.contains("$0.09 of $5.00 today, $0.09 this month"), "{}", doctor.stdout);
+}
+
 /// F-0218: two sessions at the same moment. The one that asks while the other's call is on its way
 /// counts that call too.
 #[tokio::test]
@@ -152,7 +229,7 @@ async fn only_a_limit_of_ones_own_can_be_lifted() {
     let company = stage.home.path().join("company");
     let more = [("BLINKCODE_TEST_SYSTEM_FOLDER", company.to_str().unwrap())];
     let terminal = open(&stage, &[], &more);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "read it");
     terminal.wait_for("Stopped at the budget").unwrap();
     assert!(terminal.screen().contains("is reached"), "{}", terminal.screen());
@@ -210,7 +287,7 @@ async fn a_model_without_a_price_is_said_to_be_uncounted() {
         settings(&stage, &own);
         let ended = as_employee(&company).await;
         assert_eq!((ended.code, asked(&stage).len()), (Some(6), 1), "{}", ended.stderr);
-        assert!(ended.stderr.contains("The price of here:m in the settings is not used"), "{}", ended.stderr);
+        assert!(ended.stderr.contains("Ignoring your price for here:m"), "{}", ended.stderr);
     }
     let priced = json!({"policy": {"spending": {"monthUsd": 50}}, "models": {"here:m": {"price": free}}});
     std::fs::write(company.join("managed.json"), priced.to_string()).unwrap();

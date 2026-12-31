@@ -23,13 +23,24 @@ const CLEAR: [(&str, &str); 8] = [
     ("bedrock-api-key-", "bedrock"),
 ];
 
+/// Of the keys of Blink.
+pub const BLINK: &str = "blnk_";
+/// Several give out keys like this.
+const SEVERAL: &str = "sk-";
+
+/// All beginnings that we know.
+pub fn begins() -> Vec<String> {
+    let clear = CLEAR.iter().map(|(start, _)| *start);
+    [BLINK, SEVERAL].into_iter().chain(clear).map(str::to_owned).collect()
+}
+
 pub fn whose(key: &str) -> Whose {
-    if key.starts_with("blnk_") {
+    if key.starts_with(BLINK) {
         return Whose::Blink;
     }
     match CLEAR.iter().find(|(start, _)| key.starts_with(start)) {
         Some((_, provider)) => Whose::One(provider),
-        None if key.starts_with("sk-") => Whose::Several(&["openai", "deepseek", "moonshot"]),
+        None if key.starts_with(SEVERAL) => Whose::Several(&["openai", "deepseek", "moonshot"]),
         None => Whose::Nobody,
     }
 }

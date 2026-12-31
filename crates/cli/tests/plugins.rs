@@ -176,7 +176,7 @@ async fn plugins_are_managed_from_the_shell() {
     shop.ok(&["remove", "greet"]).await;
     let ended = shop.plugin(&["show", "greet", "--json"]).await;
     assert_eq!((ended.code, &last(&ended)["ok"]), (Some(2), &json!(false)));
-    assert!(last(&ended)["message"].as_str().unwrap().contains("not installed"));
+    assert!(last(&ended)["message"].as_str().unwrap().contains("isn't installed"));
     runs(2).await;
     shop.ok(&["marketplace", "remove", "shop"]).await;
     assert!(shop.ok(&["marketplace", "list"]).await.stdout.contains("There is none yet"));

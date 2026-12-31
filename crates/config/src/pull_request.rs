@@ -268,7 +268,13 @@ impl View {
 
     /// The place in the copy for a file of the project.
     pub fn seen(&self, path: &Path) -> PathBuf {
-        path.strip_prefix(&self.real).map_or_else(|_| path.to_owned(), |inside| self.root.join(inside))
+        if let Ok(inside) = path.strip_prefix(&self.real) {
+            return self.root.join(inside);
+        }
+        // Or a link leads into the checkout.
+        let real = files::canonical(path).ok();
+        let inside = real.as_ref().and_then(|real| real.strip_prefix(&self.real).ok());
+        inside.map_or_else(|| path.to_owned(), |inside| self.root.join(inside))
     }
 
     /// The other way round, for messages and for rules with relative paths.

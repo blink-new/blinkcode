@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use url::Url;
 
 use crate::{Launch, Remote};
 
@@ -12,6 +13,8 @@ use crate::{Launch, Remote};
 pub(crate) struct Variables {
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) project: Option<PathBuf>,
+    /// The keys of one server, by what `${secret:…}` calls them.
+    pub(crate) keys: BTreeMap<String, String>,
 }
 
 /// What every program needs to find its files, its language and the network. Anything else, a
@@ -75,13 +78,24 @@ pub(crate) struct ReadyRemote {
 }
 
 impl Variables {
-    pub(crate) fn launch(&self, launch: &Launch) -> Result<ReadyLaunch, String> {
+    /// `folder` is where it starts when its entry names none. No program is found by its name in
+    /// `away_from`.
+    pub(crate) fn launch(
+        &self,
+        launch: &Launch,
+        folder: &Path,
+        away_from: Option<&Path>,
+    ) -> Result<ReadyLaunch, String> {
         let mut env: BTreeMap<String, String> = self
             .environment
             .iter()
             .filter(|(name, _)| is_passed_on(name))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
+        if let Some(project) = away_from {
+            let paths = env.iter_mut().filter(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+            paths.for_each(|(_, path)| *path = path_without(path, project));
+        }
         for name in ["BLINKCODE_PROJECT_DIR", "CLAUDE_PROJECT_DIR"] {
             env.extend(self.get(name).map(|value| (name.to_owned(), value)));
         }
@@ -93,7 +107,7 @@ impl Variables {
                 let cwd = PathBuf::from(self.fill(&cwd.to_string_lossy())?);
                 Some(self.project.as_deref().unwrap_or(Path::new("")).join(cwd))
             }
-            None => self.project.clone(),
+            None => Some(folder.to_owned()),
         };
         Ok(ReadyLaunch {
             command: self.fill(&launch.command)?,
@@ -105,20 +119,42 @@ impl Variables {
 
     pub(crate) fn remote(&self, remote: &Remote) -> Result<ReadyRemote, String> {
         let headers = remote.headers.iter().map(|(name, value)| Ok((name.clone(), self.fill(value)?)));
-        Ok(ReadyRemote { url: self.fill(&remote.url)?, headers: headers.collect::<Result<_, String>>()? })
+        let url = self.fill(&remote.url)?;
+        // The company and the person judged the address without its key, so the key must not
+        // lead somewhere else.
+        let origin = |url: &str| Url::parse(url).ok().map(|url| url.origin());
+        if origin(&url) != origin(&self.fill_for_show(&remote.url)?) {
+            return Err("A key can't change the server URL's protocol, host or port".into());
+        }
+        Ok(ReadyRemote { url, headers: headers.collect::<Result<_, String>>()? })
     }
 
     /// `${NAME}` and `${NAME:-default}`. Anything else with a `$` stays as it is.
     pub(crate) fn fill(&self, text: &str) -> Result<String, String> {
+        self.fill_with(text, |key| {
+            self.keys
+                .get(key)
+                .cloned()
+                .ok_or_else(|| "The server key is missing. Add the server again.".to_owned())
+        })
+    }
+
+    /// The same, with a word in place of each kept key.
+    pub(crate) fn fill_for_show(&self, text: &str) -> Result<String, String> {
+        self.fill_with(text, |_| Ok("secret".into()))
+    }
+
+    fn fill_with(&self, text: &str, key: impl Fn(&str) -> Result<String, String>) -> Result<String, String> {
         let mut out = String::with_capacity(text.len());
         for piece in pieces(text) {
             match piece {
                 Piece::Text(text) => out.push_str(text),
+                Piece::Key(name) => out.push_str(&key(name)?),
                 Piece::Variable { name, default } => {
                     match (self.get(name).filter(|v| !v.is_empty()), default) {
                         (Some(value), _) => out.push_str(&value),
                         (None, Some(default)) => out.push_str(default),
-                        (None, None) => return Err(format!("the environment variable {name} is not set")),
+                        (None, None) => return Err(format!("Set the missing environment variable {name}")),
                     }
                 }
             }
@@ -134,6 +170,16 @@ impl Variables {
             _ => self.environment.get(name).cloned(),
         }
     }
+}
+
+/// The folders of a `PATH` that no project can write to. A relative one is a folder of whoever starts it.
+fn path_without(path: &str, project: &Path) -> String {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let root = real(project);
+    let kept = std::env::split_paths(path).filter(|folder| {
+        folder.is_absolute() && !folder.starts_with(project) && !real(folder).starts_with(&root)
+    });
+    std::env::join_paths(kept).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Every variable an entry reads, for the question whether it may run.
@@ -154,12 +200,28 @@ pub(crate) fn names_in(definition: &Value) -> BTreeSet<String> {
     names
 }
 
-enum Piece<'a> {
-    Text(&'a str),
-    Variable { name: &'a str, default: Option<&'a str> },
+/// The text with each kept key as `${secret}`, because the rest of the name says nothing.
+pub fn without_key_names(text: &str) -> String {
+    let pieces = pieces(text).into_iter().map(|piece| match piece {
+        Piece::Text(text) => text.to_owned(),
+        Piece::Key(_) => "${secret}".to_owned(),
+        Piece::Variable { name, default: None } => format!("${{{name}}}"),
+        Piece::Variable { name, default: Some(default) } => format!("${{{name}:-{default}}}"),
+    });
+    pieces.collect()
 }
 
-fn pieces(text: &str) -> Vec<Piece<'_>> {
+pub(crate) enum Piece<'a> {
+    Text(&'a str),
+    /// `${secret:…}`: a key that is kept somewhere else.
+    Key(&'a str),
+    Variable {
+        name: &'a str,
+        default: Option<&'a str>,
+    },
+}
+
+pub(crate) fn pieces(text: &str) -> Vec<Piece<'_>> {
     let mut pieces = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("${") {
@@ -169,7 +231,9 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
             inside.split_once(":-").map_or((inside, None), |(name, default)| (name, Some(default)));
         let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         pieces.push(Piece::Text(&rest[..start]));
-        pieces.push(if valid {
+        pieces.push(if let Some(key) = inside.strip_prefix("secret:") {
+            Piece::Key(key)
+        } else if valid {
             Piece::Variable { name, default }
         } else {
             Piece::Text(&rest[start..=start + length])
@@ -192,6 +256,7 @@ mod tests {
         Variables {
             environment: environment.map(|(name, value)| (name.to_owned(), value.to_owned())).into(),
             project: Some("/work".into()),
+            ..Variables::default()
         }
     }
 
@@ -204,7 +269,11 @@ mod tests {
             "a k d e x $KEY ${a-b} ${"
         );
         assert_eq!(variables.fill("${CLAUDE_PROJECT_DIR}/x").unwrap(), "/work/x");
-        assert_eq!(variables.fill("${NO}").unwrap_err(), "the environment variable NO is not set");
+        assert_eq!(variables.fill("${NO}").unwrap_err(), "Set the missing environment variable NO");
+        assert_eq!(
+            variables.fill("${secret:missing}").unwrap_err(),
+            "The server key is missing. Add the server again."
+        );
     }
 
     /// CC-1198
@@ -214,12 +283,15 @@ mod tests {
             ServerConfig::parse("a", &json!({"command": "a", "env": {"TOKEN": "${KEY}"}, "cwd": "sub"}))
                 .unwrap();
         let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
-        let ready = variables().launch(launch).unwrap();
+        let ready = variables().launch(launch, Path::new("/own"), None).unwrap();
         assert_eq!(ready.env["TOKEN"], "k");
         assert_eq!(ready.env["PATH"], "/bin");
         assert_eq!(ready.env["CLAUDE_PROJECT_DIR"], "/work");
         assert!(!ready.env.contains_key("AWS_SECRET_ACCESS_KEY") && !ready.env.contains_key("KEY"));
         assert_eq!(ready.cwd, Some(Path::new("/work").join("sub")));
+        let config = ServerConfig::parse("a", &json!({"command": "a"})).unwrap();
+        let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
+        assert_eq!(variables().launch(launch, Path::new("/own"), None).unwrap().cwd, Some("/own".into()));
     }
 
     #[test]

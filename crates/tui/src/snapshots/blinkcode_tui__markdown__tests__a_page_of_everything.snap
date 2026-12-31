@@ -7,7 +7,7 @@ Plan
 First bold, italic, code and a link.
 
 1. one
-     fn main() {}
+   fn main() {}
 2. two
    • deep
 

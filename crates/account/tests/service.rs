@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use blinkcode_account::{
-    Account, AccountError, Credits, Dollars, Environment, Hosts, NextStep, PlanCredits, Refusal, WaitFor,
+    Account, AccountError, Credits, Dollars, Environment, Every, Hosts, NextStep, Plan, PlanCredits, Refusal,
+    Standing, WaitFor,
 };
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::Secret;
@@ -12,6 +13,8 @@ use blinkcode_testkit::{FakeModel, Reply};
 use serde_json::{Value, json};
 
 const KEY: &str = "blnk_ak_1111111111111111one1";
+/// It runs AI and nothing else.
+const LIMITED: &str = "blnk_ai_1111111111111111one1";
 
 fn account(server: &FakeModel) -> Account {
     let environment: Environment = ["BLINK_APP_URL", "BLINK_APIS_URL", "BLINKCODE_CONSOLE_URL"]
@@ -72,6 +75,59 @@ async fn a_ready_account_has_dollars_and_credits_apart() {
     }
 }
 
+/// What the service doesn't say yet is empty and no error, and nothing is guessed from what else it says.
+#[tokio::test]
+async fn the_allowance_of_a_plan_is_read_as_far_as_it_is_said() {
+    let server = FakeModel::start([]).await.unwrap();
+    let ask = async |answer: Reply| {
+        server.route("/api/v1/plan", answer);
+        account(&server).plan(&Secret::new(KEY)).await.unwrap()
+    };
+    let today = json!({"id": "max-30000", "name": "Max 30,000", "credits": 30000, "credits_every": "month",
+        "billed": "year", "renews_at": "2027-08-27T03:52:00.000Z"});
+    let plan = ask(Reply::json(json!({"plan": today}))).await.unwrap();
+    let (name, credits) = (Some("Max 30,000".to_owned()), Some(PlanCredits(30_000.0)));
+    assert_eq!(plan, Plan { name, credits, every: Some(Every::Month), ..Plan::default() });
+
+    assert_eq!(plan.allowance(), None, "the size of the plan is no limit");
+
+    // More than the plan has, because credits were carried over.
+    let full = json!({"id": "max-800", "name": "Max 800", "credits": 800, "credits_every": "month",
+        "credits_limit": 1500, "credits_used": 570.5, "credits_reset_at": "2027-01-14T09:00:00.000Z",
+        "credits_extra": 40});
+    let plan = ask(Reply::json(json!({"plan": full.clone()}))).await.unwrap();
+    assert_eq!((plan.credits, plan.every), (Some(PlanCredits(800.0)), Some(Every::Month)));
+    assert_eq!(plan.allowance(), Some((PlanCredits(1500.0), PlanCredits(570.5))));
+    assert_eq!(plan.credits_reset_at.as_deref(), Some("2027-01-14T09:00:00.000Z"));
+    assert_eq!(plan.credits_extra, Some(PlanCredits(40.0)));
+
+    // A payment is due, or the plan ends before its next refill: only the day is missing.
+    let mut due = full.clone();
+    (due["credits_reset_at"], due["credits_every"]) = (Value::Null, json!("week"));
+    let plan = ask(Reply::json(json!({"plan": due.clone()}))).await.unwrap();
+    assert_eq!((plan.credits_reset_at.as_deref(), plan.every), (None, Some(Every::Week)));
+    assert_eq!(plan.allowance(), Some((PlanCredits(1500.0), PlanCredits(570.5))));
+
+    // Paused, or before the first credits. One of the two alone makes no bar either.
+    for (limit, used) in [(json!(null), json!(null)), (json!(1500), json!(null)), (json!(null), json!(5))] {
+        let mut without = due.clone();
+        (without["credits_limit"], without["credits_used"]) = (limit, used);
+        let plan = ask(Reply::json(json!({"plan": without}))).await.unwrap();
+        assert_eq!((plan.allowance(), plan.credits), (None, Some(PlanCredits(800.0))));
+    }
+
+    let free = json!({"id": "free", "name": "Free", "credits": null, "credits_every": null, "credits_limit": null,
+        "credits_used": null, "credits_reset_at": null, "credits_extra": 0});
+    assert_eq!(ask(Reply::json(json!({"plan": free}))).await, None);
+    assert_eq!(ask(Reply::error(404, json!({"error": "Not found"}))).await, None, "an older service");
+    assert_eq!(ask(Reply::json(json!({"plan": {}}))).await, Some(Plan::default()));
+
+    // Who can't ask doesn't.
+    let before = server.requests().len();
+    assert_eq!(account(&server).plan(&Secret::new(LIMITED)).await.unwrap(), None);
+    assert_eq!(server.requests().len(), before);
+}
+
 /// MODEL-284
 #[tokio::test]
 async fn a_missing_plan_or_money_is_said_with_its_link() {
@@ -94,7 +150,15 @@ async fn a_missing_plan_or_money_is_said_with_its_link() {
     let on_credits = server("starter", 0.0, 74.57).await;
     let standing = account(&on_credits).standing(&Secret::new(KEY)).await.unwrap();
     assert_eq!(standing.next_step(account(&on_credits).hosts()), None);
-    assert!(standing.advice(account(&on_credits).hosts()).unwrap().contains("74.5 plan credits"));
+    let advice = standing.advice(account(&on_credits).hosts()).unwrap();
+    assert!(
+        advice
+            .starts_with("Your AI balance is empty, so your plan credits pay: 74 left. They pay 3.33 times")
+    );
+    assert!(!advice.contains("at least"), "a call takes what it costs: {advice}");
+    let credits = Credits { balance: Dollars(0.0), plan_credits: PlanCredits(1_026_521.2) };
+    let many = Standing { credits: Some(credits), ..standing };
+    assert!(many.advice(account(&on_credits).hosts()).unwrap().contains(" pay: 1,026,521 left."));
 }
 
 /// MODEL-266
@@ -160,7 +224,12 @@ async fn another_page_in_the_way_is_named_and_gets_no_key() {
     let server = FakeModel::start([away.clone(), away]).await.unwrap();
     let error = account(&server).key_info(&Secret::new(KEY)).await.unwrap_err();
     assert!(matches!(error, AccountError::NotTheService { status: 302, .. }), "{error:?}");
-    assert!(error.to_string().starts_with("127.0.0.1 did not answer; a proxy, a firewall"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("A proxy, firewall or network sign-in page responded instead of 127.0.0.1"),
+        "{error}"
+    );
     assert!(portal.requests().is_empty());
 }
 
@@ -187,6 +256,7 @@ fn small_sums_are_never_shown_as_nothing() {
     );
     assert_eq!(PlanCredits(0.99).to_string(), "0.9 plan credits");
     assert_eq!(PlanCredits(1.0).to_string(), "1 plan credit");
+    assert_eq!(PlanCredits(1_026_521.2).to_string(), "1,026,521.2 plan credits");
 }
 
 #[tokio::test]

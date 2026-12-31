@@ -3,11 +3,12 @@
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     path::{Path, PathBuf},
+    pin::pin,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
@@ -20,11 +21,12 @@ use serde_json::Value;
 use tokio::{
     sync::{Notify, oneshot},
     task::spawn_blocking,
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
+    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict, Watch,
     asides::RunLimits,
     crew::{Crew, Touched, held_to},
     hooks::HookSet,
@@ -36,6 +38,39 @@ use crate::{
     switch::Switches,
     toolbox::Toolbox,
 };
+
+/// How long the person was asked something. Two questions at once take the time only once.
+#[derive(Debug, Default)]
+pub(crate) struct Asking(Mutex<(usize, Option<Instant>, Duration)>);
+
+impl Asking {
+    /// Until the answer is there, or nobody waits for it any more.
+    fn begin(&self) -> impl Drop + '_ {
+        let mut state = lock(&self.0);
+        state.0 += 1;
+        state.1.get_or_insert_with(Instant::now);
+        Asked(self)
+    }
+
+    pub fn so_far(&self) -> Duration {
+        let (_, since, before) = *lock(&self.0);
+        before + since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+}
+
+struct Asked<'a>(&'a Asking);
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.0);
+        state.0 -= 1;
+        if state.0 == 0
+            && let Some(since) = state.1.take()
+        {
+            state.2 += since.elapsed();
+        }
+    }
+}
 
 /// One session, seen from any of its agents.
 pub(crate) struct Shared {
@@ -80,12 +115,15 @@ pub(crate) struct Shared {
     pub attended: bool,
     /// A prompt runs that came by itself, so nobody may be looking.
     pub is_alone: AtomicBool,
+    /// The files were told that somebody works here.
+    pub is_prepared: AtomicBool,
     /// Changed only by [`set_mode`](Self::set_mode).
     pub mode: Mutex<PermissionMode>,
     /// The session was started without limits. Only then can it go back to that.
     pub may_bypass: bool,
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,
+    pub asking: Asking,
     pub last_request: AtomicU64,
 }
 
@@ -159,6 +197,7 @@ impl Shared {
             answer,
         });
         let agent_id = host.id.as_deref();
+        let asking = self.asking.begin();
         self.outbox.emit(
             agent_id,
             EventBody::PermissionRequested {
@@ -175,6 +214,7 @@ impl Shared {
             () = cancel.cancelled() => None,
             answered = answered => answered.ok(),
         };
+        drop(asking);
         lock(&self.open).remove(&id);
         let (allowed, by) = match &answered {
             Some(Answered { decision, by }) => (!matches!(decision, Decision::Deny { .. }), by.clone()),
@@ -344,6 +384,8 @@ pub(crate) struct AgentHost {
     pub purses: Purses,
     pub inbox: Mutex<VecDeque<Input>>,
     pub woken: Notify,
+    /// Told when the person says something, for everybody who waits in the place of this agent.
+    pub spoken: Notify,
     pub todos: Mutex<Vec<Todo>>,
     /// Taken over at the next model call, never in the middle of one.
     pub wanted: Mutex<Wanted>,
@@ -351,6 +393,8 @@ pub(crate) struct AgentHost {
     pub plan_model: Mutex<Option<String>>,
     /// Commands that go on after their call returned: id and title.
     pub background: Mutex<BTreeMap<String, String>>,
+    /// What they change is watched until they end.
+    pub behind: Mutex<BTreeMap<String, Box<dyn Watch>>>,
     /// The turn that runs now.
     pub turn: Mutex<CancellationToken>,
     /// A hook wants the turn to end, with its words for the person.
@@ -370,6 +414,8 @@ pub(crate) struct AgentHost {
     pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
+    /// How long its own calls have waited for the person. That is no time of theirs.
+    pub waited: Asking,
     /// What became of its changes to files, since its last report.
     pub touched: Mutex<Touched>,
     me: Weak<AgentHost>,
@@ -399,10 +445,12 @@ impl AgentHost {
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
+                spoken: Notify::new(),
                 todos: Mutex::default(),
                 wanted: Mutex::new(Wanted { model: String::new(), effort: None }),
                 plan_model: Mutex::default(),
                 background: Mutex::default(),
+                behind: Mutex::default(),
                 turn: Mutex::new(CancellationToken::new()),
                 stopped: Mutex::default(),
                 parent: None,
@@ -414,6 +462,7 @@ impl AgentHost {
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
+                waited: Asking::default(),
                 touched: Mutex::default(),
                 me: me.clone(),
             };
@@ -451,14 +500,34 @@ impl AgentHost {
     }
 
     pub fn deliver(&self, input: Input) {
+        let is_spoken = matches!(input, Input::Prompt(_));
         lock(&self.inbox).push_back(input);
         self.woken.notify_one();
+        if is_spoken {
+            self.spoken.notify_waiters();
+        }
+    }
+
+    /// Returns when there are words of the person that this agent hasn't read yet.
+    pub async fn is_spoken_to(&self) {
+        loop {
+            let mut spoken = pin!(self.spoken.notified());
+            // From here on none is missed.
+            spoken.as_mut().enable();
+            if lock(&self.inbox).iter().any(|input| matches!(input, Input::Prompt(_))) {
+                return;
+            }
+            spoken.await;
+        }
     }
 
     /// Tells what a background command did, as `kind`: with a note that wakes the model, or not.
     pub fn hear_background(&self, id: &str, note: String, ended: bool, kind: fn(String) -> Input) {
         let note = self.shared.masker.mask(&note).into_owned();
         let was_running = ended && lock(&self.background).remove(id).is_some();
+        if ended {
+            self.end_watch(id);
+        }
         if !note.is_empty() {
             self.deliver(kind(format!("Background command {id}: {note}")));
         }
@@ -585,15 +654,19 @@ impl SessionHost for AgentHost {
         let cancel = lock(&self.turn).clone();
         let (answer, answered) = oneshot::channel();
         let id = self.shared.open_request(OpenRequest::Question { answer });
+        let asking = (self.shared.asking.begin(), self.waited.begin());
         self.emit(EventBody::QuestionAsked { request_id: id.to_string(), questions });
         let answers = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
             answers = answered => answers.ok(),
         };
+        drop(asking);
         lock(&self.shared.open).remove(&id);
-        let answers =
-            answers.ok_or_else(|| ToolError::Interrupted("the question was not answered".into()))?;
+        let answers = answers.ok_or_else(|| {
+            // Only shown, so it can't have partly run.
+            ToolError::Failed("The turn was ended before the person answered. Nothing was run.".into())
+        })?;
         self.emit(EventBody::QuestionAnswered { request_id: id.to_string(), answers: answers.clone() });
         Ok(answers)
     }
@@ -621,12 +694,14 @@ impl SessionHost for AgentHost {
         let cancel = lock(&self.turn).clone();
         let (answer, answered) = oneshot::channel();
         let request_id = self.shared.open_request(OpenRequest::Plan { answer });
+        let asking = (self.shared.asking.begin(), self.waited.begin());
         self.emit(EventBody::PlanProposed { request_id: request_id.to_string(), plan: plan.clone() });
         let answer = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
             answer = answered => answer.ok(),
         };
+        drop(asking);
         lock(&self.shared.open).remove(&request_id);
         let approved = matches!(answer, Some(PlanAnswer::Approve { .. }));
         let changed = match &answer {
@@ -641,7 +716,9 @@ impl SessionHost for AgentHost {
             plan: changed.clone(),
         });
         match answer {
-            None => Err(ToolError::Interrupted("the plan was not answered".into())),
+            None => failed(
+                "The person ended the turn and did not approve the plan. It was only shown, so nothing was changed.",
+            ),
             Some(PlanAnswer::Approve { mode, .. }) => {
                 let said = match &changed {
                     Some(text) => format!(
@@ -661,7 +738,7 @@ impl SessionHost for AgentHost {
             Some(PlanAnswer::Revise { feedback }) => {
                 let said = feedback.filter(|text| !text.trim().is_empty());
                 let said = said.map(|text| format!(" They said: {text}")).unwrap_or_default();
-                failed(&format!("The person did not approve the plan.{said} Change it and show it again."))
+                failed(&format!("The person did not approve the plan. Change it and show it again.{said}"))
             }
         }
     }

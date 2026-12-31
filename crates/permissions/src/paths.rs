@@ -219,6 +219,12 @@ impl Places {
         self.is_private(path) && deepest(path, &self.private) > deepest(path, &self.legible)
     }
 
+    /// Whether the person opened exactly this file for reading, and not only a folder around it. `real` is
+    /// resolved, so a link that leads elsewhere by now doesn't count.
+    pub(crate) fn is_opened_itself(&self, real: &Path) -> bool {
+        self.legible.iter().any(|place| place == real) && !real.is_dir()
+    }
+
     /// All folders for temporary files, resolved.
     pub(crate) fn temps(&self) -> &[PathBuf] {
         &self.temp

@@ -30,7 +30,6 @@ mod saved;
 pub mod serve;
 mod servers;
 mod settings;
-mod setup;
 mod stand_ins;
 mod start;
 mod swarm;
@@ -55,13 +54,18 @@ use tempfile::TempDir;
 use crate::{exit::Exit, headless::args::RunArgs, out};
 pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
+pub use extensions::moment;
 pub use facts::{needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
-pub use live::Live;
+use live::Headline;
+pub use live::{Live, said as problems};
 pub use own_models::{may_be_shown, zero_retention};
-pub use own_providers::other_provider;
+pub use own_providers::{complaint, other_provider};
+pub use parts::may_be_there;
 use provider::connect;
+pub use rules::refuses;
+pub use servers::PATIENCE;
 pub use switch::Switch;
 pub use walls::Held;
 
@@ -81,30 +85,58 @@ impl Failure {
     }
 }
 
-/// Things the person should know. A screen shows them itself; without one they go to standard
-/// error at once.
+/// Something the person can know about a session, beside the conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    /// It stops the work or changes what is allowed, so it is said by itself. The others are
+    /// about files and settings of the person: a screen counts them in one line, and `/doctor`
+    /// shows them.
+    pub speaks_up: bool,
+}
+
+/// What is found out while a session is put together. A screen shows it itself; without one it
+/// goes to standard error at once.
 struct Notes {
     has_screen: bool,
-    kept: Mutex<Vec<String>>,
+    kept: Mutex<Vec<Note>>,
     /// Every client that is made tells it the keys it uses.
     masker: Masker,
+    headline: Mutex<Option<Headline>>,
 }
 
 impl Notes {
     fn new(has_screen: bool) -> Self {
-        Self { has_screen, kept: Mutex::default(), masker: Masker::default() }
+        Self { has_screen, kept: Mutex::default(), masker: Masker::default(), headline: Mutex::default() }
     }
 
-    fn add(&self, text: impl Into<String>) {
-        let text = text.into();
+    /// This stops the work or changes what is allowed.
+    fn speak_up(&self, text: impl Into<String>) {
+        self.take(Note { text: text.into(), speaks_up: true });
+    }
+
+    /// This is worth knowing for somebody who looks after their set-up.
+    fn set_up(&self, text: impl Into<String>) {
+        self.take(Note { text: text.into(), speaks_up: false });
+    }
+
+    fn take(&self, note: Note) {
         if self.has_screen {
-            self.kept.lock().unwrap_or_else(PoisonError::into_inner).push(text);
+            self.kept.lock().unwrap_or_else(PoisonError::into_inner).push(note);
         } else {
-            out::note(&text);
+            out::note(&out::short(&note.text));
         }
     }
 
-    fn into_kept(self) -> Vec<String> {
+    /// The session goes on with them.
+    fn give_to(mut self, live: &Live) {
+        if let Some(headline) = self.headline.get_mut().unwrap_or_else(PoisonError::into_inner).take() {
+            live.begin_with(headline);
+        }
+        self.into_kept().into_iter().for_each(|note| live.take(note));
+    }
+
+    fn into_kept(self) -> Vec<Note> {
         self.kept.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -128,19 +160,20 @@ pub struct Assembled {
     pub session_id: String,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
-    /// What the person should know before they start. Without a screen it was printed already.
-    pub notes: Vec<String>,
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
     pub config: Config,
     /// Who answers, for what is worked out before a session goes on.
     pub model: String,
-    /// The same settings, as they are at any moment of the session.
+    /// The same settings, as they are at any moment of the session, and what there is to say
+    /// about them.
     pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
     /// Skills and the person's own commands.
     pub skills: Vec<Skill>,
+    /// The kinds of agents, those of the person and ours, each with what it is for.
+    pub kinds: [Vec<(String, String)>; 2],
     pub handles: Handles,
 }
 
@@ -153,17 +186,19 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
     let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
+    notes.give_to(&live);
+    let kinds = extensions::kinds(&options.agents.definitions);
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
         start,
-        notes: notes.into_kept(),
         scratch: saved.scratch,
         config,
         model: provider.model,
         live,
         held: waits,
         skills: found.skills().to_vec(),
+        kinds,
         handles,
     })
 }

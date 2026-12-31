@@ -24,12 +24,40 @@ async fn a_mistyped_command_is_no_prompt() {
     let stage = Stage::new([Reply::text("ok")]).await;
     let ended = stage.run(&["udpate"]).await;
     assert_eq!(ended.code, Some(2));
-    assert!(ended.stderr.contains("Did you mean `blinkcode update`?"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("Try `blinkcode update`"), "{}", ended.stderr);
     let ended = stage.run(&["lgoin", "--with-key"]).await;
     assert!(ended.code == Some(2) && ended.stderr.contains("`blinkcode login`"), "{}", ended.stderr);
     assert!(stage.model.requests().is_empty(), "nothing was sent");
     let ended = stage.run(&["-p", "udpate"]).await;
     assert_eq!((ended.code, last_text(&stage.asked()[0]).ends_with("udpate")), (Some(0), true));
+}
+
+/// F-0020: `help` is no prompt. Nobody is signed in, and no request goes out.
+#[tokio::test]
+async fn help_and_version_are_commands() {
+    let stage = Stage::new([]).await;
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env_remove("BLINK_API_KEY");
+        stage.end(command, None).await
+    };
+    for (word, option) in [
+        (&["help"][..], &["--help"][..]),
+        (&["help", "login"], &["login", "--help"]),
+        (&["help", "auth", "switch"], &["auth", "switch", "--help"]),
+        (&["version"], &["--version"]),
+    ] {
+        let (word, option) = (run(word).await, run(option).await);
+        assert_eq!((word.code, option.code), (Some(0), Some(0)), "{}{}", word.stderr, option.stderr);
+        assert!(!word.stdout.is_empty() && word.stdout == option.stdout, "{}", word.stdout);
+    }
+    let unknown = run(&["help", "nosuchthing"]).await;
+    assert!(unknown.code == Some(2) && unknown.stderr.contains("nosuchthing"), "{}", unknown.stderr);
+    // The names of other agents.
+    let ended = run(&["resume"]).await;
+    assert!(ended.code == Some(2) && ended.stderr.contains("`blinkcode --resume`"), "{}", ended.stderr);
+    assert!(stage.model.requests().is_empty(), "nothing was sent");
+    assert!(std::fs::read_dir(stage.home.path()).unwrap().next().is_none(), "nothing was written");
 }
 
 /// F-0022: what the shell asks our script gives the command. The scripts of the others load.

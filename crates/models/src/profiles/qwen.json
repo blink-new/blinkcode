@@ -15,7 +15,7 @@
   "edit": "replace",
   "output_tokens": 65536,
   "system_midway": false,
-  "review": true,
+  "review": false,
   "tool_call_marks": ["<tool_call>", "<function="],
   "think_tags": true,
   "chat_cache_marks": true,

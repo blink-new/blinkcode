@@ -1,6 +1,7 @@
 //! The real terminal: its modes, its keys, and the loop between it and the screen.
 
 mod clipboard;
+mod door;
 mod editor;
 mod finder;
 mod inbox;
@@ -19,7 +20,10 @@ use std::{
     collections::VecDeque,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -27,6 +31,7 @@ use std::{
 use blinkcode_protocol::Command;
 
 pub use clipboard::{Copied, base64};
+pub use door::{Door, Entrance};
 use finder::Finder;
 pub use finder::Host;
 use inbox::{Batch, Message};
@@ -41,8 +46,8 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
-    input::Input, own, shortcuts, small, theme::Wish, words::Words,
+    Abilities, App, Depth, Ground, Look, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts,
+    history, input::Input, own, shortcuts, small, theme::Wish, words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -50,6 +55,8 @@ use crate::{
 const FRAME: Duration = Duration::from_millis(14);
 /// How long the first frame waits for the terminal to say its colors.
 const PATIENCE: Duration = Duration::from_millis(30);
+/// A line that takes longer for a frame is a slow one.
+const SLOW: Duration = Duration::from_millis(60);
 /// Events are handled in pieces of this length, so that a key never waits for long.
 const SLICE: Duration = Duration::from_millis(6);
 
@@ -125,11 +132,16 @@ impl Setup {
 pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
-    /// The person wants to go on with that session, or to begin a new one.
-    Switched(Option<String>),
+    /// The person wants to go on with that session, or to begin a new one. What they wrote since comes along.
+    Switched {
+        session: Option<String>,
+        draft: Words,
+        /// The next one is on the same screen.
+        look: Look,
+    },
     /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
     /// the last prompt still waits for its answer.
-    Elsewhere { draft: String, goes_on: bool },
+    Elsewhere { draft: Words, goes_on: bool },
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
@@ -140,6 +152,12 @@ fn elsewhere(app: &App) -> Ended {
     let (draft, goes_on) = app.left_behind();
     Ended::Elsewhere { draft, goes_on }
 }
+
+/// The large name of the first screen has moved.
+static HAS_MOVED: AtomicBool = AtomicBool::new(false);
+
+/// Typed while one session ended, and not read yet by the next.
+static TYPED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// End the program the way this signal would have.
 pub fn end_by(signal: i32) -> ! {
@@ -158,8 +176,15 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         kind => kind,
     };
     modes::leave_out_mouse(setup.no_mouse);
+    let typed = std::mem::take(&mut *TYPED.lock().unwrap_or_else(PoisonError::into_inner));
+    if !typed.is_empty() {
+        inbox.bytes(&typed);
+    }
     let system = system::System::open(kind, setup.log.as_deref(), inbox)?;
     let (cols, rows) = system.size();
+    if kind == Kind::Inline {
+        app.set_inline();
+    }
     let mut window = Window {
         system: &system,
         writer: Writer::start(inbox)?,
@@ -186,6 +211,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         shortcuts: String::new(),
         history: setup.history.clone(),
         title: String::new(),
+        cursor_color: None,
         codes: Vec::new(),
         inline: (kind == Kind::Inline).then(Inline::begin),
         asked: VecDeque::new(),
@@ -200,6 +226,14 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
             models.system(Message::Models(known, more_come));
         });
     });
+    let (host, ideas) = (Arc::clone(&setup.host), inbox.clone());
+    thread::spawn(move || host.idea().into_iter().for_each(|idea| ideas.system(Message::Idea(idea))));
+    // Once in the life of the program, where there are colors for it.
+    let is_first = !HAS_MOVED.swap(true, Ordering::SeqCst);
+    app.let_name_move(is_first && kind == Kind::Modern && matches!(setup.depth, Depth::Many | Depth::True));
+    if cfg!(target_os = "macos") {
+        app.without_alt();
+    }
     let result = window.run(&mut app, &mut send);
     if let Some(inline) = window.inline.take() {
         // Everything stays where it can be read, and the shell goes on below it.
@@ -212,7 +246,12 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         let _ = system::write_all(small::FORGET_ALL);
     }
     window.writer.stop();
-    system.close(inbox);
+    let goes_on = matches!(result, Ok(Ended::Switched { .. } | Ended::Elsewhere { .. }));
+    let mut typed = window.parser.take_rest();
+    typed.extend(system.close(inbox, goes_on));
+    if goes_on {
+        *TYPED.lock().unwrap_or_else(PoisonError::into_inner) = typed;
+    }
     window.saver.finish();
     result
 }
@@ -265,6 +304,8 @@ struct Window<'a> {
     /// The file with the person's own keys, as it was read last.
     shortcuts: String,
     title: String,
+    /// The color we gave the cursor. `None` is the terminal's own.
+    cursor_color: Option<Rgb>,
     /// Codes that aren't part of the picture. They go out in front of the next frame: written
     /// beside it they could land in the middle of one.
     codes: Vec<u8>,
@@ -365,7 +406,14 @@ impl Window<'_> {
             for effect in app.take_effects() {
                 match effect {
                     Effect::Quit => return Ok(Ended::Left),
-                    Effect::Switch(session) => return Ok(Ended::Switched(session)),
+                    Effect::Switch(session) => {
+                        let (draft, _) = app.left_behind();
+                        return Ok(Ended::Switched { session, draft, look: app.look() });
+                    }
+                    Effect::Session(wish) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
+                    }
                     Effect::FindSessions { asked, query } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -394,7 +442,7 @@ impl Window<'_> {
                     Effect::DropDraft(name) => {
                         self.write_beside_history(move |path| drafts::drop_one(path, &name));
                     }
-                    Effect::Copy { text, what } => self.copy(text, what),
+                    Effect::Copy { text, what } => clipboard::copy_beside(self.inbox, text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -404,6 +452,13 @@ impl Window<'_> {
                                 Ok(()) => Message::Saved { said: format!("{value}, from now on"), notices },
                                 Err(why) => Message::Said(format!("{value}, for this session: {why}")),
                             });
+                        });
+                    }
+                    Effect::ReadOutput { call, file } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let read = host.output(&file);
+                            inbox.system(Message::Output { call, read });
                         });
                     }
                     Effect::Changes(since) => {
@@ -469,13 +524,53 @@ impl Window<'_> {
                     Effect::Server { name, order } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
-                            let said = host.server(&name, order).unwrap_or_else(|why| why);
-                            inbox.system(Message::Said(said));
+                            inbox.system(Message::ServersSaid(host.server(&name, order)));
+                        });
+                    }
+                    Effect::MoreServers => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::MoreServers(host.more_servers())));
+                    }
+                    Effect::AddServers(which) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::ServersSaid(host.take_servers(&which)));
+                        });
+                    }
+                    Effect::Usage { days } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
+                    }
+                    Effect::Changelog => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::Show("What is new".to_owned(), host.changelog()));
                         });
                     }
                     Effect::Status => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Status(host.status())));
+                    }
+                    Effect::Held => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::HeldNow(host.held())));
+                    }
+                    Effect::Settings => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        // After whatever is being written.
+                        self.saver.add(move || inbox.system(Message::Settings(host.settings())));
+                    }
+                    Effect::Configure(change) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || inbox.system(Message::Configured(host.configure(&change))));
+                    }
+                    Effect::Kinds => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Kinds(host.kinds())));
+                    }
+                    Effect::Hooks => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Hooks(host.hooks())));
                     }
                     Effect::Trust(which) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -523,7 +618,7 @@ impl Window<'_> {
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
                         let variable = |name: &str| std::env::var(name).unwrap_or_default();
-                        self.codes.extend(notify::notice(&text, &variable));
+                        self.codes.extend(notify::notice(&text, app.attention(), &variable));
                         self.is_dirty = true;
                     }
                 }
@@ -575,8 +670,15 @@ impl Window<'_> {
         for message in system {
             match message {
                 // When the terminal answers, that says more than that we wrote it.
+                Message::Written if self.drawn_at.is_some_and(|at| at.elapsed() > SLOW) => {
+                    // Over such a line movement would only get in the way of what is typed.
+                    app.let_name_move(false);
+                    if !self.answers {
+                        app.shown();
+                    }
+                }
                 Message::Written if !self.answers => app.shown(),
-                Message::Written => {}
+                Message::Written | Message::Page(..) => {}
                 Message::Resized => self.is_dirty = true,
                 Message::Continued => {
                     self.screen.forget();
@@ -613,6 +715,22 @@ impl Window<'_> {
                     app.set_models(models, more_come);
                     self.is_dirty = true;
                 }
+                Message::Payer(payer) => {
+                    app.set_payer(payer);
+                    self.is_dirty = true;
+                }
+                Message::Idea(idea) => {
+                    app.suggest(&idea);
+                    self.is_dirty = true;
+                }
+                Message::News(news) => {
+                    app.set_news(&news);
+                    self.is_dirty = true;
+                }
+                Message::Show(title, words) => {
+                    app.open_words(&title, &words);
+                    self.is_dirty = true;
+                }
                 Message::Look(look) => {
                     app.set_look(look);
                     self.is_dirty = true;
@@ -621,12 +739,23 @@ impl Window<'_> {
                     app.set_pull_request(pull);
                     self.is_dirty = true;
                 }
-                Message::WithoutSandbox => {
-                    app.without_sandbox();
+                Message::InFolder(files) => {
+                    self.is_dirty |= app.set_in_folder(files);
+                }
+                Message::Sandbox(holds) => {
+                    app.set_sandbox(holds);
                     self.is_dirty = true;
                 }
-                Message::Preview { request_id, path, change } => {
-                    app.preview(request_id, &path, &change);
+                Message::SetUp(notes) => {
+                    app.set_up(notes);
+                    self.is_dirty = true;
+                }
+                Message::Elsewhere(what, place) => {
+                    app.others_have(what, place);
+                    self.is_dirty = true;
+                }
+                Message::Preview { request_id, path, change, is_new } => {
+                    app.preview(request_id, &path, &change, is_new);
                     self.is_dirty = true;
                 }
                 Message::Changes { since, found } => {
@@ -654,16 +783,56 @@ impl Window<'_> {
                     app.set_servers(servers);
                     self.is_dirty = true;
                 }
+                Message::MoreServers(more) => {
+                    app.set_more_servers(more);
+                    self.is_dirty = true;
+                }
+                Message::ServersSaid(said) => {
+                    app.servers_said(said);
+                    self.is_dirty = true;
+                }
                 Message::StatusLine(text) => {
                     app.set_status_line(&text);
                     self.is_dirty = true;
                 }
                 Message::Status(more) => {
-                    app.show_status(&more);
+                    app.show_status(more);
+                    self.is_dirty = true;
+                }
+                Message::Output { call, read } => {
+                    app.output_is_read(&call, read);
+                    self.is_dirty = true;
+                }
+                Message::Usage(news) => {
+                    app.learn_usage(news);
+                    self.is_dirty = true;
+                }
+                Message::Settings(kept) => {
+                    app.show_settings(kept);
+                    self.is_dirty = true;
+                }
+                Message::Configured(result) => {
+                    app.configured(result);
+                    self.is_dirty = true;
+                }
+                Message::Kinds([own, ours]) => {
+                    app.show_kinds(&own, &ours);
+                    self.is_dirty = true;
+                }
+                Message::Hooks(hooks) => {
+                    app.show_hooks(&hooks);
                     self.is_dirty = true;
                 }
                 Message::Held(held) => {
                     app.hold(held);
+                    self.is_dirty = true;
+                }
+                Message::HeldNow(held) => {
+                    app.ask_for_trust(held);
+                    self.is_dirty = true;
+                }
+                Message::Session(reply) => {
+                    app.session_replied(reply);
                     self.is_dirty = true;
                 }
                 Message::Trusted(result) => {
@@ -850,6 +1019,9 @@ impl Window<'_> {
         if self.kind.is_modern() {
             self.codes.extend_from_slice(modes::FOCUS_REPORTS);
         }
+        // It was taken back when the terminal was given away.
+        self.cursor_color = None;
+        self.color_cursor();
         self.parser.forget();
         self.asked.clear();
         self.screen.forget();
@@ -881,6 +1053,7 @@ impl Window<'_> {
             self.theme = theme;
             self.screen.forget();
         }
+        self.color_cursor();
     }
 
     /// Ask for the colors again, and set the modes again that others may have reset.
@@ -927,8 +1100,7 @@ impl Window<'_> {
     /// As with the editor: the terminal belongs to somebody else meanwhile, and the draft stays.
     fn with_the_terminal<T>(&mut self, app: &mut App, step: impl FnOnce(&dyn Host) -> T) -> io::Result<T> {
         self.give_away()?;
-        self.system.pause();
-        system::restore();
+        self.system.lend(self.inbox);
         let result = step(&*self.host);
         self.system.resume()?;
         self.take_back(app);
@@ -939,8 +1111,7 @@ impl Window<'_> {
     /// arrives is shown afterwards.
     fn edit(&mut self, app: &mut App, text: &str) -> io::Result<()> {
         self.give_away()?;
-        self.system.pause();
-        system::restore();
+        self.system.lend(self.inbox);
         let result = editor::edit(text);
         self.system.resume()?;
         self.take_back(app);
@@ -950,10 +1121,20 @@ impl Window<'_> {
 
     /// The window's title, when it changed.
     fn show_title(&mut self, app: &App) {
-        let title = app.title();
+        let Some(title) = app.title() else { return };
         if title != self.title && self.kind.is_modern() {
             self.codes.extend(notify::title(&title));
             self.title = title;
+        }
+    }
+
+    /// The terminal's own cursor was chosen for the terminal's ground, and nobody sees it on another one.
+    fn color_cursor(&mut self) {
+        let color = self.theme.ground().filter(|_| self.theme.paints()).map(|ground| ground.text);
+        // The console of older Windows never passes on that the cursor is the person's own again.
+        if color != self.cursor_color && self.kind.is_modern() && !cfg!(windows) {
+            self.codes.extend(modes::cursor_color(color));
+            self.cursor_color = color;
         }
     }
 
@@ -965,21 +1146,9 @@ impl Window<'_> {
         });
     }
 
-    fn copy(&self, text: String, what: String) {
-        let inbox = self.inbox.clone();
-        thread::spawn(move || {
-            let write = |bytes: &[u8]| {
-                inbox.system(Message::Codes(bytes.to_vec()));
-                Ok(())
-            };
-            let how = clipboard::copy(&text, write);
-            inbox.system(Message::Copied { what, how });
-        });
-    }
-
     fn suspend(&mut self, app: &mut App) -> io::Result<()> {
         self.give_away()?;
-        if !self.system.suspend()? {
+        if !self.system.suspend(self.inbox)? {
             app.say("Nothing could wake it up again from here, so it goes on");
         }
         self.take_back(app);

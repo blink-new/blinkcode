@@ -112,13 +112,13 @@ impl Policy {
     /// For one that isn't meant for this command, their yes would change nothing.
     fn refusal(&self, host: &str) -> Option<String> {
         if self.1.as_ref().is_some_and(|only| !only.allows(host)) {
-            return Some(format!("{host} is not one of the hosts that this command may reach"));
+            return Some(format!("This command isn't allowed to connect to {host}"));
         }
         if self.0.rules.borrow().allows_domain(host) {
             return None;
         }
         self.refuse(host);
-        Some(format!("the sandbox doesn't allow {host}. Ask the person to allow this domain"))
+        Some(format!("The sandbox doesn't allow {host}. Ask the person to allow this domain."))
     }
 
     /// Without asking anybody.
@@ -296,8 +296,7 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
             _ if !policy.0.rules.borrow().means(host) => {
                 policy.refuse(host);
                 return Err(format!(
-                    "{host} is not a name of the internet, which is all that `*` allows. Ask the person to \
-                     allow this domain"
+                    "`*` allows only public domains, and {host} isn't one. Ask the person to allow this domain."
                 ));
             }
             _ => {}

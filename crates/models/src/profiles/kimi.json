@@ -17,7 +17,7 @@
   "output_tokens": 131072,
   "compact_at": 400000,
   "system_midway": true,
-  "review": true,
+  "review": false,
   "tool_call_marks": ["<|tool_calls_section_begin|>", "<|tool_call_begin|>"],
   "think_tags": true,
   "late_tools": "chat",

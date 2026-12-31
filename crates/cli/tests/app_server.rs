@@ -168,6 +168,18 @@ async fn a_script_follows_a_turn_and_answers_a_question() {
     assert_eq!((rest.last().unwrap()["type"].as_str(), code), (Some("closed"), Some(0)));
 }
 
+/// A program has no page to look at, so it gets each note about the set-up in its own words.
+#[tokio::test]
+async fn a_program_gets_every_note_in_words() {
+    let stage = Stage::new([]).await;
+    let settings = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(settings, r#"{"modle": "a/b"}"#).unwrap();
+    let mut client = Client::new(&stage).await;
+    let notes = client.open(&stage, "a", OpenFrom::New).await["notes"].to_string();
+    assert!(notes.contains("`modle` isn't a setting") && !notes.contains("/doctor"), "{notes}");
+}
+
 /// F-0084: Esc of another program, and a second session that notices nothing of it.
 #[tokio::test]
 async fn a_turn_is_stopped_while_another_session_works() {

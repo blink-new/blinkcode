@@ -3,7 +3,7 @@ use std::{
     io::{self, Read as _},
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use flate2::read::GzDecoder;
@@ -24,6 +24,29 @@ pub(crate) fn lock(folder: &Path) -> Result<File, UpdateError> {
         Err(TryLockError::WouldBlock) => Err(UpdateError::Busy),
         Err(TryLockError::Error(error)) => Err(file_error(&path, error)),
     }
+}
+
+/// How long a scanner for viruses may hold a program that it has just seen. Windows refuses to move
+/// or delete it meanwhile.
+const LONGEST_SCAN: Duration = Duration::from_secs(10);
+
+/// Tries again as long as another program has the file open.
+pub(crate) fn once_free<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let since = Instant::now();
+    loop {
+        match step() {
+            Err(error) if is_held(&error) && since.elapsed() < LONGEST_SCAN => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`. A program that runs answers with another
+/// error, which waiting doesn't change. No other system refuses for this reason.
+fn is_held(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
 }
 
 /// The new program as a complete file beside the old one, so that one rename puts it in place.
@@ -73,7 +96,7 @@ impl NewProgram {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Ok(Err(error)) => return Err(UpdateError::DoesNotRun(error.to_string())),
-                Err(_) => return Err(UpdateError::DoesNotRun("it did not answer".into())),
+                Err(_) => return Err(UpdateError::DoesNotRun("no response after 30 s".into())),
             }
         };
         let said = String::from_utf8_lossy(&output.stdout);
@@ -81,13 +104,13 @@ impl NewProgram {
             return Ok(());
         }
         let said: String = said.trim().chars().filter(|c| !c.is_control()).take(80).collect();
-        Err(UpdateError::DoesNotRun(format!("it should be {version} and says \"{said}\"")))
+        Err(UpdateError::DoesNotRun(format!("expected version {version}, got \"{said}\"")))
     }
 
     /// From here on the next start uses the new program. The one that runs keeps its own file.
     pub(crate) fn put_in_place(self, program: &Path) -> Result<(), UpdateError> {
         crate::at("ready");
-        let placed = fs::rename(&self.path, program);
+        let placed = once_free(|| fs::rename(&self.path, program));
         #[cfg(windows)]
         let placed = placed.or_else(|_| crate::swap::in_two_steps(&self.path, program));
         placed.map_err(|error| file_error(program, error))
@@ -136,13 +159,13 @@ pub(crate) async fn unpack_beside(program: &Path, packed: Vec<u8>) -> Result<New
                 let (new, mut file) = NewProgram::beside(&program)?;
                 let copied = io::copy(&mut entry.take(LARGEST_PROGRAM), &mut file).map_err(damaged)?;
                 if copied == LARGEST_PROGRAM {
-                    return Err(UpdateError::Unreadable("the program is far larger than it can be".into()));
+                    return Err(UpdateError::Unreadable("the executable exceeds the size limit".into()));
                 }
                 file.sync_all().map_err(|error| file_error(&new.path, error))?;
                 return Ok(new);
             }
         }
-        Err(UpdateError::Unreadable("there is no program in the package".into()))
+        Err(UpdateError::Unreadable("the package doesn't contain the executable".into()))
     };
     tokio::task::spawn_blocking(work).await.map_err(|error| UpdateError::Unreadable(error.to_string()))?
 }
@@ -161,10 +184,12 @@ pub(crate) fn copy_beside(program: &Path, from: &Path) -> Result<NewProgram, Upd
 pub(crate) fn keep(folder: &Path, program: &Path, version: &Version) -> Result<(), UpdateError> {
     let waiting = folder.join(format!("waiting-{}", std::process::id()));
     let kept = kept_path(folder, version);
-    fs::copy(program, &waiting).and_then(|_| fs::rename(&waiting, &kept)).map_err(|error| {
-        let _ = fs::remove_file(&waiting);
-        file_error(&kept, error)
-    })
+    once_free(|| fs::copy(program, &waiting)).and_then(|_| once_free(|| fs::rename(&waiting, &kept))).map_err(
+        |error| {
+            let _ = fs::remove_file(&waiting);
+            file_error(&kept, error)
+        },
+    )
 }
 
 pub(crate) fn forget_older(folder: &Path, version: &Version) {
@@ -197,4 +222,44 @@ fn all_kept(folder: &Path) -> Vec<(Version, PathBuf)> {
             Some((Version::parse(version).ok()?, entry.path()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test may panic")]
+
+    use super::*;
+
+    /// A scanner for viruses holds the program for a moment. It lets go right after the first
+    /// refusal here, so the test needs no clock.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_somebody_holds_is_moved_once_it_is_free() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let (program, moved) = (folder.path().join("a.exe"), folder.path().join("b.exe"));
+        fs::write(&program, "program").unwrap();
+        let mut holder = Some(fs::OpenOptions::new().read(true).share_mode(0).open(&program).unwrap());
+        let mut refusals = Vec::new();
+        once_free(|| {
+            fs::rename(&program, &moved).inspect_err(|error| {
+                refusals.push(error.raw_os_error());
+                holder = None;
+            })
+        })
+        .unwrap();
+        assert_eq!(refusals, [Some(32)]);
+        assert_eq!(fs::read_to_string(&moved).unwrap(), "program");
+    }
+
+    /// Everything else is said at once: waiting changes nothing about it.
+    #[test]
+    fn another_failure_is_not_waited_for() {
+        let mut tries = 0;
+        let refused = once_free(|| -> io::Result<()> {
+            tries += 1;
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!((refused.unwrap_err().kind(), tries), (io::ErrorKind::PermissionDenied, 1));
+    }
 }

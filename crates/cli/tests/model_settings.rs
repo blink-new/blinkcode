@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{FakeModel, RecordedRequest, Reply};
+use blinkcode_testkit::{FakeModel, RecordedRequest, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -81,6 +81,7 @@ async fn short_names_reach_the_newest_tested_model() {
         ("glm", "zai/glm-5.4"),
     ];
     let stage = Stage::new((0..4).map(|_| Reply::text("Hi."))).await;
+    stage.has_models(&full.map(|(_, full)| (full, 200_000)));
     for (short, full) in full {
         let ended = stage.run(&[&["-p", "go", "--model", short], &STREAM[..]].concat()).await;
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
@@ -88,13 +89,14 @@ async fn short_names_reach_the_newest_tested_model() {
         assert_eq!(ended.lines()[0]["model"], full);
     }
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     for (short, full) in full {
         say(&terminal, &format!("/model {short}"));
         let shown = full.split('/').next_back().unwrap();
-        wait_for_bottom(&terminal, shown);
+        wait_for_model(&terminal, shown);
         say(&terminal, "/status");
         terminal.wait_for(full).unwrap();
+        close_the_page(&terminal);
     }
     say(&terminal, "go");
     terminal.wait_for("Hi.").unwrap();
@@ -107,17 +109,19 @@ async fn short_names_reach_the_newest_tested_model() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_has_the_effort_that_is_really_used() {
     let stage = Stage::new([Reply::text("The first."), Reply::text("The second.")]).await;
+    stage.has_models(&[("zai/glm-5.4", 200_000), ("deepseek/deepseek-v4.1-flash-1214", 200_000)]);
     settings(&stage, &json!({"models": {"zai/glm-5.4": {"effort": "max"}}}));
     let terminal = open(&stage, &["--model", "zai/glm-5.4"], &[]);
-    terminal.wait_for("glm-5.4 max").unwrap();
+    // The list has only low and high for it. Before the list is there, max stands there for a moment.
+    terminal.wait_for("glm-5.4  high").unwrap();
     say(&terminal, "/effort medium");
-    terminal.wait_for("glm-5.4 low").unwrap();
+    terminal.wait_for("glm-5.4  low").unwrap();
     say(&terminal, "one");
     terminal.wait_for("The first.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     // Its maker says that medium means high there.
     say(&terminal, "/model deepseek");
-    terminal.wait_for("deepseek-v4.1-flash-1214 high").unwrap();
+    terminal.wait_for("deepseek-v4.1-flash-1214  high").unwrap();
     say(&terminal, "two");
     terminal.wait_for("The second.").unwrap();
     let efforts: Vec<Value> =
@@ -195,13 +199,13 @@ async fn a_model_without_a_price_is_not_free() {
     assert_eq!((&result["total_cost_usd"], &result["cost_is_complete"]), (&Value::Null, &json!(false)));
 
     let terminal = open(&stage, &["--model", OTHER], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
     terminal.wait_for("Hi there.").unwrap();
-    terminal.wait_for("no price").unwrap();
-    assert!(!terminal.screen().contains("$0"), "{}", terminal.screen());
+    let screen = terminal.screen();
+    assert!(!screen.contains('$') && !screen.contains("no price"), "it says so when somebody asks: {screen}");
     say(&terminal, "/usage");
-    terminal.wait_for("no price in this session").unwrap();
+    terminal.wait_for("no price   1 prompt").unwrap();
     assert!(!terminal.screen().contains("$0"), "{}", terminal.screen());
     terminal.press(blinkcode_testkit::Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
@@ -295,7 +299,7 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
     assert!(!ended.stdout.contains("glm-5.4-fp8"), "{}", ended.stdout);
 
     let terminal = open(&stage, &["--model", "zai:ours"], &[("ZAI_API_KEY", "sk-of-my-own")]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
     terminal.wait_for("Hi there.").unwrap();
     let screen = terminal.screen();
@@ -469,6 +473,63 @@ async fn each_family_gets_what_the_table_says() {
     }
 }
 
+/// The list behind `/model` begins with what was used lately and what is recommended. A name that is no model
+/// is refused at once, with the nearest one, and the next prompt goes to the model of before.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_is_short_and_a_wrong_name_is_refused() {
+    let stage = Stage::new([Reply::text("Hi."), Reply::text("Still me.")]).await;
+    // The last one answers hours later, so it isn't there at all.
+    let models = ["anthropic/claude-opus-5.6", "zai/glm-5.4", "a/used", "a/never", "a/used-batch"];
+    let models = models.map(|id| (id, 200_000));
+    stage.has_models(&models);
+    let ended = stage.run(&["-p", "go", "--model", "a/used"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+
+    let terminal = open(&stage, &["--model", "zai/glm-5.4"], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/model ").unwrap();
+    // The one in use and the used ones come a moment after the list.
+    let places =
+        ["Used lately", "a/used", "glm-5.4  in use", "Recommended", "claude-opus-5.6", "find 1 other"];
+    let is_short = |screen: &str| places.iter().all(|words| screen.contains(words));
+    let list = terminal.wait_until("the short list", is_short).unwrap();
+    assert!(!list.contains("a/never"), "{list}");
+    terminal.type_text("never").unwrap();
+    terminal.wait_for_marked("a/never").unwrap();
+    terminal.press(blinkcode_testkit::Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+
+    say(&terminal, "/model opus/status");
+    wait_for_words(&terminal, "There is no model opus/status. Did you mean anthropic/claude-opus-5.6?");
+    say(&terminal, "go");
+    terminal.wait_for("Still me.").unwrap();
+    assert_eq!(asked(&stage).last().unwrap().body["model"], "zai/glm-5.4");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// A model that came out since the list was fetched works at once: the list is fetched again before a name is
+/// refused. Without a new list the old one decides.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_of_this_morning_works_at_once() {
+    let stage = Stage::new([Reply::text("The new one.")]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let is_listed = |_: &str| stage.model.requests().iter().any(|one| one.path == "/api/v1/ai/models");
+    terminal.wait_until("the first list to be fetched", is_listed).unwrap();
+    stage.has_models(&[(MODEL, 200_000), ("ours/of-today", 200_000)]);
+    say(&terminal, "/model ours/of-today");
+    wait_for_model(&terminal, "of-today");
+    say(&terminal, "go");
+    terminal.wait_for("The new one.").unwrap();
+    assert_eq!(asked(&stage).last().unwrap().body["model"], "ours/of-today");
+
+    stage.model.route("/api/v1/ai/models", Reply::error(503, json!({})));
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "/model ours/of-tomorrow");
+    wait_for_words(&terminal, "There is no model ours/of-tomorrow. Did you mean ours/of-today?");
+    assert_eq!(leave(terminal), 0);
+}
+
 /// F-0378: with `zeroRetention` every request asks for providers behind the gateway that keep nothing,
 /// whatever fields somebody adds, and nobody says more than that. A model that has none, and a provider nobody can ask, are refused before anything
 /// is sent.
@@ -480,8 +541,8 @@ async fn only_providers_that_keep_nothing() {
     stage.model.route("/api/v1/ai/models", Reply::json(listed));
     let far = FakeModel::start([Reply::text("Kept by nobody.")]).await.unwrap();
     let small = json!({"data": [{"id": "small", "context_length": 64_000}]});
-    // A proxy gets the whole address.
-    for place in ["http://lab.example/v1/models", "/v1/models"] {
+    // A proxy gets the whole address. The front page is what opens the connection early.
+    for place in ["http://lab.example/", "http://lab.example/v1/models", "/v1/models"] {
         far.route(place, Reply::json(small.clone()));
     }
     let provider = |more: Value| {

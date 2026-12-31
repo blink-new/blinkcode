@@ -24,8 +24,14 @@ const MARKS: [(&str, &str, ContextKind); 7] = [
 /// What comes from the person's own files and servers.
 const OWN: [ContextKind; 4] =
     [ContextKind::Instructions, ContextKind::Server, ContextKind::Skills, ContextKind::Notes];
-/// How many of its parts the line names.
-const NAMED: usize = 4;
+/// What a summary takes the place of. The person's own words, their files and skills in use stay.
+const SUMMED_UP: [ContextKind; 5] = [
+    ContextKind::Result,
+    ContextKind::Answers,
+    ContextKind::Thinking,
+    ContextKind::Attachment,
+    ContextKind::Pictures,
+];
 /// A set-up that adds less than this to a request is not worth a word.
 const WORTH_A_LINE: u64 = 1_000;
 /// A part below this share of the window is not worth advice.
@@ -53,7 +59,7 @@ impl Filling {
             let Some((at, (open, close, kind))) = next else { break };
             let inside = &text[at..];
             let Some(end) = inside.find(close).map(|end| end + close.len()) else { break };
-            self.add(rest, "", estimate_tokens(&text[..at]));
+            self.add_rest(rest, &text[..at]);
             let head = inside[open.len()..].lines().next().unwrap_or_default();
             let command = || inside.lines().find_map(|line| line.strip_prefix("$ ")).unwrap_or_default();
             let name = match kind {
@@ -65,7 +71,25 @@ impl Filling {
             self.add(*kind, name, estimate_tokens(&inside[..end]));
             text = &inside[end..];
         }
-        self.add(rest, "", estimate_tokens(text));
+        self.add_rest(rest, text);
+    }
+
+    /// Of many tools the model gets only the names, each in a line. They are there because of their server.
+    fn add_rest(&mut self, kind: ContextKind, text: &str) {
+        let mut others = text.to_owned();
+        if kind == ContextKind::Facts && text.contains("\nmcp__") {
+            let (names, rest): (Vec<&str>, Vec<&str>) =
+                text.lines().partition(|line| server_of(line).is_some());
+            for name in names {
+                self.add(ContextKind::Server, server_of(name).unwrap_or_default(), estimate_tokens(name));
+            }
+            others = rest.join("\n");
+        }
+        self.add(kind, "", estimate_tokens(&others));
+    }
+
+    fn sum(&self) -> u64 {
+        self.0.values().sum()
     }
 
     /// Makes the sum of the parts the count we know, the largest first.
@@ -92,7 +116,7 @@ impl Filling {
 /// What a call was about: the tool, and the file or words it was given.
 pub(crate) fn about(call: &ToolCall) -> String {
     let input = crate::parse_arguments(&call.arguments).unwrap_or_default();
-    let given = ["file_path", "notebook_path", "path", "command", "pattern", "url", "query", "description"]
+    let given = ["file_path", "notebook_path", "pattern", "path", "command", "url", "query", "description"]
         .iter()
         .find_map(|key| input[*key].as_str());
     let given: String =
@@ -101,50 +125,36 @@ pub(crate) fn about(call: &ToolCall) -> String {
 }
 
 impl Agent {
-    pub fn show_filling(&self) {
+    pub fn show_filling(&mut self) {
         let info = self.info();
-        let used = self.context_tokens();
-        let parts = self.filling().adding_up_to(used);
+        let (tools, texts) = self.still_to_come();
+        let filling = self.filling(tools, &texts);
+        // Before the first request nothing was counted, and what goes before the first prompt isn't there yet.
+        let was_sent = self.fixed_tokens > 0 && !self.opening_due;
+        let used = if was_sent { self.context_tokens() } else { filling.sum() };
+        let parts = filling.adding_up_to(used);
         let advice = advice(&parts, info.context_window);
         let report = ContextReport {
             model: self.using.model.clone(),
             window: info.context_window,
             summary_at: self.compaction.auto.then(|| self.compaction.limit(&info)),
             used,
+            is_estimate: !self.history.was_counted(),
             parts,
+            starting: self.host.shared.parts.servers.as_ref().map(|all| all.starting()).unwrap_or_default(),
             advice,
         };
         self.host.emit(EventBody::Context { report });
     }
 
-    /// Tells what the person's own set-up adds to every request, when it is worth a line.
-    pub async fn tell_setup(&self) {
-        let mut filling = self.filling();
-        // Tools that have no room come as a list of names.
-        let names = self.notes.iter().flat_map(|note| note.split([',', ' ', '\n']));
-        for name in names {
-            if let Some(server) = server_of(name) {
-                filling.add(ContextKind::Server, server, estimate_tokens(name));
-            }
-        }
-        let mut parts: Vec<(ContextKind, String, u64)> =
-            filling.0.into_iter().map(|((kind, name), tokens)| (kind, name, tokens)).collect();
-        parts.retain(|(kind, ..)| OWN.contains(kind));
-        parts.sort_by_key(|part| std::cmp::Reverse(part.2));
-        let tokens = parts.iter().map(|part| part.2).sum();
-        if tokens < WORTH_A_LINE {
-            return;
-        }
-        let around = std::sync::Arc::clone(&self.host.shared.parts.surroundings);
-        if tokio::task::spawn_blocking(move || around.tells_setup(tokens)).await.unwrap_or_default() {
-            self.host.emit(EventBody::Notice { text: setup_line(tokens, &parts) });
-        }
-    }
-
-    fn filling(&self) -> Filling {
+    /// With the tools and texts that are still to come.
+    fn filling(&self, tools: Vec<ToolSpec>, texts: &[String]) -> Filling {
         let mut filling = Filling::default();
         filling.add(ContextKind::Program, "", estimate_tokens(&self.system));
-        for spec in fit_specs(self.host.tools.specs(), self.info().context_window) {
+        let mut all = self.host.tools.specs();
+        let new = tools.into_iter().filter(|tool| !all.iter().any(|known| known.name == tool.name));
+        all.extend(new.collect::<Vec<_>>());
+        for spec in fit_specs(all, self.info().context_window) {
             let tokens = estimate_spec(&spec);
             match server_of(&spec.name) {
                 Some(server) => filling.add(ContextKind::Server, server, tokens),
@@ -154,6 +164,7 @@ impl Agent {
         if let Some(opening) = self.opening.as_ref().filter(|_| self.opening_due) {
             filling.take_apart(opening, ContextKind::Facts);
         }
+        texts.iter().for_each(|text| filling.take_apart(text, ContextKind::Facts));
         let mut calls: HashMap<String, String> = HashMap::new();
         for message in self.history.messages() {
             for part in &message.parts {
@@ -199,55 +210,49 @@ impl Agent {
     }
 }
 
-fn setup_line(tokens: u64, parts: &[(ContextKind, String, u64)]) -> String {
-    let shown = parts.iter().take(NAMED).map(|(kind, name, tokens)| match kind {
-        ContextKind::Server => format!("the MCP server {name} {tokens}"),
-        ContextKind::Skills => format!("the list of skills {tokens}"),
-        ContextKind::Notes => format!("notes {tokens}"),
-        _ => format!("{name} {tokens}"),
-    });
-    let mut shown = shown.collect::<Vec<_>>().join(", ");
-    if parts.len() > NAMED {
-        shown.push_str(&format!(", and {} smaller parts", parts.len() - NAMED));
-    }
-    format!("Your own set-up adds about {tokens} tokens to every request: {shown}. /context shows all of it.")
-}
-
-/// What the person can do about the largest parts.
+/// What the person can do about it, the most useful first. The parts stand beside it with their sizes, so
+/// nothing is told twice.
 fn advice(parts: &[ContextPart], window: u64) -> Vec<String> {
     let large = window * LARGE_PERCENT / 100;
-    let mut advice: Vec<String> = parts
-        .iter()
-        .filter(|part| part.tokens >= large)
-        .filter_map(|part| {
-            let ContextPart { name, tokens, .. } = part;
-            match part.kind {
-                ContextKind::Server => Some(format!(
-                    "The tools of the MCP server {name} take {tokens} tokens in every request. Switch it off while \
-                     you don't need it."
-                )),
-                ContextKind::Instructions => Some(format!(
-                    "{name} takes {tokens} tokens in every request. Keep in it what is always needed, and move the \
-                     rest into a skill."
-                )),
-                ContextKind::Attachment | ContextKind::Skill => {
-                    Some(format!("{name} takes {tokens} tokens and stays until the next summary."))
-                }
-                _ => None,
-            }
-        })
-        .collect();
-    let of_kind = |kind| parts.iter().filter(|part| part.kind == kind).map(|part| part.tokens).sum::<u64>();
-    let results = of_kind(ContextKind::Result);
-    if results >= large * 5 {
-        let largest = parts.iter().find(|part| part.kind == ContextKind::Result);
-        let which = largest.map(|part| format!(", most of all {}", part.name)).unwrap_or_default();
-        advice.insert(
-            0,
-            format!("Results of tools take {results} tokens{which}. `/compact` replaces them by a summary."),
-        );
+    let of = |kinds: &[ContextKind]| -> u64 {
+        parts.iter().filter(|part| kinds.contains(&part.kind)).map(|part| part.tokens).sum()
+    };
+    let mut advice = Vec::new();
+    // The summary itself takes a little of it.
+    let room = of(&SUMMED_UP) * 9 / 10;
+    if room >= large * 5 {
+        advice.push(format!("`/compact` makes about {} tokens of room and keeps a summary.", short(room)));
     }
+    let own = of(&OWN);
+    if own >= WORTH_A_LINE {
+        advice.push(format!("Your setup adds about {} tokens to each request", short(own)));
+    }
+    let of_part = |part: &ContextPart| {
+        let ContextPart { name, tokens, .. } = part;
+        match part.kind {
+            ContextKind::Server => {
+                Some(format!("Switch off the MCP server {name} while you don't need it: `/mcp`"))
+            }
+            ContextKind::Instructions => Some(format!(
+                "Keep in {name} what is always needed. The rest can be a skill, which is read when it is used."
+            )),
+            ContextKind::Attachment | ContextKind::Skill => {
+                Some(format!("{name} takes {} tokens and stays until the next summary.", short(*tokens)))
+            }
+            _ => None,
+        }
+    };
+    advice.extend(parts.iter().filter(|part| part.tokens >= large).filter_map(of_part));
     advice
+}
+
+/// `950`, `9.1k`, `38k`.
+fn short(tokens: u64) -> String {
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        1_000..10_000 => format!("{:.1}k", tokens as f64 / 1e3).replace(".0k", "k"),
+        _ => format!("{}k", (tokens + 500) / 1_000),
+    }
 }
 
 #[cfg(test)]

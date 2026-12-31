@@ -43,8 +43,9 @@ pub struct Parts {
 /// The money of all sessions of this computer, with the limits on it. Every call may take as long
 /// as the disk does.
 pub trait Till: Send + Sync {
-    /// Sets aside the least a call will cost. `None` is a call whose price nobody knows.
-    fn set_aside(&self, least_usd: Option<f64>) -> Room;
+    /// Sets aside the most a call can cost. It costs at least `least_usd`, and `None` is one whose price nobody
+    /// knows. `takes` says how much of the money that is free it takes.
+    fn set_aside(&self, least_usd: Option<f64>, takes: &dyn Fn(f64) -> f64) -> Room;
 }
 
 /// Whether a call may be made.
@@ -58,6 +59,9 @@ pub enum Room {
 
 /// Money of the [`Till`] for one call. Dropping it gives it back.
 pub trait FromTill: Send + Sync {
+    /// How much it is. `None` when no limit holds.
+    fn usd(&self) -> Option<f64>;
+
     /// Counts the finished call. Returns lines the person should read now.
     fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String>;
 }
@@ -90,9 +94,20 @@ impl Parts {
 }
 
 /// What is known about each model.
+#[async_trait::async_trait]
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// The most that a request of this size can cost: a long one may be dearer, and so may be what the provider puts
+    /// into its cache.
+    fn dearest(&self, model: &str, _input: u64) -> Option<Price> {
+        self.info(model).price
+    }
+
+    /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
+    /// is in the next [`info`](Self::info).
+    async fn look_for_prices(&self) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
@@ -157,8 +172,23 @@ pub trait Files: Send + Sync {
     /// call is over, however it ended.
     fn allow(&self, _agent_id: Option<&str>, _call_id: &str, _places: &[PathBuf]) {}
 
-    /// Called before a command runs that may write. `None` when it can't be watched.
-    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
+    /// Somebody begins to work here. What can be got ready for `watch` is, beside everything else.
+    fn prepare(&self) {}
+
+    /// Called before a command runs that may write, with what it does. `None` when it can't be watched.
+    fn watch(
+        &self,
+        agent_id: Option<&str>,
+        call_id: &str,
+        command: &str,
+        does: Does,
+    ) -> Option<Box<dyn Watch>>;
+
+    /// The person runs a command of their own that may change files, beside whatever the agent does.
+    fn person_begins(&self) {}
+
+    /// It has ended, or `goes_on` in the background.
+    fn person_ends(&self, _goes_on: bool) {}
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
@@ -233,9 +263,9 @@ pub trait Surroundings: Send + Sync {
         None
     }
 
-    /// Whether the person should hear that their own set-up adds so much to every request. It
-    /// remembers the answer: once is enough, until it has grown.
-    fn tells_setup(&self, _tokens: u64) -> bool {
+    /// Takes a note about the person's own set-up, such as a hook that did not work, to show it
+    /// when they ask. False when nobody keeps it, and then it is told at once.
+    fn keeps_note(&self, _text: &str) -> bool {
         false
     }
 
@@ -261,6 +291,11 @@ pub trait Servers: Send + Sync {
 
     /// The tools for one agent, whose model reads this many tokens at once.
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;
+
+    /// The names of those that are still starting.
+    fn starting(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Reads what a prompt named with `@server:address`. `None` when no server has that name.
     async fn read(&self, _mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
@@ -310,8 +345,25 @@ impl Surroundings for Nothing {
 
 /// The files as they were before a command.
 pub trait Watch: Send {
-    /// How many of them the command changed. Called when it has ended, however it ended.
-    fn finish(self: Box<Self>) -> usize;
+    /// How many of them the command changed, or `None` when nobody can say in time. Called when it has ended,
+    /// however it ended.
+    fn finish(self: Box<Self>) -> Option<usize>;
+
+    /// The same for a command that goes on in the background: what it has changed until now. The watch stays,
+    /// and is finished when the command ends.
+    fn goes_on(&mut self, _began_there: bool) -> Option<usize> {
+        None
+    }
+}
+
+/// What is known about a command before it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    /// It changes no file, for certain. Nothing has to be saved for undo.
+    OnlyReads,
+    /// It can destroy a lot, such as `rm -rf`. It is worth waiting until the project is saved once.
+    Destroys,
+    Anything,
 }
 
 /// Decides what a call may do. Called for every tool call, so it must answer at once.
@@ -322,6 +374,11 @@ pub trait Permissions: Send + Sync {
     /// hook. A rule nobody can read fits, so that a guard with a mistake in it still guards.
     fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
         true
+    }
+
+    /// What a command does to files, for undo.
+    fn does(&self, _command: &str, _cwd: &Path) -> Does {
+        Does::Anything
     }
 
     /// Whether the company and the settings allow a mode at all. The error names who doesn't.

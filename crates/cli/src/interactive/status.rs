@@ -1,19 +1,42 @@
 //! What `/status` says about a session, beside what the screen knows itself. Nothing here
 //! waits for the network.
 
-use blinkcode_config::{Behavior, Config, Level, Severity};
+use std::sync::Arc;
+
+use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
 use blinkcode_models::{ASKS_BEHIND, ZeroRetention};
+use blinkcode_protocol::Masker;
 use serde_json::Value;
 
-use crate::session::{spent_in_words, zero_retention};
+use crate::{
+    out,
+    session::{Live, problems, refuses, spent_in_words, zero_retention},
+};
+
+/// What a session knows about itself.
+pub struct About {
+    /// Its first line.
+    pub start: Value,
+    pub live: Arc<Live>,
+    /// The kinds of agents, those of the person and ours, each with what it is for.
+    pub kinds: [Vec<(String, String)>; 2],
+    /// With `--bare` nothing of the project is read, so nothing waits.
+    pub is_bare: bool,
+    pub masker: Masker,
+}
 
 /// Names and values, from the first line of the session and from the settings.
-pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
+pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
+    let About { start, live, .. } = about;
     let text = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
     let mut out = vec![
         ("Session".to_owned(), text("session_id")),
         ("Sign-in".to_owned(), format!("{}, {}", text("provider"), text("key_source"))),
     ];
+    let read = Instructions::load(config, &refuses(config));
+    let read = read.files().iter().filter(|file| file.state == InstructionState::Loaded);
+    let read: Vec<_> = read.map(|file| out::short(&file.origin.file.display().to_string())).collect();
+    out.push(("Instructions".to_owned(), read.join(", ")));
     for (name, key) in [("Model set in", "model"), ("Thinking set in", "effort")] {
         // Without an origin it is our own choice, and that goes without saying.
         let origin = config.origin(key).filter(|origin| origin.level != Level::BuiltIn);
@@ -23,19 +46,22 @@ pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
         .into_iter()
         .filter_map(|level| config.file_of(level))
         .filter(|file| file.exists())
-        .map(|file| file.display().to_string());
+        .map(|file| out::short(&file.display().to_string()));
     out.push(("Settings".to_owned(), files.collect::<Vec<_>>().join(", ")));
     out.push(("Rules".to_owned(), rules(config)));
-    out.push(("Spent here".to_owned(), spent_in_words(config)));
+    // What was spent is on `/usage`. Here it matters how much of a limit is left.
+    if !config.spending_limits().is_empty() {
+        out.push(("Spent".to_owned(), spent_in_words(config)));
+    }
     for rules in config.company_rules() {
         out.push(("Company".to_owned(), format!("{}: {}", rules.source, rules.says.join("; "))));
     }
     let folders = &config.settings().permissions.additional_directories;
-    out.push(("More folders".to_owned(), folders.join(", ")));
+    out.push(("Additional folders".to_owned(), folders.join(", ")));
     let trust = match (config.held_back().len(), config.trust().trusted) {
-        (0, true) => "this project is trusted".to_owned(),
-        (0, false) => "this project brings nothing that would run".to_owned(),
-        (held, _) => format!("{held} off, see /trust"),
+        (0, true) => "This project is trusted".to_owned(),
+        (0, false) => "Nothing in this project runs on its own".to_owned(),
+        (held, _) => format!("{held} off until trusted · /trust"),
     };
     out.push(("Trust".to_owned(), trust));
     let kept = match zero_retention(config) {
@@ -49,10 +75,14 @@ pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
     };
     out.extend(kept.map(|kept| ("Your requests".to_owned(), kept)));
     let network = blinkcode_net::settings_in_words(&blinkcode_net::Settings::from_env());
-    out.extend(network.into_iter().map(|(name, said)| (name.to_owned(), said)));
-    for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
-        out.push(("Problem".to_owned(), format!("{}: {}", problem.origin, problem.message)));
-    }
+    out.extend(network.into_iter().map(|(name, said)| match said {
+        Ok(said) => (name.to_owned(), said),
+        // The page shows a problem at once, and the rest only with the details.
+        Err(why) => ("Problem".to_owned(), format!("{name} {why}")),
+    }));
+    let speak_up = problems(&live.now()).into_iter().filter(|note| note.speaks_up);
+    out.extend(speak_up.map(|note| ("Problem".to_owned(), out::short(&note.text))));
+    out.extend(live.set_up().into_iter().map(|text| ("Note".to_owned(), text)));
     out
 }
 
@@ -65,5 +95,5 @@ fn rules(config: &Config) -> String {
     };
     let parts = [(Behavior::Allow, "allow"), (Behavior::Ask, "ask"), (Behavior::Deny, "deny")];
     let said: Vec<_> = parts.into_iter().filter_map(|(behavior, name)| count(behavior, name)).collect();
-    if said.is_empty() { "none of your own".to_owned() } else { said.join(", ") }
+    if said.is_empty() { "No custom rules".to_owned() } else { said.join(", ") }
 }

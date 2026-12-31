@@ -1,9 +1,14 @@
-//! What changed in the folder, from Git: for `/diff`.
+//! What changed in the folder, from Git: for `/diff`, and counted for the head of the window.
 
-use std::{fs, path::Path, time::Duration};
+use std::{collections::HashSet, fs, path::Path, time::Duration};
 
 use blinkcode_config::git::DIFF;
-use blinkcode_tui::Since;
+use blinkcode_protocol::{Access, EventBody};
+use blinkcode_tui::{Inbox, Since, count_changes};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep},
+};
 
 use crate::session::{needs_trust, run_git};
 
@@ -15,8 +20,47 @@ const LARGEST_NEW: u64 = 256 * 1024;
 /// The tree without any file, which every repository knows.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-/// A unified diff as Git writes it.
-pub fn of(folder: &Path, since: &Since) -> Result<String, String> {
+/// Calls and edits that end close together are one.
+const SETTLED: Duration = Duration::from_millis(50);
+/// Where Git takes long, it rests this many times as long before it is asked again.
+const REST: u32 = 4;
+
+/// Tells which events may have changed files: the end of every call that isn't only reading.
+#[derive(Debug, Default)]
+pub struct Changing(HashSet<String>);
+
+impl Changing {
+    pub fn event(&mut self, body: &EventBody) -> bool {
+        match body {
+            EventBody::ToolStarted { call, access, .. } => {
+                if !matches!(access, Access::Read { .. } | Access::Network { .. }) {
+                    self.0.insert(call.id.clone());
+                }
+                false
+            }
+            EventBody::ToolFinished { call_id, .. } => self.0.remove(call_id),
+            EventBody::OwnFinished { .. } | EventBody::Rewound { .. } | EventBody::TurnFinished { .. } => {
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Counts whenever `changed` rings, with the numbers of `/diff`, until the session is over.
+pub async fn keep(folder: String, mut changed: watch::Receiver<()>, inbox: Inbox) {
+    while changed.changed().await.is_ok() {
+        sleep(SETTLED).await;
+        changed.borrow_and_update();
+        let began = Instant::now();
+        let found = find(Path::new(&folder), &Since::Commit).await;
+        inbox.in_folder(found.ok().flatten().map(|unified| count_changes(&unified)));
+        sleep(began.elapsed() * REST).await;
+    }
+}
+
+/// A unified diff as Git writes it, or `None` in a folder without Git.
+pub fn of(folder: &Path, since: &Since) -> Result<Option<String>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -24,12 +68,8 @@ pub fn of(folder: &Path, since: &Since) -> Result<String, String> {
     runtime.block_on(find(folder, since))
 }
 
-async fn find(folder: &Path, since: &Since) -> Result<String, String> {
-    let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await else {
-        return Err(
-            "This folder isn't in a Git repository. /diff turn shows the edits of the last turn".into()
-        );
-    };
+async fn find(folder: &Path, since: &Since) -> Result<Option<String>, String> {
+    let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await else { return Ok(None) };
     if needs_trust(folder, PATIENCE).await {
         return Err(
             "This repository's own settings run programs on every file, or lead to the files of another \
@@ -53,7 +93,7 @@ async fn find(folder: &Path, since: &Since) -> Result<String, String> {
     for name in new.split('\0').filter(|name| !name.is_empty()).take(MOST_NEW) {
         text.push_str(&new_file(top, name));
     }
-    Ok(text)
+    Ok(Some(text))
 }
 
 async fn git(folder: &Path, arguments: &[&str]) -> Option<String> {
@@ -67,7 +107,7 @@ async fn branch_began(folder: &Path) -> Result<String, String> {
             return Ok(commit.trim().to_owned());
         }
     }
-    Err("There is no main branch here to compare with".into())
+    Err("No main branch to compare against".into())
 }
 
 fn new_file(top: &Path, name: &str) -> String {

@@ -18,7 +18,7 @@ const SILENCE: Duration = Duration::from_secs(3);
 pub fn read_task(argument: Option<&str>) -> Result<String, String> {
     let argument = argument.filter(|text| *text != "-");
     if argument.is_some_and(|text| text.trim().is_empty()) {
-        return Err("The task is empty.".into());
+        return Err("The prompt is empty. Enter a prompt after -p.".into());
     }
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(argument.is_some())? };
     join(argument, piped.as_deref())
@@ -29,9 +29,11 @@ fn join(argument: Option<&str>, piped: Option<&str>) -> Result<String, String> {
         (Some(task), None) => Ok(task.to_owned()),
         (None, Some(task)) => Ok(task.to_owned()),
         (Some(task), Some(data)) => Ok(format!("{task}\n\n<stdin>\n{data}\n</stdin>")),
-        (None, None) => Err("There is no task. Write it behind -p, or send it through a pipe. If it stands \
-                             behind an option that takes several values, put `--` before it."
-            .into()),
+        (None, None) => {
+            Err("Missing prompt. Pipe it to stdin or put it after -p, using `--` before the prompt \
+                             if it follows a multi-value option."
+                .into())
+        }
     }
 }
 
@@ -53,12 +55,10 @@ pub fn read_pipe(has_task: bool) -> Result<Option<String>, String> {
         Ok(piece) => bytes = piece,
         Err(RecvTimeoutError::Disconnected) => return Ok(None),
         Err(RecvTimeoutError::Timeout) if has_task => {
-            note(
-                "Nothing came through stdin in 3 seconds, so it is left out. Use < /dev/null to skip this wait.",
-            );
+            note("No input on stdin after 3 seconds. Use < /dev/null to skip the wait.");
             return Ok(None);
         }
-        Err(RecvTimeoutError::Timeout) => note("Waiting for the task on stdin."),
+        Err(RecvTimeoutError::Timeout) => note("Waiting for a prompt on stdin"),
     }
     for piece in received {
         bytes.extend(piece);

@@ -296,21 +296,30 @@ pub struct HeldBack {
     pub(crate) lines: Vec<Line>,
 }
 
+impl HeldBack {
+    /// Another one for each change of what the person would say yes to, files included.
+    pub fn sum(&self) -> String {
+        let files = self.files.iter().map(|file| file.sha256.as_str());
+        std::iter::once(self.fingerprint.as_str()).chain(files).collect::<Vec<_>>().join(" ")
+    }
+}
+
 impl std::fmt::Display for HeldBack {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "`{}` waits for your yes", self.what)?;
+        write!(f, "`{}` is off until trusted", self.what)?;
         let names = |known: bool| {
             let files = self.files.iter().filter(|file| file.before.is_some() == known);
             files.map(|file| file.key.as_str()).collect::<Vec<_>>().join(", ")
         };
         let (changed, new) = (names(true), names(false));
-        if !changed.is_empty() {
-            write!(f, ". Changed since your last yes: {changed}")?;
+        match (changed.is_empty(), new.is_empty()) {
+            (true, true) => Ok(()),
+            (false, true) => write!(f, ". Changed since last trusted: {changed}."),
+            (true, false) => write!(f, ". Files not yet trusted: {new}."),
+            (false, false) => {
+                write!(f, ". Changed since last trusted: {changed} · Files not yet trusted: {new}.")
+            }
         }
-        if !new.is_empty() {
-            write!(f, ". Files you haven't approved yet: {new}")?;
-        }
-        Ok(())
     }
 }
 

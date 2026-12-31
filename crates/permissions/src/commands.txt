@@ -252,7 +252,7 @@ git format-patch | other | rev* | -o=write --output-directory=write --stdout
 ! git restore | * | it throws away changes that aren't committed
 ! git branch | -D -f --force -M -C | it can remove commits from every branch
 ! git tag | -d --delete -f --force | it removes or moves a tag
-! git stash drop, git stash clear | * | it deletes changes you put aside
+! git stash drop, git stash clear | * | it deletes stashed changes
 ! git reflog expire, git reflog delete, git prune, git filter-branch, git filter-repo, git update-ref, git replace | * | it removes history that can't be brought back
 ! git gc | --prune --aggressive | it removes history that can't be brought back
 ! git worktree remove | -f --force | it deletes a folder with changes in it
@@ -285,9 +285,9 @@ patch | other | write* | -p=num -i=read -o=write
 ! dd, mkfs, mkfs.ext4, mkfs.xfs, mkfs.btrfs, mkfs.vfat, mke2fs, mkswap, fdisk, sfdisk, gdisk, parted, wipefs, newfs, newfs_apfs, newfs_hfs, blkdiscard, hdparm | * | it writes to a disk
 ! diskutil | reformat secureErase zeroDisk randomDisk partitionDisk erase* delete* | it erases a disk
 ! shutdown, reboot, halt, poweroff, telinit | * | it stops this computer
-! kill | -1 | it ends every program you run
+! kill | -1 | it stops every program running under this account
 ! killall, pkill | * | it ends programs by name
-! crontab | -r | it removes all your scheduled commands
+! crontab | -r | it removes all scheduled commands for this account
 ! userdel, groupdel, deluser | * | it removes an account
 
 # ---- Starting other commands

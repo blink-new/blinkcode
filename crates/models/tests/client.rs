@@ -24,6 +24,7 @@ use support::Answer;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::Barrier,
 };
 
 const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTEST";
@@ -454,6 +455,187 @@ async fn a_field_the_server_refuses_is_left_out_from_then_on() {
     assert_eq!(sent, [(true, true), (false, true), (false, false), (false, false)]);
 }
 
+/// Only a server that says so gets a packed request, and only up to the length it unpacks. The scripted
+/// server reads it like any other, so what arrives is what was meant.
+#[tokio::test]
+async fn a_long_request_goes_packed_where_the_server_takes_it() {
+    let long = |letters: usize| request("m", vec![Message::user("a word ".repeat(letters / 7))]);
+    for (id, letters, is_packed) in [
+        ("blink", 50_000, true),
+        ("blink", 20, false),
+        ("blink", 1_100_000, false),
+        ("openrouter", 50_000, false),
+    ] {
+        let server = FakeModel::start([Reply::text("a")]).await.unwrap();
+        ask(&client(preset(id, server.url())), long(letters)).await;
+        let sent = server.requests().remove(0);
+        let how = (sent.header("content-encoding") == Some("gzip"), sent.body["messages"].to_string().len());
+        assert!(how.0 == is_packed && how.1 > letters - 7, "{id}, {letters}: {how:?}");
+        let size: usize = sent.header("content-length").unwrap().parse().unwrap();
+        assert_eq!(size < letters / 5, is_packed, "{id}, {letters}: {size}");
+    }
+    let company = Endpoint::blink().moved_to("https://gateway.corp/v1");
+    assert_eq!(company.dialect.gzip_up_to, None, "nobody knows what stands there");
+}
+
+/// Something on the way may not unpack. Then the same request goes once more as it is, and so do all
+/// after it. What was refused for another reason is said as ever.
+#[tokio::test]
+async fn a_packed_request_nobody_can_read_goes_out_unpacked() {
+    let refusal = || Reply::error(400, json!({"error": {"message": "The body is no JSON."}}));
+    let server = FakeModel::start([refusal(), Reply::text("a"), Reply::text("b"), refusal()]).await.unwrap();
+    let client = client(preset("blink", server.url()));
+    let long = || request("m", vec![Message::user("a word ".repeat(1_000))]);
+    ask(&client, long()).await;
+    ask(&client, long()).await;
+    let (_, error) = collect(&client, long()).await;
+    assert!(error.is_some_and(|error| error.to_string().contains("no JSON")));
+    let packed: Vec<bool> =
+        server.requests().iter().map(|request| request.header("content-encoding").is_some()).collect();
+    assert_eq!(packed, [true, false, false, false]);
+
+    // A refusal for any other reason has nothing to do with it.
+    let too_much = Reply::error(400, json!({"error": {"message": "You asked for too much."}}));
+    let server = FakeModel::start([too_much]).await.unwrap();
+    let client = self::client(preset("blink", server.url()));
+    let (_, error) = collect(&client, long()).await;
+    assert!(error.is_some_and(|error| error.to_string().contains("too much")));
+    assert_eq!(server.requests().len(), 1);
+}
+
+fn long() -> ModelRequest {
+    request("m", vec![Message::user("a word ".repeat(1_000))])
+}
+
+fn packed(server: &FakeModel) -> Vec<bool> {
+    server.requests().iter().map(|request| request.header("content-encoding").is_some()).collect()
+}
+
+/// Somebody between here and the service can't read a packed request, and says so in one of many ways. The same
+/// one goes out at once as it is, inside of one call, and from then on nothing goes packed.
+#[tokio::test]
+async fn whoever_cannot_read_a_packed_request_gets_it_unpacked_at_once() {
+    for status in [400, 403, 411, 413, 415, 422, 500, 502, 503] {
+        let refusal = Reply::error(status, json!("No."));
+        let server = FakeModel::start([refusal, Reply::text("a"), Reply::text("b")]).await.unwrap();
+        let client = client(preset("blink", server.url()));
+        ask(&client, long()).await;
+        ask(&client, long()).await;
+        assert_eq!(packed(&server), [true, false, false], "{status}");
+    }
+}
+
+/// The same without any answer, because the connection is closed as soon as something packed comes, and with a
+/// page that says something to a person.
+#[tokio::test]
+async fn a_packed_request_that_ends_the_connection_goes_unpacked_at_once() {
+    let page =
+        "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 7\r\nconnection: close\r\n\r\nBlocked";
+    let read_it = "HTTP/1.1 418 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    for to_packed in ["", page] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut start = [0; 2_048];
+                let read = stream.read(&mut start).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&start[..read]).to_lowercase();
+                let answer = if head.contains("content-encoding") { to_packed } else { read_it };
+                stream.write_all(answer.as_bytes()).await.ok();
+                stream.shutdown().await.ok();
+                // Whoever goes with something unread takes the answer along.
+                while stream.read(&mut start).await.is_ok_and(|read| read > 0) {}
+            }
+        });
+        let error = fail(&client(preset("blink", &url)), long()).await;
+        assert!(error.to_string().contains("418"), "the second one was read: {error}");
+    }
+}
+
+/// Once the service has answered a packed request, a failure is one like any other: whoever asks tries again
+/// after a pause. That try goes as it is, and the ones after it go packed again.
+#[tokio::test]
+async fn where_packing_works_a_failure_has_another_reason() {
+    let failure = Reply::error(502, json!("No."));
+    let answers = [Reply::text("a"), failure, Reply::text("b"), Reply::text("c")];
+    let server = FakeModel::start(answers).await.unwrap();
+    let client = client(preset("blink", server.url()));
+    ask(&client, long()).await;
+    assert!(collect(&client, long()).await.1.is_some_and(|error| error.may_retry()));
+    ask(&client, long()).await;
+    ask(&client, long()).await;
+    assert_eq!(packed(&server), [true, true, false, true]);
+}
+
+/// While a new version of the service is put in place an older one may answer, and it says that it can't read
+/// this. Then it goes out once more at once, whatever worked before, and nothing goes packed after that.
+#[tokio::test]
+async fn who_says_that_it_cannot_read_it_is_believed_at_any_time() {
+    let about = |message: &str| json!({"error": {"message": message}});
+    for (status, said) in [
+        (415, json!("No.")),
+        (415, about("Unsupported media type.")),
+        (400, about("Unknown content encoding.")),
+        (400, json!("Unexpected token in JSON")),
+        (422, about("The body can't be decoded.")),
+    ] {
+        let refusal = Reply::error(status, said);
+        let answers = [Reply::text("a"), refusal, Reply::text("b"), Reply::text("c")];
+        let server = FakeModel::start(answers).await.unwrap();
+        let client = client(preset("blink", server.url()));
+        for _ in 0..3 {
+            ask(&client, long()).await;
+        }
+        assert_eq!(packed(&server), [true, true, false, false], "{status}");
+    }
+}
+
+/// Several agents ask at the same moment, and each of their packed requests is refused. None of them pays for
+/// the one that was told first.
+#[tokio::test]
+async fn each_of_several_refused_at_once_goes_out_unpacked() {
+    let gate = Arc::new(Barrier::new(2));
+    let refusal = || Reply::error(403, json!("No.")).waits_at(&gate);
+    let server = FakeModel::start([refusal(), refusal(), Reply::text("a"), Reply::text("b")]).await.unwrap();
+    let client = client(preset("blink", server.url()));
+    tokio::join!(ask(&client, long()), ask(&client, long()));
+    assert_eq!(packed(&server), [true, true, false, false]);
+}
+
+/// What the service says itself is no reason to send anything twice, and it shows that packing works.
+#[tokio::test]
+async fn a_word_of_the_service_is_never_a_doubt() {
+    for (status, code) in [
+        (400, "context_length_exceeded"),
+        (402, "insufficient_credits"),
+        (403, "model_not_allowed"),
+        (404, "model_not_found"),
+        (413, "payload_too_large"),
+        (500, "internal_error"),
+    ] {
+        let said = json!({"error": {"message": "It can't be done.", "code": code}});
+        let server = FakeModel::start([Reply::error(status, said), Reply::text("a")]).await.unwrap();
+        let client = client(preset("blink", server.url()));
+        assert!(collect(&client, long()).await.1.is_some(), "{status}");
+        ask(&client, long()).await;
+        assert_eq!(packed(&server), [true, true], "{status}");
+    }
+}
+
+/// Behind a proxy, or where a company has its own certificate, somebody may open the line. Nothing goes packed
+/// there from the start, for one who never answers would cost minutes.
+#[tokio::test]
+async fn nothing_goes_packed_where_somebody_may_open_the_line() {
+    let long = || request("m", vec![Message::user("a word ".repeat(1_000))]);
+    let proxy = Settings { https_proxy: Some("http://127.0.0.1:9".into()), ..Settings::default() };
+    for (settings, is_packed) in [(Settings::default(), true), (proxy, false)] {
+        let server = FakeModel::start([Reply::text("a")]).await.unwrap();
+        let client = Client::new(preset("blink", server.url()), Net::new(settings), options(&[]));
+        ask(&client, long()).await;
+        assert_eq!(server.requests()[0].header("content-encoding").is_some(), is_packed);
+    }
+}
+
 /// MODEL-146
 #[tokio::test]
 async fn reasoning_the_server_can_no_longer_read_is_left_out_once() {
@@ -554,14 +736,16 @@ async fn a_connection_that_breaks_can_be_tried_again() {
     let server = FakeModel::start([Reply::text("a b c d e f g").cut_after(6)]).await.unwrap();
     let (events, error) = collect(&client(preset("blink", server.url())), hello("m")).await;
     let error = error.unwrap();
-    assert!(error.may_retry() && error.to_string().contains("broke off"), "{error}");
+    assert!(
+        error.may_retry() && error.to_string().contains("stopped before finishing the answer"),
+        "{error}"
+    );
     assert_eq!(events.iter().filter(|event| matches!(event, ModelEvent::TextDelta { .. })).count(), 6);
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gone = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let error = fail(&client(preset("ollama", &gone)), hello("m")).await;
-    assert!(error.may_retry() && error.to_string().contains("Is the server running?"), "{error}");
+    // Nobody is at port 9. One that was just closed can be given to the caller itself, who then reads its own
+    // request as the answer.
+    let error = fail(&client(preset("ollama", "http://127.0.0.1:9")), hello("m")).await;
+    assert!(error.may_retry() && error.to_string().contains("Ollama isn't running at"), "{error}");
 }
 
 /// MODEL-066: the refusal is told, not that the line went dead while we were still sending.
@@ -618,10 +802,7 @@ async fn silence_ends_with_an_error_that_names_it() {
     let mut endpoint = preset("blink", &silent_after("").await);
     endpoint.first_byte_seconds = 1;
     let error = fail(&client(endpoint), hello("m")).await;
-    assert!(
-        error.may_retry() && error.to_string().contains("did not begin to answer in 1 seconds"),
-        "{error}"
-    );
+    assert!(error.may_retry() && error.to_string().contains("didn't start responding within 1 s"), "{error}");
     assert!(started.elapsed() < NO_HANG);
 }
 
@@ -820,7 +1001,7 @@ async fn a_key_from_a_program_is_kept_and_renewed_when_it_is_refused() {
     endpoint.key = Key::Command(vec!["false".into()]);
     let error = fail(&self::client(endpoint), hello("m")).await;
     assert!(
-        matches!(error, ModelError::SignIn { .. }) && error.to_string().contains("`false` gave no key"),
+        matches!(error, ModelError::SignIn { .. }) && error.to_string().contains("`false` returned no key"),
         "{error}"
     );
 }
@@ -911,6 +1092,25 @@ async fn a_server_that_cuts_the_prompt_is_noticed() {
     assert!(matches!(events.last(), Some(ModelEvent::Finish { .. })));
     let (events, _) = collect(&client, hello("my-model")).await;
     assert!(!events.iter().any(|event| matches!(event, ModelEvent::Notice { .. })));
+}
+
+/// Nobody can start Blink with a larger window, and it says when something doesn't fit. The same numbers
+/// from a server of one's own are told.
+#[tokio::test]
+async fn only_a_server_of_ones_own_is_said_to_cut() {
+    let events = vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "a"}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 1}}),
+    ];
+    let server = FakeModel::start([Reply::chunks(events.clone()), Reply::chunks(events)]).await.unwrap();
+    let own = Endpoint::openai_compatible("mine", format!("{}/v1", server.url()));
+    for (endpoint, is_told) in [(preset("blink", server.url()), false), (own, true)] {
+        let long = request("m", vec![Message::user("some words of a long file ".repeat(5_000))]);
+        let (events, error) = collect(&client(endpoint), long).await;
+        assert_eq!(error, None);
+        let is_cut = |event: &ModelEvent| matches!(event, ModelEvent::Notice { text } if text.contains("read only 100 of"));
+        assert_eq!(events.iter().any(is_cut), is_told, "{events:?}");
+    }
 }
 
 /// MODEL-173, MODEL-226, MODEL-336
@@ -1006,9 +1206,11 @@ async fn fifty_calls_at_once_get_their_own_answers() {
 async fn a_notice_is_told_once_in_a_conversation() {
     let server = FakeModel::start([]).await.unwrap();
     server.route("/v1/chat/completions", recorded("glm-5.4"));
-    let client = client(preset("blink", server.url()));
+    let client = client(preset("zai", server.url()));
     let told = async |conversation: &str| {
-        let mut request = hello("zai/glm-5.4");
+        // A level that this model doesn't have, so another one is taken.
+        let mut request = hello("glm-5.4");
+        request.effort = Some(Effort::Medium);
         request.conversation = Some(conversation.into());
         let (events, _) = collect(&client, request).await;
         events.iter().filter(|event| matches!(event, ModelEvent::Notice { .. })).count()

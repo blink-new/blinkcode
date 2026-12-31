@@ -221,6 +221,27 @@ async fn a_goal_that_waits_rests_when_the_turn_before_it_does_not_end_well() {
     }
 }
 
+/// Whoever asks how it is used gets the answer, and no goal called "--help" that works for eight hours.
+#[tokio::test]
+async fn a_question_for_help_starts_nothing() {
+    let stage = Stage::new([]).await;
+    let limits = |command: &str| match command {
+        "/goal" => ["/goal for 2h max $3 npm test passes", "name that command", "after 8h or $10"],
+        "/loop" => ["/loop 5m for 2h max $3 check the build", "every 5 minutes", "after 24h or $5"],
+        _ => ["/schedule 17:30 write the summary", "Each may spend $5", "after 30 days"],
+    };
+    for command in ["/goal", "/loop", "/schedule"] {
+        for word in ["--help", "-h", "help", " Help "] {
+            let ended = stage.run(&["-p", &format!("{command} {word}")]).await;
+            for said in limits(command) {
+                assert!(ended.stderr.contains(said), "{command} {word}: {}", ended.stderr);
+            }
+            assert!(!ended.stderr.contains("at most."), "nothing is planned: {}", ended.stderr);
+        }
+    }
+    assert!(stage.asked().is_empty());
+}
+
 /// What other agents call stopping a goal, or going on with it, starts no work that costs money.
 #[tokio::test]
 async fn words_of_other_agents_set_no_goal() {
@@ -228,6 +249,41 @@ async fn words_of_other_agents_set_no_goal() {
     for words in ["clear", "off", "cancel", "resume", "Continue"] {
         let ended = stage.run(&["-p", &format!("/goal {words}")]).await;
         assert!(ended.stderr.contains("There is no goal."), "{words}: {}", ended.stderr);
+    }
+    assert!(stage.asked().is_empty());
+}
+
+/// In the first seconds of the very first session the prices are still on their way. What has a budget waits for
+/// them, and doesn't end before its first request.
+#[tokio::test]
+async fn a_goal_waits_for_the_price_that_its_budget_needs() {
+    let stage = Stage::new([Reply::text("Nobody can.\nGOAL: impossible")]).await;
+    let row = json!({"id": MODEL, "type": "language", "context_window": 200_000, "max_tokens": 8_000,
+        "modalities": {"input": ["text"]}, "supported_parameters": ["tools"],
+        "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 1.0},
+                   {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]});
+    let list = Reply::json(json!({"data": [row]})).with_pause(std::time::Duration::from_millis(1_500));
+    stage.model.route("/api/v1/ai/models", list);
+    let ended = stage.run(&["-p", "/goal square the circle"]).await;
+    assert_eq!(stage.asked().len(), 1, "{}", ended.stderr);
+    assert!(ended.stderr.contains("The goal is not reached: Nobody can."), "{}", ended.stderr);
+}
+
+/// Without a price nobody can keep a budget in dollars. So nothing is sent, and the reason is the true one.
+#[tokio::test]
+async fn work_with_a_budget_says_that_the_price_is_missing() {
+    let stage = Stage::new([]).await;
+    let row = json!({"id": MODEL, "type": "language", "context_window": 200_000, "max_tokens": 8_000});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
+    for words in ["/goal square the circle", "/loop 5m Look at the build"] {
+        let ended = stage.run(&["-p", words]).await;
+        let (_, reason) = ended.stderr.split_once("doesn't allow the next call").unwrap_or_default();
+        assert!(reason.contains("has no known price"), "{words}: {}", ended.stderr);
+        assert!(
+            reason.contains("`models`") && !ended.stderr.contains("used up"),
+            "{words}: {}",
+            ended.stderr
+        );
     }
     assert!(stage.asked().is_empty());
 }

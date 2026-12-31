@@ -1,5 +1,6 @@
 //! What the agent did to the person's files, and the way back.
 
+pub(crate) mod belongs;
 mod core;
 mod db;
 mod git;
@@ -11,7 +12,6 @@ mod repository;
 mod text;
 mod walk;
 
-#[cfg(test)]
 pub(crate) use db::Db;
 
 use std::{
@@ -26,10 +26,10 @@ use blinkcode_api::{FileChange, FileJournal, ToolError};
 use blinkcode_protocol::report;
 use serde::{Deserialize, Serialize};
 
-use self::core::Core;
 pub(crate) use self::place::{open_file, put_new_file, read_some};
 pub use self::project_copy::{Fingerprint, ProjectCopy, copy_project, open_folders};
 pub use self::text::{Encoding, LineEnd, TextFormat};
+use self::{core::Core, db::Origin};
 use crate::{Result, SessionWriter};
 
 /// What no undo can reach, to be said wherever undo is offered.
@@ -61,6 +61,8 @@ pub const BEYOND_UNDO: [&str; 4] = [
 /// * files larger than [`ChangeLimits::command_file`], on a disk that can't share space;
 /// * what the person excludes.
 ///
+/// The program's own folders are no part of the project, wherever they lie: see [`ChangeLimits::own`].
+///
 /// [`CommandWatch::uncovered`] names them before the command runs, and
 /// [`CommandChanges::uncovered`] says which of them it changed. Edits by the agent's own
 /// tools are always covered. See also [`BEYOND_UNDO`].
@@ -72,7 +74,7 @@ pub struct ChangeJournal {
     seen: Arc<Mutex<HashMap<PathBuf, String>>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ChangeLimits {
     /// Bytes kept for one project. The oldest changes go first.
     pub disk: u64,
@@ -91,6 +93,12 @@ pub struct ChangeLimits {
     pub include: Vec<String>,
     /// Never cover these files and folders. Patterns as in `.gitignore`.
     pub exclude: Vec<String>,
+    /// Whether something counts as not there: what the sandbox puts into the project while a command
+    /// runs, and nobody made. Asked only about empty folders and very small files.
+    pub stands_in: fn(&Path) -> bool,
+    /// Folders of the program itself. What commands change there is its own work: never saved, counted or
+    /// told, also where they lie in the project. The store adds its own.
+    pub own: Vec<PathBuf>,
     /// It has to outlive a power cut. Without that nobody waits for the disk, which can take many seconds
     /// while others write to it. For a project that goes away with its undo.
     pub lasts: bool,
@@ -107,6 +115,8 @@ impl Default for ChangeLimits {
             folder_bytes: 50 << 20,
             include: Vec::new(),
             exclude: Vec::new(),
+            stands_in: |_| false,
+            own: Vec::new(),
             lasts: true,
         }
     }
@@ -124,12 +134,12 @@ impl FileJournal for ChangeJournal {
 
 impl ChangeJournal {
     pub(crate) fn open(
-        dir: PathBuf,
+        history: (Db, Vec<PathBuf>),
         session: SessionWriter,
         roots: Vec<PathBuf>,
         limits: ChangeLimits,
     ) -> Result<Self> {
-        let core = Core::open(dir, session, roots, limits)?;
+        let core = Core::open(history, session, roots, limits)?;
         Ok(Self { core, agent: None, seen: Arc::default() })
     }
 
@@ -151,13 +161,29 @@ impl ChangeJournal {
         self.core.allow(self.agent.as_deref(), call_id, paths);
     }
 
-    /// Save the project as it is, so that the first command doesn't have to wait. Run it in
-    /// the background after the first frame. [`baseline`](Self::baseline) says how far it is.
+    /// The person runs a command of their own. Whatever changes until it has ended may be its work, also when
+    /// a command of the agent runs beside it, and undo asks before it takes that back.
+    pub fn person_begins(&self) {
+        self.core.person_begins();
+    }
+
+    /// It has ended, or `goes_on` in the background.
+    pub fn person_ends(&self, goes_on: bool) {
+        self.core.person_ends(goes_on);
+    }
+
+    /// Save the project as it is, so that the first command doesn't have to wait.
+    /// [`baseline`](Self::baseline) says how far it is.
     pub fn prepare(&self) -> Result<()> {
-        self.core.end_old_watches()?;
-        self.core.look(None, None)?;
-        self.core.save_repository();
-        Ok(())
+        self.core.get_ready()
+    }
+
+    /// The same beside the caller. Nothing in a session that works in a home folder.
+    pub fn prepare_aside(&self) -> Result<()> {
+        if self.core.nowhere_to_look().is_some() {
+            return Ok(());
+        }
+        self.core.aside(Duration::ZERO, Core::get_ready).map(drop)
     }
 
     /// Whether everything a command could destroy is saved.
@@ -168,26 +194,29 @@ impl ChangeJournal {
     /// Bring what is saved up to date before a command that may write. Keep the watch until
     /// the command has ended, also for one that goes on in the background.
     ///
-    /// Waits up to `wait` when the project is being saved for the first time. When that is
-    /// not enough, the whole project is in [`CommandWatch::uncovered`], and the person has to
-    /// be told before the command runs.
+    /// Nobody waits longer than `wait`. When that is not enough, the look goes on beside the command, and
+    /// the project is in [`CommandWatch::uncovered`]: what the command changes meanwhile may not come back.
     ///
     /// `command` is its text. It helps to tell its work from what the person does meanwhile.
     pub fn watch_command(&self, call_id: &str, command: &str, wait: Duration) -> Result<CommandWatch> {
         let origin = self.core.origin(call_id, self.agent.as_deref());
-        let looked = self.core.look_within(wait)?;
-        let (watch, uncovered) = match looked {
-            Some(looked) => {
-                self.core.save_repository();
-                (Some(self.core.start_watch(&origin, command)?), looked.uncovered)
-            }
-            None => {
-                let path = self.core.path("");
-                (None, vec![Uncovered { path, reason: UncoveredReason::NotReady, changed: false }])
-            }
+        let watch = |watch, uncovered, is_whole| {
+            let (core, agent) = (Arc::clone(&self.core), self.agent.clone());
+            Ok(CommandWatch { core, call: call_id.to_owned(), agent, watch, uncovered, is_whole })
         };
-        let agent = self.agent.clone();
-        Ok(CommandWatch { core: Arc::clone(&self.core), call: call_id.to_owned(), agent, watch, uncovered })
+        if let Some(uncovered) = self.core.nowhere_to_look() {
+            return watch(None, uncovered, false);
+        }
+        let not_covered = |reason| vec![Uncovered { path: self.core.path(""), reason, changed: false }];
+        match self.core.look_within(wait)? {
+            Some(looked) => watch(Some(self.core.start_watch(&origin, command)?), looked.uncovered, true),
+            // What changes from now on is found, and most of what was there before is saved.
+            None if self.core.state() == BaselineState::Ready => {
+                let uncovered = not_covered(UncoveredReason::TooManyFiles);
+                watch(Some(self.core.start_watch(&origin, command)?), uncovered, false)
+            }
+            None => watch(None, not_covered(UncoveredReason::NotReady), false),
+        }
     }
 
     /// Files this session changed since just before an event, compared with then.
@@ -205,6 +234,13 @@ impl ChangeJournal {
     /// Going back to a prompt is undo. Going back to a `Rewound` event is redo.
     pub fn plan_rewind(&self, to_event: u64, scope: RewindScope) -> Result<RewindPlan> {
         self.core.plan(to_event, scope)
+    }
+
+    /// What going back would do with the files, by what is known now and without a look at the project, for
+    /// whoever only counts. A look that is nearly done is waited for, but not longer than `wait`.
+    pub fn plan_known(&self, to_event: u64, wait: Duration) -> Result<RewindPlan> {
+        self.core.is_at_rest(wait);
+        self.core.plan_known(to_event)
     }
 
     /// Do it: files first, then the `Rewound` event. After a crash in between, the next
@@ -236,20 +272,44 @@ impl ChangeJournal {
                 !matches!(file.after, FileState::Folder { .. })
                     || matches!(file.before, FileState::Folder { .. })
             })
-            .filter(|file| !plan.conflicts.iter().any(|conflict| conflict.path == file.path))
-            .collect::<Vec<_>>();
+            .filter(|file| !plan.conflicts.iter().any(|conflict| conflict.path == file.path));
+        let root = self.core.path("");
+        let mut ignores = walk::Ignores::new(&root);
+        let mut files: Vec<(bool, &ChangedFile)> = files
+            .map(|file| {
+                // Git goes on with a file it knows, whatever an ignore file says later.
+                let is_tracked = tracked.as_ref().is_some_and(|tracked| tracked.contains(&file.path));
+                let is_ignored = ignores.name(&file.path) || walk::can_be_made_again(&root, &file.path);
+                (is_ignored && !is_tracked, file)
+            })
+            .collect();
+        // What a person knows comes first, also when the list is cut.
+        files.sort_by_key(|(is_ignored, _)| *is_ignored);
         let repository = plan.repository.iter().map(|path| report::FileRewind {
             path: shown(path),
             action: Restore,
             lines: None,
             not_in_git: false,
+            is_ignored: false,
+        });
+        let mut notes = Vec::new();
+        let mut uncovered = plan.uncovered.clone();
+        uncovered.retain(|one| match one.note(&root) {
+            Some(note) => {
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+                false
+            }
+            None => true,
         });
         report::RewindPlan {
             to_event: plan.to_event,
             prompt,
             file_count: (files.len() + repository.len()) as u64,
+            ignored: files.iter().filter(|(is_ignored, _)| *is_ignored).count() as u64,
             files: repository
-                .chain(files.iter().map(|file| {
+                .chain(files.iter().map(|&(is_ignored, file)| {
                     report::FileRewind {
                         path: shown(&file.path),
                         action: match (&file.before, &file.after) {
@@ -262,6 +322,7 @@ impl ChangeJournal {
                             .and_then(|(old, new)| git::lines(&old, &new)),
                         not_in_git: file.after != FileState::Absent
                             && tracked.as_ref().is_none_or(|tracked| !tracked.contains(&file.path)),
+                        is_ignored,
                     }
                 }))
                 .take(most)
@@ -273,11 +334,12 @@ impl ChangeJournal {
                 .filter(|conflict| conflict.during_command)
                 .map(|conflict| shown(&conflict.path))
                 .collect(),
-            uncovered: plan
-                .uncovered
+            uncovered: uncovered
                 .iter()
                 .map(|one| report::Uncovered { path: shown(&one.path), reason: one.reason.to_string() })
                 .collect(),
+            notes,
+            is_only: false,
         }
     }
 
@@ -312,6 +374,8 @@ pub struct CommandWatch {
     /// `None` when the project was not saved in time.
     watch: Option<i64>,
     uncovered: Vec<Uncovered>,
+    /// The project was looked at completely before the command.
+    is_whole: bool,
 }
 
 impl CommandWatch {
@@ -326,16 +390,49 @@ impl CommandWatch {
         self.watch.map_or(Ok(()), |watch| self.core.nobody_else(watch))
     }
 
+    /// The command goes on in the background, or `began_there`. What it has changed until now is its work.
+    /// Whatever changes from now on may be somebody else's as well, so undo asks before it takes that back.
+    /// Like [`finish_within`](Self::finish_within), and the watch stays.
+    pub fn goes_on(&mut self, began_there: bool, wait: Duration) -> Result<Option<CommandChanges>> {
+        let Some(watch) = self.watch else { return Ok(None) };
+        let origin = self.core.origin(&self.call, self.agent.as_deref());
+        // First the new one, so that nothing falls between the two.
+        self.watch = Some(self.core.watch_behind(watch, began_there)?);
+        self.core.aside(wait, move |core| core.look(Some(&origin), Some(watch)))
+    }
+
     /// Compare, save and record. Call it when the command has ended, however it ended.
     pub fn finish(self) -> Result<CommandChanges> {
-        let Some(watch) = self.watch else {
-            let uncovered =
-                self.uncovered.into_iter().map(|one| Uncovered { changed: true, ..one }).collect();
-            return Ok(CommandChanges { files: Vec::new(), uncovered });
-        };
         let origin = self.core.origin(&self.call, self.agent.as_deref());
-        self.core.look(Some(&origin), Some(watch))
+        compare(&self.core, &origin, self.watch, self.uncovered, self.is_whole)
     }
+
+    /// The same for whoever waits no longer than this. `None`: it goes on beside them, or nobody can say
+    /// what changed.
+    pub fn finish_within(self, wait: Duration) -> Result<Option<CommandChanges>> {
+        let origin = self.core.origin(&self.call, self.agent.as_deref());
+        let Self { core, watch, uncovered, is_whole, .. } = self;
+        let wait = if watch.is_some() { wait } else { Duration::ZERO };
+        let looked = core.aside(wait, move |core| compare(core, &origin, watch, uncovered, is_whole))?;
+        Ok(looked.filter(|_| watch.is_some()))
+    }
+}
+
+fn compare(
+    core: &Core,
+    origin: &Origin,
+    watch: Option<i64>,
+    uncovered: Vec<Uncovered>,
+    is_whole: bool,
+) -> Result<CommandChanges> {
+    if !is_whole {
+        core.note_uncovered(origin, &uncovered)?;
+    }
+    if watch.is_some() {
+        return core.look(Some(origin), watch);
+    }
+    let uncovered = uncovered.into_iter().map(|one| Uncovered { changed: true, ..one }).collect();
+    Ok(CommandChanges { files: Vec::new(), uncovered })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -353,6 +450,50 @@ pub struct Uncovered {
     pub changed: bool,
 }
 
+impl Uncovered {
+    /// A sentence for a person when this is about a whole folder. Nobody knows of a file that is lost.
+    fn note(&self, project: &Path) -> Option<String> {
+        use UncoveredReason::*;
+        let is_all = self.path == project;
+        let place = self.path.display();
+        Some(match self.reason {
+            TooWide => {
+                let homes = ["HOME", "USERPROFILE"].into_iter().filter_map(std::env::var_os);
+                let is_home =
+                    homes.filter_map(|home| crate::project::real(home.as_ref()).ok()).any(|h| h == self.path);
+                match (is_home, is_all) {
+                    (true, true) => "Changes made by commands can't be undone here, because this is your \
+                                     home folder. Edits can."
+                        .into(),
+                    (true, false) => format!(
+                        "Changes made by commands in {place} can't be undone, because it is your home folder. \
+                         Edits can."
+                    ),
+                    _ => format!(
+                        "Changes made by commands in {place} can't be undone, because it holds home folders. \
+                         Edits can."
+                    ),
+                }
+            }
+            Elsewhere => {
+                format!("This session also changed files in {place}. Use /undo there to undo those.")
+            }
+            Replaced => format!(
+                "This session also changed files in an earlier folder at {place}. This is another one, so they \
+                 are left alone."
+            ),
+            Forgotten if is_all => "Older changes were cleaned up and can't be undone.".into(),
+            NotReady if is_all => {
+                "A command ran before the project was saved, so its changes can't be undone.".into()
+            }
+            TooManyFiles if is_all => {
+                "This project has too many files, so not all changes made by commands can be undone.".into()
+            }
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -368,22 +509,30 @@ pub enum UncoveredReason {
     NotReady,
     Forgotten,
     OnlyOnline,
+    TooWide,
+    /// The session went on in another folder, and the change is in this one.
+    Elsewhere,
+    /// The same, and another folder has the place of that one now.
+    Replaced,
 }
 
 impl std::fmt::Display for UncoveredReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Ignored => "large folder that can be made again",
+            Self::Ignored => "large folder that can be recreated",
             Self::Excluded => "excluded in your settings",
             Self::VersionControl => "belongs to version control",
             Self::TooLarge => "too large to keep a copy",
             Self::TooManyFiles => "the project has too many files",
             Self::Unreadable => "it can't be read",
-            Self::Busy => "it kept changing while it was saved",
+            Self::Busy => "kept changing during the save",
             Self::NoSpace => "no space left for undo",
-            Self::NotReady => "the project was not saved yet",
+            Self::NotReady => "the project hasn't been saved yet",
             Self::Forgotten => "older changes were cleaned up",
-            Self::OnlyOnline => "its content is only online",
+            Self::OnlyOnline => "available online only",
+            Self::TooWide => "Blink Code never scans the entire home folder",
+            Self::Elsewhere => "changed there, use /undo in that folder",
+            Self::Replaced => "changed in an earlier folder at this path",
         })
     }
 }

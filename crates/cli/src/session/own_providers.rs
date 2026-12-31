@@ -36,6 +36,10 @@ pub fn blink(config: &Config, hosts: &Hosts) -> Endpoint {
     // Blink isn't said of them.
     let is_blink = endpoint.base_url == usual || endpoint.stays_here();
     endpoint.dialect.zero_retention &= is_blink;
+    if endpoint.base_url != usual {
+        // Nor may they unpack.
+        endpoint.dialect.gzip_up_to = None;
+    }
     endpoint.keeps_nothing = is_blink && keeps_nothing(config, BLINK);
     endpoint
 }
@@ -103,9 +107,8 @@ fn shell(line: &str) -> Vec<String> {
 /// Why a provider of the settings can't be used at all.
 pub fn complaint(config: &Config, name: &str) -> Option<String> {
     let is_there = config.settings().providers.contains_key(name);
-    (is_there && other_provider(config, name).is_none()).then(|| {
-        format!("The provider `{name}` in the settings has no `baseUrl`, so nobody knows where it is.")
-    })
+    (is_there && other_provider(config, name).is_none())
+        .then(|| format!("Missing provider URL for `{name}`. Set `baseUrl` in your provider settings."))
 }
 
 /// What a person wrote about their providers and this version doesn't do, one line each.

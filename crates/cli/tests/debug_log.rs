@@ -23,6 +23,28 @@ async fn the_log_says_what_happened_and_nothing_private() {
         assert!(text.lines().any(|line| line.contains(part)), "nothing about {part}: {text}");
     }
     assert!(text.contains("tool=\"Read\"") && text.contains("status=200"), "{text}");
+    // Where the time of a request goes: reaching the server, sending, and its first answer.
+    let mut rest = text.as_str();
+    let steps = [
+        " asking ",
+        " net     connected to ",
+        " the request is on its way ",
+        " first sign of life ",
+        " times ",
+    ];
+    for step in steps {
+        rest = rest.split_once(step).unwrap_or_else(|| panic!("no{step}in its place: {text}")).1;
+    }
+    // The same in one line, each counted from the beginning of the request.
+    let times = rest.lines().next().unwrap();
+    let names = ["connected_ms", "sent_ms", "first_byte_ms", "first_word_ms"];
+    let times = names.map(|name| {
+        let given = times.split_once(&format!(" {name}=")).unwrap_or_else(|| panic!("no {name}: {times}")).1;
+        given.split(' ').next().unwrap().parse::<u64>().unwrap()
+    });
+    assert!(times.is_sorted(), "{times:?}: {text}");
+    // At another address than Blink's own nothing goes packed.
+    assert!(stage.model.requests().iter().all(|request| request.header("content-encoding").is_none()));
     for hidden in ["private", KEY, "a-key-of-another-kind"] {
         assert!(!text.contains(hidden), "{hidden} is in it: {text}");
     }

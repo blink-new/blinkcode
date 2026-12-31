@@ -9,7 +9,7 @@ use blinkcode_engine::{
 };
 use blinkcode_models::Providers;
 use blinkcode_protocol::{Effort, PermissionMode, RuleScope};
-use blinkcode_store::{ChangeLimits, SessionWriter};
+use blinkcode_store::SessionWriter;
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
@@ -18,7 +18,9 @@ use super::{
     files::{ProjectFiles, Work},
     parts::{Log, Models},
     payer::Payer,
-    plan_model, prompt, rules, servers, stand_ins, start, swarm, tools,
+    plan_model, prompt, rules,
+    saved::undo_limits,
+    servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
 
@@ -82,7 +84,7 @@ impl Draft {
         let providers = Providers::new(provider.name.clone(), provider.client.clone());
         let journal = saved
             .store
-            .journal(&saved.writer, ground.roots.clone(), ChangeLimits::default())
+            .journal(&saved.writer, ground.roots.clone(), undo_limits(ground.config.paths()))
             .map_err(failed)?;
         let parts = Parts::new(
             Arc::new(providers.clone()),
@@ -91,6 +93,7 @@ impl Draft {
                 has_own_share: settings.compaction.at_percent.is_some(),
                 live: Arc::clone(&ground.live),
                 learned: std::sync::Mutex::default(),
+                looked: tokio::sync::OnceCell::new(),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {
@@ -171,7 +174,7 @@ fn review(ground: &Ground<'_>) -> Option<ReviewOptions> {
         Chosen::Large => ReviewWhen::Large,
         Chosen::Never => return None,
     };
-    Some(ReviewOptions { when, model: settings.model.clone(), by_itself: measures("own-look") })
+    Some(ReviewOptions { when, model: settings.model.clone() })
 }
 
 /// Holds until the rules are in. A session that somehow starts without them may do nothing.
