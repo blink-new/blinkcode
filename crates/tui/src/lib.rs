@@ -24,6 +24,7 @@ mod menu;
 mod meter;
 pub mod picture;
 mod plain;
+mod plan;
 mod question;
 mod receipt;
 mod screen;
