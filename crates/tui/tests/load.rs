@@ -206,8 +206,8 @@ fn one_line_of_10_mb_is_no_different() {
     within("a key", slowest((0..200).map(|_| stage.key(Code::Char('x')))), 2);
 }
 
-/// A letter that stands everywhere in the longest line of an output that is kept, looked for on the page of its
-/// call.
+/// A letter that stands a million times in one line, looked for on the page of its call. That page has all that was
+/// printed.
 #[test]
 #[ignore = "a limit: run with --release"]
 fn a_search_in_one_long_line_is_quick() {
@@ -219,8 +219,10 @@ fn a_search_in_one_long_line_is_quick() {
     stage.frame();
     within("the page of the call", begun.elapsed(), 500);
     stage.key(Code::Char('/'));
-    // Measured from the beginning of the line for every place, it was 180 ms.
-    within("a letter that is everywhere", stage.key(Code::Char('x')), 60);
+    // On the machine that checks this it takes 140 ms for the megabyte. Nobody waits for that, and nothing longer is
+    // searched. Measured from the beginning of the line for every place, 64 KB of it took 180 ms, and all of it would
+    // take most of a minute.
+    within("a letter that is everywhere", stage.key(Code::Char('x')), 250);
 }
 
 /// TUI-091: what a frame costs when only a clock moves, and when nothing does.
