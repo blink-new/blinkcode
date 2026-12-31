@@ -241,10 +241,20 @@ async fn a_question_mark_shows_the_keys() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("?").unwrap();
     // In columns, so that all of them are there at once.
-    let keys = ["open your editor", "suspend", "more in /help"];
+    let keys = [
+        "open your editor",
+        "save draft",
+        #[cfg(unix)]
+        "pause and go to the shell",
+        "more in /help",
+    ];
     terminal.wait_until("the keys", |screen| keys.iter().all(|words| screen.contains(words))).unwrap();
     terminal.type_text("?").unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/help");
+    terminal.wait_for("save draft").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the prompt after /help", is_idle).unwrap();
     terminal.type_text("a").unwrap();
     terminal.wait_for_marked("a").unwrap();
     terminal.type_text("?").unwrap();
