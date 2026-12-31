@@ -2,7 +2,7 @@
 //! any program, and belongs to the terminal from then on. Below it stands a small part that is
 //! drawn again and again: what is still being written, the prompt and the line under it.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::{
     app::App,
@@ -11,32 +11,39 @@ use crate::{
 };
 
 /// Where the changing part stands in the terminal.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Inline {
-    /// Its first row in the terminal. `None` until the terminal said where the cursor is.
+    /// Its first row in the terminal. `None` until it was drawn, or the terminal said where the cursor is.
     top: Option<usize>,
     /// The first row of the screen that belongs to it.
     first: usize,
     /// The size it was drawn for.
     size: (usize, usize),
-    /// The terminal was asked where the cursor is, because the window has another size.
+    /// The terminal was asked where the cursor is, at the start or because the window has another size.
     asked: Option<Instant>,
 }
 
 /// Where is the cursor?
 pub const QUESTION: &[u8] = b"\x1b[6n";
-/// So long an answer may take.
-const PATIENCE_MS: u128 = 100;
 
 impl Inline {
+    /// The terminal is asked now where it begins.
+    pub fn begin() -> Self {
+        Self { top: None, first: 0, size: (0, 0), asked: Some(Instant::now()) }
+    }
+
     /// The first row of the part that changes.
     pub fn first(&self) -> usize {
         self.first
     }
 
-    /// The terminal said where the cursor is.
+    /// The terminal said where the cursor is. Only for an answer that is still waited for: after the next
+    /// frame the cursor stands somewhere else.
     pub fn cursor(&mut self, row: usize, screen: &Screen) {
-        self.top = Some(match self.asked.take() {
+        if self.asked.take().is_none() {
+            return;
+        }
+        self.top = Some(match self.top {
             // The cursor is in the changing part, so it says where that has moved to.
             Some(_) => {
                 let before = screen.cursor_shown().map_or(0, |at| at.saturating_sub(self.first));
@@ -46,15 +53,19 @@ impl Inline {
         });
     }
 
-    /// The window has another size now, and with it the text may have moved. True while it isn't
-    /// known where to.
-    pub fn is_waiting(&mut self, size: (usize, usize), codes: &mut Vec<u8>) -> bool {
-        if self.size != size && self.size != (0, 0) && self.asked.is_none() {
-            codes.extend_from_slice(QUESTION);
+    /// The window has another size now, and with it the text may have moved. When true the terminal has to
+    /// be asked where to.
+    pub fn has_new_size(&mut self, size: (usize, usize)) -> bool {
+        let before = std::mem::replace(&mut self.size, size);
+        let is_new = before != size && before != (0, 0);
+        if is_new {
             self.asked = Some(Instant::now());
         }
-        self.size = size;
-        self.asked.is_some_and(|asked| asked.elapsed().as_millis() < PATIENCE_MS)
+        is_new
+    }
+
+    pub fn is_waiting(&self, patience: Duration) -> bool {
+        self.asked.is_some_and(|asked| asked.elapsed() < patience)
     }
 
     /// One frame: what is done now goes above, and the rest is drawn below it.
@@ -73,7 +84,12 @@ impl Inline {
         // A blank row stands between the two, and one row of what is done stays in view.
         let first = screen.first_used().saturating_sub(1).clamp(1.min(rows - 1), rows - 1);
         if done.is_none() && first == self.first && !screen.is_stale() && !is_moved {
-            return screen.flush(theme, abilities, out);
+            let before = out.len();
+            screen.flush(theme, abilities, out);
+            if out.len() > before {
+                self.park(screen, out);
+            }
+            return;
         }
         let top = self.top.unwrap_or(rows - 1).min(rows - 1);
         out.extend_from_slice(if abilities.whole_frames { b"\x1b[?2026h\x1b[?25l" } else { b"\x1b[?25l" });
@@ -83,8 +99,16 @@ impl Inline {
         (self.top, self.first) = (Some(top), first);
         screen.top = top as isize - first as isize;
         screen.place_cursor(out);
+        self.park(screen, out);
         if abilities.whole_frames {
             out.extend_from_slice(b"\x1b[?2026l");
+        }
+    }
+
+    /// A hidden cursor stands in the first row, or it couldn't say later where that has moved to.
+    fn park(&self, screen: &Screen, out: &mut Vec<u8>) {
+        if screen.cursor_shown().is_none() {
+            screen.return_cursor(self.first, out);
         }
     }
 
@@ -94,6 +118,12 @@ impl Inline {
         let top = self.top.unwrap_or(screen.rows() - 1).min(screen.rows() - 1);
         begin(top, app.settled(screen.cols(), true), theme, abilities, &mut out);
         out
+    }
+
+    /// Take the changing part away, and leave the cursor where it began.
+    pub fn clear(&self, screen: &Screen) -> Vec<u8> {
+        let top = self.top.unwrap_or(screen.rows() - 1).min(screen.rows() - 1);
+        format!("\x1b[{};1H\x1b[0m\x1b[J", top + 1).into_bytes()
     }
 }
 
