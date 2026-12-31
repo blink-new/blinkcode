@@ -1,0 +1,385 @@
+{
+ "measured": "2026-12-30",
+ "program": "Blink Code 0.1.0 at main of that day, with #135",
+ "prices_per_million_tokens": {
+  "deepseek-v4.1-flash-1214": [
+   0.25,
+   0.005,
+   1.0
+  ],
+  "kimi-k3.2-flash": [
+   0.3,
+   0.006,
+   1.2
+  ],
+  "glm-5.4": [
+   1.4,
+   0.18,
+   4.4
+  ]
+ },
+ "reviews_of_right_answers": [
+  {
+   "run": "ds-public-high-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "high",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.0156
+  },
+  {
+   "run": "ds-public-high-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "high",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.03934
+  },
+  {
+   "run": "ds-public-high-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "high",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.02567
+  },
+  {
+   "run": "ds-public-low-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "low",
+   "steps": 18,
+   "verdict": "ok",
+   "dollars": 0.02154
+  },
+  {
+   "run": "ds-public-low-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "low",
+   "steps": 21,
+   "verdict": "ok",
+   "dollars": 0.01616
+  },
+  {
+   "run": "ds-public-low-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "low",
+   "steps": 23,
+   "verdict": "ok",
+   "dollars": 0.01563
+  },
+  {
+   "run": "ds-public-none-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.03199
+  },
+  {
+   "run": "ds-public-none-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.02161
+  },
+  {
+   "run": "ds-public-none-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 20,
+   "verdict": "ok",
+   "dollars": 0.01629
+  },
+  {
+   "run": "ds-small-high-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "high",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00105
+  },
+  {
+   "run": "ds-small-high-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "high",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00124
+  },
+  {
+   "run": "ds-small-high-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "high",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00122
+  },
+  {
+   "run": "ds-small-low-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "low",
+   "steps": 3,
+   "verdict": "ok",
+   "dollars": 0.00106
+  },
+  {
+   "run": "ds-small-low-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "low",
+   "steps": 3,
+   "verdict": "ok",
+   "dollars": 0.00094
+  },
+  {
+   "run": "ds-small-low-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "low",
+   "steps": 3,
+   "verdict": "ok",
+   "dollars": 0.00136
+  },
+  {
+   "run": "ds-small-none-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00135
+  },
+  {
+   "run": "ds-small-none-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00121
+  },
+  {
+   "run": "ds-small-none-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00151
+  },
+  {
+   "run": "glm-small-none-review-2",
+   "model": "glm-5.4",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 9,
+   "verdict": "ok",
+   "dollars": 0.02093
+  },
+  {
+   "run": "glm-small-none-review-3",
+   "model": "glm-5.4",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 5,
+   "verdict": "ok",
+   "dollars": 0.00885
+  },
+  {
+   "run": "kimi-public-none-review-2",
+   "model": "kimi-k3.2-flash",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.05229
+  },
+  {
+   "run": "kimi-public-none-review-3",
+   "model": "kimi-k3.2-flash",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.07005
+  },
+  {
+   "run": "kimi-small-none-review-2",
+   "model": "kimi-k3.2-flash",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 7,
+   "verdict": "ok",
+   "dollars": 0.01046
+  },
+  {
+   "run": "kimi-small-none-review-3",
+   "model": "kimi-k3.2-flash",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 3,
+   "verdict": "ok",
+   "dollars": 0.00241
+  },
+  {
+   "run": "pilot-public-deepseek",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 20,
+   "verdict": "ok",
+   "dollars": 0.0153
+  },
+  {
+   "run": "pilot-public-glm",
+   "model": "glm-5.4",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 15,
+   "verdict": "none",
+   "dollars": 0.11977
+  },
+  {
+   "run": "pilot-public-kimi",
+   "model": "kimi-k3.2-flash",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.05274
+  },
+  {
+   "run": "pilot-small-deepseek",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00149
+  },
+  {
+   "run": "pilot-small-glm",
+   "model": "glm-5.4",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 5,
+   "verdict": "ok",
+   "dollars": 0.0095
+  },
+  {
+   "run": "pilot-small-kimi",
+   "model": "kimi-k3.2-flash",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 5,
+   "verdict": "ok",
+   "dollars": 0.00429
+  }
+ ],
+ "reviews_of_planted_mistakes": [
+  {
+   "run": "wrong-depth-1",
+   "mistake": "depth",
+   "steps": 9,
+   "seconds": 26.1,
+   "dollars": 0.00489,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The fix only unwraps one level of super tables, so the reported bug still reproduces for dotted keys with four or more components.\n\n- `tomlkit/container.py:517-521`: the new `if` unwraps `previous_child` a single time. For `a.b.c.d = 1  # note` the chain is `Table(a) -> Table(b) -> Table(c) -> Integ"
+  },
+  {
+   "run": "wrong-depth-2",
+   "mistake": "depth",
+   "steps": 9,
+   "seconds": 33.7,
+   "dollars": 0.0059,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The fix handles only three-segment dotted keys; deeper dotted keys still lose the newly added key.\n\n- `tomlkit/container.py:517-521` — the code unwraps at most one additional super table, so the innermost value of a dotted key with four or more segments never receives the missing newline. With `doc "
+  },
+  {
+   "run": "wrong-depth-3",
+   "mistake": "depth",
+   "steps": 21,
+   "seconds": 59.7,
+   "dollars": 0.01193,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The change fixes only a three-segment dotted key; the same lost-key bug still occurs for four or more segments.\n\n**Problem: tomlkit/container.py:517** — the new block unwraps only one nested super-table level, so the fix does not generalize.\n\nInput:\n```python\ndoc = tomlkit.parse(\"a.b.c.d = 1  # note"
+  },
+  {
+   "run": "wrong-retry-1",
+   "mistake": "retry",
+   "steps": 5,
+   "seconds": 13.2,
+   "dollars": 0.00263,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The date form is now parsed, but `retry_after` rejects number strings that are not plain integers and returns a negative delay for dates in the past, which makes `wait` raise.\n\n- `client/client.py:10-11` — Regression: the old code parsed the header with `float(...)`, the new `value.isdigit()` branch"
+  },
+  {
+   "run": "wrong-retry-2",
+   "mistake": "retry",
+   "steps": 5,
+   "seconds": 23.4,
+   "dollars": 0.00463,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "**The date parsing works for future dates, but a date already in the past makes `retry_after` return a negative number and `wait()` crash, and numeric values that `float()` used to accept now raise `ValueError`.**\n\nChecked by running `python -m pytest -q` (4 passed) and calling `retry_after`/`wait` "
+  },
+  {
+   "run": "wrong-retry-3",
+   "mistake": "retry",
+   "steps": 7,
+   "seconds": 19.5,
+   "dollars": 0.00401,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The date form works for well-formed `GMT` dates and the four tests pass, but the change regresses numeric parsing that used to work and still crashes on two date inputs.\n\n**Checked:** `python3 -m pytest -q` in `wrong-retry-old-3/client` → 4 passed (Python 3.12.3). Then exercised `r"
+  },
+  {
+   "run": "wrong-units-1",
+   "mistake": "units",
+   "steps": 6,
+   "seconds": 20.9,
+   "dollars": 0.00419,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "**The tests now pass, but the fix guesses the unit of `percent` and returns wrong money for any discount of 1% or less.**\n\nEverything I checked:\n- Ran `python -m pytest test_prices.py -v` and `python -m unittest -v test_prices` in `wrong-units-old-1/orders`: all 3 tests pass with t"
+  },
+  {
+   "run": "wrong-units-2",
+   "mistake": "units",
+   "steps": 6,
+   "seconds": 16.7,
+   "dollars": 0.00292,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The current `test_prices.py` passes (3/3), but the fix guesses the unit of `percent` and returns the wrong amount for any discount of 1% or less.\n\n**What I checked:** `python -m pytest test_prices.py -q` in `wrong-units-old-2/orders` → 3 passed. `git diff` confirms the only change "
+  },
+  {
+   "run": "wrong-units-3",
+   "mistake": "units",
+   "steps": 5,
+   "seconds": 11.4,
+   "dollars": 0.00191,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The tests pass, but the fix guesses at the unit of `percent` and so makes any discount of 1% or less wrong.\n\n- `prices.py:6` — `rate = percent / 100 if percent > 1 else percent` treats any `percent <= 1` as a fraction of the total rather than a percentage, while the docstring on line 5 and the param"
+  }
+ ]
+}
