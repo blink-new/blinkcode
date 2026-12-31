@@ -33,6 +33,8 @@ fn run(command: &str) -> (&'static str, Value) {
 
 async fn play(stage: &Stage, args: &[&str], calls: &[(&str, Value)]) -> (Ended, Vec<String>) {
     plan(stage, calls);
+    // A command in the background can end after the last answer, and then the model is woken once more.
+    stage.model.push(Reply::text("Done."));
     let mut command = stage.command(&[WITH_IT, args].concat());
     command.env("STRIPE_KEY", VALUE);
     let ended = stage.end(command, None).await;
