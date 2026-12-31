@@ -333,6 +333,19 @@ async fn the_end_of_the_session_ends_its_commands_unless_told_otherwise() {
     }
 }
 
+/// Whether something writes a good deal more into it. Only a file that stays as it is takes the whole time.
+async fn grows(file: &std::path::Path) -> bool {
+    let size = || file.metadata().map_or(0, |about| about.len());
+    let enough = size() + 40;
+    for _ in 0..200 {
+        if size() > enough {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
 /// The end of a run lets go of what a command left behind. What the model sent to the background goes on only when
 /// that is wanted, and a command in a terminal never does, because its terminal goes.
 #[tokio::test]
@@ -351,20 +364,19 @@ async fn the_end_of_a_run_lets_go_of_what_stays() {
         assert_eq!(names, if wanted { vec!["shell_1", "shell_2"] } else { vec!["shell_1"] });
         let bench = support::without_tools(bench);
         let size = |name: &str| bench.root().join(name).metadata().map_or(0, |about| about.len());
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let before = ["left", "sent", "terminal"].map(size);
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        let grew = ["left", "sent", "terminal"]
-            .map(size)
-            .iter()
-            .zip(before)
-            .map(|(now, then)| *now > then)
-            .collect::<Vec<_>>();
+        let ended: &[&str] = if wanted { &["terminal"] } else { &["sent", "terminal"] };
+        for name in ["left", "sent"].iter().filter(|name| !ended.contains(name)) {
+            assert!(grows(&bench.root().join(name)).await, "{name} goes on");
+        }
+        // By now the others had time to end, and here they would have had time to go on.
+        let before: Vec<u64> = ended.iter().map(|name| size(name)).collect();
+        assert!(grows(&bench.root().join("left")).await);
+        let after: Vec<u64> = ended.iter().map(|name| size(name)).collect();
         for left in &left {
             let group = format!("-{}", left.group.unwrap());
             std::process::Command::new("kill").args(["--", &group]).status().unwrap();
         }
-        assert_eq!(grew, [true, wanted, false]);
+        assert_eq!(after, before, "{ended:?} ended");
     }
 }
 
@@ -385,12 +397,12 @@ async fn a_link_leads_nothing_out_when_the_run_ends() {
     bench.call("Bash", json!({"command": swap})).await.ok();
     assert!(file.symlink_metadata().unwrap().is_symlink(), "a command can put it there");
     let left = background.leave(false, false).await;
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    let old = bench.outputs().join("shell_1.txt.old");
+    let goes_on = grows(&old).await;
     let group = format!("-{}", left[0].group.unwrap());
     std::process::Command::new("kill").args(["--", &group]).status().unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
-    let kept = std::fs::read_to_string(bench.outputs().join("shell_1.txt.old")).unwrap();
-    assert!(kept.matches("beat").count() > 5, "it goes on into the file that was ours: {kept}");
+    assert!(goes_on, "it goes on into the file that was ours");
 }
 
 /// In the sandbox such a command writes to `/tmp`, which it may, into a file that is ours.
