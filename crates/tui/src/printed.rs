@@ -18,6 +18,8 @@ pub struct Printed {
     pub text: String,
     /// Lines of the whole text that came, with the sign for the middle.
     lines: usize,
+    /// `text` still has the first line that was printed.
+    begins: bool,
     hole: Option<Hole>,
     /// Where all of it is.
     file: Option<String>,
@@ -53,7 +55,8 @@ impl Printed {
         };
         let file = display.and_then(|display| display.get("file")?.as_str()).map(str::to_owned);
         let lines = text.matches('\n').count() + 1;
-        Self { text: end_of(output, MOST).to_owned(), lines, hole, file }
+        let kept = end_of(output, MOST);
+        Self { text: kept.to_owned(), lines, begins: kept.len() == output.len(), hole, file }
     }
 
     /// The same when `count` lines were taken from its end.
@@ -68,7 +71,20 @@ impl Printed {
     pub fn push(&mut self, output: &str) {
         self.lines += output.matches('\n').count();
         self.text.push_str(output);
+        let before = self.text.len();
         keep_end(&mut self.text, MOST);
+        self.begins &= self.text.len() == before;
+    }
+
+    /// Only about the last `most` bytes are kept.
+    pub fn forget(&mut self, most: usize) {
+        self.begins &= self.text.len() <= most;
+        self.text = end_of(&self.text, most).to_owned();
+    }
+
+    /// The first lines, if they are still there.
+    pub fn first(&self, count: usize) -> Vec<&str> {
+        if self.begins { self.text.lines().take(count).collect() } else { Vec::new() }
     }
 
     pub fn lines(&self) -> usize {
