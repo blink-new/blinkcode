@@ -69,13 +69,12 @@ pub enum Confinement {
         /// The only hosts this command may reach, for example because it has a key for them.
         /// Each has to be allowed for the session too, so this never opens anything. A name means
         /// that host alone, and `*.example.com` the domain with all below it. An empty list is no
-        /// host at all, and `None` leaves it to the rules of the session. Such a command also gets
-        /// no socket of a program outside, which could send things for it.
+        /// host at all, and `None` leaves it to the rules of the session.
         #[serde(default)]
         only_hosts: Option<Vec<String>>,
         /// Nobody shares its network: no other command of the session, no server that one started, and
-        /// no program outside. For a command that holds a secret, because any of them could send on
-        /// what it is told. What was written before this existed counts as alone.
+        /// no program outside, so it gets no `unix_sockets` either. For a command that holds a secret,
+        /// because any of them could send on what it is told. What was written before this existed counts as alone.
         #[serde(default = "yes")]
         alone: bool,
         /// Ports of programs of the person on this computer that the command may reach, such as a
