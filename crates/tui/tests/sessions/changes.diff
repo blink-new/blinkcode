@@ -1,0 +1,34 @@
+diff --git a/src/payments/retry.ts b/src/payments/retry.ts
+index 3f1c2aa..9b0d4e1 100644
+--- a/src/payments/retry.ts
++++ b/src/payments/retry.ts
+@@ -12,9 +12,10 @@ export async function chargeWithRetry(order: Order) {
+   const started = Date.now()
++  const key = order.id
+   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+     try {
+-      return await charge(order.total, { key: randomUUID() })
++      return await charge(order.total, { key })
+     } catch (error) {
+       if (!isTimeout(error)) throw error
+       await sleep(backoff(attempt))
+diff --git a/src/payments/client.ts b/src/payments/client.ts
+index 71c0b2d..d2a9f70 100644
+--- a/src/payments/client.ts
++++ b/src/payments/client.ts
+@@ -39,4 +39,5 @@ export async function charge(cents: number, options: Options) {
+ export async function charge(cents: number, options: Options) {
++  if (!options.key) throw new Error('A charge needs a key')
+   return post('/charges', { cents, ...options })
+ }
+diff --git a/tests/payments/retry.test.ts b/tests/payments/retry.test.ts
+new file mode 100644
+index 0000000..5e1a8c3
+--- /dev/null
++++ b/tests/payments/retry.test.ts
+@@ -0,0 +1,5 @@
++test('an order that times out twice is charged once', async () => {
++  const bank = fakeBank({ timeouts: 2 })
++  await chargeWithRetry({ id: 'o1', total: 1200 })
++  expect(bank.charges).toEqual(['o1'])
++})
