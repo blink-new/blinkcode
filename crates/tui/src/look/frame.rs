@@ -97,7 +97,9 @@ pub fn ledger(
     let mut line = Line::new(&text::shorten(verb, VERBS - 1), verb_style);
     line.push(&" ".repeat(VERBS.saturating_sub(line.width())), TEXT);
     let room = width.saturating_sub(VERBS + result.width() + 2);
-    let is_path = object.contains('/') && !object.contains(' ');
+    // A command has slashes, too, and its beginning says the most.
+    let is_file = matches!(verb, "Read" | "Edit" | "Write" | "New");
+    let is_path = object.contains('/') && (is_file || !object.contains(' '));
     let object = if is_path { text::shorten_middle(object, room) } else { text::shorten(object, room) };
     line.push(&object, style);
     if !result.is_empty() {

@@ -20,6 +20,7 @@ use crate::{
     code::{self, Language, Open},
     composer::Composer,
     diff::{Change, Diff, Hunk},
+    format,
     input::{Code, Key},
     look::frame,
     plan::Plan,
@@ -647,7 +648,10 @@ pub fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Li
     let most = rows.len() - tail - window;
     let scroll = scroll.min(most);
     let hidden = rows.len() - tail - window;
-    let mut line = Line::new(&text::shorten(&format!("⋯ {hidden} rows hidden"), width), WARN);
+    let mut line = Line::new(
+        &text::shorten(&format!("⋯ {} hidden", format::plural(hidden, "row", "rows")), width),
+        WARN,
+    );
     let hint = "PgDn to read them";
     let spare = width.saturating_sub(line.width() + hint.len());
     if spare > 2 {
