@@ -137,8 +137,10 @@ pub(crate) fn visible(reader: &SessionReader, upto: usize) -> Result<Vec<Range<u
 pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>) -> Result<Replay> {
     let mut state = Replay::default();
     let mut standing = Vec::new();
-    let is_state =
-        |at: &usize| matches!(reader.kind(*at), Some(EventKind::State | EventKind::Usage | EventKind::Swarm));
+    let is_state = |at: &usize| {
+        use EventKind::{Goal, State, Swarm, Usage};
+        matches!(reader.kind(*at), Some(State | Usage | Swarm | Goal))
+    };
     for at in (0..upto).filter(is_state) {
         for record in reader.records(at..at + 1)? {
             let ours = record.agent_id.as_deref() == agent_id;
@@ -419,7 +421,7 @@ impl Replay {
                 self.schedules.retain(|known| known.id != schedule.id);
                 self.schedules.push(schedule.clone());
             }
-            Some(EventBody::Goal { goal }) => self.goal = Some(goal.clone()),
+            Some(EventBody::Goal { goal, .. }) => self.goal = Some(goal.clone()),
             Some(EventBody::GoalEnded { goal, end, .. }) => {
                 let is_over = matches!(end, GoalEnd::Reached | GoalEnd::Impossible);
                 self.goal = (!is_over).then(|| goal.clone());

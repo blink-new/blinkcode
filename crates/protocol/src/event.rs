@@ -139,6 +139,9 @@ pub enum EventBody {
     /// A goal was set, or one more round of it has ended.
     Goal {
         goal: Goal,
+        /// The person has just set it. Undo goes back to here, and never to one of its rounds.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        begins: bool,
     },
     /// The work on it doesn't go on by itself.
     GoalEnded {

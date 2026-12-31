@@ -737,7 +737,10 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
     let from = known.map_or(0, |k| reader.first_after(k.covered));
     for at in from..reader.len() {
         let kind = reader.kind(at)?;
-        if !matches!(kind, EventKind::Prompt | EventKind::Message | EventKind::Usage | EventKind::State) {
+        if !matches!(
+            kind,
+            EventKind::Prompt | EventKind::Message | EventKind::Usage | EventKind::State | EventKind::Goal
+        ) {
             continue;
         }
         // Subagents cost money, but what they say is not what the person looks for.
@@ -775,7 +778,7 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
             // The person's words too, though no message holds them: a session with nothing else is one to
             // go on with.
             Some(
-                EventBody::Goal { goal: Goal { text, rounds: 0, .. } }
+                EventBody::Goal { goal: Goal { text, rounds: 0, .. }, .. }
                 | EventBody::Scheduled { schedule: Schedule { prompt: text, rounds: 0, .. } },
             ) => {
                 summary.prompts += 1;
