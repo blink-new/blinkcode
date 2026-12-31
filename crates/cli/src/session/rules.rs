@@ -49,6 +49,13 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     // to change it.
     roots.push(config.project().main.clone());
     let commands_run_unasked = settings.sandbox.auto_allow != Some(false);
+    // What holds the commands is told by the walls that count at that moment.
+    let (live, usual, careful) = (Arc::clone(&ground.live), build(false), build(true));
+    let attended = ground.attended;
+    draft.handles.held_by = Some(Box::new(move || {
+        let walls = if live.is_careful() { careful } else { usual };
+        walls.held(mode, attended)
+    }));
     // A rule can come while the session runs, so both are ready, each with walls of its own.
     let rules = |cautious| {
         let (roots, walls) = (roots.clone(), build(cautious));

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
 use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, Part, PermissionMode, Role, Schedule,
@@ -31,7 +31,7 @@ use crate::{
     compaction::ask_beside,
     crew::{Crew, TASK},
     goal::{After, Pursuit},
-    hooks::HookSet,
+    hooks::{Exports, HookSet},
     host::{AgentHost, Input, Shared, Wanted},
     lock,
     meter::Meter,
@@ -358,13 +358,20 @@ impl Drop for Session {
 /// Gives every command the variables that hooks wrote for it.
 struct WithExports {
     inner: Arc<dyn CommandRunner>,
-    exported: Arc<Mutex<Vec<(String, String)>>>,
+    exported: Arc<Mutex<Exports>>,
 }
 
 #[async_trait::async_trait]
 impl CommandRunner for WithExports {
     async fn start(&self, mut request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
-        let mut env = lock(&self.exported).clone();
+        let mut env = {
+            let exported = lock(&self.exported);
+            let mut env = exported.own.clone();
+            if request.confinement != Confinement::None {
+                env.extend_from_slice(&exported.inside);
+            }
+            env
+        };
         env.append(&mut request.env);
         self.inner.start(CommandRequest { env, ..request }).await
     }
@@ -502,12 +509,18 @@ impl Desk {
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
             Command::SetPermissionMode { mode } => shared.set_mode(mode),
-            Command::SetModel { model } => {
-                lock(&self.host.wanted).model = model;
-                self.take_over_settings();
-                // A call that waits to be sent again goes to the new model now.
-                self.host.shared.try_now();
-            }
+            Command::SetModel { model } => match shared.parts.catalog.find(&model) {
+                Ok(model) => {
+                    lock(&self.host.wanted).model = model;
+                    self.take_over_settings();
+                    // A call that waits to be sent again goes to the new model now.
+                    self.host.shared.try_now();
+                }
+                Err(reason) => {
+                    let text = format!("The model stays as it was. {reason}");
+                    self.host.emit(EventBody::Notice { text });
+                }
+            },
             Command::SetEffort { effort } => {
                 lock(&self.host.wanted).effort = Some(effort);
                 self.take_over_settings();

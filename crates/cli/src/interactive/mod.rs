@@ -4,6 +4,7 @@
 //! before it is ready waits for it.
 
 mod earlier;
+mod effort;
 mod first_start;
 mod folder;
 mod look;
@@ -19,6 +20,7 @@ use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
+use effort::RealEffort;
 use folder::Folder;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
@@ -28,7 +30,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Live, Request, assemble},
+    session::{Assembled, Failure, Held, Live, Request, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -138,8 +140,10 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
+    held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    effort: RealEffort,
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
@@ -148,13 +152,14 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, live, held, .. } =
+    let Assembled { session, session_id, start, notes, scratch, config, live, held, handles } =
         assemble(Request { args: &args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then_some(session_id);
+    let effort = RealEffort::new(handles.client, start["model"].as_str().unwrap_or_default(), handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -170,7 +175,8 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     }
     before.extend(notes.into_iter().map(notice));
     let held = waiting.hold(config.clone(), held, start);
-    Ok(Started { session, live, id, before, held, facts, config, _scratch: scratch })
+    let held_by = handles.held_by;
+    Ok(Started { session, live, id, before, held_by, held, effort, facts, config, _scratch: scratch })
 }
 
 /// Something the person should know, beside what the session says.
@@ -264,19 +270,29 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, live, id, before, held, mut facts, config, _scratch } = match start.await {
-        Ok(started) => started,
-        Err(Failure { exit, message }) => {
-            let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
-            inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
-            // The person reads it, and leaves when they want to.
-            while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return Over { exit, again: None, cut_off: 0 };
-        }
-    };
+    let Started { session, live, id, before, held_by, held, mut effort, mut facts, config, _scratch } =
+        match start.await {
+            Ok(started) => started,
+            Err(Failure { exit, message }) => {
+                let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
+                inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
+                // The person reads it, and leaves when they want to.
+                while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
+                return Over { exit, again: None, cut_off: 0 };
+            }
+        };
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
+    if let Some(held_by) = held_by {
+        let unheld = inbox.clone();
+        tokio::task::spawn_blocking(move || {
+            // Whatever the mode is now: another one is one key away.
+            if held_by() != Held::Sandbox {
+                unheld.without_sandbox();
+            }
+        });
+    }
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let (mut is_leaving, mut cut_off) = (false, 0);
@@ -285,13 +301,15 @@ async fn relay(
             event = session.next_event() => match event {
                 Some(event) => {
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
-                    if facts.event(&event) {
-                        tell.send_replace(facts.clone());
+                    for event in effort.of(event).into_iter().flatten() {
+                        if facts.event(&event) {
+                            tell.send_replace(facts.clone());
+                        }
+                        if let Some((request_id, path, change)) = preview::of(&event.body).await {
+                            inbox.preview(request_id, path, change);
+                        }
+                        inbox.send(event);
                     }
-                    if let Some((request_id, path, change)) = preview::of(&event.body).await {
-                        inbox.preview(request_id, path, change);
-                    }
-                    inbox.send(event);
                     live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                 }
                 None => break,

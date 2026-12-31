@@ -20,6 +20,9 @@ webpki-root-certs = "1"
 
 [dev-dependencies]
 blinkcode-testkit.workspace = true
+bytes = "1"
+h2 = "0.4"
+http = "1"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
 serde_json.workspace = true
 tempfile = "3"
