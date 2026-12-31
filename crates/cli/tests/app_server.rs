@@ -203,6 +203,10 @@ async fn a_client_gets_nothing_the_company_forbids() {
     let policy = json!({"policy": {"deniedModes": ["bypass"], "deniedModels": ["secret/*"]}});
     std::fs::write(company.path().join("managed.json"), policy.to_string()).unwrap();
     let stage = Stage::new([]).await;
+    let home = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&home).unwrap();
+    let providers = json!({"providers": {"other": {"baseUrl": stage.model.url()}}});
+    std::fs::write(home.join("settings.json"), providers.to_string()).unwrap();
     let mut command = stage.command(&["app-server"]);
     command.env("BLINKCODE_POLICY", company.path());
     let mut client = Client::start(command);
@@ -211,6 +215,7 @@ async fn a_client_gets_nothing_the_company_forbids() {
     for (wish, stays) in [
         (json!({"type": "set_permission_mode", "mode": "bypass"}), "The permission mode stays as it was"),
         (json!({"type": "set_model", "model": "secret/plan"}), "The model stays as it was"),
+        (json!({"type": "set_model", "model": "other:secret/plan"}), "The model stays as it was"),
     ] {
         client.command("a", wish).await;
         let notice = client.until("notice").await["text"].as_str().unwrap().to_owned();
@@ -220,6 +225,14 @@ async fn a_client_gets_nothing_the_company_forbids() {
     client.prompt("a", "write it").await;
     client.until("permission_requested").await;
     assert_eq!(stage.asked()[0]["model"], MODEL);
+    // One it allows is ready before the next prompt goes out.
+    client.command("a", json!({"type": "interrupt"})).await;
+    client.until("turn_finished").await;
+    client.command("a", json!({"type": "set_model", "model": "other:big"})).await;
+    stage.model.push(Reply::text("Now me."));
+    client.prompt("a", "go on").await;
+    client.until("turn_finished").await;
+    assert_eq!(stage.asked().last().unwrap()["model"], "big");
 
     let cwd = stage.project.path();
     for (key, value) in [("permission_mode", "bypass"), ("model", "secret/plan")] {

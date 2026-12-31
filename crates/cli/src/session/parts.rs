@@ -33,11 +33,15 @@ impl ModelCatalog for Models {
     }
 
     fn find(&self, name: &str) -> Result<String, String> {
+        if let Some(why) = self.providers.take_refusal(name) {
+            return Err(why);
+        }
         let config = self.live.now();
-        if let Some((provider, _)) = name.split_once(':')
+        if let Some((provider, model)) = name.split_once(':')
             && self.providers.get(provider).is_none()
             && (provider == BLINK || other_provider(&config, provider).is_some())
         {
+            config.policy().model(provider, model).map_err(|refused| format!("{refused}."))?;
             return Err(format!("{provider} was not used in this session yet. /model {name} gets it ready."));
         }
         let (provider, client, model) = self.providers.of(name);

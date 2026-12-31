@@ -35,16 +35,19 @@ impl Switch {
         self.payer.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    /// The command as the engine should get it, or why the model stays as it was. Every command
-    /// goes through here; only a change to a model of another provider takes time.
-    pub async fn ready(&self, command: Command) -> Result<Command, String> {
-        let Command::SetModel { model: named } = &command else { return Ok(command) };
+    /// The command as the engine should get it. Every command goes through here; only a change to a
+    /// model of another provider takes time. When that can't be, the engine says why, as for any model.
+    pub async fn ready(&self, command: Command) -> Command {
+        let Command::SetModel { model: named } = &command else { return command };
         match self.name_of(named).await {
             Ok(model) => {
                 *self.now.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.providers.of(&model).0);
-                Ok(Command::SetModel { model })
+                Command::SetModel { model }
             }
-            Err(why) => Err(format!("The model stays as it was. {why}")),
+            Err(why) => {
+                self.providers.refuse(named, why);
+                command
+            }
         }
     }
 

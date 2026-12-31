@@ -156,10 +156,10 @@ async fn nobody_gets_the_model_the_company_forbids() {
     }
     assert!(stage.asked().iter().all(|request| request["model"] == MODEL));
 
-    // Allowed, but not in a session with somebody else.
-    stage.model.push(Reply::text("Still me."));
+    // The other one is allowed.
+    stage.model.push(Reply::text("Now me."));
     let lines = told(&stage, &company, &[], json!({"type": "set_model", "model": "other:big"})).await;
-    assert!(notices(&lines).contains("start another one with --model other:big"), "{lines:?}");
+    assert_eq!(stage.asked().last().unwrap()["model"], "big", "{lines:?}");
 }
 
 /// A rule the company adds while a session runs counts at once.

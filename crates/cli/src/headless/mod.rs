@@ -366,12 +366,7 @@ async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer)
         line["isReplay"] = json!(true);
         printer.line(line.to_string()).await;
     }
-    match run.switch.ready(order.command).await {
-        Ok(command) => {
-            session.send(command).await;
-        }
-        Err(problem) => note(&problem),
-    }
+    session.send(run.switch.ready(order.command).await).await;
 }
 
 /// `-f` and `-i` name files as `@` does in a prompt, and one that isn't there ends the run.

@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock},
 };
 
 use blinkcode_api::{ModelClient, ModelError, ModelStream};
@@ -26,11 +26,17 @@ struct Inner {
     first: String,
     client: Client,
     others: RwLock<BTreeMap<String, Client>>,
+    refusals: Mutex<BTreeMap<String, String>>,
 }
 
 impl Providers {
     pub fn new(first: impl Into<String>, client: Client) -> Self {
-        Self(Arc::new(Inner { first: first.into(), client, others: RwLock::default() }))
+        Self(Arc::new(Inner {
+            first: first.into(),
+            client,
+            others: RwLock::default(),
+            refusals: Mutex::default(),
+        }))
     }
 
     /// The provider the session began with.
@@ -49,6 +55,16 @@ impl Providers {
     /// the first one is not.
     pub fn add(&self, provider: impl Into<String>, client: Client) {
         self.0.others.write().unwrap_or_else(PoisonError::into_inner).insert(provider.into(), client);
+    }
+
+    /// Why the provider of this model could not be made ready, for whoever asks for the model next.
+    pub fn refuse(&self, name: &str, why: String) {
+        self.0.refusals.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned(), why);
+    }
+
+    /// Gives it once: the next try may go better.
+    pub fn take_refusal(&self, name: &str) -> Option<String> {
+        self.0.refusals.lock().unwrap_or_else(PoisonError::into_inner).remove(name)
     }
 
     /// What a model of this provider is called in the session.

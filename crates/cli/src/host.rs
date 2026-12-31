@@ -112,10 +112,13 @@ async fn run(
         }
     };
     // `scratch` holds temporary files and must live as long as the session.
-    let Assembled { session, session_id, start, notes, scratch: _scratch, held, live, .. } = assembled;
+    let Assembled { session, session_id, start, notes, scratch: _scratch, held, live, handles, .. } =
+        assembled;
     let waiting = held.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
     let mut next = Some(HostEvent::Opened(opened(&name, session_id, &start, notes, waiting)));
     let mut is_ending = false;
+    // While another provider is made ready, events go on and later commands wait.
+    let mut switching: Option<JoinHandle<Command>> = None;
     // Mistakes in the settings that came in while the session runs.
     let mut news = VecDeque::new();
     loop {
@@ -124,11 +127,22 @@ async fn run(
         }
         tokio::select! {
             biased;
-            command = commands.recv(), if !is_ending => {
+            ready = async { switching.as_mut()?.await.ok() }, if switching.is_some() => {
+                switching = None;
+                if let Some(command) = ready {
+                    session.send(command).await;
+                }
+            }
+            command = commands.recv(), if !is_ending && switching.is_none() => {
                 // Nobody holds the other end any more: the client is gone.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_ending = command == Command::Shutdown;
-                session.send(command).await;
+                if matches!(command, Command::SetModel { .. }) {
+                    let switch = handles.switch.clone();
+                    switching = Some(tokio::spawn(async move { switch.ready(command).await }));
+                } else {
+                    session.send(command).await;
+                }
             }
             // Room first and then the event, so that a slow reader holds back nothing else.
             room = events.reserve(), if next.is_some() => {

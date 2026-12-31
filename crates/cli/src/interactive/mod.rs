@@ -411,7 +411,7 @@ async fn relay(
     tokio::spawn(async move { asked.trouble().await.into_iter().for_each(|help| answered.trouble(help)) });
     // While a new provider is made ready, events go on and later commands wait: the next prompt is
     // for the new model.
-    let mut switching: Option<JoinHandle<Result<Command, String>>> = None;
+    let mut switching: Option<JoinHandle<Command>> = None;
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
@@ -422,14 +422,10 @@ async fn relay(
         tokio::select! {
             ready = async { switching.as_mut()?.await.ok() }, if switching.is_some() => {
                 switching = None;
-                match ready {
-                    Some(Ok(command)) => {
-                        let switch = &now.started.switch;
-                        paying.goes_on(switch.new_payer(), switch.is_on_blink());
-                        now.started.session.send(command).await;
-                    }
-                    Some(Err(text)) => inbox.send(notice(text)),
-                    None => {}
+                if let Some(command) = ready {
+                    let switch = &now.started.switch;
+                    paying.goes_on(switch.new_payer(), switch.is_on_blink());
+                    now.started.session.send(command).await;
                 }
             }
             _ = look_again.tick(), if now.started.effort.may_change() => {
