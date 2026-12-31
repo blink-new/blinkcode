@@ -21,12 +21,17 @@ fn change(terminal: &Terminal, row: &str) {
     for _ in 0..8 {
         terminal.press(Key::Up).unwrap();
     }
+    terminal.wait_for_marked("Model").unwrap();
+    let marked = |screen: &str| screen.lines().find(|line| line.contains('›')).map(str::to_owned);
     for _ in 0..12 {
-        if terminal.screen().lines().any(|line| line.contains('›') && line.contains(row)) {
+        let before = marked(&terminal.screen());
+        if before.as_ref().is_some_and(|line| line.contains(row)) {
             break;
         }
         terminal.press(Key::Down).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        terminal
+            .wait_until("the next row", |screen| marked(screen).is_some_and(|line| Some(line) != before))
+            .unwrap();
     }
     terminal.wait_for_marked(row).unwrap();
     // It has to be read before Enter does something to it.
