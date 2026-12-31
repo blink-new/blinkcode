@@ -58,7 +58,7 @@ use ground::Ground;
 use live::Headline;
 pub use live::{Live, said as problems};
 pub use own_providers::{complaint, other_provider};
-pub use parts::{look_for_new, may_be_there};
+pub use parts::{look_for_new, may_be_there, refusal};
 use provider::connect;
 pub use rules::refuses;
 pub use servers::PATIENCE;

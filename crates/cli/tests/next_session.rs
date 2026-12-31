@@ -146,3 +146,102 @@ async fn an_earlier_session_has_its_own() {
     assert_eq!(stage.asked().pop().unwrap()["model"], KIMI);
     assert_eq!(leave(terminal), 0);
 }
+
+/// 2F2a: from the shell it is the same as `/resume`. What stands on the command line goes before it, and full access is
+/// for the session that was started with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn from_the_shell_a_session_has_its_own_as_well() {
+    let stage = stage(&["One.", "Two.", "Three.", "Four."]).await;
+    let settings = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"permissions": {"defaultMode": "default"}}"#).unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "/model kimi");
+    wait_for_model(&terminal, "kimi-k3.2-flash");
+    say(&terminal, "/effort low");
+    terminal.wait_for("kimi-k3.2-flash  low").unwrap();
+    [Key::ShiftTab, Key::ShiftTab].iter().for_each(|key| terminal.press(*key).unwrap());
+    terminal.wait_for("Plan mode on").unwrap();
+    asks(&terminal, "first", "One.");
+    say(&terminal, "/rename shop");
+    terminal.wait_for("“shop” now").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    for (arguments, words, answer) in
+        [(&["--continue"][..], "second", "Two."), (&["--resume", "shop"][..], "third", "Three.")]
+    {
+        let terminal = open(&stage, arguments, &[]);
+        terminal.wait_for("Plan mode on").unwrap();
+        terminal.wait_for("Plan mode, as in that session").unwrap();
+        terminal.wait_for("kimi-k3.2-flash  low").unwrap();
+        asks(&terminal, words, answer);
+        let sent = stage.asked().pop().unwrap();
+        assert_eq!((&sent["model"], &sent["reasoning"]["effort"]), (&KIMI.into(), &"low".into()), "{words}");
+        assert_eq!(leave(terminal), 0);
+    }
+
+    let terminal = open(&stage, &["-c", "--model", GLM, "--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_for("Accept edits on").unwrap();
+    wait_for_model(&terminal, "glm-5.4");
+    asks(&terminal, "fourth", "Four.");
+    assert_eq!(stage.asked().pop().unwrap()["model"], GLM);
+    assert!(!terminal.screen().contains("as in that session"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
+    terminal.wait_for("Full access on").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// 2F2c: another mode than the one on the screen is said, whichever of the two is the stricter one.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_mode_is_said_when_a_session_comes_back() {
+    let stage = stage(&["One.", "Two."]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.press(Key::ShiftTab).unwrap();
+    terminal.wait_for("Accept edits on").unwrap();
+    asks(&terminal, "first", "One.");
+    goes(&terminal, "/clear", "One.");
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.wait_for("Accept edits on").unwrap();
+    terminal.press(Key::ShiftTab).unwrap();
+    terminal.wait_for("Plan mode on").unwrap();
+    asks(&terminal, "second", "Two.");
+    terminal.type_text("/resume first").unwrap();
+    terminal.wait_for_marked("/resume first").unwrap();
+    goes(&terminal, "", "Two.");
+    terminal.wait_for("Accept edits, as in that session").unwrap();
+    terminal.wait_for("Accept edits on").unwrap();
+    // A copy of it has the same one, so there is nothing to say.
+    say(&terminal, "/fork");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let screen = terminal.wait_for("Accept edits on").unwrap();
+    assert!(!screen.contains("as in that session"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// 2F2b: a model that is refused is no choice any more, so it is said once and not at every new session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_model_is_said_once() {
+    let stage = stage(&["One.", "Two.", "Three."]).await;
+    let company = tempfile::tempdir().unwrap();
+    let rules = company.path().join("managed.json");
+    std::fs::write(&rules, "{}").unwrap();
+    let there = [("BLINKCODE_POLICY", company.path().to_str().unwrap())];
+    let terminal = open(&stage, ASKS, &there);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "/model kimi");
+    wait_for_model(&terminal, "kimi-k3.2-flash");
+    asks(&terminal, "first", "One.");
+    std::fs::write(&rules, r#"{"policy": {"deniedModels": ["moonshotai/*"]}}"#).unwrap();
+    goes(&terminal, "/clear", "One.");
+    terminal.wait_for("The model stays as it was.").unwrap();
+    asks(&terminal, "second", "Two.");
+    assert_ne!(stage.asked().pop().unwrap()["model"], KIMI);
+    goes(&terminal, "/clear", "Two.");
+    asks(&terminal, "third", "Three.");
+    assert!(!terminal.screen().contains("The model stays"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+}

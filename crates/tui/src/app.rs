@@ -1359,6 +1359,10 @@ impl App {
         self.held = held;
     }
 
+    pub(crate) fn mode(&self) -> PermissionMode {
+        self.mode
+    }
+
     /// How the screen is now, with all that was chosen on it. The next session is on the same one.
     pub(crate) fn look(&self) -> Look {
         let theme = self.themes.iter().find(|(file, _)| file.name == self.look.theme);

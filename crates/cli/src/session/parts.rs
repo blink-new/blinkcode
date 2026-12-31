@@ -7,14 +7,14 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_config::ModelSettings;
+use blinkcode_config::{Config, ModelSettings};
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Catalog, Client, Endpoint};
 use blinkcode_protocol::{Command, Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 use tokio::{sync::OnceCell, time::timeout};
 
-use super::{Live, company, other_provider};
+use super::{Live, company, other_provider, own_models};
 use crate::debug_log;
 
 /// What the provider, the model's profile and the person say about each model.
@@ -36,6 +36,43 @@ pub struct Models {
 /// The gateway has said which models there are, and this is none of them.
 fn is_not_listed(catalog: &Catalog, model: &str) -> bool {
     catalog.age().is_some() && !catalog.list().iter().any(|known| known.id == model)
+}
+
+/// The full name of a model that this session may go on with, or why it may not. `settings` are those of the models
+/// of its provider.
+fn allowed(
+    config: &Config,
+    client: &Client,
+    of_session: &str,
+    settings: &BTreeMap<String, ModelSettings>,
+    name: &str,
+) -> Result<String, String> {
+    let (provider, model) = match name.split_once(':') {
+        Some((provider, model)) if other_provider(config, provider).is_some() => (provider, model),
+        _ => (of_session, name),
+    };
+    let model = client.full_name(model);
+    let there = if provider == of_session { client.name_there(&model) } else { &model };
+    config.policy().model(provider, there).map_err(|refused| format!("{refused}."))?;
+    if provider != of_session {
+        return Err(format!(
+            "This session is with {of_session}. For {provider}, start another one with --model {name}."
+        ));
+    }
+    let endpoint = other_provider(config, provider).unwrap_or_else(Endpoint::blink);
+    company::keeps_nothing(config, &endpoint, there)?;
+    let is_own = settings.contains_key(&model);
+    if endpoint.id == "blink" && !is_own && is_not_listed(client.catalog(), &model) {
+        let near = nearest(client.catalog(), &model);
+        let near = near.map(|near| format!(" Did you mean {near}?")).unwrap_or_default();
+        return Err(format!("There is no model {model}.{near}"));
+    }
+    Ok(model)
+}
+
+/// Why a new session can't go on with the model of the one before. `None` when it can.
+pub fn refusal(config: &Config, client: &Client, provider: &str, model: &str) -> Option<String> {
+    allowed(config, client, provider, &own_models::settings(config, provider), model).err()
 }
 
 /// The provider of this session may have a model with this name. Of the gateway we know them all, unless nobody has
@@ -94,29 +131,7 @@ impl ModelCatalog for Models {
     }
 
     fn find(&self, name: &str) -> Result<String, String> {
-        let config = self.live.now();
-        let (provider, model) = match name.split_once(':') {
-            Some((provider, model)) if other_provider(&config, provider).is_some() => (provider, model),
-            _ => (self.provider.as_str(), name),
-        };
-        let model = self.client.full_name(model);
-        let there = if provider == self.provider { self.client.name_there(&model) } else { &model };
-        config.policy().model(provider, there).map_err(|refused| format!("{refused}."))?;
-        if provider != self.provider {
-            return Err(format!(
-                "This session is with {}. For {provider}, start another one with --model {name}.",
-                self.provider
-            ));
-        }
-        let endpoint = other_provider(&config, provider).unwrap_or_else(Endpoint::blink);
-        company::keeps_nothing(&config, &endpoint, there)?;
-        let is_own = self.settings.contains_key(&model);
-        if endpoint.id == "blink" && !is_own && is_not_listed(self.client.catalog(), &model) {
-            let near = nearest(self.client.catalog(), &model);
-            let near = near.map(|near| format!(" Did you mean {near}?")).unwrap_or_default();
-            return Err(format!("There is no model {model}.{near}"));
-        }
-        Ok(model)
+        allowed(&self.live.now(), &self.client, &self.provider, &self.settings, name)
     }
 
     fn dearest(&self, model: &str, input: u64) -> Option<Price> {
