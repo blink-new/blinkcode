@@ -1,6 +1,6 @@
 //! Reading: the keyboard moves through the conversation instead of the prompt.
 
-use super::*;
+use super::{reading_page::foot_of_search, *};
 use crate::{composer::Composer, find::Find, look::frame, search, transcript::Direction};
 
 /// Time a search may take from one frame.
@@ -213,21 +213,28 @@ impl App {
             frame::put_in_field(screen, place, top, &Line::new(&text::shorten(keys, place.width), SOFT));
             return first;
         }
-        let end = screen.put(place.left, top, place.right, "/", SOFT);
-        let rows = reading.query.rows(place.width.saturating_sub(24).max(1));
-        let (col, row) = reading.query.place(&rows);
-        screen.put_line(end, top, place.right, &rows[row].line);
-        if reading.is_typing {
-            screen.cursor = Some(((end + col).min(screen.cols() - 1), top));
-        }
         let found = match (reading.count(), reading.left) {
             (0, 0) if reading.wanted.is_empty() => String::new(),
             (0, 0) => "not found".to_owned(),
             (0, _) => "searching …".to_owned(),
-            (count, 0) => format!("{} of {count}   n next   N back", reading.hit + 1),
+            (count, 0) => format!("{} of {count}", reading.hit + 1),
             (count, _) => format!("{} of {count} so far", reading.hit + 1),
         };
-        screen.put(place.right.saturating_sub(text::width(&found) + 2), top, place.right, &found, SOFT);
+        let keys: &[(&str, &str)] = match (reading.is_typing, reading.count()) {
+            (_, 0) => &[("esc", "close search")],
+            (true, _) => &[("↑↓", "move"), ("esc", "close search")],
+            (false, _) => &[("n", "next"), ("N", "back"), ("c", "copy"), ("esc", "close search")],
+        };
+        let foot = foot_of_search(&found, keys, place.width);
+        let from = place.right.saturating_sub(foot.width());
+        let end = screen.put(place.left, top, from, "/", ACCENT.bold());
+        let rows = reading.query.rows(from.saturating_sub(end + 2).max(1));
+        let (col, row) = reading.query.place(&rows);
+        screen.put_line(end, top, from, &rows[row].line);
+        screen.put_line(from, top, place.right, &foot);
+        if reading.is_typing {
+            screen.cursor = Some(((end + col).min(screen.cols() - 1), top));
+        }
         screen.highlight(place.left, top, place.right, Paper::Field);
         first
     }

@@ -659,12 +659,13 @@ impl Current {
         let about = status::About {
             start: started.start.clone(),
             live: Arc::clone(&started.live),
-            kinds: std::mem::take(&mut started.kinds),
+            kinds: started.kinds.clone(),
             is_bare: started.is_bare,
             masker: started.session.masker(),
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
+        inbox.agents(std::mem::take(&mut started.kinds));
         if let Some(held_by) = started.held_by.take() {
             let inbox = inbox.clone();
             // Whatever the mode is now: another one is one key away.

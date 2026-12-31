@@ -103,6 +103,7 @@ impl App {
         if id == self.shown_agent {
             return;
         }
+        self.changes += 1;
         self.selecting.clear();
         self.transcript.close_peeked();
         self.close_list();
@@ -148,7 +149,8 @@ impl App {
         let column = |agent: &Agent| {
             let is_shown = shown.as_ref() == Some(&agent.id);
             let transcript = if is_shown { &self.transcript } else { &agent.transcript };
-            column(agent, transcript, &waiting, self.now)
+            let worker = agent.worker(self.model_title(&agent.model)).in_words();
+            side::Column { worker, ..column(agent, transcript, &waiting, self.now) }
         };
         let columns: Vec<side::Column> = self.agents.in_order().iter().map(column).collect();
         let totals = self.agents.totals(&waiting);
@@ -177,7 +179,10 @@ impl App {
     pub(super) fn draw_agents(&mut self, screen: &mut Screen, place: &Place, first: usize, height: usize) {
         let waiting = self.questions.agents();
         let Some(list) = &self.agent_list else { return };
-        let rows = self.agents.rows(list, &waiting, place.width, height.saturating_sub(1), self.now);
+        let rows = {
+            let model = |id: &str| self.model_title(id);
+            self.agents.rows(list, &waiting, &model, (place.width, height.saturating_sub(1)), self.now)
+        };
         for (at, line) in rows.rows.iter().enumerate() {
             screen.put_line(place.left, first + at, place.right, line);
         }
@@ -220,6 +225,7 @@ fn column(agent: &Agent, transcript: &Transcript, waiting: &[String], now: u64) 
     side::Column {
         id: agent.id.clone(),
         name: text::exact(&agent.name).replace('\n', " "),
+        worker: String::new(),
         state,
         took: format::elapsed(agent.time(waiting, now)),
         says: said.unwrap_or_else(|| agent.task.clone()),
