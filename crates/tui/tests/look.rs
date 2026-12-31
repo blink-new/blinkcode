@@ -182,15 +182,16 @@ fn the_money_is_whole_in_every_window() {
 
 /// CC-178: somebody can ask for the list before the models are there, as in the first session of all.
 #[test]
-fn the_list_of_models_opens_when_they_come() {
+fn the_list_of_models_opens_and_grows_when_they_come() {
     use blinkcode_tui::{Choice, Code, Input, Key};
-    let models = || {
-        vec![Choice {
-            value: "moonshotai/kimi-k3.2".into(),
+    let models = |names: &[&str]| {
+        let model = |name: &&str| Choice {
+            value: (*name).into(),
             label: None,
             detail: "200k context".into(),
             is_blind: false,
-        }]
+        };
+        names.iter().map(model).collect::<Vec<_>>()
     };
     let shown = |app: &mut App| {
         let mut screen = Screen::new(80, 24);
@@ -202,16 +203,24 @@ fn the_list_of_models_opens_when_they_come() {
         text.chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
         app
     };
-    let mut app = asked_for("/model ");
-    assert!(!shown(&mut app).contains("200k context"));
-    app.set_models(models());
-    assert!(shown(&mut app).contains("› moonshotai/kimi-k3.2"), "{}", shown(&mut app));
     // Nothing opens over what somebody writes meanwhile.
     for text in ["/model ki", "a model ", ""] {
         let mut app = asked_for(text);
-        app.set_models(models());
+        app.set_models(models(&["a/one"]), false);
         assert!(!shown(&mut app).contains("200k context"), "{text}");
     }
+    let mut app = asked_for("/model ");
+    assert!(!shown(&mut app).contains("200k context"));
+    // What is known is shown at once, and that it isn't all.
+    app.set_models(models(&["b/two", "c/three"]), true);
+    let screen = shown(&mut app);
+    assert!(screen.contains("› b/two") && screen.contains("are still coming"), "{screen}");
+    // The mark stays on what somebody went to, wherever that is in the longer list.
+    app.input(Input::Key(Key::new(Code::Down)));
+    app.set_models(models(&["a/one", "c/three", "b/two", "d/four"]), false);
+    let screen = shown(&mut app);
+    assert!(screen.contains("› c/three") && screen.contains("a/one"), "{screen}");
+    assert!(!screen.contains("are still coming"), "{screen}");
 }
 
 /// TUI-105

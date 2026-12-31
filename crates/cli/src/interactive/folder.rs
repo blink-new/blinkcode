@@ -129,32 +129,39 @@ impl Host for Folder {
     }
 
     /// The models of the Blink gateway as this program knows them, without asking anybody.
-    fn models(&self) -> Vec<Choice> {
+    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
-        let mut catalog = Catalog::new(&Endpoint::blink().id, cache.clone());
-        // In the first session of all, the session fetches them while the person looks around.
-        for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
-            if catalog.age().is_some() {
-                break;
+        let read = || Catalog::new(&Endpoint::blink().id, cache.clone());
+        let mut catalog = read();
+        if catalog.age().is_none() {
+            // In the first session of all, the session fetches them while the person looks around.
+            show(choices(&catalog), true);
+            for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
+                std::thread::sleep(LOOK_AGAIN);
+                catalog = read();
+                if catalog.age().is_some() {
+                    break;
+                }
             }
-            std::thread::sleep(LOOK_AGAIN);
-            catalog = Catalog::new(&Endpoint::blink().id, cache.clone());
         }
-        let mut models = catalog.list();
-        // The newest are what people look for.
-        models.sort_by_key(|model| std::cmp::Reverse(model.released));
-        let short = short_names().map(|(short, full)| {
-            let Choice { detail, .. } = choice(&catalog.get(full));
-            let detail = format!("{full}   {detail}");
-            Choice { value: short.to_owned(), label: None, detail, is_blind: false }
-        });
-        let all = models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model));
-        short.chain(all).collect()
+        show(choices(&catalog), false);
     }
 }
 
-/// How long the first list of models may take, and how often to look for it. Without it there are
-/// those that the program knows by itself.
+fn choices(catalog: &Catalog) -> Vec<Choice> {
+    let mut models = catalog.list();
+    // The newest are what people look for.
+    models.sort_by_key(|model| std::cmp::Reverse(model.released));
+    let short = short_names().map(|(short, full)| {
+        let Choice { detail, .. } = choice(&catalog.get(full));
+        let detail = format!("{full}   {detail}");
+        Choice { value: short.to_owned(), label: None, detail, is_blind: false }
+    });
+    short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
+}
+
+/// How long the first list of models may take, and how often to look for it. After that, those that
+/// the program knows by itself are all there are.
 const FIRST_MODELS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 

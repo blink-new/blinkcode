@@ -163,7 +163,11 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     window.read_history(&app);
     window.read_shortcuts();
     let (host, models) = (Arc::clone(&setup.host), inbox.clone());
-    thread::spawn(move || models.system(Message::Models(host.models())));
+    thread::spawn(move || {
+        host.models(&mut |known, more_come| {
+            models.system(Message::Models(known, more_come));
+        });
+    });
     let result = window.run(&mut app, &mut send);
     if let Some(inline) = window.inline.take() {
         // Everything stays where it can be read, and the shell goes on below it.
@@ -386,8 +390,8 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::History(prompts) => app.set_history(prompts),
-                Message::Models(models) => {
-                    app.set_models(models);
+                Message::Models(models, more_come) => {
+                    app.set_models(models, more_come);
                     self.is_dirty = true;
                 }
                 Message::Look(look) => {
