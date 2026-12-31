@@ -25,6 +25,11 @@ Every start leads to a model now. With a sign-in that no longer worked, 0.1.0 an
 - Several questions of the agent are one form: go back and forth, choose or write, and send all answers together.
 - The mouse: click whatever a key can choose, and mark text to copy it as it was written. `screen.mouse: false` leaves the mouse to the terminal.
 - What you paste is marked as somebody else's words, so nothing in it can count as your yes.
+- `/mcp` shows your servers: what each one runs, its tools and its state. Let one in, switch it off, sign in, or start it again.
+- Themes of your own in `~/.config/blinkcode/themes`, and those you have for OpenCode as they are.
+- `/statusline` builds the line under the prompt from ready parts, or has the agent write a script for it.
+- Attached pictures are drawn in terminals that can, such as kitty and Ghostty.
+- The key files of Claude Code and OpenCode work as `keys.json`, copied or as a link.
 
 ### Changed
 
@@ -32,11 +37,17 @@ Every start leads to a model now. With a sign-in that no longer worked, 0.1.0 an
 
 ### Fixed
 
+- In Ghostty, WezTerm and GNOME Terminal, and in tmux with `focus-events on`, a question before a command took no answer: Enter did nothing, and `1` went into the prompt. The program and the terminal told each other about the focus without end, also while nothing happened.
 - A sign-in that no longer works is said at the start, before you type, with the three ways beside it. After a new sign-in, a prompt that got no answer is sent again by itself. This also holds for the Free plan, for used-up money and when Blink can't be reached.
 - A key in `BLINK_API_KEY` that no longer works is named, and after your yes it is passed over in this session.
 - `blinkcode -p`, `doctor` and `auth status` say whose key was refused, where it is kept and which command helps.
+- On Windows, the screen took no keys any more after another session was opened in it.
 - With `--plain`, pasted lines are one prompt. Before, each line was one, and a line with `/exit` or `yes` in it had an effect.
 - An effort that is chosen right after the first start is shown.
+- Enter during a countdown to the next try makes that try at once, also when something was typed and deleted.
+- A prompt and a setting are kept also when you leave right after them.
+- When the program is ended from outside, it says how to come back to the session.
+- `--inline`: over a slow line rows no longer come twice after the window got another size, and after Ctrl+Z the prompt stands below what the shell has printed.
 
 ## [0.1.1] - 2026-12-31
 

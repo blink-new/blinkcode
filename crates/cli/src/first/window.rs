@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crossterm::{
@@ -26,6 +26,8 @@ enum Press {
     Down,
     Enter,
     Paste(String),
+    /// So many letters wait for Enter: a key that is typed, or pasted where no marks stand around it.
+    Letters(usize),
     Back,
     Resized,
 }
@@ -43,6 +45,8 @@ pub struct Window {
     reader: Option<JoinHandle<()>>,
     /// Rows of the page that is shown.
     rows: usize,
+    /// Letters that wait for Enter.
+    letters: usize,
 }
 
 impl Window {
@@ -59,7 +63,7 @@ impl Window {
                 let _ = send.send(Press::Back);
             }
         });
-        Ok(Self { presses, stop, reader: Some(reader), rows: 0 })
+        Ok(Self { presses, stop, reader: Some(reader), rows: 0, letters: 0 })
     }
 
     /// Puts the page in the place of the one before, and waits for the person.
@@ -80,8 +84,13 @@ impl Window {
                 }
                 Press::Up => marked = marked.saturating_sub(1),
                 Press::Down => marked = (marked + 1).min(page.ways.len().saturating_sub(1)),
-                Press::Paste(text) if page.takes_a_key => return Did::Pasted(text),
-                Press::Paste(_) => {}
+                Press::Paste(text) => {
+                    self.letters = 0;
+                    if page.takes_a_key {
+                        return Did::Pasted(text);
+                    }
+                }
+                Press::Letters(count) => self.letters = count,
                 Press::Back => return Did::WentBack,
                 Press::Resized => {}
             }
@@ -97,7 +106,7 @@ impl Window {
     fn draw(&mut self, page: &Page, marked: usize) {
         let (cols, height) = terminal::size().map_or((80, 24), |(cols, rows)| (usize::from(cols), rows));
         let colors = std::env::var_os("NO_COLOR").is_none();
-        let mut lines = rows(page, marked, cols.saturating_sub(1).max(20), colors);
+        let mut lines = rows(page, (marked, self.letters), cols.saturating_sub(1).max(20), colors);
         // What doesn't fit would push the top away, and then the next page can't take its place.
         lines.truncate(usize::from(height).saturating_sub(1).max(4));
         let mut text = self.erased();
@@ -124,7 +133,7 @@ impl Drop for Window {
     }
 }
 
-fn rows(page: &Page, marked: usize, width: usize, colors: bool) -> Vec<String> {
+fn rows(page: &Page, (marked, letters): (usize, usize), width: usize, colors: bool) -> Vec<String> {
     let style = |code: &str, text: &str| {
         if colors && !text.is_empty() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_owned() }
     };
@@ -156,6 +165,11 @@ fn rows(page: &Page, marked: usize, width: usize, colors: bool) -> Vec<String> {
     }
     if !page.ways.is_empty() {
         out.push(String::new());
+    }
+    if letters > 0 && page.takes_a_key {
+        let words = format!("{letters} characters, not shown. Enter takes them as your key, esc drops them.");
+        out.extend(wrap(&words, width.saturating_sub(2)).map(|line| format!("  {}", style("1", &line))));
+        return out;
     }
     let leaves = if page.has_a_page_before { "esc goes back" } else { "esc leaves" };
     let keys = if page.ways.is_empty() {
@@ -189,22 +203,27 @@ fn wrap(text: &str, width: usize) -> impl Iterator<Item = String> {
 fn read(send: &mpsc::UnboundedSender<Press>, stop: &AtomicBool) -> io::Result<()> {
     // Letters without marks around them: somebody types a key, or an old console pastes one.
     let mut letters = String::new();
+    let mut follows = None;
     while !stop.load(Ordering::Relaxed) {
-        if !event::poll(Duration::from_millis(50))? {
+        let Some(event) =
+            follows.take().map_or_else(|| next(Duration::from_millis(50)), |event| Ok(Some(event)))?
+        else {
             continue;
-        }
-        let press = match event::read()? {
-            Event::Paste(text) => Press::Paste(text),
+        };
+        let press = match event {
+            Event::Paste(text) => {
+                letters.clear();
+                Press::Paste(text)
+            }
             Event::Resize(..) => Press::Resized,
-            // Windows tells about the release of a key too.
-            Event::Key(key) if key.kind != KeyEventKind::Release => {
+            Event::Key(key) => {
                 let control = key.modifiers.contains(KeyModifiers::CONTROL);
                 match key.code {
                     KeyCode::Char('c' | 'd') if control => Press::Back,
                     KeyCode::Esc if letters.is_empty() => Press::Back,
                     KeyCode::Esc => {
                         letters.clear();
-                        continue;
+                        Press::Letters(0)
                     }
                     KeyCode::Enter if !letters.is_empty() => Press::Paste(std::mem::take(&mut letters)),
                     KeyCode::Enter => Press::Enter,
@@ -212,17 +231,20 @@ fn read(send: &mpsc::UnboundedSender<Press>, stop: &AtomicBool) -> io::Result<()
                     KeyCode::Down => Press::Down,
                     KeyCode::Backspace => {
                         letters.pop();
-                        continue;
-                    }
-                    // A number alone is a choice; with more right behind it, it begins a key.
-                    KeyCode::Char(digit @ '1'..='9')
-                        if letters.is_empty() && !control && !event::poll(Duration::from_millis(20))? =>
-                    {
-                        Press::Number(digit as usize - '0' as usize)
+                        Press::Letters(letters.chars().count())
                     }
                     KeyCode::Char(letter) if !control => {
-                        letters.push(letter);
-                        continue;
+                        // A number alone is a choice; with a letter right behind it, it begins a key.
+                        let may_choose = letters.is_empty() && matches!(letter, '1'..='9');
+                        if may_choose {
+                            follows = next(Duration::from_millis(20))?;
+                        }
+                        if may_choose && !is_letter(&follows) {
+                            Press::Number(letter as usize - '0' as usize)
+                        } else {
+                            letters.push(letter);
+                            Press::Letters(letters.chars().count())
+                        }
                     }
                     _ => continue,
                 }
@@ -233,4 +255,21 @@ fn read(send: &mpsc::UnboundedSender<Press>, stop: &AtomicBool) -> io::Result<()
         let _ = send.send(press);
     }
     Ok(())
+}
+
+fn is_letter(event: &Option<Event>) -> bool {
+    matches!(event, Some(Event::Key(key)) if matches!(key.code, KeyCode::Char(_)))
+}
+
+/// What comes within this time. Windows tells about the release of a key too, right behind it, and
+/// that is nothing anybody did.
+fn next(patience: Duration) -> io::Result<Option<Event>> {
+    let until = Instant::now() + patience;
+    while event::poll(until.saturating_duration_since(Instant::now()))? {
+        match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Release => {}
+            event => return Ok(Some(event)),
+        }
+    }
+    Ok(None)
 }

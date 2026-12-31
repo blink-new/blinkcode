@@ -618,6 +618,7 @@ dependencies = [
  "anyhow",
  "blinkcode-protocol",
  "blinkcode-testkit",
+ "image",
  "insta",
  "libc",
  "pulldown-cmark",

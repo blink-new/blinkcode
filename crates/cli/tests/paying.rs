@@ -221,11 +221,9 @@ async fn logout_forgets_the_key_and_the_next_prompt_offers_to_sign_in() {
     say(&terminal, "hello");
     terminal.wait_for("You are signed out.").unwrap();
     assert!(stage.asked().is_empty(), "nothing goes out without a sign-in");
-    assert!(
-        files(stage.home.path())
-            .iter()
-            .all(|file| !String::from_utf8_lossy(&std::fs::read(file).unwrap()).contains(KEY))
-    );
+    let has_key =
+        |file: &std::path::PathBuf| String::from_utf8_lossy(&std::fs::read(file).unwrap()).contains(KEY);
+    assert!(!has_key(&stage.home.path().join(".config/blink/config.toml")));
     // F-0001: signing in from here is the same as from the shell.
     terminal.wait_for("enter").unwrap();
     stage.model.push(Reply::text("Hi."));
@@ -234,6 +232,8 @@ async fn logout_forgets_the_key_and_the_next_prompt_offers_to_sign_in() {
     terminal.wait_for("Hi.").unwrap();
     assert_eq!(keys_of(&stage), [NEW]);
     assert_eq!(leave(terminal), 0);
+    // Windows lets nobody read the files that a running program has locked, so they are read now.
+    assert!(!files(stage.home.path()).iter().any(has_key));
 }
 
 /// F-0014: one line when the balance is nearly used up, once, and the turn goes on.

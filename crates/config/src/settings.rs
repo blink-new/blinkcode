@@ -514,10 +514,13 @@ settings! {
         time_format "timeFormat": Option<TimeFormat> = Replace, Person;
     }
 
-    /// A command that prints the status line.
+    /// The line under the prompt: ready parts, or a command that prints it.
     pub struct StatusLine {
         /// The command line.
         command "command": String = Replace, Trusted;
+        /// Ready parts in their order, such as `folder`, `branch` and `cost`. `/statusline` lists
+        /// them. A command comes before them.
+        parts "parts": Vec<String> = Replace, Trusted;
         /// Empty columns on the left and right.
         padding "padding": Option<u64> = Replace, Trusted;
         /// Seconds between runs. Empty runs it after each answer.

@@ -143,6 +143,27 @@ async fn without_a_sign_in_a_pasted_key_answers() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Typed by hand, on every system: how much there is stands on the screen, and nothing of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_key_is_counted_and_never_shown() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL]);
+    terminal.wait_for("Where should the models come from?").unwrap();
+    // It begins with a number, and that chooses nothing.
+    terminal.type_text("2blnk").unwrap();
+    terminal.wait_for("5 characters, not shown").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("esc leaves").unwrap();
+    terminal.type_text(NEW).unwrap();
+    terminal.wait_for(&format!("{} characters, not shown", NEW.len())).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    first_answer(&terminal, &stage.model);
+    assert_eq!(keys_of(&stage.model), [NEW]);
+    assert!(!String::from_utf8_lossy(&terminal.raw_output()).contains(NEW));
+    assert_eq!(leave(terminal), 0);
+}
+
 /// Nothing runs yet. The page says what to start, and goes on by itself when it runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_sign_in_a_model_on_this_computer_answers() {
