@@ -1753,6 +1753,7 @@ impl Judge<'_> {
             }
             _ => String::new(),
         };
+        let below = folders.iter().map(|folder| self.spot(folder, &fixed)).collect::<Option<_>>()?;
         let leaves = text
             .split('/')
             .any(|name| name == ".." || name.starts_with('.') && name.contains(['*', '?', '[']));
@@ -1760,7 +1761,7 @@ impl Judge<'_> {
         if leaves || paths::may_name_a_secret(&Pattern::read(last)) {
             return Some(Where::Unknown);
         }
-        folders.iter().map(|folder| self.spot(folder, &fixed)).collect::<Option<_>>().map(Where::Below)
+        Some(Where::Below(below))
     }
 
     /// The same as [`Spot::new`], for many files in one folder.

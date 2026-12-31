@@ -74,9 +74,10 @@ impl Live {
 pub fn said(config: &Config) -> impl Iterator<Item = String> + '_ {
     let problems = config.problems().iter().filter(|problem| problem.severity != Severity::Hint);
     let rules = RuleSet::from_config(config);
-    let misread: Vec<String> =
-        rules.problems().iter().map(|problem| format!("{}: {}", problem.origin, problem.message)).collect();
-    problems.map(|problem| format!("{}: {}", problem.origin, problem.message)).chain(misread)
+    let of_rules = rules.problems().iter().filter(|problem| problem.severity != Severity::Hint);
+    let of_rules: Vec<String> =
+        of_rules.map(|problem| format!("{}: {}", problem.origin, problem.message)).collect();
+    problems.map(|problem| format!("{}: {}", problem.origin, problem.message)).chain(of_rules)
 }
 
 /// Whether one of the settings or rules that protect the person can't be read.

@@ -181,7 +181,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - **What destroys a lot asks**, unless a rule names just that: `Bash(git push --force:*)` does, `Bash(git:*)` doesn't.
 - **A rule for a command** covers its words. It doesn't cover another program that an option starts, a variable such as `PATH` before it, where its output goes, or a word nobody can know before it runs.
 - **"Don't ask again"** offers one rule, and only when that rule would have allowed exactly this call. Never for an interpreter or a program that starts others.
-- A misspelled refusal counts as the one that was meant. When that isn't clear, every call is asked about until it is corrected. A misspelled permission allows nothing.
+- A misspelled refusal counts as the one that was meant. When that isn't clear, every call is asked about until it is corrected. A misspelled permission allows nothing. A tool's name counts in any case, and so do the names Claude Code has for the same tools (`Agent`, `MultiEdit`, `TaskCreate`, `TaskStop`). A refusal or a question for a tool that nobody has does nothing, and that is said.
 - PowerShell and cmd: harmless commands with plain words are known, everything else is a question.
 - The question shows exactly what will run. If what the yes would open changes before the command starts, it is asked again.
 - **A hook can answer a question, except one:** deleting a disk, a home folder or a project takes a person.
