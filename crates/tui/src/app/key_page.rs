@@ -68,7 +68,7 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("alt+t", "change how long it thinks", ""),
         key("alt+s", "show or hide steps", ""),
         key("alt+o", "switch views", "normal, verbose or focus"),
-        extra("ctrl+p", "show commands", "esc restores your draft"),
+        extra("ctrl+p", "show commands", "move up in a multiline prompt · esc restores your draft"),
         extra("drag", "copy selected text", "hold Shift (Option on Mac) to select in the terminal"),
         extra("ctrl+j", newline, ""),
         extra("ctrl+_", "undo typing", ""),

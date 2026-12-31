@@ -283,6 +283,21 @@ async fn a_click_places_the_cursor() {
     assert_asked(&stage, &terminal, "Done.", "one two three");
 }
 
+/// 2K5: Ctrl+P moves up in a multiline draft and stays on the first row when pressed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_p_moves_up_in_a_multiline_prompt() {
+    let (stage, terminal) = ready([Reply::text("Done.")]).await;
+    terminal.paste("one three\ntwo").unwrap();
+    terminal.wait_for("two").unwrap();
+    terminal.press(Key::Ctrl('p')).unwrap();
+    terminal.press(Key::Ctrl('p')).unwrap();
+    terminal.type_text(" and").unwrap();
+    let screen = terminal.wait_for(" and").unwrap();
+    assert!(screen.contains("one and three"), "{screen}");
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Done.", &person::pasted("one and three\ntwo"));
+}
+
 /// F-0592, F-0649: one key for every command, and keys for model, effort and mode. What was
 /// being written is there again afterwards.
 #[tokio::test(flavor = "multi_thread")]
