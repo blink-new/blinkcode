@@ -40,11 +40,12 @@ pub struct Net {
 }
 
 impl Session {
-    /// `policy` is there for a command that may use the network.
-    pub async fn net(&self, bwrap: &str, policy: Option<&Policy>) -> Result<Arc<Net>, String> {
+    /// `policy` is there for a command that may use the network. `alone` is for one that shares it with
+    /// nobody.
+    pub async fn net(&self, bwrap: &str, policy: Option<&Policy>, alone: bool) -> Result<Arc<Net>, String> {
         // One with hosts of its own is alone in a network, so nobody uses its way out, and it
         // finds no other. The network goes with it.
-        if policy.is_some_and(Policy::is_for_one) {
+        if alone || policy.is_some_and(Policy::is_for_one) {
             return Net::new(bwrap, policy).await.map(Arc::new);
         }
         let mut place = if policy.is_some() { &self.open } else { &self.closed }.lock().await;

@@ -339,6 +339,8 @@ async fn a_hidden_file_is_refused() {
         unix_sockets: vec![],
         network: false,
         only_hosts: None,
+        alone: false,
+        local_ports: vec![],
     };
     assert!(bench.err("Read", json!({"file_path": "keys/id"})).await.contains("may not be read"));
     #[cfg(unix)]

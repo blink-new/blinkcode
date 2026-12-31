@@ -247,6 +247,8 @@ impl Walls {
             unix_sockets: self.sockets.clone(),
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         })
     }
 }
@@ -402,6 +404,8 @@ pub mod tests {
                 unix_sockets: vec![],
                 network: false,
                 only_hosts: None,
+                alone: false,
+                local_ports: vec![],
             });
             let is_never = |answer| matches!(answer, Err(Refused::Never(_)));
 

@@ -100,6 +100,8 @@ impl Ground {
             unix_sockets: self.unix_sockets.clone(),
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         }
     }
 

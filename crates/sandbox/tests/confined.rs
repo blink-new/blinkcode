@@ -1063,6 +1063,8 @@ async fn where_nothing_can_be_confined_nothing_runs() {
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         };
         let folder = std::path::PathBuf::from(std::env::var_os("TMPDIR").unwrap());
         let request = blinkcode_api::CommandRequest {

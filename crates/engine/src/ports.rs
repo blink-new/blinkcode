@@ -395,6 +395,8 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 unix_sockets,
                 network,
                 only_hosts,
+                alone,
+                local_ports,
                 unreadable,
                 read_only,
             },
@@ -404,6 +406,8 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 unix_sockets: now_sockets,
                 network: now_network,
                 only_hosts: now_hosts,
+                alone: now_alone,
+                local_ports: now_ports,
                 unreadable: now_unreadable,
                 read_only: now_read_only,
             },
@@ -421,6 +425,8 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 && all_in(now_sockets, unix_sockets)
                 && (*network || !now_network)
                 && hosts_are_in
+                && (*now_alone || !alone)
+                && now_ports.iter().all(|port| local_ports.contains(port))
                 && all_in(unreadable, now_unreadable)
                 && read_only.iter().all(still_kept)
         }
@@ -483,6 +489,8 @@ mod tests {
                 read_only,
                 network,
                 only_hosts,
+                alone: false,
+                local_ports: vec![5432],
             }
         };
         let shown = walls(&|_, _| {});
@@ -518,6 +526,18 @@ mod tests {
         for (shown, now) in [(&two, &all), (&none, &all), (&one, &two), (&none, &one)] {
             assert!(!opens_no_more(shown, now), "{shown:?} {now:?}");
         }
+        let own = |own: bool, ports: &[u16]| {
+            let mut walls = walls(&|_, _| {});
+            let Confinement::Sandbox { alone, local_ports, .. } = &mut walls else { unreachable!() };
+            (*alone, *local_ports) = (own, ports.to_vec());
+            walls
+        };
+        let (shared, apart) = (own(false, &[5432]), own(true, &[5432]));
+        assert!(opens_no_more(&shared, &apart) && !opens_no_more(&apart, &shared));
+        assert!(
+            opens_no_more(&shared, &own(false, &[])) && !opens_no_more(&shared, &own(false, &[5432, 6379]))
+        );
+
         let other = hosts(Some(&["*.a.com"]));
         assert!(!opens_no_more(&one, &other) && !opens_no_more(&other, &one), "a domain isn't its host");
     }
