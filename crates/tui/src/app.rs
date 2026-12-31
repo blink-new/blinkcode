@@ -229,6 +229,8 @@ pub struct App {
     pressed_once: Option<Once>,
     /// What the key that is handled now does, because it is the second one.
     second: Option<Again>,
+    /// A command was run on the first screen, so what is told there may be its answer.
+    has_asked: bool,
     /// The first letter of the prompt is a slash that was typed, not pasted.
     is_command: bool,
     /// Looked like a command, wasn't one, and is sent if Enter comes again.
@@ -585,6 +587,7 @@ impl App {
             is_answering: false,
             pressed_once: None,
             second: None,
+            has_asked: false,
             is_command: false,
             plan: None,
             proposed: None,
@@ -1041,7 +1044,12 @@ impl App {
             }
             EventBody::Notice { text } => {
                 self.drop_refused_mode();
-                self.transcript_of(None).note(&text, SOFT);
+                if self.has_asked && self.transcript_of(None).has_not_begun() {
+                    // A note would stand on the first screen for as long as that is there.
+                    self.say(&text);
+                } else {
+                    self.transcript_of(None).note(&text, SOFT);
+                }
             }
             EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {

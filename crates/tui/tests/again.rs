@@ -106,3 +106,47 @@ fn another_key_takes_the_words_away() {
         assert!(!did(&mut person), "{words}");
     }
 }
+
+/// 2W3: on the first screen the answer to a command goes with the next key, whenever it comes. What the start has to say
+/// stays.
+#[test]
+fn an_answer_on_the_first_screen_goes_with_the_next_key() {
+    let answer = |person: &mut Person| {
+        person.sees(None, json!({"type": "notice", "text": "Model unchanged. There is no model fake."}));
+    };
+    let at_start = "1 setting of this project was left out.";
+    for is_late in [false, true] {
+        let mut person = Person::new();
+        person.app.set_models(Vec::new(), false);
+        person.sees(None, json!({"type": "notice", "text": at_start}));
+        person.types("/model fake");
+        person.press(Code::Enter);
+        if is_late {
+            person.press(Code::Char('x'));
+            person.press(Code::Backspace);
+        }
+        answer(&mut person);
+        let screen = person.screen();
+        assert!(
+            screen.contains("There is no model fake.") && screen.contains("What should we work on?"),
+            "{screen}"
+        );
+        person.waits(1_000);
+        person.size = (70, 30);
+        assert!(person.screen().contains("There is no model fake."), "{}", person.screen());
+        person.press(Code::Char('a'));
+        person.waits(if is_late { 20_000 } else { 0 });
+        let screen = person.screen();
+        assert!(!screen.contains("no model fake"), "late: {is_late}\n{screen}");
+        assert!(screen.contains(at_start), "{screen}");
+    }
+    // In a conversation it stands where it was said, as everything there.
+    let mut person = Person::with_agents(0);
+    person.app.set_models(Vec::new(), false);
+    person.turn_ends();
+    person.types("/model fake");
+    person.press(Code::Enter);
+    answer(&mut person);
+    person.press(Code::Char('a'));
+    assert!(person.screen().contains("There is no model fake."), "{}", person.screen());
+}

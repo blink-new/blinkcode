@@ -727,7 +727,7 @@ impl App {
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
-        self.is_answering = true;
+        (self.is_answering, self.has_asked) = (true, true);
         if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
             self.say(&format!("Use /{name} in the main conversation    esc back"));
             return true;
