@@ -163,7 +163,7 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    if holds_a_home(cwd) || needs_trust(cwd, git_time()).await {
+    if asks_about_a_home(cwd) || needs_trust(cwd, git_time()).await {
         // `git status` would go through a whole home, run what came with the folder, or name files that didn't.
         let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
