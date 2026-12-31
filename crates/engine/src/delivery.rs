@@ -35,16 +35,13 @@ impl AgentHost {
             }
         }
         if !closed.is_empty() {
-            return Err(kept("Your rules close files that the result changes.", &closed));
+            return Err(kept("Your rules block changes to these files.", &closed));
         }
         if asked.is_empty() {
             return Ok(());
         }
         if self.mode() == PermissionMode::DontAsk || !self.shared.is_attended() {
-            return Err(kept(
-                "The result changes files that need your yes, and nobody can be asked here.",
-                &asked,
-            ));
+            return Err(kept("These file changes need approval, and this run can't ask for it.", &asked));
         }
         let files: Vec<&Delivered> = asked.iter().map(|(file, _)| *file).collect();
         let input = shown(&files);
@@ -60,7 +57,9 @@ impl AgentHost {
         let answered = self.shared.ask_permission(self, question, &CancellationToken::new()).await;
         match answered.map(|answered| answered.decision) {
             Some(Decision::Allow | Decision::AllowAlways { .. }) => Ok(()),
-            Some(Decision::Deny { .. }) | None => Err(kept("You said no to these files.", &asked[..])),
+            Some(Decision::Deny { .. }) | None => {
+                Err(kept("You declined changes to these files.", &asked[..]))
+            }
         }
     }
 

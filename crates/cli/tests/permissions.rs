@@ -30,7 +30,7 @@ use Came::{Asked, Ran, Refused};
 fn came(result: &str) -> Came {
     if !result.starts_with("Not allowed, so it was not run.") {
         Ran
-    } else if result.contains("nobody is here to give it") {
+    } else if result.contains("this run can't ask for it") {
         Asked
     } else {
         Refused
