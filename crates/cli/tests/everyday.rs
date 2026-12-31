@@ -244,6 +244,13 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     }
     terminal.press(Key::Ctrl('s')).unwrap();
     terminal.wait_until("it to go", |screen| !screen.contains("[image")).unwrap();
+    // Nobody is asked to wait for the disk, and what follows is no way to leave.
+    let drafts = stage.home.path().join("blinkcode/data/drafts");
+    let kept = || {
+        let files = std::fs::read_dir(&drafts).into_iter().flatten().flatten();
+        files.filter(|file| file.path().extension().is_some_and(|end| end == "json")).count()
+    };
+    terminal.wait_until("both to be kept", |_| kept() == 2).unwrap();
     drop(terminal);
 
     let terminal = open(&stage, ASKS, &[]);
@@ -259,6 +266,7 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     assert!(request.contains("pasted line 20") && request.contains("the end"), "{request}");
     terminal.press(Key::Ctrl('s')).unwrap();
     terminal.wait_for("› the first one").unwrap();
+    terminal.wait_until("none to be kept any more", |_| kept() == 0).unwrap();
     drop(terminal);
 
     let terminal = open(&stage, ASKS, &[]);
