@@ -4,11 +4,7 @@ use std::collections::HashSet;
 
 use blinkcode_protocol::Effort;
 
-use super::{
-    App,
-    draw::HIGH,
-    keys::{RESULTS, is},
-};
+use super::{App, draw::HIGH, keys::is};
 use crate::{
     commands::Model,
     fuzzy,
@@ -20,6 +16,13 @@ use crate::{
     screen::Screen,
     text,
 };
+
+/// Whether somebody may have meant `name` with this word. In a short one nearly everything is a letter or two
+/// away.
+fn is_misspelled(word: &str, name: &str) -> bool {
+    let length = word.chars().count();
+    length > 3 && fuzzy::distance(word, name) * 4 <= length
+}
 
 impl App {
     /// The list behind `/model` is open.
@@ -100,17 +103,27 @@ impl App {
             return if has_recommended { first } else { (0..all.len()).collect() };
         }
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        let fits = |item: &Item| {
+        let sought = |item: &Item| {
             let name = model(item).map_or("", |model| &model.name);
-            let sought = format!("{} {name}", item.sought()).to_lowercase();
-            words.iter().all(|word| sought.contains(word.as_str()))
+            format!("{} {name}", item.sought()).to_lowercase()
         };
-        let found: Vec<usize> = (0..all.len()).filter(|at| fits(&all[*at])).collect();
-        if found.is_empty() {
-            // A letter may be missing.
-            return fuzzy::best(query, all.iter().map(Item::sought), RESULTS, || false).unwrap_or_default();
+        let of = |fits: &dyn Fn(&str, &str) -> bool| -> Vec<usize> {
+            let has_all = |item: &Item| {
+                let sought = sought(item);
+                words.iter().all(|word| fits(word, &sought))
+            };
+            (0..all.len()).filter(|at| has_all(&all[*at])).collect()
+        };
+        let found = of(&|word, sought| sought.contains(word));
+        if !found.is_empty() {
+            return found;
         }
-        found
+        // A letter may be wrong, missing or in the wrong place. Letters that only happen to stand somewhere in
+        // a name mean nothing, and Enter would take it.
+        of(&|word, sought| {
+            let mut parts = sought.split(|letter: char| !letter.is_alphanumeric());
+            sought.contains(word) || parts.any(|part| is_misspelled(word, part))
+        })
     }
 
     /// After a key that moved the cursor or cut something out of what is looked for.
