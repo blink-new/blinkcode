@@ -17,10 +17,7 @@ use crate::{
     changes::Changed,
     diff::Diff,
     find, format,
-    look::{
-        rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
-        signs::VERBS,
-    },
+    look::rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
     markdown::Document,
     own_folder::without_cd,
     receipt, search,
@@ -1698,7 +1695,7 @@ impl Tool {
 
     /// Not all that it printed or changed is in the conversation, or not all of each line.
     fn has_more(&self, all: bool, width: usize) -> bool {
-        let margin = if self.is_own { 0 } else { VERBS };
+        let margin = self.margin(width).width();
         let is_wide = |text: &str| {
             text.trim_end().rsplit('\n').take(OWN_PREVIEW).any(|line| text::width(line) + margin > width)
         };

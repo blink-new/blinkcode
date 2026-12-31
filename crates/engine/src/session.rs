@@ -260,6 +260,7 @@ impl Session {
             cwd: options.cwd.clone(),
             attended: options.attended,
             is_alone: AtomicBool::new(false),
+            is_prepared: AtomicBool::new(false),
             mode: Mutex::new(mode),
             may_bypass: mode == PermissionMode::Bypass,
             retry_now: Notify::new(),

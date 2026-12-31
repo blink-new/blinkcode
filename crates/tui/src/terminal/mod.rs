@@ -225,6 +225,9 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     // Once in the life of the program, where there are colors for it.
     let is_first = !HAS_MOVED.swap(true, Ordering::SeqCst);
     app.let_name_move(is_first && kind == Kind::Modern && matches!(setup.depth, Depth::Many | Depth::True));
+    if cfg!(target_os = "macos") {
+        app.without_alt();
+    }
     let result = window.run(&mut app, &mut send);
     if let Some(inline) = window.inline.take() {
         // Everything stays where it can be read, and the shell goes on below it.
@@ -726,6 +729,14 @@ impl Window<'_> {
                 }
                 Message::Sandbox(holds) => {
                     app.set_sandbox(holds);
+                    self.is_dirty = true;
+                }
+                Message::SetUp(notes) => {
+                    app.set_up(notes);
+                    self.is_dirty = true;
+                }
+                Message::Elsewhere(what, place) => {
+                    app.found(what, place);
                     self.is_dirty = true;
                 }
                 Message::Preview { request_id, path, change, is_new } => {

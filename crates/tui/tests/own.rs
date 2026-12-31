@@ -320,3 +320,39 @@ fn a_program_for_a_whole_terminal_needs_a_second_enter() {
     person.press(Code::Enter);
     assert_eq!(started(&mut person).len(), 1);
 }
+
+/// What a command printed is there to be read: under the command of the person at every width, and under that of
+/// the agent where the window is narrow. In a wide one the agent's column stays free.
+#[test]
+fn what_was_printed_begins_where_the_command_does() {
+    for (cols, agents_too) in [(80, true), (99, true), (100, false), (130, false)] {
+        let mut person = Person::with_agents(0);
+        person.size = (cols, 30);
+        let call = json!({"id": "c1", "name": "Bash", "arguments": "{\"command\":\"make\"}"});
+        let access = json!({"kind": "execute", "command": "make", "cwd": "/"});
+        person.sees(None, json!({"type": "tool_started", "title": "make", "access": access, "call": call}));
+        let printed = json!([{"type": "text", "text": "no such target"}]);
+        let result = json!({"call_id": "c1", "content": printed, "is_error": true});
+        person.sees(
+            None,
+            json!({"type": "tool_finished", "call_id": "c1", "result": result, "duration_ms": 5}),
+        );
+        runs(&mut person, "own1", "git log");
+        person.sees(
+            None,
+            json!({"type": "tool_output_delta", "call_id": "own1", "text": "fcf95e5 Fixed it\n"}),
+        );
+        let live = person.screen();
+        ends(&mut person, "own1", "ended", Some(0), "fcf95e5 Fixed it\n");
+        let done = person.screen();
+        let at = |screen: &str, words: &str| {
+            screen.lines().find_map(|row| Some(row[..row.find(words)?].chars().count())).unwrap_or(usize::MAX)
+        };
+        for screen in [&live, &done] {
+            assert_eq!(at(screen, "fcf95e5"), at(screen, "git log"), "{cols}: {screen}");
+        }
+        let begins = at(&done, "no such target");
+        assert_eq!(begins == at(&done, "Run "), agents_too, "{cols}: {done}");
+        assert_eq!(begins == at(&done, "make"), !agents_too, "{cols}: {done}");
+    }
+}

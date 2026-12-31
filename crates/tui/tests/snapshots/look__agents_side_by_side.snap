@@ -34,6 +34,6 @@ expression: "screen_after(\"side\", (120, 36), open)"
 
           Read        src/mail.ts
 
-          ← → select    enter open    ctrl+x stop this agent    esc back
+          ← → move    enter open    ctrl+x stop this agent    esc back
 
           deepseek-v4.1-flash  high    ▸▸ Ask first on    2 agents (ctrl+t)                               1% context

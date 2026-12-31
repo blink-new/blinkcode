@@ -1,5 +1,6 @@
 //! How things look, apart from what they do. Nothing here changes any state, so a new look begins here.
 
+pub mod bar;
 pub mod context;
 pub mod conversation;
 pub mod foot;

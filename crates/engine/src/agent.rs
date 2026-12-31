@@ -261,6 +261,10 @@ impl Agent {
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
         (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
+        if self.host.id.is_none() && !shared.is_prepared.swap(true, Ordering::Relaxed) {
+            let files = Arc::clone(&shared.parts.files);
+            tokio::task::spawn_blocking(move || files.prepare());
+        }
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -289,15 +293,14 @@ impl Agent {
                 TurnOutcome::Failed
             }
         };
+        // Only what the person waited for: the model, and what it did.
+        let took = started.elapsed();
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }
         self.host.is_ending.store(true, Ordering::Relaxed);
-        self.end = Some(EventBody::TurnFinished {
-            turn: self.turn,
-            outcome,
-            duration_ms: started.elapsed().as_millis() as u64,
-        });
+        self.end =
+            Some(EventBody::TurnFinished { turn: self.turn, outcome, duration_ms: took.as_millis() as u64 });
         outcome
     }
 
@@ -519,7 +522,7 @@ impl Agent {
         let task = self.words.last().cloned().unwrap_or_default();
         let reviewed = tokio::select! {
             biased;
-            () = cancel.cancelled() => return Err(Stop::Interrupted),
+            // It ends with the turn, and before it: nothing goes on after that.
             reviewed = self.host.review(&task, &change, options) => reviewed,
             // The answer is there already. Whoever goes on doesn't wait for a second opinion.
             () = self.host.until_prompt() => {

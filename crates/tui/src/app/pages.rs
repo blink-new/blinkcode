@@ -129,7 +129,7 @@ impl App {
                 Sheet { rows: document.drawn().cloned().collect(), ..Sheet::default() }
             }
             About::Changes(files) => {
-                let mut sheet = Sheet { enter: "opens it", ..Sheet::default() };
+                let mut sheet = Sheet { enter: "open", ..Sheet::default() };
                 for file in files {
                     if sheet.rows.last().is_some_and(|line| !line.is_empty()) && file.open == Some(true) {
                         sheet.rows.push(Line::default());
@@ -423,7 +423,7 @@ impl App {
             let rest = format!("Everything else is in {}. Or type /config key=value", kept.file);
             text::wrap(&Line::new(&rest, SOFT), width, &Line::default(), &Line::default(), &mut rows);
         }
-        Sheet { rows, choices, enter: "changes it", ..Sheet::default() }
+        Sheet { rows, choices, enter: "change", ..Sheet::default() }
     }
 
     /// The marked setting: its list opens, or its next value is written.
@@ -555,7 +555,7 @@ impl App {
         if let About::Changes(files) = &page.about
             && files.get(page.selected).is_some_and(|file| file.open == Some(true))
         {
-            sheet.enter = "closes it";
+            sheet.enter = "close";
         }
         // The title and the keys, each with a blank row. In a very low window only the content.
         let height = bottom.saturating_sub(head);
@@ -626,13 +626,13 @@ fn key_name(letter: char) -> String {
     if letter == ' ' { "space".to_owned() } else { letter.to_string() }
 }
 
-/// `↑↓ choose    enter opens it    esc back`, and how much there is below.
+/// `↑↓ move    enter open    esc back`, in the words of every other list, and how much there is below.
 fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
     let letters: Vec<(String, &str)> =
         sheet.keys.iter().map(|(letter, does)| (key_name(*letter), *does)).collect();
     let mut keys = Vec::new();
     if page.choices > 0 {
-        keys.push(("↑↓", "choose"));
+        keys.push(("↑↓", "move"));
         // On the page of the servers it stands there once it counts: it can start programs.
         let counts = page.quiet.is_armed() || !matches!(page.about, About::Servers(_));
         keys.extend((counts && !sheet.enter.is_empty()).then_some(("enter", sheet.enter)));

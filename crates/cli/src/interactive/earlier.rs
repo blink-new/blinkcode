@@ -23,6 +23,8 @@ pub fn events(session_id: &str) -> Vec<Event> {
         let records = reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default();
         out.extend(records.into_iter().filter_map(to_event));
     }
+    // The page of `/context` was asked for then. Now it would lie over the conversation.
+    out.retain(|event| !matches!(event.body, EventBody::Context { .. }));
     leave_open_requests_out(&mut out);
     end_what_was_cut_off(&mut out);
     out
@@ -75,7 +77,13 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
         }
     }
     let summary = "The program ended before it was done.";
-    let ended = |id| EventBody::AgentFinished { id, ok: false, summary: summary.into(), cut_off: false };
+    let ended = |id| EventBody::AgentFinished {
+        id,
+        ok: false,
+        summary: summary.into(),
+        cut_off: false,
+        stopped: true,
+    };
     let ends = agents.into_iter().map(ended);
     let end = turn.map(|(turn, since)| EventBody::TurnFinished {
         turn,

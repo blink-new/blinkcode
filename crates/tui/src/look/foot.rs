@@ -83,12 +83,12 @@ impl Foot<'_> {
         let model = text::exact(&self.model);
         let is_whole = text::width(&model) <= beside_mode && width >= ROOM_FOR_ALL;
         let agents = self.agents().map_or(0, |(agents, _)| text::width(&agents) + wide);
-        let for_model =
-            beside_mode.saturating_sub(agents + if width < ROOM_FOR_ALL { LEAST_METER } else { 0 });
-        let model = if is_whole || for_model < LEAST_MODEL {
-            model
-        } else {
-            text::shorten(&model, for_model).into_owned().into()
+        let least = if width < ROOM_FOR_ALL { LEAST_METER } else { 0 };
+        // Where there is no room for the agents as well, how full the window is still keeps its place.
+        let rooms = [agents + least, least].map(|taken| beside_mode.saturating_sub(taken));
+        let model = match rooms.into_iter().find(|room| *room >= LEAST_MODEL) {
+            Some(room) if !is_whole => text::shorten(&model, room).into_owned().into(),
+            _ => model,
         };
         let address = self.pull_request.map(|pull| Hit::Address(pull.url.clone()));
         let words = |words: &str, style: Style| Some((words.to_owned(), style));

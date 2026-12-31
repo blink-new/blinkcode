@@ -108,6 +108,8 @@ async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Pr
     let provider = connect(cli, config, &named, notes).await?;
     config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
     let client = &provider.client;
+    // While the rest of the session gets ready and the person still types.
+    client.open_early();
     let has_limit = settings.budget.session_usd.is_some() || !config.spending_limits().is_empty();
     if has_limit && client.model(&provider.model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.

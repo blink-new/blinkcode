@@ -21,6 +21,7 @@ mod paying;
 mod reading;
 mod reading_page;
 mod selecting;
+mod waiting;
 
 pub use keys::{OWN_LEVEL, RESULTS};
 use reading::Reading;
@@ -249,6 +250,10 @@ pub struct App {
     /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
     payer: String,
     is_signed_out: bool,
+    /// So many notes about the set-up of the person the start page names.
+    set_up: usize,
+    /// What other programs have for the person, and the command that shows it. Only the very first start says it.
+    found: Option<(String, &'static str)>,
     /// What the empty prompt suggests at the start.
     idea: Option<String>,
     /// What came with the version that runs for the first time.
@@ -306,6 +311,8 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
+    /// What goes on while the model isn't asked.
+    waits: waiting::Waits,
     /// Since when somebody is asked something.
     asked_since: Option<u64>,
     /// Something to look at, over the conversation.
@@ -573,9 +580,11 @@ impl App {
             models: Vec::new(),
             more_models_come: true,
             enter_waits: false,
-            has_alt: !cfg!(target_os = "macos"),
+            has_alt: true,
             payer: String::new(),
             is_signed_out: false,
+            set_up: 0,
+            found: None,
             idea: None,
             news: String::new(),
             may_move: false,
@@ -609,6 +618,7 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
+            waits: waiting::Waits::default(),
             asked_since: None,
             page: None,
             receipt: None,
@@ -672,6 +682,7 @@ impl App {
         }
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
+        self.waits.hear(&event, self.now);
         match &event.body {
             EventBody::SessionStarted { permission_mode: mode, .. } => {
                 self.began_with_all = *mode == PermissionMode::Bypass;
@@ -781,13 +792,14 @@ impl App {
                 let mut agent = Agent::new(id, name, model, task, self.now);
                 agent.transcript.set_folder(&self.folder);
                 let main = if self.shown_agent.is_some() { &self.parked.0 } else { &self.transcript };
-                agent.asked = main.asked_for_agent(&agent.name);
+                agent.called_at = main.asked_for_agent(&agent.name);
                 self.agents.add(agent);
             }
-            EventBody::AgentFinished { id, ok, summary, .. } => {
+            EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
                 let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
                     agent.ended = Some((now, ok, transcript::report_of(&summary).to_owned()));
+                    agent.was_stopped = stopped;
                 }
             }
             EventBody::Rewound { to_event, files, conversation } => {
@@ -1244,6 +1256,16 @@ impl App {
         self.sandbox = Some(holds);
     }
 
+    /// How many notes about their set-up the person finds in `/doctor`. Only the start page says it.
+    pub fn set_up(&mut self, notes: usize) {
+        self.set_up = notes;
+    }
+
+    /// The start page says this in the place of that number, and where to go: `/mcp`.
+    pub fn found(&mut self, what: String, place: &'static str) {
+        self.found = Some((what, place));
+    }
+
     /// The change that a question asks about, as a unified diff with its place in the file.
     pub fn preview(&mut self, request_id: String, path: &str, change: &str, is_new: bool) {
         self.questions.preview(request_id, Diff::parse(path, change), is_new);
@@ -1284,6 +1306,12 @@ impl App {
     /// What is new since the version that ran last, in a few words.
     pub fn set_news(&mut self, news: &str) {
         self.news = text::exact(news).into_owned();
+    }
+
+    /// The terminals of this system write a letter with the Alt key, unless somebody has changed that. Keys with
+    /// it aren't shown until the first one comes.
+    pub fn without_alt(&mut self) {
+        self.has_alt = false;
     }
 
     /// Let the large name of the first screen light up, once. A key ends it, and so does a slow line.

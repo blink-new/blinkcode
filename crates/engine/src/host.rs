@@ -81,6 +81,8 @@ pub(crate) struct Shared {
     pub attended: bool,
     /// A prompt runs that came by itself, so nobody may be looking.
     pub is_alone: AtomicBool,
+    /// The files were told that somebody works here.
+    pub is_prepared: AtomicBool,
     /// Changed only by [`set_mode`](Self::set_mode).
     pub mode: Mutex<PermissionMode>,
     /// The session was started without limits. Only then can it go back to that.

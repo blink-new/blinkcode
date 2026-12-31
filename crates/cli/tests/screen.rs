@@ -385,7 +385,7 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     assert!(first.contains("Apples are red.") && !first.contains("about pears"), "{first}");
 }
 
-/// Whatever there is to say about the set-up stands in one line, so the conversation is what the person sees.
+/// Whatever there is to say about the set-up stays out of a conversation that goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_list_of_notes_does_not_hide_the_conversation() {
     let stage = Stage::new([Reply::text("Apples are red."), Reply::text("Pears are green.")]).await;
@@ -401,9 +401,9 @@ async fn a_long_list_of_notes_does_not_hide_the_conversation() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     say(&terminal, &format!("/resume {id}"));
     let screen = terminal.wait_for("Apples are red.").unwrap();
-    let note = screen.find("30 notes about your set-up").unwrap();
-    assert!(note < screen.find("about apples").unwrap(), "what was said last stands last: {screen}");
-    assert!(!screen.contains("wrong1"), "{screen}");
+    assert!(screen.contains("about apples"), "{screen}");
+    // The start page says how many there are. Over a conversation they would only be in the way.
+    assert!(!screen.contains("about your set-up") && !screen.contains("wrong1"), "{screen}");
 }
 
 /// No screen opens for a session that isn't there: one line says it, and the shell goes on.

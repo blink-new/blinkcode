@@ -167,6 +167,22 @@ async fn a_new_prompt_ends_the_review() {
     session.send(Command::Shutdown).await;
 }
 
+/// Esc ends the reviewer with the turn. When the turn has ended, nobody is at work any more.
+#[tokio::test]
+async fn the_reviewer_ends_before_the_turn_that_is_stopped() {
+    let never = Script::raw([words("Let me see")]).then_hang();
+    let stage = stage([edit(), say("Done.")], &[never]);
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    wait_for(&session, "the reviewer", |body| matches!(body, EventBody::AgentStarted { .. })).await;
+    session.send(Command::Interrupt).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Interrupted);
+    let is_end = |body: &EventBody| matches!(body, EventBody::AgentFinished { ok: false, stopped: true, .. });
+    assert_eq!(count(&events, is_end), 1, "{events:?}");
+    session.send(Command::Shutdown).await;
+}
+
 /// AG-006: named once, repaired, and then in the receipt.
 #[tokio::test]
 async fn what_a_reviewer_finds_is_repaired_before_the_receipt() {

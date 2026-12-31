@@ -468,6 +468,7 @@ async fn relay(
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     loop {
         tokio::select! {
+            () = crate::presence::TERMINAL.came() => now.started.effort.open_early(),
             _ = look_again.tick(), if now.started.effort.may_change() => {
                 if let Some(event) = now.started.effort.look_again() {
                     if now.started.facts.event(&event) {
@@ -499,6 +500,7 @@ async fn relay(
                         inbox.send(shortened(event));
                     }
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
+                    now.count_notes(&inbox);
                 }
                 None => break,
             },
@@ -556,6 +558,8 @@ struct Current {
     started: Started,
     /// Something was said in it.
     was_used: bool,
+    /// So many notes about the set-up the start page names.
+    notes: usize,
     /// The facts for the person's own status line.
     tell: watch::Sender<own_line::Facts>,
     /// Rings when files may have changed.
@@ -606,6 +610,21 @@ impl Current {
             changed.send_replace(());
         }
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
-        Self { started, was_used, tell, changed, changing: changes::Changing::default() }
+        let mut current =
+            Self { started, was_used, notes: 0, tell, changed, changing: changes::Changing::default() };
+        if let Some(line) = current.started.live.take_headline().filter(|_| !was_used) {
+            inbox.found(line.what, line.place);
+        }
+        current.count_notes(inbox);
+        current
+    }
+
+    /// The start page says how many notes about the set-up there are. A conversation that goes on doesn't.
+    fn count_notes(&mut self, inbox: &Inbox) {
+        let count = self.started.live.count_of_notes();
+        if !self.was_used && count != self.notes {
+            self.notes = count;
+            inbox.set_up(count);
+        }
     }
 }

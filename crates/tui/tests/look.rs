@@ -6,7 +6,7 @@ use blinkcode_testkit::look::Marks as _;
 use std::fs;
 
 use blinkcode_protocol::Event;
-use blinkcode_tui::{App, Screen};
+use blinkcode_tui::{App, Options, Screen};
 
 fn screen(session: &str, cols: usize, rows: usize) -> String {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
@@ -30,6 +30,18 @@ fn of_any_version(text: &str) -> String {
 #[test]
 fn first_start() {
     insta::assert_snapshot!(of_any_version(&screen("first-start", 110, 30)));
+}
+
+/// Its terminals write a letter with the Alt key, so a command stands in the place of that key.
+#[test]
+fn first_start_on_a_mac() {
+    let mut app = App::new(Options::default());
+    app.without_alt();
+    let mut screen = Screen::new(110, 30);
+    app.draw(&mut screen);
+    let screen = screen.text();
+    assert!(screen.contains("? help    /model switch model    esc esc go back"), "{screen}");
+    assert!(!screen.contains("alt+"), "{screen}");
 }
 
 #[test]
@@ -125,8 +137,7 @@ fn trust_shows_what_would_run() {
 #[test]
 fn a_notice_leaves_the_first_screen_there() {
     let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
-    let notice = r#"{"seq":1,"at":1,"type":"notice","text":"3 notes about your set-up · /doctor"}"#;
-    app.event(serde_json::from_str::<Event>(notice).unwrap());
+    app.set_up(3);
     let mut screen = Screen::new(80, 24);
     app.settle_for_picture(&mut screen);
     insta::assert_snapshot!(of_any_version(&screen.text()));
@@ -859,6 +870,19 @@ fn a_model_is_found_by_the_words_of_its_name() {
     typed(&mut app, " 5.6 claude");
     let screen = shown(&mut app, 120, 36);
     assert!(screen.marks("Claude Opus 5.6") && !screen.contains("Opus 5.5"), "{screen}");
+    // A slip still finds it, and letters that only happen to be there find nothing.
+    for (slip, meant) in
+        [("opsu", Some("Claude Opus 4.8")), ("claud 5.6", Some("Claude Opus 5.6")), ("dmn", None)]
+    {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.set_models(many_models(), false);
+        typed(&mut app, &format!("/model {slip}"));
+        let screen = shown(&mut app, 120, 36);
+        match meant {
+            Some(name) => assert!(screen.marks(name), "{slip}: {screen}"),
+            None => assert!(screen.contains("No model fits"), "{slip}: {screen}"),
+        }
+    }
 }
 
 /// F5: Esc leaves nothing behind, and brings back what was being written.
