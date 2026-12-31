@@ -406,6 +406,50 @@ async fn a_folder_that_became_a_link_opens_nothing() {
     talk.finish().await;
 }
 
+/// F-0471: the same for a place that `sandbox.readable` names. It opens what was there when the session began.
+#[tokio::test]
+async fn a_readable_place_that_became_a_link_opens_nothing() {
+    let stage = Stage::apart().await;
+    let login = at_home(&stage, ".aws/config", "of the person");
+    stage.write("fixtures/aws/config", "of the project");
+    let place = stage.project.path().join("fixtures/aws");
+    let settings = |rule: &str| {
+        let sandbox = json!({"readable": [&place]});
+        my_settings(&stage, &json!({"sandbox": sandbox, "permissions": {"allow": [rule]}}));
+    };
+    settings("Bash(one)");
+    // In this mode nothing else stands before it, such as the question about names like `config`.
+    let args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--permission-mode",
+        "bypass",
+    ];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    for step in 0..3 {
+        if step == 1 {
+            std::fs::remove_dir_all(&place).unwrap();
+            std::os::unix::fs::symlink(login.parent().unwrap(), &place).unwrap();
+        }
+        if step == 2 {
+            settings("Bash(two)");
+        }
+        let calls = [read(&place.join("config")), read(&login), run("cat fixtures/aws/config")];
+        plan(&stage, &calls);
+        talk.say(&said("go")).await;
+        talk.until("turn_finished").await;
+        let results = results(&stage);
+        let results = &results[results.len() - calls.len()..];
+        assert!(!results.concat().contains("of the person"), "{step}: {results:#?}");
+        assert_eq!(results[0].contains("of the project"), step == 0, "{step}: {results:#?}");
+    }
+    talk.finish().await;
+}
+
 /// `sandbox.readOnly` and `sandbox.unreadable` are walls: no command gets through them, whatever it
 /// says, and no tool of ours is the way round. They count from the call after they were written.
 #[tokio::test]

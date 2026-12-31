@@ -312,7 +312,7 @@ fn a_draft_with_an_image_and_a_paste_survives_the_history() {
     terminal.press(Key::Enter).unwrap();
     let parts = played.commands(1)[0]["parts"].clone();
     assert_eq!(parts[0]["media_type"], "image/png");
-    assert_eq!(parts[1]["text"], format!(" {pasted}"));
+    assert_eq!(parts[1]["text"], format!("<pasted>\n{pasted}\n</pasted>"));
 }
 
 /// TUI-112, TUI-113

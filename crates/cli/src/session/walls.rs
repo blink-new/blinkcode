@@ -7,12 +7,15 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Config, ProjectFiles, SandboxNetwork};
+use blinkcode_config::{Config, Level, ProjectFiles, SandboxNetwork};
 use blinkcode_permissions::Hold;
 use blinkcode_protocol::PermissionMode;
 use blinkcode_tools::{Formatters, Helper, lsp::Servers};
 
-use super::trial::{SecondLook, Trial};
+use super::{
+    extensions::is_own,
+    trial::{SecondLook, Trial},
+};
 
 /// Why a command can't run as it was to. Neither ever turns into a command without walls by
 /// itself.
@@ -54,6 +57,9 @@ pub struct Walls {
     outputs: PathBuf,
     /// Besides what the sandbox itself hides.
     hidden: Vec<PathBuf>,
+    /// May be read although the sandbox hides them, and sockets of programs outside.
+    readable: Vec<PathBuf>,
+    sockets: Vec<PathBuf>,
     is_on: bool,
     may_leave: bool,
     sandbox: Sandbox,
@@ -91,14 +97,17 @@ impl Walls {
         folders.extend(repository_of(project));
         folders.extend(settings.writable.iter().map(place));
         let folders = folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect();
-        // The second one has keys of other providers, as text, where there is no keychain.
-        let hidden = vec![config.paths().data.clone(), config.paths().config.join("provider-keys.json")];
         let may_leave = settings.allow_unconfined != Some(false) && !settings.required;
         Self {
             folders,
             // A folder of their own: commands may write there, and to nothing else that is ours.
             outputs: outputs.join("commands"),
-            hidden,
+            hidden: ours(config),
+            readable: readable(config, cwd)
+                .into_iter()
+                .map(|path| path.canonicalize().unwrap_or(path))
+                .collect(),
+            sockets: places_of(config, "network.unixSockets", is_own, &place),
             is_on: cautious || !may_leave || settings.enabled != Some(false),
             may_leave,
             sandbox: Sandbox::Ours(trial.clone()),
@@ -229,8 +238,13 @@ impl Walls {
             writable,
             unreadable,
             read_only: closed.read_only.clone(),
-            readable: vec![],
-            unix_sockets: vec![],
+            readable: self
+                .readable
+                .iter()
+                .filter(|path| !is_below(path, &closed.unreadable) && !leads_elsewhere(path))
+                .cloned()
+                .collect(),
+            unix_sockets: self.sockets.clone(),
             network: false,
             only_hosts: None,
         })
@@ -243,16 +257,62 @@ fn leads_elsewhere(folder: &Path) -> bool {
     folder.canonicalize().is_ok_and(|real| real != folder)
 }
 
-/// Settings that only open something, and can't yet. The person must not count on them.
-pub fn without_effect(config: &Config) -> Vec<&'static str> {
-    let sandbox = &config.settings().sandbox;
-    [
-        ("sandbox.readable", !sandbox.readable.is_empty()),
-        ("sandbox.network", sandbox.network != SandboxNetwork::default()),
-    ]
-    .into_iter()
-    .filter_map(|(name, is_set)| is_set.then_some(name))
-    .collect()
+/// What of ours no command and no tool may read. The second one has keys of other providers, as text, where there
+/// is no keychain.
+fn ours(config: &Config) -> Vec<PathBuf> {
+    vec![config.paths().data.clone(), config.paths().config.join("provider-keys.json")]
+}
+
+/// The places that `sandbox.readable` opens, for commands and for the tools that read files. Only the person and
+/// the company can open one: a trusted project may still change with the next `git pull`. What the settings close
+/// stays closed, and so does our own folder.
+///
+/// They are as they are written. The rules are made again while a session runs, and must see when a command has put
+/// a link there since.
+pub fn readable(config: &Config, cwd: &Path) -> Vec<PathBuf> {
+    let place = |text: &String| config.paths().resolve(cwd, text);
+    let mut shut: Vec<PathBuf> = config.settings().sandbox.unreadable.iter().map(place).collect();
+    shut.extend(ours(config));
+    let named = places_of(config, "readable", is_own, &place).into_iter();
+    named.filter(|path| !is_below(path, &shut)).collect()
+}
+
+/// The places of one setting, from the files whose level fits.
+fn places_of(
+    config: &Config,
+    name: &str,
+    fits: impl Fn(Level) -> bool,
+    place: &impl Fn(&String) -> PathBuf,
+) -> Vec<PathBuf> {
+    let path: Vec<&str> = std::iter::once("sandbox").chain(name.split('.')).collect();
+    let found = config.explain_at(&path).into_iter().filter(|found| fits(found.origin.level));
+    let texts = found.flat_map(|found| found.value.as_array().cloned().unwrap_or_default());
+    texts.filter_map(|text| text.as_str().map(|text| place(&text.to_owned()))).collect()
+}
+
+/// Also when a link leads there.
+fn is_below(path: &Path, places: &[PathBuf]) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let known = real(path);
+    places.iter().any(|place| path.starts_with(place) || known.starts_with(real(place)))
+}
+
+/// Settings that only open something, and don't. The person must not count on them.
+pub fn without_effect(config: &Config) -> Vec<String> {
+    let network = &config.settings().sandbox.network;
+    let mut told = Vec::new();
+    if (SandboxNetwork { unix_sockets: Vec::new(), ..network.clone() }) != SandboxNetwork::default() {
+        told.push("sandbox.network has no effect in this version, except for unixSockets.".to_owned());
+    }
+    for name in ["readable", "network.unixSockets"] {
+        let of_project = places_of(config, name, |level| !is_own(level), &|text| text.into());
+        if !of_project.is_empty() {
+            told.push(format!(
+                "sandbox.{name} counts only in your own settings, not in a file of the project."
+            ));
+        }
+    }
+    told
 }
 
 #[cfg(unix)]
@@ -295,6 +355,8 @@ pub mod tests {
             folders: vec!["/project".into(), "/added".into()],
             outputs: "/data/outputs/commands".into(),
             hidden: vec!["/data".into()],
+            readable: Vec::new(),
+            sockets: Vec::new(),
             is_on: true,
             may_leave: true,
             sandbox: Sandbox::Known(None),

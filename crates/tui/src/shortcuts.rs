@@ -18,6 +18,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("read", "ctrl+o", "Move through the conversation, open, search and copy"),
     ("editor", "ctrl+g", "Write the prompt in your own editor"),
     ("history", "ctrl+r", "Search earlier prompts"),
+    ("background", "ctrl+b", "Leave what runs to itself, and go on"),
     ("aside", "ctrl+s", "Put the prompt aside, and bring it back"),
     ("new-line", "ctrl+j", "New line"),
     ("take-back", "ctrl+_", "Take back what was typed"),

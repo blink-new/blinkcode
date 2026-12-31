@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, native_pty_system};
 
 pub struct TerminalOptions {
     pub program: PathBuf,
@@ -260,6 +260,18 @@ impl Sight {
     }
 }
 
+/// macOS now and then has none to give when many are opened at once, and has one a moment later.
+fn open_pair(size: PtySize) -> Result<PtyPair> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match native_pty_system().openpty(size) {
+            Err(_) if tries < 20 => thread::sleep(Duration::from_millis(50)),
+            other => return other,
+        }
+    }
+}
+
 /// The real program in a real pseudo-terminal.
 pub struct Terminal {
     screen: Arc<Mutex<Sight>>,
@@ -280,7 +292,7 @@ impl Terminal {
 
     pub fn start_with(options: TerminalOptions, answers: Answers) -> Result<Self> {
         let size = PtySize { rows: options.rows, cols: options.cols, pixel_width: 0, pixel_height: 0 };
-        let pair = native_pty_system().openpty(size)?;
+        let pair = open_pair(size)?;
         let mut command = CommandBuilder::new(&options.program);
         command.args(&options.args);
         command.cwd(&options.cwd);

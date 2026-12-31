@@ -1,6 +1,8 @@
 //! The state of the screen. Events and keys go in; frames and commands come out. Nothing
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
+use std::path::PathBuf;
+
 use blinkcode_protocol::{
     Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
     event::TurnOutcome,
@@ -8,9 +10,12 @@ use blinkcode_protocol::{
 use serde::Deserialize;
 
 mod agent_keys;
+mod clicking;
 mod draw;
 mod keys;
+mod own_keys;
 mod reading;
+mod selecting;
 
 pub use keys::RESULTS;
 use reading::Reading;
@@ -18,6 +23,7 @@ use reading::Reading;
 use crate::{
     agents::{Agent, AgentList, Agents},
     ansi,
+    areas::Area,
     ask::Ask,
     attach::{self, Dropped},
     changes::{self, Since},
@@ -38,9 +44,10 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{Doing, Transcript, VERBS},
+    transcript::{Doing, Point, Transcript, VERBS},
     trust::{self, HeldBack},
     undo,
+    words::Words,
 };
 
 /// Text wider than this is tiring to read.
@@ -96,6 +103,8 @@ pub struct Look {
     pub still: bool,
     /// The widest a line of an answer gets.
     pub text_width: Option<usize>,
+    /// Marking text with the mouse doesn't copy it. Ctrl+C does.
+    pub copies_by_key: bool,
 }
 
 #[derive(Debug)]
@@ -152,6 +161,10 @@ pub struct App {
     plan: Option<String>,
     proposed: Option<String>,
     is_editing_plan: bool,
+    selecting: selecting::Selecting,
+    clicked: Option<clicking::Clicked>,
+    /// Column and row of the pointer, until a key is pressed.
+    pointer: Option<(usize, usize)>,
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     /// Up was the last key, and there was no earlier prompt yet.
@@ -171,7 +184,9 @@ pub struct App {
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
     /// Earlier prompts, newest last, and which of them is in the editor.
-    history: Vec<String>,
+    history: Vec<Words>,
+    /// The same for what the person ran after `!`.
+    own_history: Vec<Words>,
     browsing: Option<usize>,
     /// The draft that waits while an earlier prompt is shown.
     unsent: Option<Composer>,
@@ -201,6 +216,15 @@ pub struct App {
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
     panel: Option<Panel>,
+    /// Commands of the person that run, the newest last.
+    own: Vec<own_keys::Running>,
+    own_count: u64,
+    completing: Option<own_keys::Completing>,
+    /// A call that goes to the background as soon as it has started.
+    goes_behind: Option<String>,
+    /// The folder of the session, and where its commands run now, once one of them went elsewhere.
+    folder: String,
+    command_folder: Option<PathBuf>,
 }
 
 /// What only the terminal can do.
@@ -227,8 +251,18 @@ pub enum Effect {
     },
     /// Take what is in the clipboard; answer with [`App::dropped`] or a paste.
     TakeClipboard,
-    /// Keep a prompt for the next time.
-    Remember(String),
+    /// Find files that begin with this word, for a command line in that folder or the first
+    /// one; answer with [`App::found_paths`].
+    FindPaths {
+        asked: u64,
+        folder: Option<PathBuf>,
+        word: String,
+    },
+    /// Keep a prompt, or a command of the person's own, for the next time.
+    Remember {
+        words: Words,
+        is_own: bool,
+    },
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
     Edit(String),
     /// Tell somebody who looks elsewhere.
@@ -269,8 +303,12 @@ struct Places {
     prompt_skipped: usize,
     /// First row and count of rows.
     transcript: (usize, usize),
-    /// The item on each row of the conversation, and whether the row is its first.
-    items: Vec<(usize, bool)>,
+    /// What stands on each row of the conversation, and where its first column and its last are.
+    spots: Vec<Point>,
+    /// What can be clicked in the last frame.
+    areas: Vec<Area>,
+    left: usize,
+    width: usize,
 }
 
 /// A screen that asks for a decision, in the place of the prompt or above it.
@@ -288,7 +326,7 @@ struct Panel {
 /// changed between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sight {
-    question: Option<(u64, bool)>,
+    question: Option<question::InFrame>,
     panel: Option<u64>,
 }
 
@@ -297,6 +335,17 @@ enum What {
     Takeover(Box<Takeover>, Option<takeover::Shown>),
     Undo(RewindPlan),
     Trust(trust::Question),
+}
+
+impl What {
+    /// How many answers it has.
+    fn count(&self) -> usize {
+        match self {
+            Self::Takeover(..) => 3,
+            Self::Undo(plan) => undo::choices(plan).len(),
+            Self::Trust(question) => question.choices().len(),
+        }
+    }
 }
 
 impl App {
@@ -328,6 +377,9 @@ impl App {
             plan: None,
             proposed: None,
             is_editing_plan: false,
+            selecting: selecting::Selecting::default(),
+            clicked: None,
+            pointer: None,
             confirmed_message: None,
             custom: Vec::new(),
             asked_for_older: false,
@@ -341,6 +393,7 @@ impl App {
             menu: None,
             asked: 0,
             history: Vec::new(),
+            own_history: Vec::new(),
             browsing: None,
             unsent: None,
             covered: None,
@@ -359,6 +412,12 @@ impl App {
             receipt: None,
             redo: None,
             panel: None,
+            own: Vec::new(),
+            own_count: 0,
+            completing: None,
+            goes_behind: None,
+            folder: String::new(),
+            command_folder: None,
         }
     }
 
@@ -406,7 +465,8 @@ impl App {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
-                    agent.spent.add(cost);
+                    agent.meter.add(None, &model, usage, cost);
+                    (agent.meter.context, agent.meter.window) = (usage.context(), context_window);
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
@@ -518,6 +578,9 @@ impl App {
     /// What an agent beside the main one does goes into its own conversation.
     fn agent_event(&mut self, id: &str, body: EventBody) {
         let now = self.now;
+        if let Some(agent) = self.agents.get(id) {
+            agent.heard = now;
+        }
         let transcript = self.transcript_of(Some(id));
         match body {
             EventBody::MessageAdded { message } => transcript.message(&message, now),
@@ -551,6 +614,7 @@ impl App {
         match body {
             EventBody::SessionStarted { cwd, model, permission_mode, .. } => {
                 self.transcript_of(None).set_folder(&cwd);
+                (self.folder, self.command_folder) = (cwd, None);
                 self.model = model;
                 (self.mode, self.mode_is_known) = (permission_mode, true);
             }
@@ -565,12 +629,19 @@ impl App {
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => self.transcript_of(None).message(&message, now),
             EventBody::PromptsReturned { prompts } => {
-                for text in prompts.iter().flatten().filter_map(|part| match part {
-                    Part::Text { text } => Some(text),
-                    _ => None,
-                }) {
-                    let gap = if self.draft.is_empty() { "" } else { "\n" };
-                    self.draft.paste(&format!("{gap}{text}"));
+                // Words for the agent never become part of a command.
+                let command = self.draft.is_own().then(|| std::mem::take(&mut self.draft));
+                for prompt in prompts {
+                    if !self.draft.is_empty() {
+                        self.draft.put(&"\n".into());
+                    }
+                    self.draft.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
+                }
+                if let Some(command) = command {
+                    self.aside.push(std::mem::replace(&mut self.draft, command));
+                    self.say(
+                        "What waited was not sent and is put aside. ctrl+s on an empty prompt brings it back",
+                    );
                 }
             }
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
@@ -580,9 +651,20 @@ impl App {
             }
             EventBody::ToolStarted { call, access, title } => {
                 self.transcript_of(None).tool_started(&call, &access, &title, now);
+                self.has_started(&call.id);
             }
             EventBody::ToolOutputDelta { call_id, text } => {
+                if let Some(own) = self.own.iter_mut().find(|own| own.id == call_id) {
+                    own.heard = now;
+                }
                 self.transcript_of(None).tool_output(&call_id, &text)
+            }
+            EventBody::OwnStarted { id, command } => self.own_started(id, command),
+            EventBody::FolderChanged { folder } => {
+                self.command_folder = (folder != self.folder).then(|| folder.into());
+            }
+            EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
+                self.own_finished(&id, how, exit_code, &output, duration_ms);
             }
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
@@ -640,7 +722,7 @@ impl App {
 
     fn end_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         self.notify_about_turn(outcome, ms);
-        self.turn = None;
+        (self.turn, self.goes_behind) = (None, None);
         let now = self.now;
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
@@ -668,7 +750,12 @@ impl App {
 
     fn notify_about_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         if outcome == TurnOutcome::Done && self.queue.is_empty() {
-            self.notify(format!("Done after {}", format::took(ms)));
+            let more = match self.agents.running() {
+                0 => String::new(),
+                1 => ". 1 agent still works".to_owned(),
+                count => format!(". {count} agents still work"),
+            };
+            self.notify(format!("Done after {}{more}", format::took(ms)));
         } else if outcome != TurnOutcome::Interrupted && outcome != TurnOutcome::Done {
             self.notify("Stopped before the work was done".to_owned());
         }
@@ -684,7 +771,7 @@ impl App {
         let folder = self.options.folder.rsplit(['/', '\\']).next().unwrap_or("");
         let state = if !self.questions.is_empty() {
             "needs you: "
-        } else if self.turn.is_some() {
+        } else if self.turn.is_some() || self.agents.running() > 0 {
             "working: "
         } else {
             ""
@@ -766,6 +853,12 @@ impl App {
         }
     }
 
+    /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also
+    /// with a `!` in front.
+    pub fn begin_with(&mut self, text: &str) {
+        self.draft.put(&Words::brought(text));
+    }
+
     /// What the dropped files turned out to be. `None` when they don't exist, so it was text.
     pub fn dropped(&mut self, text: &str, files: Option<Vec<Dropped>>) {
         let Some(files) = files else { return self.draft.paste(text) };
@@ -777,9 +870,9 @@ impl App {
                     self.warn_of_blind_model();
                 }
                 Dropped::File(path) if path.contains(char::is_whitespace) => {
-                    self.draft.paste(&format!("@\"{path}\" "));
+                    self.draft.put(&format!("@\"{path}\" ").into());
                 }
-                Dropped::File(path) => self.draft.paste(&format!("@{path} ")),
+                Dropped::File(path) => self.draft.put(&format!("@{path} ").into()),
                 Dropped::Refused(why) => self.say(&why),
             }
         }
@@ -894,6 +987,14 @@ impl App {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        if let Some(own) = self.own.last() {
+            times.push(after(own.heard + BEAT_MS));
+            times.push(after(self.now + 1_000 - self.now.saturating_sub(own.since) % 1_000));
+        }
+        times.push(self.selecting_wakes_at());
+        if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {
+            times.push(after(self.now + 1_000 - self.now % 1_000));
         }
         if self.is_searching() {
             times.push(Some(self.now));
