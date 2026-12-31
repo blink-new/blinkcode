@@ -227,6 +227,43 @@ fn a_theme_is_seen_before_it_is_chosen() {
     assert!(paints_dark(&terminal.raw_output()) > before);
 }
 
+/// 2K4: a theme with a ground of its own has a cursor that can be seen on it. The terminal's own was chosen for
+/// another ground, and it comes back with that and at the end.
+#[test]
+fn the_cursor_can_be_seen_on_the_ground_of_a_theme() {
+    let mut played = play("first-start", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let last = |raw: &[u8]| {
+        let raw = String::from_utf8_lossy(raw).into_owned();
+        let (own, theirs) = (raw.rfind("\x1b]12;#"), raw.rfind("\x1b]112\x1b\\"));
+        (own.map(|at| raw[at + 5..at + 12].to_owned()), own > theirs)
+    };
+    assert_eq!(last(&terminal.raw_output()).0, None, "it is the person's own as long as the ground is");
+    terminal.type_text("/theme ").unwrap();
+    terminal.wait_for_marked("auto").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for_marked("dark").unwrap();
+    let (color, is_ours) = last(&terminal.raw_output());
+    let color = u32::from_str_radix(color.unwrap().trim_start_matches('#'), 16).unwrap();
+    assert!(is_ours && color.to_be_bytes()[1..].iter().all(|part| *part > 0xa0), "light on dark: {color:x}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the list to close", |screen| !screen.marks("dark")).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    assert!(!last(&terminal.raw_output()).1, "Esc brings theirs back");
+
+    terminal.type_text("/theme dark").unwrap();
+    terminal.wait_for_marked("/theme dark").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("dark, from now on").unwrap();
+    assert!(last(&terminal.raw_output()).1);
+    terminal.type_text("/exit").unwrap();
+    terminal.wait_for_marked("/exit").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    played.terminal.wait_for_exit().unwrap();
+    assert!(!last(&played.terminal.raw_output()).1, "and so does the end");
+}
+
 /// The servers stand on a page with their state. One that is chosen shows its tools and what can be
 /// done. Esc does nothing to it, and goes back to the page.
 #[test]
