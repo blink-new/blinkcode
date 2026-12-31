@@ -95,7 +95,7 @@ pub(crate) enum OpenRequest {
         only_person: bool,
         tool: String,
         input: Value,
-        access: Access,
+        access: Box<Access>,
         /// Whose call it is: its mode can be stricter than the session's.
         host: Arc<AgentHost>,
         answer: oneshot::Sender<Answered>,
@@ -168,7 +168,7 @@ impl Shared {
             only_person: question.secret.is_some(),
             tool: question.call.name.clone(),
             input: question.input.clone(),
-            access: question.access.clone(),
+            access: Box::new(question.access.clone()),
             host: Arc::clone(host),
             answer,
         });
