@@ -327,3 +327,42 @@ async fn a_wrong_message_is_refused_and_nothing_else_happens() {
     assert_eq!(client.until("turn_finished").await["outcome"], "done");
     client.leave().await;
 }
+
+/// What a person types at a screen runs outside the sandbox and asks nobody. No client gets that.
+#[tokio::test]
+async fn no_client_runs_a_command_of_the_person() {
+    let stage = Stage::new([Reply::text("Fine.")]).await;
+    let mut client = Client::new(&stage).await;
+    let cwd = stage.project.path();
+    client.say(json!({"type": "open", "session": "a", "cwd": cwd, "permission_mode": "bypass"})).await;
+    client.until("opened").await;
+    let own = [
+        json!({"type": "run_own", "id": "1", "line": "touch made"}),
+        json!({"type": "RunOwn", "id": "1", "line": "touch made"}),
+        json!({"type": "run_own", "id": "1", "command": "touch made"}),
+    ];
+    for command in own {
+        for message in [json!({"type": "send", "session": "a", "command": command}), command.clone()] {
+            client.say(message.clone()).await;
+            let refused = loop {
+                let answer = client.next().await;
+                if answer["type"] != "event" {
+                    break answer;
+                }
+            };
+            assert_eq!(refused["type"], "refused", "{message}: {refused}");
+            assert!(refused["message"].as_str().unwrap().contains("unknown variant"), "{message}: {refused}");
+        }
+    }
+    client.prompt("a", "still there?").await;
+    // Had one of them been taken, it would have run before this turn is over.
+    loop {
+        let message = client.next().await;
+        assert_ne!(message["event"]["type"], "own_started", "{message}");
+        if message["event"]["type"] == "turn_finished" {
+            break;
+        }
+    }
+    client.leave().await;
+    assert!(!cwd.join("made").exists());
+}
