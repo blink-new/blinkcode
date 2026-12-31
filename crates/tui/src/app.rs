@@ -152,8 +152,11 @@ pub struct App {
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     models: Vec<commands::Choice>,
+    /// Those of the account are still on their way.
+    more_models_come: bool,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    has_no_sandbox: bool,
     look: Look,
     /// What the person's own command says, under everything else.
     own_lines: Vec<Line>,
@@ -295,7 +298,9 @@ impl App {
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),
+            more_models_come: false,
             held: HeldBack::default(),
+            has_no_sandbox: false,
             look: Look::default(),
             own_lines: Vec::new(),
             menu: None,
@@ -340,7 +345,7 @@ impl App {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
-                    agent.dollars += cost.map_or(0.0, |cost| cost.usd);
+                    agent.spent.add(cost);
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
@@ -521,7 +526,8 @@ impl App {
                 let why = format!("The conversation could not be made smaller: {reason}");
                 self.transcript_of(None).note(&why, WARN);
             }
-            EventBody::ModelChanged { model } => self.model = model,
+            // The effort of the new one is told right after it, if it has such a setting.
+            EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
@@ -674,7 +680,11 @@ impl App {
         }
     }
 
-    /// Say something that goes away by itself.
+    /// Commands run without walls. The status line says so for as long as the session lasts.
+    pub fn without_sandbox(&mut self) {
+        self.has_no_sandbox = true;
+    }
+
     /// The change that a question asks about, as a unified diff with its place in the file.
     pub fn preview(&mut self, request_id: String, path: &str, change: &str) {
         self.questions.preview(request_id, Diff::parse(path, change));
@@ -737,6 +747,7 @@ impl App {
         }
     }
 
+    /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
         self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));

@@ -12,6 +12,9 @@ use crate::json::Read;
 /// Longer texts of a provider are cut. The start says what is wrong.
 const LONGEST_MESSAGE: usize = 600;
 
+/// Longer than what a conversation without pictures ever has.
+const LARGE_REQUEST: usize = 4_000_000;
+
 /// Where a request went, for messages. Holds no key: `masker` knows it to take it out.
 #[derive(Debug, Clone)]
 pub(crate) struct Place {
@@ -30,6 +33,8 @@ pub(crate) struct Refusal {
     pub request_id: Option<String>,
     pub retry_after: Option<Duration>,
     pub body: Vec<u8>,
+    /// How many bytes were sent.
+    pub sent: usize,
 }
 
 /// What the provider said, taken out of any of the shapes providers use.
@@ -84,6 +89,39 @@ pub(crate) fn is_failure(name: &str, value: &Value) -> bool {
         || value.at("base_resp.status_code").and_then(Read::count).is_some_and(|code| code != 0)
 }
 
+/// What the model wrote when the server could not read its tool call and failed on that. Ollama
+/// and llama.cpp do so. The same request would only bring the same again.
+pub(crate) fn unreadable_call(refusal: &Refusal) -> Option<String> {
+    if refusal.status.is_none_or(|status| status < 500) {
+        return None;
+    }
+    let message = said(&serde_json::from_slice(&refusal.body).ok()?).message;
+    let lower = message.to_lowercase();
+    let is_that = ["error parsing tool call", "failed to parse tool call", "failed to parse input at pos"];
+    if !is_that.iter().any(|words| lower.contains(words)) {
+        return None;
+    }
+    let raw =
+        message.split_once("raw='").map(|(_, raw)| raw.rsplit_once("', err=").map_or(raw, |(raw, _)| raw));
+    Some(raw.map_or(message.clone(), str::to_owned))
+}
+
+/// Whether the refusal says that this model can't call tools.
+pub(crate) fn is_without_tools(refusal: &Refusal) -> bool {
+    let text = String::from_utf8_lossy(&refusal.body).to_lowercase();
+    matches!(refusal.status, Some(400 | 404 | 422))
+        && [
+            "does not support tools",
+            "doesn't support tools",
+            "support tool use",
+            "does not support function calling",
+            "tool use is not supported",
+            "tools are not supported",
+        ]
+        .iter()
+        .any(|words| text.contains(words))
+}
+
 /// Whether the refusal is about the model itself, so that another one may do. A wrong address
 /// is a 404 too, and says nothing about a model.
 pub(crate) fn is_no_model(refusal: &Refusal) -> bool {
@@ -104,6 +142,24 @@ impl Place {
     }
 
     pub fn refused(&self, refusal: &Refusal) -> ModelError {
+        let error = self.judge(refusal);
+        // The server did not wait for all of it.
+        if refusal.status == Some(408) && refusal.sent > LARGE_REQUEST {
+            let hint = format!(
+                "{error} The request has {} MB, which can be too much for a slow connection. /compact makes it \
+                 smaller.",
+                refusal.sent / 1_000_000
+            );
+            return ModelError::Unavailable {
+                message: hint,
+                retry_after: refusal.retry_after,
+                status: refusal.status,
+            };
+        }
+        error
+    }
+
+    fn judge(&self, refusal: &Refusal) -> ModelError {
         let status = refusal.status;
         let text = String::from_utf8_lossy(&refusal.body);
         match serde_json::from_slice::<Value>(&refusal.body) {
@@ -145,8 +201,11 @@ impl Place {
     pub fn unreachable(&self, error: NetError) -> ModelError {
         let message = self.clean(&error.message);
         match error.kind {
-            FailureKind::Network | FailureKind::Unreachable => {
+            FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName => {
                 ModelError::Unavailable { message, retry_after: None, status: None }
+            }
+            FailureKind::Offline => {
+                ModelError::Offline { message: format!("{message} It goes on by itself once there is one.") }
             }
             _ => ModelError::BadRequest { message },
         }
@@ -166,14 +225,18 @@ impl Place {
     ) -> ModelError {
         // Inside an answer that began well the status is 200, and the real one is in the body.
         let status = status.filter(|status| *status >= 400).or(said.status);
-        let kind = kind(status, &said);
+        let mut kind = kind(status, &said);
+        // Who names a time is waited for or not by that time.
+        if kind == Kind::RateLimited && retry_after.is_none() && is_for_long(&said.message.to_lowercase()) {
+            kind = Kind::DayLimit;
+        }
         let about_content = is_about_content(&said);
         let message = self.compose(&said, status, request_id, kind);
         match kind {
             Kind::SignIn => ModelError::SignIn { message },
             Kind::Payment => ModelError::Payment { url: first_link(&message), message },
             // Only an owner can raise it, so a link to buy would mislead.
-            Kind::Limit => ModelError::Payment { message, url: None },
+            Kind::Limit | Kind::DayLimit => ModelError::Payment { message, url: None },
             Kind::RateLimited => ModelError::RateLimited { message, retry_after, status },
             Kind::TooLong => ModelError::ContextTooLong { message },
             Kind::Refused => ModelError::Refused { message, about_content },
@@ -188,7 +251,9 @@ impl Place {
             text = match kind {
                 Kind::SignIn => format!("{} does not accept the key.", self.provider),
                 Kind::Payment | Kind::Limit => format!("{} wants a payment first.", self.provider),
-                Kind::RateLimited => format!("{} has too many requests from you right now.", self.provider),
+                Kind::DayLimit | Kind::RateLimited => {
+                    format!("{} has too many requests from you right now.", self.provider)
+                }
                 Kind::Unavailable => format!("{} is not available right now.", self.provider),
                 _ => format!("{} refused the request without a reason.", self.provider),
             };
@@ -218,6 +283,9 @@ impl Place {
                 return Some(format!("Add money at {}, or use another model.", self.provider));
             }
             Kind::Limit => "Only an owner of the workspace can raise this limit.",
+            Kind::DayLimit => {
+                "Waiting a little doesn't help. Go on with another model, or once the limit is over."
+            }
             Kind::RateLimited => "Wait a little, or use another model.",
             Kind::TooLong => "Make room with /compact, or begin a new session.",
             Kind::Refused if is("content_policy_blocked") || is("content_policy_violation") => {
@@ -296,6 +364,8 @@ enum Kind {
     SignIn,
     Payment,
     Limit,
+    /// For the rest of the day, the week or the month. Waiting a little can't cure it.
+    DayLimit,
     RateLimited,
     TooLong,
     Refused,
@@ -378,6 +448,14 @@ fn kind(status: Option<u16>, said: &Said) -> Kind {
         Some(408 | 409 | 425 | 500..) | None => Kind::Unavailable,
         Some(_) => Kind::BadRequest,
     }
+}
+
+/// Whether a limit counts by the day or longer, as makers say it.
+fn is_for_long(message: &str) -> bool {
+    !message.contains("try again in")
+        && ["per day", "daily", "(rpd)", "(tpd)", "for today", "per week", "weekly", "per month", "monthly"]
+            .iter()
+            .any(|words| message.contains(words))
 }
 
 /// How makers say that a prompt is too long. The test has the whole sentences.
@@ -505,6 +583,31 @@ mod tests {
             ModelError::Refused { .. } => "refused",
             ModelError::BadRequest { .. } => "bad request",
             ModelError::Unavailable { .. } => "unavailable",
+            ModelError::Offline { .. } => "offline",
+        }
+    }
+
+    /// A limit for the day can't be waited for, and the person hears so at once. One with a time in it
+    /// can, whatever it counts.
+    #[test]
+    fn a_limit_for_the_day_is_told_from_a_busy_minute() {
+        let limited = |message: &str, retry_after: Option<Duration>| {
+            let body = json!({"error": {"message": message, "code": "rate_limit_exceeded"}}).to_string();
+            place().refused(&Refusal {
+                status: Some(429),
+                retry_after,
+                body: body.into(),
+                ..Refusal::default()
+            })
+        };
+        for message in ["Limit of 50 requests per day reached.", "Your weekly quota is used up."] {
+            let error = limited(message, None);
+            assert!(name(&error) == "payment" && error.to_string().contains("Waiting a little"), "{error}");
+            assert_eq!(name(&limited(message, Some(Duration::from_secs(5)))), "rate");
+        }
+        for message in ["Too many requests per minute.", "10,000 requests per day. Please try again in 8.6s."]
+        {
+            assert_eq!(name(&limited(message, None)), "rate", "{message}");
         }
     }
 

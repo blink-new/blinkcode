@@ -16,6 +16,8 @@ mod ground;
 mod live;
 mod notes;
 pub mod offered;
+mod outputs;
+mod own_models;
 mod parts;
 mod prompt;
 mod provider;
@@ -43,6 +45,7 @@ use draft::{Draft, Handles};
 use ground::Ground;
 pub use live::Live;
 use provider::{connect, other_provider};
+pub use walls::Held;
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -109,7 +112,6 @@ pub struct Assembled {
     pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
-    #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub handles: Handles,
 }
 
