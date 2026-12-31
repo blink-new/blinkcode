@@ -9,11 +9,13 @@ use blinkcode_protocol::{
     EventBody, OwnCommand, OwnEnd, Question, Todo, ToolCall, ToolContent, ToolSpec, message::OWN_COMMAND,
 };
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::spawn_blocking};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    Does,
     calls::{Ready, masked},
+    checks::only_tells_git,
     host::{AgentHost, Input},
 };
 
@@ -40,6 +42,10 @@ impl AgentHost {
         let started = Instant::now();
         let began = self.shared.evidence.now();
         let held = self.shared.switches.hold(None, &id, CancellationToken::new());
+        // Nobody watches what the person does with their files, so what isn't known to be harmless counts as a
+        // change. For Git, which they call most, it is worth a look.
+        let only_tells_git = only_tells_git(&command);
+        let before = if only_tells_git { self.state_of_files().await } else { None };
         let outcome = self.drive_own(&id, &command, &held.stop).await;
         let was_stopped = held.stop.is_cancelled();
         drop(held);
@@ -57,13 +63,27 @@ impl AgentHost {
             (false, true) => OwnEnd::InBackground,
             (false, false) => OwnEnd::Ended,
         };
-        if let Some(code) = exit_code {
+        let changes = match self.shared.parts.permissions.does(&command, &self.place.cwd) {
+            Does::OnlyReads => false,
+            _ if only_tells_git => before.is_none() || self.state_of_files().await != before,
+            _ => true,
+        };
+        match exit_code {
             // Tests the person ran prove as much as those of the model.
-            self.shared.evidence.ran(&command, code, &output, began, false, started.elapsed());
+            Some(code) => {
+                self.shared.evidence.ran(&command, code, &output, began, changes, started.elapsed());
+            }
+            None if changes => self.shared.evidence.changed(),
+            None => {}
         }
         self.deliver(Input::Own(told(&self.shared.masker.mask(&command), &output)));
         let duration_ms = started.elapsed().as_millis() as u64;
         self.emit(EventBody::OwnFinished { id, how, exit_code, output, duration_ms, display });
+    }
+
+    async fn state_of_files(&self) -> Option<u64> {
+        let files = Arc::clone(&self.shared.parts.files);
+        spawn_blocking(move || files.state()).await.ok().flatten()
     }
 
     async fn drive_own(
