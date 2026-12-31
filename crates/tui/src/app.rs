@@ -713,6 +713,7 @@ impl App {
         let listed = self.listed_plans();
         let said = self.goals.hear(&event);
         self.follow_plans(&listed);
+        self.transcript_of(None).hides_mark = self.goals.is_set();
         if let Some(said) = said {
             self.transcript_of(None).note(&said.text, said.style);
             if matches!(event.body, EventBody::GoalEnded { .. }) {
