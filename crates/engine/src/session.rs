@@ -131,6 +131,9 @@ pub struct Agents {
     pub model: Option<String>,
     /// Like `opening`, without the instruction files, for agents that leave them out.
     pub facts: Option<String>,
+    /// Give each agent an address of its own at the provider, in place of a common one. Only to
+    /// measure what the common one is worth.
+    pub own_addresses: bool,
     /// The instruction files alone, for agents whose folder is not that of the session.
     pub instructions: Option<String>,
 }
@@ -199,6 +202,7 @@ impl Session {
             opening: for_agents,
             facts: options.agents.facts,
             lists,
+            own_addresses: options.agents.own_addresses,
             instructions: options.agents.instructions,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),

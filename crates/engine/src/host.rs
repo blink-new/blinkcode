@@ -66,6 +66,7 @@ pub(crate) struct Shared {
     pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
+    pub own_addresses: bool,
     /// The model for agents, when the person set one.
     pub agent_model: Option<String>,
     /// Calls the person said no to. An agent isn't asked about the same one again.

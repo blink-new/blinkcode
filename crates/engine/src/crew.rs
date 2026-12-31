@@ -557,9 +557,14 @@ impl AgentHost {
                 let mut agent = Agent::new(Arc::clone(&host), prompt.text(), opening, limits);
                 // Those that work alike share their start, and ask at the same address, where it is in the
                 // provider's cache. Agents with a copy of the project begin in another way than ours.
-                let place = if host.is_apart() { "-copies" } else { "" };
+                let shared = &self.shared;
+                let mark = match (shared.own_addresses, host.is_apart()) {
+                    (true, _) => "-",
+                    (false, true) => "-copies/",
+                    (false, false) => "/",
+                };
                 agent.conversation =
-                    self.shared.conversation.as_ref().map(|session| format!("{session}{place}/{id}"));
+                    shared.conversation.as_ref().map(|session| format!("{session}{mark}{id}"));
                 agent
             }
         };

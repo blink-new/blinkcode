@@ -68,10 +68,19 @@ async fn agents_work_side_by_side_and_bring_back_results() {
     assert!(sent.contains("Three apples.") && sent.contains("Two pears."), "{sent}");
     assert!(!sent.contains("a detail nobody asked about"));
     // One address for the whole session, so the provider finds what the agents share in its cache.
-    let addresses: std::collections::BTreeSet<String> =
-        stage.asked().iter().map(|request| request["session_id"].to_string()).collect();
-    assert_eq!(addresses.len(), 1, "{addresses:?}");
-    assert!(!addresses.first().unwrap().contains("null"));
+    let addresses = |stage: &Stage| -> std::collections::BTreeSet<String> {
+        stage.asked().iter().map(|request| request["session_id"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(addresses(&stage).len(), 1, "{:?}", addresses(&stage));
+
+    // The benchmark can switch that off to see what it is worth.
+    let stage = Stage::new([start(&[task("c1", json!({"prompt": "Look."}))])]).await;
+    stage.model.push(Reply::text("Seen."));
+    stage.model.push(Reply::text("Done."));
+    let mut command = stage.command(&["-p", "go"]);
+    command.env("BLINKCODE_MEASURE", "own-addresses");
+    assert_eq!(stage.end(command, None).await.code, Some(0));
+    assert_eq!(addresses(&stage).len(), 2, "{:?}", addresses(&stage));
 }
 
 /// F-0228: an agent in the background holds up neither the person nor its own result.
