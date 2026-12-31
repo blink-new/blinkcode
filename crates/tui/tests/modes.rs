@@ -19,6 +19,59 @@ fn starts_with(mode: &str) -> Person {
     person
 }
 
+fn status(mode: &str, sandbox: bool) -> String {
+    let mut person = starts_with(mode);
+    person.size = (140, 40);
+    person.app.set_sandbox(sandbox);
+    person.types("/status");
+    person.press(Code::Enter)
+}
+
+/// F20: the sandbox can be left with approval in these modes.
+#[test]
+fn status_explains_approval_for_sandboxed_commands() {
+    for mode in ["default", "accept-edits", "auto"] {
+        let page = status(mode, true);
+        assert!(
+            page.contains("On · commands write only to allowed folders unless you or a rule approve more"),
+            "{page}"
+        );
+    }
+}
+
+/// F20: full access can leave the sandbox without asking.
+#[test]
+fn status_explains_full_access() {
+    let page = status("bypass", true);
+    assert!(
+        page.contains("On · commands can leave it without asking, if your settings allow (full access)"),
+        "{page}"
+    );
+}
+
+/// F20: Plan mode limits writes even inside the sandbox.
+#[test]
+fn status_explains_plan_mode() {
+    let page = status("plan", true);
+    assert!(page.contains("On · commands write only to a temporary folder"), "{page}");
+}
+
+/// F20: Allowed only requires a rule instead of asking.
+#[test]
+fn status_explains_allowed_only() {
+    let page = status("dont-ask", true);
+    assert!(page.contains("On · only a rule lets commands leave it"), "{page}");
+}
+
+/// F20: a missing sandbox takes precedence over the permission mode.
+#[test]
+fn status_explains_an_unavailable_sandbox() {
+    for mode in ["default", "bypass"] {
+        let page = status(mode, false);
+        assert!(page.contains("Off · any command that runs can change anything you can"), "{page}");
+    }
+}
+
 /// So many times Shift+Tab, and what each of them asks for.
 fn round(person: &mut Person, times: usize) -> Vec<PermissionMode> {
     let next = |_| {

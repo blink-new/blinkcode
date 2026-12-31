@@ -826,7 +826,7 @@ impl Permission {
             frame::fact(name, TEXT.bold(), &value, width, out);
         };
         if !self.reason.trim().is_empty() {
-            fact(if self.is_risky() { "Risk" } else { "Why" }, self.reason.trim());
+            fact(if self.is_risky() { "Risk" } else { "Why" }, &approval_reason(self.reason.trim()));
         }
         if let Access::Execute { cwd, unconfined_reason, .. } = &self.access {
             if let Some(reason) = unconfined_reason {
@@ -838,6 +838,55 @@ impl Permission {
             }
         }
     }
+}
+
+/// The original verdict also goes to hooks and the model. Only reword it for the screen.
+pub(crate) fn approval_reason(reason: &str) -> String {
+    let between = |start: &str, end: &str| reason.strip_prefix(start)?.strip_suffix(end);
+    if let Some(server) = between("What ", " offers needs your yes in this mode.") {
+        return format!("A tool from {server} needs your approval in this mode");
+    }
+    if let Some(file) = between("It changes ", ", which needs your yes in this mode.") {
+        return format!("This mode asks before changing {file}");
+    }
+    if let Some(host) = between("It opens ", ", and going online needs your yes in this mode.") {
+        return format!("This mode asks before connecting to {host}");
+    }
+    let command = if reason.starts_with('`') {
+        reason.rsplit_once("` ").map(|(part, rest)| (format!("{part}`"), rest))
+    } else {
+        reason.strip_prefix("It ").map(|rest| ("This command".to_owned(), rest))
+    };
+    if let Some((what, rest)) = command {
+        match rest {
+            "needs the network, so after a yes it runs outside the sandbox." => {
+                return format!("{what} needs the network, so it runs outside the sandbox after approval");
+            }
+            "only works outside the sandbox, so it needs your yes." => {
+                return format!("{what} only works outside the sandbox, so it needs your approval");
+            }
+            "runs outside the sandbox, where nothing keeps the places that your settings close." => {
+                return format!(
+                    "{what} runs outside the sandbox, so the files and folders you blocked aren't protected"
+                );
+            }
+            "goes online, which needs your yes in this mode." => {
+                return format!("{what} needs your approval to go online in this mode");
+            }
+            _ => {}
+        }
+    }
+    match reason {
+        "Changing files needs your yes in this mode." => "This mode asks before changing files",
+        "Going online needs your yes in this mode." => "This mode asks before going online",
+        "One part of it has to run outside the sandbox, and the rest would go with it." =>
+            "Part of this command must run outside the sandbox, so the rest runs there too",
+        "One of your rules or settings can't be read, so every call needs your yes until it is corrected." =>
+            "Blink Code can't read a rule or setting. Every call needs approval until you fix it.",
+        "The person already said no to exactly this call in this session." =>
+            "You already declined this call in this session",
+        _ => reason,
+    }.to_owned()
 }
 
 /// How many files a patch names, read as the tool reads it. What it writes into them starts with another sign.
@@ -900,6 +949,24 @@ mod tests {
             may_free_edits: false,
             preview: None,
             is_new: false,
+        }
+    }
+
+    /// F20: show the exact danger and keep the original verdict for the model.
+    #[test]
+    fn leaving_the_sandbox_names_the_files_at_risk() {
+        for (subject, shown) in [("It", "This command"), ("`git push`", "`git push`")] {
+            let mut question = run("r", "git push");
+            let raw = format!(
+                "{subject} runs outside the sandbox, where nothing keeps the places that your settings close."
+            );
+            question.reason.clone_from(&raw);
+            let mut rows = Vec::new();
+            question.facts(Some("/work"), 140, &mut rows);
+            assert!(rows[0].text.contains(&format!(
+                "{shown} runs outside the sandbox, so the files and folders you blocked aren't protected"
+            )));
+            assert_eq!(question.reason, raw);
         }
     }
 
