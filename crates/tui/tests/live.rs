@@ -85,6 +85,21 @@ fn a_prompt_goes_to_the_engine() {
     assert_eq!(commands[0]["parts"][0]["text"], "fix the bug");
 }
 
+/// S1: a paste that the terminal doesn't mark ends with a line break. That runs no command of the person's own, and
+/// says what does.
+#[test]
+fn a_paste_without_marks_runs_no_command() {
+    let played = play("first-start", &[], light());
+    played.terminal.wait_until("an empty prompt", is_idle).unwrap();
+    played.terminal.send(b"!echo demo\r").unwrap();
+    played.terminal.wait_for("Enter once more runs it").unwrap();
+    // A command of the person's own is written to no log, so all there is of it is that something came.
+    let log = || fs::read_to_string(played.home.path().join("commands")).unwrap_or_default();
+    assert_eq!(log(), "", "nothing ran");
+    played.terminal.press(Key::Enter).unwrap();
+    played.terminal.wait_until("the command", |_| log() == "\n").unwrap();
+}
+
 /// TUI-157, TUI-162, TUI-087
 #[test]
 #[cfg(unix)]

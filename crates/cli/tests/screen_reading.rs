@@ -530,6 +530,10 @@ async fn the_head_and_the_page_of_changes_say_the_same() {
     terminal.wait_for("/undo").unwrap();
     std::fs::remove_file(stage.project.path().join("new.txt")).unwrap();
     terminal.type_text("!true").unwrap();
+    // Enter right behind it would be part of a paste.
+    terminal
+        .wait_until("the command", |screen| screen.lines().any(|row| row.trim().ends_with("true")))
+        .unwrap();
     terminal.press(Key::Enter).unwrap();
     let is_quiet = |screen: &str| !head(screen).contains("changed");
     terminal.wait_until("nothing to be left", is_quiet).unwrap();
