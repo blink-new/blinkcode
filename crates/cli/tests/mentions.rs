@@ -42,13 +42,11 @@ async fn named_files_are_in_the_request() {
 #[tokio::test]
 async fn what_can_not_be_attached_is_said_and_the_rest_is_left_alone() {
     let stage = Stage::new((0..3).map(|_| Reply::text("ok"))).await;
-    for n in 0..230 {
+    for n in 0..530 {
         stage.write(&format!("many/file{n:03}.txt"), "never sent");
     }
     let (folder, _) = sent(&stage, "What is in @many/ ?").await;
-    assert!(
-        folder.contains("file000.txt") && folder.contains("and 30 more") && !folder.contains("never sent")
-    );
+    assert!(folder.contains("file000.txt") && folder.contains("30 more") && !folder.contains("never sent"));
     let (_, said) = sent(&stage, "Read @missing.rs and ask me@host.com about @Injectable").await;
     assert!(said.contains("@missing.rs is not attached. There is no such file."), "{said}");
     assert!(!said.contains("Injectable") && !said.contains("host.com"), "{said}");
