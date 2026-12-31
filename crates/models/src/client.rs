@@ -20,7 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{
     Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Prices, Profile,
     ReasoningStyle, Temperature,
-    endpoint::safe_address,
+    endpoint::{is_passed_on, safe_address},
     estimate_request,
     failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
     full_name,
@@ -247,7 +247,7 @@ impl Client {
             model.efforts = own.efforts.clone().or_else(|| model.efforts.take());
             model.prices = own.prices.clone().or_else(|| model.prices.take());
         }
-        if known.prices.is_none() && self.0.is_ones_own {
+        if known.prices.is_none() && self.0.is_ones_own && !is_passed_on(self.name_there(id)) {
             Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known
@@ -496,11 +496,7 @@ impl Client {
     /// What a program of the person prints.
     async fn printed_by(&self, command: &[String], what: &str) -> Result<String, ModelError> {
         let failed = |why: &str| self.gave_none(command, what, why);
-        let run = tokio::process::Command::new(command.first().map(String::as_str).unwrap_or_default())
-            .args(command.iter().skip(1))
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output();
+        let run = program(command).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
             .map_err(|_| failed("it took longer than 30 seconds"))?
@@ -1169,6 +1165,20 @@ fn silent_after(silent: Duration, step: Duration, passed: Duration, limit: Durat
         return silent.max(limit.saturating_sub(WAIT_AFTER_SLEEP));
     }
     silent
+}
+
+/// A program with its arguments. A line for `cmd` is handed over as it is written, because `cmd`
+/// doesn't know the usual way to escape quotes.
+fn program(command: &[String]) -> tokio::process::Command {
+    let (name, args) = command.split_first().map_or(("", &[][..]), |(name, args)| (name.as_str(), args));
+    let mut program = tokio::process::Command::new(name);
+    #[cfg(windows)]
+    if let ("cmd", [_, line]) = (name, args) {
+        program.raw_arg(format!("/D /S /C \"{line}\""));
+        return program;
+    }
+    program.args(args);
+    program
 }
 
 #[cfg(test)]
