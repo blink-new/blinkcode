@@ -221,6 +221,27 @@ async fn a_goal_that_waits_rests_when_the_turn_before_it_does_not_end_well() {
     }
 }
 
+/// Whoever asks how it is used gets the answer, and no goal called "--help" that works for eight hours.
+#[tokio::test]
+async fn a_question_for_help_starts_nothing() {
+    let stage = Stage::new([]).await;
+    let limits = |command: &str| match command {
+        "/goal" => ["/goal for 2h max $3 npm test passes", "name that command", "after 8h or $10"],
+        "/loop" => ["/loop 5m for 2h max $3 check the build", "every 5 minutes", "after 24h or $5"],
+        _ => ["/schedule 17:30 write the summary", "Each may spend $5", "after 30 days"],
+    };
+    for command in ["/goal", "/loop", "/schedule"] {
+        for word in ["--help", "-h", "help", " Help "] {
+            let ended = stage.run(&["-p", &format!("{command} {word}")]).await;
+            for said in limits(command) {
+                assert!(ended.stderr.contains(said), "{command} {word}: {}", ended.stderr);
+            }
+            assert!(!ended.stderr.contains("at most."), "nothing is planned: {}", ended.stderr);
+        }
+    }
+    assert!(stage.asked().is_empty());
+}
+
 /// What other agents call stopping a goal, or going on with it, starts no work that costs money.
 #[tokio::test]
 async fn words_of_other_agents_set_no_goal() {

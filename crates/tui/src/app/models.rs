@@ -127,9 +127,11 @@ impl App {
     }
 
     /// After a key that moved the cursor or cut something out of what is looked for.
-    pub(super) fn search_model(&mut self) {
-        let Some(from) = self.menu.as_ref().map(|menu| menu.from) else { return };
-        if !is("model", self.command_name()) || self.draft.text().len() < from {
+    pub(super) fn search_again(&mut self) {
+        let Some((kind, from)) = self.menu.as_ref().map(|menu| (menu.kind, menu.from)) else { return };
+        // Ctrl+_ can take the command away as well.
+        let before = self.draft.text().get(..from);
+        if before.is_none_or(|before| kind == Kind::Argument && self.argument_start(before) != Some(from)) {
             self.menu = None;
             return;
         }

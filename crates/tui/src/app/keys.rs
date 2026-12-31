@@ -61,7 +61,8 @@ impl App {
             self.answered = None;
         }
         (self.pointer, self.clicked) = (None, None);
-        if let Some(action) = self.rekeying.take() {
+        // A question goes before it, and its keys are for that.
+        if let Some(action) = self.rekeying.take().filter(|_| self.questions.is_empty()) {
             return self.new_key(action, key);
         }
         match self.shortcuts.press(key, self.now) {
@@ -446,8 +447,10 @@ impl App {
             self.draft.take();
         }
         let was_empty = self.draft.is_empty();
-        let is_model = self.is_choosing_model();
-        self.draft.key(key);
+        // In a search an editor's keys are for the words that are looked for, and not for the command before them.
+        // Only when none are left does the next one take that away.
+        let search = self.menu.as_ref().filter(|menu| menu.is_search()).map(|menu| (menu.kind, menu.from));
+        self.draft.key_behind(key, search.map_or(0, |(_, from)| from));
         match key.code {
             Code::Char(letter) if !key.ctrl => {
                 if was_empty {
@@ -456,10 +459,11 @@ impl App {
                 self.complete(key);
             }
             Code::Backspace | Code::Delete => self.complete(key),
-            _ if is_model => self.search_model(),
+            _ if search.is_some() => self.search_again(),
             _ => self.menu = None,
         }
-        if self.draft.is_empty() {
+        // A search for nothing yet is still one.
+        if self.draft.is_empty() && self.menu.is_none() {
             self.uncover_draft();
         }
     }
@@ -794,8 +798,8 @@ impl App {
             },
             Asked::Changes(since) => self.effects.push(Effect::Changes(since)),
             Asked::Keys(action) => {
+                // It stands in place of the prompt as long as it waits.
                 self.rekeying = Some(action);
-                self.say(&format!("Press the new key for {action}    esc cancel"));
             }
             Asked::Server(name) => {
                 self.open_servers();
@@ -856,7 +860,7 @@ impl App {
     }
 
     fn show_help(&mut self) {
-        let mut help = keys_page(&self.shortcuts, self.has_alt);
+        let mut help = key_page::help(&self.shortcuts, self.has_alt);
         help.push_str("\n**Commands**\n\n| | |\n|---|---|\n");
         for builtin in BUILTINS {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
@@ -1012,8 +1016,8 @@ impl App {
                 self.effects.push(Effect::FindThemes);
             }
         }
-        // The cursor may stand anywhere in the name of a model.
-        let until = if self.is_choosing_model() { self.draft.text().len() } else { before.len() };
+        // The cursor may stand anywhere in what is looked for.
+        let until = if kind == Kind::Argument { self.draft.text().len() } else { before.len() };
         self.search(self.draft.text()[from..until].to_owned());
         // It may as well be a path. Then nothing stands in the way.
         if kind == Kind::Skill && self.menu.as_ref().is_some_and(|menu| menu.count() == 0) {
@@ -1022,7 +1026,7 @@ impl App {
     }
 
     /// Where the argument of a command begins, when we know what may stand there.
-    fn argument_start(&self, before: &str) -> Option<usize> {
+    pub(super) fn argument_start(&self, before: &str) -> Option<usize> {
         let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
         let is_one_word = !rest.contains(char::is_whitespace);
         let is_known = !commands::choices(name).is_empty() || is("keys", name) || is("model", name);
@@ -1754,31 +1758,20 @@ impl App {
     }
 }
 
-fn keys_page(own: &Shortcuts, has_alt: bool) -> String {
-    let mine: String = own.own().map(|(keys, does)| format!("| {keys} | {does} |\n")).collect();
-    let mine = if mine.is_empty() { mine } else { format!("**Your keys**\n\n| | |\n|---|---|\n{mine}\n") };
-    let works = |(keys, _): &&(&str, &str)| has_alt || !keys.contains("alt+");
-    let rows = KEYS.iter().filter(works).map(|(keys, what)| format!("| {keys} | {what} |\n"));
-    let more = "\nMore keys work when your terminal sends Option as Alt (in its settings: Esc+ or Meta): alt+p for \
-                the model, alt+t for how long it thinks, alt+s for the steps, alt+o for the view, and alt+x twice \
-                to stop all agents.\n";
-    let more = if has_alt { "" } else { more };
-    format!("{mine}**Keys**\n\n| | |\n|---|---|\n{}{more}", rows.collect::<String>())
-}
-
 /// It may be the beginning of a command's name, and is no path.
 fn is_name_after_slash(word: &str) -> bool {
     let is_name = |name: &str| !name.is_empty() && !name.contains(['/', '.', '\\']);
     word.strip_prefix('/').is_some_and(is_name)
 }
 
-/// What was typed exactly comes first, then what begins like it, and first by the names we use. Those in which
-/// only the letters are found come last.
+/// What was typed exactly comes first, then what begins like it. Of those that are as near, our own commands
+/// come first, by the names we use and then by others: a skill that begins the same must not take the place of
+/// one, because Enter runs it. Those in which only the letters are found come last.
 fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
     let near = |(index, item): (usize, &Item)| {
         let name = item.sought_name();
-        let is_ours = commands::find(name).is_none_or(|builtin| builtin.name == name);
-        Some((Reverse((fuzzy::nearness(query, name)?, is_ours, fuzzy::score(query, name)?)), index))
+        let whose = commands::find(name).map_or(0, |builtin| if builtin.name == name { 2 } else { 1 });
+        Some((Reverse((fuzzy::nearness(query, name)?, whose, fuzzy::score(query, name)?)), index))
     };
     let mut found: Vec<_> = all.iter().enumerate().filter_map(near).collect();
     found.sort_unstable();
@@ -1789,42 +1782,6 @@ fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
 pub(super) fn is(command: &str, name: &str) -> bool {
     commands::find(name).is_some_and(|builtin| builtin.name == command)
 }
-
-/// The keys that the help shows.
-const KEYS: &[(&str, &str)] = &[
-    ("enter", "Send a prompt or add to the current task"),
-    ("shift+enter, ctrl+j, \\ and enter", "New line"),
-    ("tab", "Queue a follow-up or move to the next question"),
-    ("ctrl+t", "Manage running agents"),
-    ("ctrl+g", "Write the prompt in your own editor"),
-    ("esc", "Stop the work, or close what is open"),
-    ("ctrl+c", "Stop, then clear the prompt, then leave"),
-    ("drag", "Copy selected text. Hold Shift (Option on Mac) to select in the terminal."),
-    ("ctrl+v", "Paste text or an image"),
-    ("@", "Name a file or folder"),
-    ("/", "Commands"),
-    ("!", "Run a command outside the sandbox    tab complete    backspace exit an empty prompt"),
-    ("ctrl+b", "Run in the background. Press twice in tmux."),
-    ("ctrl+p", "Open the command menu without losing your draft"),
-    ("shift+tab", "Switch permission modes"),
-    ("alt+p, alt+t", "Change the model or its thinking effort"),
-    ("alt+s", "Show or hide steps"),
-    ("alt+x alt+x", "Stop all agents and keep this session open"),
-    ("ctrl+s", "Save or restore the draft"),
-    ("esc esc", "Clear the prompt or return to an earlier one if it's empty"),
-    ("up, down", "Earlier prompts"),
-    ("ctrl+r", "Search earlier prompts"),
-    ("ctrl+o", "Expand and search the conversation or expand a long paste"),
-    ("ctrl+_", "Undo typing    ctrl+alt+z redo"),
-    ("ctrl+a, ctrl+e", "Start and end of the line"),
-    (
-        "ctrl+w, ctrl+u, ctrl+k",
-        "Cut a word, the line before the cursor, or the rest of the line    ctrl+y paste",
-    ),
-    ("page up, page down", "Scroll by page    shift+up, shift+down scroll by line"),
-    ("ctrl+l", "Draw the screen again"),
-    ("ctrl+z", "Return to the shell    fg resume"),
-];
 
 #[cfg(test)]
 mod tests {

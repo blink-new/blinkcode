@@ -5,8 +5,9 @@
 mod support;
 
 use blinkcode_protocol::Command;
+use blinkcode_protocol::Event;
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Code, Effect, Input};
+use blinkcode_tui::{Code, Effect, Input, Look};
 use serde_json::json;
 use support::*;
 
@@ -162,6 +163,76 @@ fn the_view_of_an_agent_shows_its_own_model_and_context() {
     assert!(!agent.contains("80%"), "{agent}");
     // Before its first word there is its task, and Esc has one meaning.
     assert!(agent.contains("Task        part 1 of the work") && !agent.contains("esc stop"), "{agent}");
+}
+
+/// A copy of a session begins with the conversation of the other one, and not with what that one has used.
+#[test]
+fn a_copy_has_used_nothing_yet() {
+    let mut person = Person::new();
+    person.app.set_look(Look { cost: true, ..Look::default() });
+    let used = |input: u64, usd: f64| {
+        json!({"type": "usage_updated", "model": "a/big", "context_window": 100_000,
+            "usage": {"input": input, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
+            "cost": {"usd": usd, "reported": true}})
+    };
+    person.sees(None, message("user", "hello"));
+    person.sees(None, used(40_000, 1.5));
+    let start = |of: Option<&str>| {
+        json!({"type": "session_started", "session_id": "two", "cwd": "/work/shop", "model": "a/big",
+            "permission_mode": "default", "version": "0.1.3", "forked_from": of})
+    };
+    assert!(person.screen().contains("$1.50"), "{}", person.screen());
+    person.sees(None, start(Some("one")));
+    let screen = person.screen();
+    assert!(screen.contains("40% context") && !screen.contains("$1.50"), "{screen}");
+    person.sees(None, used(50_000, 0.25));
+    assert!(person.screen().contains("$0.25"), "{}", person.screen());
+}
+
+/// Going back to before a plan was approved takes it away, and the way back brings it again.
+#[test]
+fn a_plan_goes_back_with_the_conversation() {
+    let mut person = Person::new();
+    person.sees(None, message("user", "plan it"));
+    let before = person.last_event();
+    person.sees(None, json!({"type": "plan_proposed", "request_id": "p", "plan": "Sort the shelves."}));
+    person.sees(None, json!({"type": "plan_answered", "request_id": "p", "approved": true}));
+    let asks = |person: &mut Person| {
+        person.ctrl('u');
+        person.types("/plan");
+        let screen = person.press(Code::Enter);
+        person.press(Code::Escape);
+        screen
+    };
+    assert!(asks(&mut person).contains("Sort the shelves."));
+    let back = |to: u64| json!({"type": "rewound", "to_event": to, "files": [], "conversation": true});
+    person.sees(None, back(before));
+    let undone = person.last_event();
+    let screen = asks(&mut person);
+    assert!(screen.contains("No approved plan yet") && !screen.contains("Sort"), "{screen}");
+    person.sees(None, back(undone));
+    assert!(asks(&mut person).contains("Sort the shelves."));
+}
+
+/// An earlier session is read in a moment. Its agents have worked as long as they did then.
+#[test]
+fn agents_of_an_earlier_session_keep_their_time() {
+    let mut person = Person::new();
+    person.waits(100_000_000);
+    for (seq, at, body) in [
+        (
+            10,
+            5_000,
+            json!({"type": "agent_started", "id": "a1", "name": "one", "model": "b/small", "task": "x"}),
+        ),
+        (11, 305_000, json!({"type": "agent_finished", "id": "a1", "ok": true, "summary": "done"})),
+    ] {
+        let mut event = body;
+        (event["seq"], event["at"]) = (json!(seq), json!(at));
+        person.app.event(serde_json::from_value::<Event>(event).unwrap());
+    }
+    let screen = person.ctrl('t');
+    assert!(screen.contains("5m"), "{screen}");
 }
 
 /// AGENT-193

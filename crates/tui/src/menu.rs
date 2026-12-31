@@ -115,6 +115,11 @@ impl Menu {
         }
     }
 
+    /// The words from its beginning on are only there to find something.
+    pub fn is_search(&self) -> bool {
+        matches!(self.kind, Kind::Argument | Kind::History | Kind::Turn)
+    }
+
     /// How many fit what was typed.
     pub fn count(&self) -> usize {
         self.items.len()

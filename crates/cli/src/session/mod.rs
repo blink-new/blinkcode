@@ -61,6 +61,7 @@ pub use own_providers::{complaint, other_provider};
 pub use parts::look_for_new;
 use provider::connect;
 pub use rules::refuses;
+pub use servers::PATIENCE;
 pub use walls::Held;
 
 /// Why a session can't start, in words for the person.

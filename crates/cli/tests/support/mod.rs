@@ -19,6 +19,11 @@ pub const MODEL: &str = "test/model";
 
 pub use blinkcode_testkit::HANGS;
 
+/// No test may reach the keychain of the computer it runs on, so the program has to be told what it has
+/// instead: nothing, or `locked`, or a folder that is the keychain.
+pub const NO_KEYCHAIN: (&str, &str) = (KEYCHAIN, "none");
+pub const KEYCHAIN: &str = "BLINKCODE_TEST_KEYCHAIN";
+
 pub struct Stage {
     pub model: FakeModel,
     pub home: TempDir,
@@ -112,6 +117,7 @@ impl Stage {
             .env("BLINK_APP_URL", self.model.url())
             .env("BLINK_API_KEY", KEY)
             .env("BLINKCODE_MODEL", MODEL)
+            .envs([NO_KEYCHAIN])
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_UNDO", "yes")

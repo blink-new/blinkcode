@@ -56,18 +56,16 @@ async fn every_file_with_a_key_is_on_the_list() {
             assert!(keys.is_empty() || is_listed, "{} holds {keys:?} and is not listed", file.display());
             found.extend(keys);
         }
-        for key in [SHARED, PROVIDER, HEADER, TYPED] {
+        // `Stage` has no keychain, so all of them are in files.
+        for key in [SHARED, PROVIDER, HEADER, TYPED, TOKEN] {
             assert!(found.contains(&key), "{key} was written nowhere with {layout:?}");
         }
-        // Other systems have a keychain, which isn't ours to write to here.
-        assert_eq!(found.contains(&TOKEN), cfg!(target_os = "linux"), "{layout:?}");
     }
 }
 
 fn command(stage: &Stage, layout: &[(&str, &str)], args: &[&str]) -> Command {
     let mut command = stage.command(args);
     command.env_remove("BLINKCODE_HOME").env_remove("BLINK_API_KEY");
-    command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
     // Nobody in a test asks the real OpenAI whether a key works.
     command.env("https_proxy", "http://127.0.0.1:9");
     command.envs(layout.iter().map(|(name, folder)| (name, stage.home.path().join(folder))));
@@ -91,11 +89,9 @@ async fn write_every_key(stage: &Stage, layout: &[(&str, &str)]) {
     let header = format!("Authorization: Bearer {HEADER}");
     run(&["mcp", "add", "--scope", "user", "docs", "https://example.invalid/mcp", "-H", &header], "").await;
     run(&["-p", TYPED], "").await;
-    if cfg!(target_os = "linux") {
-        let office = Office::new(Manners { padding: TOKEN.len(), ..Manners::default() }).await;
-        run(&["mcp", "add", "--scope", "user", "web", &office.web.url("/mcp")], "").await;
-        sign_in(command(stage, layout, &["mcp", "login", "web", "--no-browser"]), &office).await;
-    }
+    let office = Office::new(Manners { padding: TOKEN.len(), ..Manners::default() }).await;
+    run(&["mcp", "add", "--scope", "user", "web", &office.web.url("/mcp")], "").await;
+    sign_in(command(stage, layout, &["mcp", "login", "web", "--no-browser"]), &office).await;
 }
 
 async fn sign_in(mut command: Command, office: &Office) {

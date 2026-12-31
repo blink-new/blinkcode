@@ -163,14 +163,77 @@ fn the_keys_fit_into_a_usual_window() {
         let page = person.types("?");
         assert_eq!(page.matches("Keys").count(), 1, "{page}");
         assert!(!page.contains("more ↓") && page.contains("more in /help"), "{page}");
-        for words in ["enter        send", "show all", "change the mode", "alt+x twice  stop all agents"] {
+        for words in [
+            "enter        send",
+            "show all",
+            "change the mode",
+            "alt+x twice  stop all agents",
+            "save draft",
+            "change how long it thinks",
+            #[cfg(unix)]
+            "pause and go to the shell",
+        ] {
             assert!(page.contains(words), "{words} at {size:?}: {page}");
         }
         let from = page.lines().position(|line| line.contains("enter        send"));
         let rows = page.lines().skip(from.unwrap_or(0)).take_while(|line| !line.trim().is_empty()).count();
-        assert_eq!(rows, most, "{page}");
+        assert_eq!(rows, most + usize::from(cfg!(target_os = "macos")), "{page}");
     }
     let mut person = Person::with_agents(0);
     person.size = (50, 20);
     assert!(person.types("?").contains("more ↓"));
+}
+
+/// F-0648, 2N13: both pages put the same verbs next to the same keys.
+#[test]
+fn shortcuts_read_the_same_in_both_places() {
+    let mut person = Person::with_agents(0);
+    person.size = (120, 70);
+    let quick = person.types("?");
+    person.press(Code::Escape);
+    person.types("/help");
+    let help = person.press(Code::Enter);
+    for (key, label) in [
+        ("ctrl+s", "save draft"),
+        ("alt+t", "change how long it thinks"),
+        ("alt+o", "switch views"),
+        #[cfg(unix)]
+        ("ctrl+z", "pause and go to the shell"),
+        #[cfg(target_os = "macos")]
+        ("cmd+v", "paste text"),
+        #[cfg(target_os = "macos")]
+        ("ctrl+v", "paste an image"),
+        #[cfg(not(target_os = "macos"))]
+        ("ctrl+v", "paste text or an image"),
+    ] {
+        for page in [&quick, &help] {
+            let line = line_with(page, key);
+            assert!(line.contains(label), "{key} {label}: {line}");
+        }
+    }
+    for note in ["empty prompt", "outside the sandbox", "tmux", "ctrl+j", "ctrl+y"] {
+        assert!(help.contains(note), "{note}: {help}");
+    }
+}
+
+/// F-0648: custom keys use the same names and replace the default on both pages.
+#[test]
+fn both_pages_explain_custom_keys_and_when_option_is_needed() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 80);
+    person.app.without_alt();
+    person.app.set_shortcuts(r#"{"ctrl+g":"aside"}"#);
+    let quick = person.types("?");
+    person.press(Code::Escape);
+    person.types("/help");
+    let help = person.press(Code::Enter);
+    for page in [&quick, &help] {
+        assert!(line_with(page, "ctrl+g").contains("save draft"), "{page}");
+        assert!(!page.contains("open your editor"), "{page}");
+    }
+    assert!(!quick.contains("alt+"), "{quick}");
+    assert!(
+        help.contains("Option") && line_with(&help, "alt+t").contains("change how long it thinks"),
+        "{help}"
+    );
 }

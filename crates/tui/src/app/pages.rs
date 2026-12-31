@@ -16,7 +16,7 @@ use crate::{
     menu::Item,
     page::{About, Did, Page, Sheet},
     server_page::{Enter, Row, ServerPage},
-    servers::MoreServers,
+    servers::{MoreServers, ServerState},
     settings::{Configured, Kept, Settings},
     transcript::Direction,
     usage::{News, Status},
@@ -131,8 +131,25 @@ impl App {
 
     /// It has looked. Whoever has gone on meanwhile isn't interrupted.
     pub(super) fn knows_context(&mut self, report: ContextReport) {
+        if self.meter.context == 0 {
+            // The last line of the screen says the same as the page.
+            (self.meter.context, self.meter.window) = (report.used, report.window);
+        }
         if let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) {
             context.report = Some(report);
+        }
+    }
+
+    /// A server has started that the open page still waits for, so the agent looks again.
+    fn look_again_at_context(&mut self) {
+        let Some(About::Context(context)) = self.page.as_ref().map(|page| &page.about) else { return };
+        let Some(report) = &context.report else { return };
+        let still = |name: &String| {
+            let is_it = |server: &&Server| server.name == *name;
+            self.servers.iter().find(is_it).is_some_and(|server| server.state == ServerState::Starting)
+        };
+        if !report.starting.iter().all(still) {
+            self.commands.push(Command::Context);
         }
     }
 
@@ -280,6 +297,7 @@ impl App {
             }
             (About::Usage(usage), Did::Key('a', _)) => {
                 let page = usage.known_account().and_then(|account| account.page.clone());
+                usage.has_address = page.is_some();
                 self.effects.extend(page.map(Effect::Open));
             }
             (About::Settings(settings), Did::Choice(at)) => {
@@ -344,6 +362,7 @@ impl App {
         };
         let before = row(self).and_then(|(rows, at)| rows.into_iter().nth(at));
         change(self);
+        self.look_again_at_context();
         let Some((rows, _)) = row(self) else { return };
         let Some(page) = &mut self.page else { return };
         match before.and_then(|before| rows.iter().position(|row| *row == before)) {
@@ -371,8 +390,11 @@ impl App {
     /// What came of an order about servers, in all its words where there is room for them.
     pub fn servers_said(&mut self, said: Result<String, String>) {
         match &mut self.page {
-            Some(Page { about: About::Servers(servers), scroll, .. }) => {
-                servers.has_said(said);
+            Some(Page { about: About::Servers(servers), scroll, selected, quiet, .. }) => {
+                if servers.has_said(said) {
+                    // The rows it stood among are gone.
+                    (*selected, *quiet) = (0, Quiet::default());
+                }
                 *scroll = 0;
                 self.effects.push(Effect::MoreServers);
             }

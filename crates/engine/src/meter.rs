@@ -94,6 +94,24 @@ impl Wish {
     fn nano(&self, output: u64) -> u64 {
         self.price.map_or(0, |price| price_of(&price, self.input, self.cached, output))
     }
+
+    /// The longest answer that so much free money pays for. The one rule for every limit in dollars: of a run, a
+    /// goal, a day, a month and a company. `None` when not even a useful one is paid for.
+    fn answer_for(&self, free: u64) -> Option<u64> {
+        let least = self.least_answer();
+        let left = free.checked_sub(self.nano(least)).map(|_| free - self.nano(0))?;
+        Some(self.output.min(share_of(self.tokens_for(left))).max(least))
+    }
+
+    /// Tokens of an answer that so much pays for. When they cost nothing there is no end, also with nothing left.
+    fn tokens_for(&self, nano: u64) -> u64 {
+        let each = self.price.map_or(0.0, |price| price.output) * 1e3;
+        if each <= 0.0 {
+            return u64::MAX;
+        }
+        // Whole ones only, and none less because of how numbers are rounded.
+        (nano as f64 / each + 1e-6) as u64
+    }
 }
 
 /// Money and tokens set aside for one call. Dropping it without a price gives them back.
@@ -165,16 +183,27 @@ impl Purses {
         }
         // What the last purse can't pay for, the first ones need not hold ready.
         aside.iter_mut().for_each(|part| part.hold_only(&wish));
-        let least = wish.price.map(|_| wish.nano(wish.least_answer()) as f64 / 1e9);
+        let from_till = self.ask_till(wish).await?;
+        if let Some(usd) = from_till.as_ref().and_then(|money| money.usd()) {
+            let paid = wish.tokens_for(nano(usd).saturating_sub(wish.nano(0)));
+            wish.output = wish.output.min(paid.max(wish.least_answer()));
+            aside.iter_mut().for_each(|part| part.hold_only(&wish));
+        }
         let most_output = (wish.output < wished).then(|| u32::try_from(wish.output).unwrap_or(u32::MAX));
-        Ok(SetAside { most_output, parts: aside, from_till: self.ask_till(least).await? })
+        Ok(SetAside { most_output, parts: aside, from_till })
     }
 
-    async fn ask_till(&self, least_usd: Option<f64>) -> Result<Option<Box<dyn FromTill>>, String> {
+    async fn ask_till(&self, wish: Wish) -> Result<Option<Box<dyn FromTill>>, String> {
         let Some(till) = &self.till else { return Ok(None) };
         loop {
             let asked = Arc::clone(till);
-            let room = tokio::task::spawn_blocking(move || asked.set_aside(least_usd)).await;
+            let room = tokio::task::spawn_blocking(move || {
+                let usd = |output| wish.nano(output) as f64 / 1e9;
+                let least = wish.least_answer();
+                let takes = |free_usd: f64| usd(wish.answer_for(nano(free_usd)).unwrap_or(least));
+                asked.set_aside(wish.price.map(|_| usd(least)), &takes)
+            });
+            let room = room.await;
             match room.map_err(|error| error.to_string())? {
                 Room::Yes(money) => return Ok(Some(money)),
                 Room::Wait => tokio::time::sleep(ASK_AGAIN).await,
@@ -271,7 +300,7 @@ impl State {
             output = output.min(share_of(free - wish.input));
         }
         if let Some(limit) = self.limits.usd {
-            let Some(price) = wish.price else {
+            if wish.price.is_none() {
                 return Err("This model has no known price, so a limit in dollars can't be kept. Write its \
                             `price` in the settings, under `models`, or set a limit in tokens instead."
                     .into());
@@ -286,12 +315,8 @@ impl State {
                 ));
             }
             let free = limit.saturating_sub(self.spent_nano + self.reserved_nano);
-            if costs > free {
-                return Ok(None);
-            }
-            // Free answers have no end here: a division by nothing is the largest number there is.
-            let pays_for = (free - wish.nano(0)) as f64 / (price.output * 1e3);
-            output = output.min(share_of(pays_for as u64));
+            let Some(paid) = wish.answer_for(free) else { return Ok(None) };
+            output = output.min(paid);
         }
         Ok(Some(output.max(least)))
     }
@@ -441,6 +466,18 @@ mod tests {
         assert!(fourth.is_err());
     }
 
+    /// Nothing by nothing is no number, and as a whole one it is 0.
+    #[tokio::test]
+    async fn an_answer_that_costs_nothing_has_no_end() {
+        let free = Wish { output: 128_000, ..wish(0.0, 0.0, 5_000, 0) };
+        let used_up = Meter::new(dollars_limit(1.0), Spent { usd: 1.0, ..Spent::default() });
+        assert_eq!(used_up.reserve(&free).await.unwrap().output, 128_000);
+        let held = Meter::new(dollars_limit(1.0), Spent { usd: 0.4, ..Spent::default() });
+        let _least = held.reserve(&wish(3.0, 15.0, 190_000, 0)).await.unwrap();
+        assert_eq!(lock(&held.state).reserved_nano, 600_000_000, "a call that runs holds all the rest");
+        assert_eq!(held.reserve(&free).await.unwrap().output, 128_000);
+    }
+
     /// The same for tokens: what is read counts, and what others may still use.
     #[tokio::test]
     async fn a_limit_in_tokens_is_kept_too() {
@@ -510,8 +547,8 @@ mod tests {
         struct Note(Arc<Drawer>);
         struct Shop(Arc<Drawer>);
         impl Till for Shop {
-            fn set_aside(&self, least_usd: Option<f64>) -> Room {
-                assert_eq!(least_usd, Some(0.6));
+            fn set_aside(&self, least_usd: Option<f64>, takes: &dyn Fn(f64) -> f64) -> Room {
+                assert_eq!((least_usd, takes(f64::INFINITY)), (Some(0.6), 0.69));
                 match lock(&self.0.0).0.pop() {
                     Some("wait") => Room::Wait,
                     Some("no") => Room::No("closed until tomorrow".into()),
@@ -520,6 +557,9 @@ mod tests {
             }
         }
         impl FromTill for Note {
+            fn usd(&self) -> Option<f64> {
+                Some(0.645)
+            }
             fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String> {
                 lock(&self.0.0).1.push(cost_usd);
                 vec!["nearly".into()]
@@ -529,6 +569,8 @@ mod tests {
         let session = Meter::new(Limits::default(), Spent::default());
         let agent = Purses::of_session(&session, Some(Arc::new(Shop(Arc::clone(&drawer))))).within(None);
         let aside = agent.reserve(wish(3.0, 15.0, 190_000, 0)).await.unwrap();
+        assert_eq!(aside.most_output, Some(5_000), "what the till gave pays for that");
+        assert_eq!(lock(&session.state).reserved_nano, 645_000_000);
         assert_eq!(
             aside.settle(Usage::default(), reported(0.3), None),
             (reported(0.3), vec!["nearly".into()])

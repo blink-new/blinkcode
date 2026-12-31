@@ -58,7 +58,7 @@ fn a_thought_goes_when_the_next_step_comes() {
     assert!(!person.press(Code::Enter).contains("Then over the bridge"));
 }
 
-/// Small changes stay open when their turn is over. A large one is a row then, and `/diff turn` shows it.
+/// Small changes stay open when their turn is over. Of a large one the first lines stay, and where the rest is.
 #[test]
 fn a_small_change_stays_open_after_its_turn() {
     let mut person = Person::with_agents(0);
@@ -69,8 +69,70 @@ fn a_small_change_stays_open_after_its_turn() {
     assert!(screen.contains("large.txt line 21") && screen.contains("small.txt line 20"), "{screen}");
     person.turn_ends();
     let screen = person.screen();
-    assert!(!screen.contains("large.txt line 1"), "{screen}");
+    assert!(screen.contains("large.txt line 8") && !screen.contains("large.txt line 9"), "{screen}");
+    assert!(screen.contains("… 13 more lines    /diff"), "{screen}");
     assert!(screen.contains("small.txt line 1") && screen.contains("small.txt line 20"), "{screen}");
+    let row = screen.lines().position(|row| row.contains("13 more lines")).unwrap();
+    let col = text_before(screen.lines().nth(row).unwrap(), "/diff") + 1;
+    for kind in [MouseKind::Press, MouseKind::Release] {
+        person.app.input(Input::Mouse(Mouse { kind, col, row }));
+    }
+    assert!(format!("{:?}", person.app.take_effects()).contains("Changes"), "a click shows it");
+}
+
+/// Two changes far apart: what stays are changed lines, and only those are counted.
+#[test]
+fn the_beginning_of_a_large_change_is_made_of_changed_lines() {
+    let mut person = Person::with_agents(0);
+    person.size = (90, 60);
+    let around = |from: usize| (from..from + 3).map(|n| format!(" same {n}\n")).collect::<String>();
+    let added = |name: &str| (1..=15).map(|n| format!("+{name} {n}\n")).collect::<String>();
+    let diff = format!(
+        "@@ -1,3 +1,18 @@\n{}{}@@ -90,3 +105,18 @@\n{}{}",
+        around(1),
+        added("first"),
+        around(90),
+        added("second")
+    );
+    let display = json!({"path": "a.txt", "diff": diff});
+    calls(&mut person, "c1", "Edit", json!({"file_path": "a.txt"}), "ok", display);
+    person.turn_ends();
+    let screen = person.screen();
+    assert!(screen.contains("first 8") && !screen.contains("first 9"), "{screen}");
+    assert!(!screen.contains("same") && screen.contains("… 22 more lines    /diff"), "{screen}");
+}
+
+/// The newest commit stands at the top of `git log`, and the reason of a failure at the end.
+#[test]
+fn a_long_output_of_ones_own_shows_its_beginning_and_its_end() {
+    let mut person = Person::with_agents(0);
+    person.size = (90, 40);
+    own_begins(&mut person, "own1", "git log -n 3 --stat");
+    own_ends(&mut person, "own1", &(1..=27).map(|n| format!("row {n}.")).collect::<Vec<_>>().join("\n"));
+    let screen = person.screen();
+    let rows: Vec<&str> = screen
+        .lines()
+        .map(str::trim)
+        .filter(|row| row.contains("row ") || row.contains("more lines"))
+        .collect();
+    let numbered = |from: usize, to: usize| (from..=to).map(|n| format!("row {n}."));
+    let wanted: Vec<String> = numbered(1, 5)
+        .chain(["11 more lines    ctrl+o to read them".to_owned()])
+        .chain(numbered(17, 27))
+        .collect();
+    assert_eq!(rows, wanted, "{screen}");
+    // One more than fits is no reason to hide anything.
+    let mut person = Person::with_agents(0);
+    person.size = (90, 40);
+    own_begins(&mut person, "own1", "ls");
+    own_ends(&mut person, "own1", &numbered(1, 17).collect::<Vec<_>>().join("\n"));
+    let screen = person.screen();
+    assert!(!screen.contains("more line") && screen.contains("row 6."), "{screen}");
+}
+
+/// How many letters stand before a word.
+fn text_before(row: &str, word: &str) -> usize {
+    row[..row.find(word).unwrap_or(0)].chars().count()
 }
 
 /// 2N9: one file that was edited four times stood there four times, and counted as four.
@@ -183,7 +245,8 @@ fn a_very_long_output_says_how_much_was_printed() {
     let (screen, mut person) =
         shown(json!({"left_out": {"lines": 19_700, "after": 201}, "file": "/out/own1.txt"}));
     assert!(screen.contains("19984 more lines    ctrl+o to read them"), "{screen}");
-    assert!(screen.contains(" 19985\n") && !screen.contains("19984\n"), "{screen}");
+    assert!(screen.contains(" 5\n") && !screen.contains(" 6\n"), "{screen}");
+    assert!(screen.contains(" 19990\n") && !screen.contains("19989\n"), "{screen}");
     person.ctrl('o');
     let mut page = String::new();
     (0..8).for_each(|_| page.push_str(&person.press(Code::PageDown)));

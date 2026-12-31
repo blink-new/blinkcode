@@ -46,7 +46,10 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
         .map(|file| out::short(&file.display().to_string()));
     out.push(("Settings".to_owned(), files.collect::<Vec<_>>().join(", ")));
     out.push(("Rules".to_owned(), rules(config)));
-    out.push(("Spent here".to_owned(), spent_in_words(config)));
+    // What was spent is on `/usage`. Here it matters how much of a limit is left.
+    if !config.spending_limits().is_empty() {
+        out.push(("Spent".to_owned(), spent_in_words(config)));
+    }
     for rules in config.company_rules() {
         out.push(("Company".to_owned(), format!("{}: {}", rules.source, rules.says.join("; "))));
     }

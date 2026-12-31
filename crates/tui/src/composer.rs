@@ -448,6 +448,13 @@ impl Composer {
 
     /// Returns false when the key means nothing to an editor.
     pub fn key(&mut self, key: Key) -> bool {
+        self.key_behind(key, 0)
+    }
+
+    /// The same, and a key that cuts back by words or by the line leaves what stands before `from`, as long as
+    /// there is something behind it.
+    pub fn key_behind(&mut self, key: Key, from: usize) -> bool {
+        let from = if from < self.now.cursor { from } else { 0 };
         let Key { code, ctrl, alt, shift, .. } = key;
         match (code, ctrl, alt) {
             (Code::Char(letter), false, false) => self.type_text(letter.encode_utf8(&mut [0; 4])),
@@ -461,10 +468,10 @@ impl Composer {
             (Code::Char('j'), true, false) => self.type_text("\n"),
             (Code::Backspace, false, false) | (Code::Char('h'), true, false) => self.delete(self.left()),
             (Code::Delete, false, false) | (Code::Char('d'), true, false) => self.delete(self.right()),
-            (Code::Backspace, _, _) => self.kill(self.word_left()),
-            (Code::Char('w'), true, false) => self.kill(self.blank_left()),
+            (Code::Backspace, _, _) => self.kill(self.word_left().max(from)),
+            (Code::Char('w'), true, false) => self.kill(self.blank_left().max(from)),
             (Code::Delete, _, _) | (Code::Char('d'), false, true) => self.kill(self.word_right()),
-            (Code::Char('u'), true, false) => self.kill(self.line_start(self.now.cursor)),
+            (Code::Char('u'), true, false) => self.kill(self.line_start(self.now.cursor).max(from)),
             (Code::Char('k'), true, false) => {
                 let end = self.line_end(self.now.cursor);
                 // At the end of a line it joins the next one.

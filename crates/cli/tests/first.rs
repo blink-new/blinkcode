@@ -162,8 +162,6 @@ fn openrouter_at(service: &FakeModel) -> Value {
 async fn alone(stage: &Stage, args: &[&str], stdin: Option<&str>) -> Ended {
     let mut command = stage.command(args);
     command.env_remove("BLINK_API_KEY").env_remove("BLINKCODE_MODEL").env(NO_LOCAL.0, NO_LOCAL.1);
-    // The computer of the test may well have a keychain, and then nobody is at the bus it is asked at.
-    command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nobody/is/here");
     stage.end(command, stdin).await
 }
 
@@ -240,8 +238,7 @@ async fn whoever_has_a_saved_key_is_set_up() {
         "{}",
         status.stdout
     );
-    let nobody = ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nobody/is/here");
-    let here = [NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), nobody];
+    let here = [NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")];
     let script = alone(&stage, &["-p", "hi"], None).await;
     assert_eq!(script.code, Some(3), "{}", script.stdout);
     assert!(script.stderr.contains("--model openrouter:MODEL   (its key is saved)"), "{}", script.stderr);
@@ -409,10 +406,10 @@ async fn without_a_network_the_sign_in_says_so_at_once() {
 async fn a_computer_without_a_keychain_is_told_in_words() {
     let stage = Stage::new([]).await;
     stage.has_openai_nowhere();
-    let mut command = stage.command(&["login", "openai", "--with-key"]);
-    // The computer of the test may well have one, so nobody is at the bus it is asked at.
-    command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nobody/is/here");
-    let ended = stage.end(command, Some("sk-mine")).await;
+    let mut login = stage.command(&["login", "openai", "--with-key"]);
+    // The real way there, with nobody at its end.
+    login.env(KEYCHAIN, "system").env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
+    let ended = stage.end(login, Some("sk-mine")).await;
     assert_eq!(ended.code, Some(1), "{}", ended.stderr);
     assert!(
         ended.stderr.contains("this computer has none") && ended.stderr.contains("--in-file"),

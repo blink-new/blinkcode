@@ -1,7 +1,7 @@
 //! `/config`: the switches of its page, and `key=value` for every setting there is.
 
 use blinkcode_config::{Config, Level, Notify};
-use blinkcode_protocol::Command;
+use blinkcode_protocol::{Command, PermissionMode};
 use blinkcode_tui::settings::{Configured, Kept, Switch};
 use serde_json::Value;
 
@@ -57,6 +57,15 @@ pub fn configure(config: &Config, change: &str) -> Result<Configured, String> {
     if let (Some(origin), false) = (stronger, matches!(setting.value, Some(Value::Array(_)))) {
         let place = out::short(&format!("{}, {origin}", origin.level.name()));
         return Ok(said(format!("Saved, but {place} overrides this setting")));
+    }
+    if key == "permissions.defaultMode"
+        && new.settings().permissions.default_mode == Some(PermissionMode::Bypass)
+    {
+        // Much follows from it, so the answer is about that and not about the name.
+        return Ok(said(match new.may_use_mode(PermissionMode::Bypass) {
+            Ok(()) => "Every new session starts with full access".to_owned(),
+            Err(why) => out::short(&format!("Saved, but {why}")),
+        }));
     }
     let now = setting.value.as_ref().map_or("is unset".to_owned(), |value| format!("is {}", plain(value)));
     Ok(Configured {

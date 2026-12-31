@@ -3,7 +3,9 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    pin::Pin,
     sync::{Arc, atomic::Ordering},
+    task::{Context, Poll, Waker},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -431,6 +433,23 @@ impl Agent {
             }
         }
         self.hear_start_hooks(cancel).await
+    }
+
+    /// What only comes in with the first prompt, as far as it is there by now: the tools of the servers, and the
+    /// texts that go before the person's words. Looking changes nothing about the request that will be sent.
+    pub fn still_to_come(&mut self) -> (Vec<ToolSpec>, Vec<String>) {
+        if self.has_begun {
+            return Default::default();
+        }
+        let mut texts: Vec<String> = look_at(&mut self.opening_rest).flatten().into_iter().collect();
+        let hooks = look_at(&mut self.start_hooks).unwrap_or_default().context.into_iter().map(from_hook);
+        // The toolset of the agent remembers what the model was told. This one is thrown away.
+        let window = self.info().context_window;
+        let servers = self.host.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        let told = servers.as_ref().and_then(|servers| servers.update());
+        texts.extend(hooks.chain(told).map(|note| from_program(&note)));
+        let tools = servers.map(|servers| servers.tools()).unwrap_or_default();
+        (tools.iter().map(|tool| tool.spec().clone()).collect(), texts)
     }
 
     async fn hear_start_hooks(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
@@ -1271,6 +1290,15 @@ fn skill_call(text: &str) -> Option<(&str, &str)> {
     let (name, arguments) = rest.split_at(end);
     let fits = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.');
     (!name.is_empty() && name.chars().all(fits)).then(|| (name, arguments.trim()))
+}
+
+/// What a task gave, when it is done. Whoever waits for it later gets the same.
+fn look_at<T: Clone + Send + 'static>(waiting: &mut Option<JoinHandle<T>>) -> Option<T> {
+    let task = waiting.as_mut().filter(|task| task.is_finished())?;
+    let Poll::Ready(done) = Pin::new(task).poll(&mut Context::from_waker(Waker::noop())) else { return None };
+    let done = done.ok();
+    *waiting = done.clone().map(|done| tokio::spawn(std::future::ready(done)));
+    done
 }
 
 fn from_hook(text: String) -> String {
