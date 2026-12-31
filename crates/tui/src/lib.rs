@@ -27,6 +27,7 @@ mod markdown;
 mod menu;
 mod meter;
 mod own;
+mod payer;
 #[allow(dead_code, reason = "the view for providers is its first user")]
 mod pick;
 pub mod picture;
@@ -54,6 +55,7 @@ pub use changes::Since;
 pub use commands::{Choice, CustomCommand};
 pub use history::{Earlier, count as count_prompts, forget as forget_prompts};
 pub use input::{Code, Input, Key, Mouse, MouseKind};
+pub use payer::{Answer, Help, SignedIn};
 pub use plain::run_plain;
 pub use screen::{Abilities, Screen};
 pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};

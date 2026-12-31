@@ -18,6 +18,7 @@ use crate::{
     changes::Since,
     commands::{Choice, CustomCommand},
     history::Earlier,
+    payer::Help,
     trust::{HeldBack, Trusted},
 };
 
@@ -73,6 +74,13 @@ pub enum Message {
     /// What the project would run, and may not yet.
     Held(HeldBack),
     WithoutSandbox,
+    /// What helps after a turn that nobody pays for.
+    Help(Option<Help>),
+    /// The same, found before anybody asked.
+    Trouble(Help),
+    LookedAgain(Option<Help>),
+    /// There is money, or the reason why nobody looks for it any more.
+    Money(Result<(), String>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
     Copied {
@@ -170,6 +178,11 @@ impl Inbox {
     /// The project would run these. They stay off until the person says yes.
     pub fn hold(&self, held: HeldBack) {
         self.system(Message::Held(held));
+    }
+
+    /// Nothing will answer in this session, and this is why and what helps.
+    pub fn trouble(&self, help: Help) {
+        self.system(Message::Trouble(help));
     }
 
     /// Commands run without walls in this session.

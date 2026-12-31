@@ -114,7 +114,7 @@ async fn a_key_from_a_pipe_signs_in_and_out() {
 
     let login = computer.run(&["login", "--with-key"], &[], &format!("{KEY}\n"));
     assert!(login.status.success(), "{}", err(&login));
-    assert_eq!(out(&login), "Signed in to Acme.\n");
+    assert_eq!(out(&login), "Signed in to Acme. Your AI balance pays.\n");
     assert!(computer.saved().contains(KEY));
 
     let status = computer.run(&["auth", "status", "--json"], &[], "");
@@ -400,10 +400,9 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     let computer = Computer::new("pro").await;
     let ssh = [("SSH_CONNECTION", "1 2 3 4"), ("TERM", "xterm-256color")];
     let mut first = computer.terminal_of(&[], &ssh, 110);
-    first.wait_for("Welcome to Blink Code. Sign in to begin.").unwrap();
+    first.wait_for("Where should the models come from?").unwrap();
     first.wait_for("paste a key").unwrap();
     first.paste(KEY).unwrap();
-    first.press(Key::Enter).unwrap();
     let screen = first.wait_for("Ask for anything").unwrap();
     let raw = String::from_utf8_lossy(&first.raw_output()).into_owned();
     assert!(!raw.contains(KEY), "pasted at the first word that asks for it, and not shown even so");

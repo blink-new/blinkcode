@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
-    event::TurnOutcome,
+    Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
+    Takeover, event::TurnOutcome,
 };
 use serde::Deserialize;
 
@@ -14,6 +14,7 @@ mod clicking;
 mod draw;
 mod keys;
 mod own_keys;
+mod paying;
 mod reading;
 mod selecting;
 
@@ -34,6 +35,7 @@ use crate::{
     input::{Code, Input, Key},
     menu::{self, Menu},
     meter::Meter,
+    payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
@@ -216,6 +218,7 @@ pub struct App {
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
     panel: Option<Panel>,
+    paying: paying::Paying,
     /// Commands of the person that run, the newest last.
     own: Vec<own_keys::Running>,
     own_count: u64,
@@ -290,6 +293,26 @@ pub enum Effect {
     },
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
+    /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].
+    SignIn,
+    SignOut,
+    /// The person said yes to the workspace that [`App::signed_in`] named. The next command counts
+    /// on it.
+    AcceptPayer,
+    /// Ask what helps after this error; answer with [`App::help`].
+    FindHelp {
+        kind: ErrorKind,
+        url: Option<String>,
+    },
+    /// Look for new money or a plan; answer with [`App::money`].
+    AwaitMoney,
+    /// Choose a model of somebody else, with the terminal given back meanwhile.
+    OtherModel {
+        is_local: bool,
+    },
+    /// Ask once more whether the service answers; the answer is for [`App::looked_again`].
+    LookAgain,
+    StopWaiting,
     /// Draw every cell again.
     Redraw,
 }
@@ -335,6 +358,7 @@ enum What {
     Takeover(Box<Takeover>, Option<takeover::Shown>),
     Undo(RewindPlan),
     Trust(trust::Question),
+    Payer(payer::Question),
 }
 
 impl What {
@@ -344,6 +368,7 @@ impl What {
             Self::Takeover(..) => 3,
             Self::Undo(plan) => undo::choices(plan).len(),
             Self::Trust(question) => question.choices().len(),
+            Self::Payer(question) => question.answers().len(),
         }
     }
 }
@@ -412,6 +437,7 @@ impl App {
             receipt: None,
             redo: None,
             panel: None,
+            paying: paying::Paying::default(),
             own: Vec::new(),
             own_count: 0,
             completing: None,
@@ -621,6 +647,7 @@ impl App {
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
                     self.panel = None;
                 }
+                self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
                 self.tokens_this_turn = 0;
             }
@@ -696,7 +723,8 @@ impl App {
                 self.transcript_of(None).refused(&call, &reason)
             }
             EventBody::BackgroundFinished { note, .. } => self.transcript_of(None).note(&note, SOFT),
-            EventBody::Error { message, url, .. } => {
+            EventBody::Error { kind, message, url } => {
+                self.note_error(kind, url.as_deref());
                 self.transcript_of(None).end_live(now);
                 self.transcript_of(None).note(&message, BAD);
                 if let Some(url) = url {
@@ -730,6 +758,9 @@ impl App {
                 let now = self.now;
                 self.transcript_of(None).receipt(receipt, ms, now)
             };
+        }
+        if outcome == TurnOutcome::Failed {
+            self.ask_what_helps();
         }
         match outcome {
             TurnOutcome::Done => {}
@@ -986,6 +1017,10 @@ impl App {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        if let Some((left, _)) = self.waits_for_money() {
+            // The minutes that are left.
+            times.push(after(self.now + (left % 60_000).max(1_000)));
         }
         if let Some(own) = self.own.last() {
             times.push(after(own.heard + BEAT_MS));

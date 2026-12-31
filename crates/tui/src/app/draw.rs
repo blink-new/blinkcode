@@ -70,6 +70,10 @@ impl App {
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows, (*selected, count))
             }
+            Some(Panel { what: What::Payer(question), selected, .. }) => {
+                let rows = question.rows(*selected, self.panel_is_armed(), place.width);
+                draw_rows(screen, &place, bottom, rows, (*selected, count))
+            }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
             _ => self.draw_prompt(screen, &place, bottom),
@@ -312,6 +316,7 @@ impl App {
 
     fn draw_rule(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
+        let row = self.draw_waiting(screen, place, row);
         let width = place.right - place.mark;
         let agent = self.agent_in_view();
         let meter = agent.map_or(&self.meter, |agent| &agent.meter);
@@ -381,6 +386,22 @@ impl App {
             }
         }
         row
+    }
+
+    /// The address stays while money is waited for: over SSH a person has to copy it. Returns the
+    /// row above.
+    fn draw_waiting(&self, screen: &mut Screen, place: &Place, row: usize) -> usize {
+        let Some((left, page)) = self.waits_for_money().filter(|_| row > 2) else { return row };
+        screen.put(place.mark, row, place.left, "▍", ACCENT);
+        let end = screen.put_line(place.left, row, place.right, &payer::waiting(left));
+        let hint = "esc stops waiting";
+        let hint_at = place.right.saturating_sub(hint.len());
+        if hint_at > end + 2 {
+            screen.put(hint_at, row, place.right, hint, SOFT);
+        }
+        let page = Line::new(&text::shorten(page, place.width), TEXT.underline());
+        screen.put_line(place.left, row - 1, place.right, &page);
+        row - 2
     }
 
     fn doing(&self, turn: &Turn) -> (String, Option<u64>) {

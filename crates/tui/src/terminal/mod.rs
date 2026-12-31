@@ -39,8 +39,8 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, Theme, app::Effect, attach, history, input::Input,
-    own, shortcuts, theme::Wish, words::Words,
+    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, history,
+    input::Input, own, shortcuts, theme::Wish, words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -122,10 +122,18 @@ pub enum Ended {
     Left,
     /// The person wants to go on with that session, or to begin a new one.
     Switched(Option<String>),
+    /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
+    /// the last prompt still waits for its answer.
+    Elsewhere { draft: String, goes_on: bool },
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
     Gone,
+}
+
+fn elsewhere(app: &App) -> Ended {
+    let (draft, goes_on) = app.left_behind();
+    Ended::Elsewhere { draft, goes_on }
 }
 
 /// End the program the way this signal would have.
@@ -395,6 +403,44 @@ impl Window<'_> {
                         // It reads and writes files, and may start what was off.
                         thread::spawn(move || inbox.system(Message::Trusted(host.trust(&which))));
                     }
+                    Effect::SignIn => {
+                        let result = self.with_the_terminal(|host| host.sign_in())?;
+                        if matches!(result, Ok(Some(SignedIn::Anew))) {
+                            return Ok(elsewhere(app));
+                        }
+                        app.signed_in(result);
+                    }
+                    Effect::OtherModel { is_local } => {
+                        match self.with_the_terminal(|host| host.other_model(is_local))? {
+                            Ok(true) => return Ok(elsewhere(app)),
+                            Ok(false) => app.say("Nothing was changed. /login asks again"),
+                            Err(why) => app.say(&why),
+                        }
+                    }
+                    Effect::LookAgain => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::LookedAgain(host.look_again())));
+                    }
+                    Effect::AcceptPayer => self.host.accept_payer(),
+                    Effect::SignOut => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::Said(host.sign_out().unwrap_or_else(|why| why)));
+                        });
+                    }
+                    Effect::FindHelp { kind, url } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Help(host.help(kind, url))));
+                    }
+                    Effect::AwaitMoney => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            if let Some(result) = host.await_money() {
+                                inbox.system(Message::Money(result));
+                            }
+                        });
+                    }
+                    Effect::StopWaiting => self.host.stop_waiting(),
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
                         let variable = |name: &str| std::env::var(name).unwrap_or_default();
@@ -527,6 +573,22 @@ impl Window<'_> {
                 }
                 Message::Trusted(result) => {
                     app.trusted(result);
+                    self.is_dirty = true;
+                }
+                Message::Help(help) => {
+                    app.help(help);
+                    self.is_dirty = true;
+                }
+                Message::Trouble(help) => {
+                    app.trouble(help);
+                    self.is_dirty = true;
+                }
+                Message::LookedAgain(help) => {
+                    app.looked_again(help);
+                    self.is_dirty = true;
+                }
+                Message::Money(result) => {
+                    app.money(result);
                     self.is_dirty = true;
                 }
                 Message::Codes(codes) => {
@@ -703,6 +765,20 @@ impl Window<'_> {
             let files = attach::read(&paths);
             inbox.system(Message::Dropped { text, files });
         });
+    }
+
+    /// As with the editor: the terminal belongs to somebody else meanwhile, and the draft stays.
+    fn with_the_terminal<T>(&mut self, step: impl FnOnce(&dyn Host) -> T) -> io::Result<T> {
+        self.writer.wait_until_free(Duration::from_millis(200));
+        self.system.pause();
+        system::restore();
+        let result = step(&*self.host);
+        self.system.resume()?;
+        self.parser.forget();
+        self.screen.forget();
+        self.is_dirty = true;
+        self.refresh();
+        Ok(result)
     }
 
     /// The editor gets the whole terminal. Meanwhile everything else goes on, and what
