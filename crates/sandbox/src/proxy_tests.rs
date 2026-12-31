@@ -830,7 +830,8 @@ async fn nobody_shares_the_way_out_of_such_a_command() {
     assert!(code != 0 && !got.contains("TAKEN"), "{got}");
 }
 
-/// Docker would start a container for it that reaches everything.
+/// Docker would start a container for it that reaches everything. One that only has hosts of its own keeps
+/// the sockets that the person named.
 #[tokio::test]
 async fn such_a_command_gets_no_socket_of_a_program_outside() {
     let session = Session::new(&["allowed.test"]);
@@ -844,7 +845,7 @@ async fn such_a_command_gets_no_socket_of_a_program_outside() {
         socket.display()
     );
     for own in [false, true] {
-        let mut request = session.request(&ask, Some(true));
+        let mut request = session.request_for(&["allowed.test"], &ask);
         let Confinement::Sandbox { unix_sockets, alone, .. } = &mut request.confinement else {
             unreachable!()
         };
