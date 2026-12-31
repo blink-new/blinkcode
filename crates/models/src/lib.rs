@@ -31,7 +31,7 @@ mod wire;
 pub use catalog::{Catalog, CatalogError, GUESSED_WINDOW, ModelInfo};
 pub use client::{Client, ClientOptions, Variables};
 pub use decision::{Answer, Decided, DecisionRequest, Question};
-pub use endpoint::{Dialect, Endpoint, Format, Key, Marks, ReasoningStyle};
+pub use endpoint::{Dialect, Endpoint, Format, Key, Marks, ReasoningStyle, is_passed_on};
 pub use estimate::{estimate_message, estimate_request, estimate_tokens};
 pub use fallback::Fallback;
 pub use own::Own;
