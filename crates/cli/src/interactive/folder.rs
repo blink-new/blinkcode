@@ -110,7 +110,7 @@ impl Host for Folder {
     }
 
     fn changes(&self, since: &Since) -> Result<String, String> {
-        changes::of(&self.path, since)
+        changes::of(&self.path, since, self.waiting.is_trusted())
     }
 
     fn reviews(&self, query: &str, model: &str) -> Vec<Choice> {

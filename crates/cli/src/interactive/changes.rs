@@ -15,25 +15,25 @@ const LARGEST_NEW: u64 = 256 * 1024;
 /// The tree without any file, which every repository knows.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-/// A unified diff as Git writes it.
-pub fn of(folder: &Path, since: &Since) -> Result<String, String> {
+/// A unified diff as Git writes it. In a folder the person trusts, Git may do what its settings say.
+pub fn of(folder: &Path, since: &Since, is_trusted: bool) -> Result<String, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
-    runtime.block_on(find(folder, since))
+    runtime.block_on(find(folder, since, is_trusted))
 }
 
-async fn find(folder: &Path, since: &Since) -> Result<String, String> {
+async fn find(folder: &Path, since: &Since, is_trusted: bool) -> Result<String, String> {
     let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await else {
         return Err(
             "This folder isn't in a Git repository. /diff turn shows the edits of the last turn".into()
         );
     };
-    if needs_trust(folder, PATIENCE).await {
+    if !is_trusted && needs_trust(folder, PATIENCE).await {
         return Err(
             "This repository's own settings run programs on every file, or lead to the files of another \
-             folder, so its changes aren't shown"
+             folder. Its changes are shown when you trust it: start blinkcode with --trust"
                 .into(),
         );
     }
