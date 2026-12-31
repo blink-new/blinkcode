@@ -75,9 +75,11 @@ pub fn steps(root: &Map<String, Value>, around: &Around<'_>) -> Vec<Step> {
             ("tui", Value::Object(own)) if around.is_own() => steps.extend(screen(own)),
             ("profiles", Value::Object(all)) if around.is_own() => {
                 // The older place. Newer versions of Codex have a file for each.
-                steps.extend(
-                    all.iter().filter_map(|(name, own)| Some(profile_of(name, own.as_object()?, around))),
-                );
+                for (name, own) in all {
+                    if let Some(own) = own.as_object() {
+                        steps.extend(profile_of(name, own, around));
+                    }
+                }
             }
             ("permissions" | "default_permissions", _) => {
                 steps.push(Step::lost(
@@ -322,38 +324,42 @@ fn screen(own: &Map<String, Value>) -> Vec<Step> {
 }
 
 /// `~/.codex/NAME.config.toml`
-pub fn profile(file: &Path, root: &Map<String, Value>, around: &Around<'_>) -> Step {
+pub fn profile(file: &Path, root: &Map<String, Value>, around: &Around<'_>) -> Vec<Step> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     profile_of(name.trim_end_matches(".config.toml"), root, around)
 }
 
-/// A profile is a layer of settings. Here that is a file for `--settings`.
-fn profile_of(name: &str, root: &Map<String, Value>, around: &Around<'_>) -> Step {
+/// A profile is a layer of settings. Here that is a file for `--settings`. What it would allow more
+/// has a line of its own for each case.
+fn profile_of(name: &str, root: &Map<String, Value>, around: &Around<'_>) -> Vec<Step> {
     let from = format!("profile {name}");
     let mut content = json!({});
     let mut left_out = Vec::new();
-    let mut is_wider = false;
+    let mut wider = Vec::new();
     for step in steps(root, around) {
-        is_wider |= step.is_wider;
-        match step.does {
+        match &step.does {
             Does::Edits(edits) => edits.iter().for_each(|edit| put(&mut content, edit)),
-            _ => left_out.push(step.from),
+            _ => left_out.push(step.from.clone()),
         }
-    }
-    if content == json!({}) {
-        return Step::no_equal(from, "nothing in it has an equal here");
+        if step.is_wider {
+            wider.push(Step::lost(format!("{from}, {}", step.from), step.says));
+        }
     }
     let is_plain = !name.is_empty()
         && name.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_".contains(letter));
-    if !is_plain {
-        return Step::no_equal(from, "its name can't be the name of a file here");
-    }
-    let path = around.config.paths().config.join("profiles").join(format!("{name}.json"));
-    let mut says = format!("a file for `blinkcode --settings {}`", path.display());
-    if !left_out.is_empty() {
-        says.push_str(&format!(", without {}", left_out.join(", ")));
-    }
-    Step { from, says, does: Does::File { path, content }, is_wider }
+    let first = if content == json!({}) {
+        Step::no_equal(from, "nothing in it has an equal here")
+    } else if !is_plain {
+        Step::no_equal(from, "its name can't be the name of a file here")
+    } else {
+        let path = around.config.paths().config.join("profiles").join(format!("{name}.json"));
+        let mut says = format!("a file for `blinkcode --settings {}`", path.display());
+        if !left_out.is_empty() {
+            says.push_str(&format!(", without {}", left_out.join(", ")));
+        }
+        Step { from, says, does: Does::File { path, content }, is_wider: false }
+    };
+    std::iter::once(first).chain(wider).collect()
 }
 
 fn put(root: &mut Value, edit: &Edit) {

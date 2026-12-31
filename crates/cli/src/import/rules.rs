@@ -172,9 +172,18 @@ fn one(rule: &Rule, exceptions: &[&Rule], key: &str, around: &Around<'_>) -> Ste
                 from,
                 "not brought over: here the program asks. `--permission-mode bypass` allows as much for one run",
             ),
-            Effect::Ask => {
-                ask_before_commands("sandbox.autoAllow false, so that every command is asked about")
+            Effect::Ask if exceptions.is_empty() => {
+                let ask = |tool: &str| Edit::Add(owned(&["permissions", "ask"]), tool.into());
+                let all = ["Bash", "Read", "Edit", "WebFetch", "WebSearch", "Skill", "Task"];
+                let says = format!("permissions.ask {}", all.join(", "));
+                Step::becomes(from, says, all.map(ask).to_vec())
             }
+            Effect::Ask => Step {
+                is_wider: true,
+                ..ask_before_commands(
+                    "sandbox.autoAllow false, so that commands are asked about unless a rule allows them. Reading in the project, also by a command, and skills aren't",
+                )
+            },
             Effect::Deny => Step::lost(from, "a rule for all tools at once has no equal here"),
         };
     }
@@ -187,10 +196,10 @@ fn one(rule: &Rule, exceptions: &[&Rule], key: &str, around: &Around<'_>) -> Ste
                     "all commands but {but} are refused there. A refusal always wins here, so the others are asked about: sandbox.autoAllow false"
                 )
             } else {
-                "sandbox.autoAllow false, so that commands are asked about unless a rule allows them"
+                "sandbox.autoAllow false, so that commands are asked about unless a rule allows them. Those that only read, such as `ls`, aren't"
                     .to_owned()
             });
-            step.is_wider = rule.effect == Effect::Deny;
+            step.is_wider = true;
             return step;
         }
         if rule.effect == Effect::Deny {
@@ -206,10 +215,14 @@ fn one(rule: &Rule, exceptions: &[&Rule], key: &str, around: &Around<'_>) -> Ste
     }
     if rule.effect == Effect::Ask && rule.is_for_all() {
         match rule.action.as_str() {
-            "shell" => {
-                return ask_before_commands("sandbox.autoAllow false, so that every command is asked about");
+            // With exceptions the usual mode has to do it: a question would win over them.
+            "edit" if !exceptions.is_empty() => {
+                return Step::becomes(
+                    from,
+                    "permissions.defaultMode default, in which changes are asked about",
+                    vec![Edit::Set(owned(&["permissions", "defaultMode"]), "default".into())],
+                );
             }
-            "edit" => return Step::no_equal(from, "nothing to do: changes are asked about here anyway"),
             _ => {}
         }
     }
@@ -358,7 +371,9 @@ fn path(pattern: &str, is_of_project: bool) -> Option<(String, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use blinkcode_config::Level;
+    use blinkcode_config::{Behavior, Level};
+    use blinkcode_permissions::{Action, Call, PermissionEngine, Places, RuleSet, Sandbox};
+    use blinkcode_protocol::{Access, PermissionMode};
     use serde_json::json;
 
     use super::*;
@@ -409,9 +424,10 @@ mod tests {
             rule("shell", "git status *", "allow"),
             rule("shell", "git push *", "deny"),
         ]);
-        assert_eq!(short(rules), ["autoAllow false", "allow Bash(git status *)", "deny Bash(git push *)"]);
+        assert_eq!(short(rules), ["!autoAllow false", "allow Bash(git status *)", "deny Bash(git push *)"]);
+        assert_eq!(short(json!([rule("shell", "*", "ask")])), ["ask Bash"]);
         let older = json!({"bash": {"*": "ask", "git status *": "allow", "git push *": "deny"}});
-        assert_eq!(short(older), ["autoAllow false", "allow Bash(git status *)", "deny Bash(git push *)"]);
+        assert_eq!(short(older), ["!autoAllow false", "allow Bash(git status *)", "deny Bash(git push *)"]);
     }
 
     #[test]
@@ -455,6 +471,215 @@ mod tests {
         );
     }
 
+    /// Chance that is the same on every run.
+    struct Chance(u64);
+
+    impl Chance {
+        fn below(&mut self, most: usize) -> usize {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) as usize % most
+        }
+
+        fn one<'a>(&mut self, all: &[&'a str]) -> &'a str {
+            all[self.below(all.len())]
+        }
+
+        fn rule(&mut self) -> Rule {
+            let action = self
+                .one(&["shell", "shell", "shell", "read", "read", "edit", "edit", "webfetch", "skill", "*"]);
+            let resource = match action {
+                "shell" => self.one(&PATTERNS),
+                "read" | "edit" => self.one(&PATHS),
+                "webfetch" => self.one(&SITES),
+                "skill" => self.one(&["*", "deploy", "de*", "review"]),
+                _ => "*",
+            };
+            let effect = [Effect::Allow, Effect::Ask, Effect::Deny][self.below(3)];
+            Rule { action: action.into(), resource: resource.into(), effect }
+        }
+    }
+
+    const PATTERNS: [&str; 16] = [
+        "*",
+        "*",
+        "git *",
+        "git status *",
+        "git push *",
+        "git push --force *",
+        "rm *",
+        "rm -rf *",
+        "make *",
+        "make test",
+        "npm run *",
+        "npm run build",
+        "ls *",
+        "* --force",
+        "cargo t* *",
+        "git pu*",
+    ];
+    const PATHS: [&str; 14] = [
+        "*",
+        "*",
+        "*.env",
+        "*.env.*",
+        "src/*",
+        "src/*.rs",
+        "docs/*",
+        "docs/a.md",
+        "a.env",
+        "secrets/*",
+        "src/deep/*",
+        "*.md",
+        "s*c/main.rs",
+        "src/ma?n.rs",
+    ];
+    const SITES: [&str; 5] =
+        ["*", "https://a.example/*", "https://*.b.example/*", "https://a.example/x/*", "http*"];
+    const LINES: [&[&str]; 18] = [
+        &["git status"],
+        &["git status --short"],
+        &["git push"],
+        &["git push --force origin main"],
+        &["git log -1"],
+        &["rm a"],
+        &["rm -rf build"],
+        &["make"],
+        &["make test"],
+        &["make install"],
+        &["npm run build"],
+        &["npm run lint"],
+        &["ls"],
+        &["ls -la src"],
+        &["cargo test --locked"],
+        &["cargo build"],
+        &["make test", "git push"],
+        &["git status", "rm -rf build"],
+    ];
+    const FILES: [&str; 11] = [
+        "a.env",
+        "deep/b.env",
+        "x.env.local",
+        "src/main.rs",
+        "src/deep/lib.rs",
+        "src/a.md",
+        "docs/a.md",
+        "docs/deep/b.md",
+        "secrets/key.txt",
+        "README.md",
+        "Makefile",
+    ];
+
+    /// What OpenCode answers, as its documentation says: the last rule that fits counts, and without
+    /// one everything is allowed. Of a line with several commands the strictest answer counts.
+    fn theirs(rules: &[Rule], action: &str, resources: &[&str]) -> (Effect, Option<Rule>) {
+        let of_one = |resource: &&str| {
+            let fitting =
+                rules.iter().rfind(|rule| fits(&rule.action, action) && fits(&rule.resource, resource));
+            (fitting.map_or(Effect::Allow, |rule| rule.effect), fitting.cloned())
+        };
+        resources.iter().map(of_one).max_by_key(|(effect, _)| *effect).unwrap()
+    }
+
+    /// What our own engine answers after the import, in the usual mode and with a sandbox.
+    fn engine(steps: &[Step], root: &std::path::Path) -> PermissionEngine {
+        let mut set = RuleSet::new();
+        let mut sandbox = Sandbox { works: true, ..Sandbox::default() };
+        let edits = steps.iter().filter_map(|step| match &step.does {
+            Does::Edits(edits) => Some(edits),
+            _ => None,
+        });
+        for edit in edits.flatten() {
+            match edit {
+                Edit::Set(path, _) if path[1] == "autoAllow" => sandbox.auto_allow = false,
+                Edit::Add(path, value) => {
+                    let behavior = match path[1].as_str() {
+                        "allow" => Behavior::Allow,
+                        "ask" => Behavior::Ask,
+                        "deny" => Behavior::Deny,
+                        _ => continue,
+                    };
+                    set = set.with(behavior, value.as_str().unwrap());
+                }
+                _ => {}
+            }
+        }
+        assert!(set.problems().is_empty(), "{:?}", set.problems());
+        PermissionEngine::new(set, Places::new(root, None)).with_sandbox(sandbox)
+    }
+
+    /// Both answer the same calls. Whatever is more open here is named by a line of its own, about
+    /// the very rule that was stricter there.
+    #[test]
+    fn nothing_opens_without_a_line_that_says_so() {
+        // Not in the folder for temporary files, where reading never asks.
+        let folder = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        for file in FILES {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        // `CHANCE=7 ROUNDS=2000` asks for others and for more.
+        let asked = |name: &str| std::env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
+        let mut chance = Chance(asked("CHANCE").unwrap_or(20_261_230));
+        let rounds = asked("ROUNDS").unwrap_or(200);
+        let (mut calls, mut stricter, mut named) = (0, 0, 0);
+        for _ in 0..rounds {
+            let rules: Vec<Rule> = (0..1 + chance.below(6)).map(|_| chance.rule()).collect();
+            let list = rules.iter().map(|one| rule(&one.action, &one.resource, one.effect.list())).collect();
+            let steps = translated(&Value::Array(list));
+            let engine = engine(&steps, &root);
+            let mut check = |action: &str, resources: &[&str], tool: &str, input: Value, access: Access| {
+                let call = Call { tool, input: &input, access: &access, mode: PermissionMode::Default };
+                let here = match engine.decide(&call).action {
+                    Action::Allow => Effect::Allow,
+                    Action::Ask => Effect::Ask,
+                    Action::Deny => Effect::Deny,
+                };
+                let (there, by) = theirs(&rules, action, resources);
+                calls += 1;
+                stricter += usize::from(here > there);
+                if here < there {
+                    let by = by.unwrap();
+                    let is_named = steps.iter().any(|step| step.is_wider && step.from.ends_with(&by.shown()));
+                    assert!(
+                        is_named,
+                        "{resources:?} is {there:?} there by {} and {here:?} here\n{:#?}\n{steps:#?}",
+                        by.shown(),
+                        rules.iter().map(Rule::shown).collect::<Vec<_>>()
+                    );
+                    named += 1;
+                }
+            };
+            for line in LINES {
+                let command = line.join(" && ");
+                let input = json!({"command": command});
+                let access = Access::Execute { command, cwd: root.clone(), unconfined_reason: None };
+                check("shell", line, "Bash", input, access);
+            }
+            for file in FILES {
+                let path = root.join(file);
+                let input = json!({"file_path": path});
+                check("read", &[file], "Read", input.clone(), Access::Read { paths: vec![path.clone()] });
+                check("edit", &[file], "Edit", input, Access::Write { paths: vec![path] });
+            }
+            for url in ["https://a.example/x/y", "https://c.b.example/", "https://other.example/a"] {
+                check(
+                    "webfetch",
+                    &[url],
+                    "WebFetch",
+                    json!({"url": url}),
+                    Access::Network { url: url.into() },
+                );
+            }
+            for name in ["deploy", "review", "other"] {
+                check("skill", &[name], "Skill", json!({"skill": name}), Access::None);
+            }
+        }
+        println!("{calls} calls: {stricter} stricter here, {named} more open and named");
+        assert!(calls > 9_000 && stricter > 1_000 && named > 500, "{calls}, {stricter}, {named}");
+    }
+
     #[test]
     fn what_has_no_equal_is_never_lost_without_a_word() {
         let rules = json!([
@@ -484,7 +709,6 @@ mod tests {
     /// Every rule we make is one that our own reader understands.
     #[test]
     fn our_rules_can_be_read() {
-        use blinkcode_permissions::RuleSet;
         for (action, resource) in [
             ("shell", "npm run *"),
             ("shell", "test [a] *"),
@@ -503,8 +727,7 @@ mod tests {
                     let Does::Edits(edits) = step.does else { continue };
                     for edit in edits {
                         let Edit::Add(_, value) = edit else { continue };
-                        let set =
-                            RuleSet::new().with(blinkcode_config::Behavior::Deny, value.as_str().unwrap());
+                        let set = RuleSet::new().with(Behavior::Deny, value.as_str().unwrap());
                         assert!(set.problems().is_empty(), "{value}: {:?}", set.problems());
                     }
                 }

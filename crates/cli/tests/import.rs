@@ -148,11 +148,11 @@ async fn a_project_brings_only_what_a_project_may() {
         ],
     );
     let local: Value = serde_json::from_str(&stage.read(".blinkcode/settings.local.json")).unwrap();
-    assert_eq!(local["permissions"], json!({"deny": ["Bash(git push *)"], "allow": ["Edit(./**)"]}));
     assert_eq!(
-        (&local["sandbox"]["autoAllow"], &local["instructions"]["extra"]),
-        (&json!(false), &json!(["docs/rules.md"]))
+        local["permissions"],
+        json!({"ask": ["Bash"], "deny": ["Bash(git push *)"], "allow": ["Edit(./**)"]})
     );
+    assert_eq!(local["instructions"]["extra"], json!(["docs/rules.md"]));
     assert!(local.get("providers").is_none() && local.get("formatters").is_none());
     assert_eq!(settings(&stage)["effort"], "high");
 }
@@ -227,6 +227,8 @@ vim_mode_default = true
             "+ approval_policy never, sandbox_mode workspace-write: permissions.defaultMode accept-edits",
             "- model_providers.corp: the key in the file isn't copied",
             "+ profile careful: a file for `blinkcode --settings",
+            "- profile careful, approval_policy on-request, sandbox_mode read-only: permissions.defaultMode default",
+            "CAREFUL",
         ],
     );
     let ours = settings(&stage);

@@ -213,7 +213,7 @@ fn steps(source: &Source, root: &Map<String, Value>, config: &Config) -> Vec<Ste
         Form::OpenCode => opencode::steps(root, &around),
         Form::OpenCodeScreen => opencode::screen(root),
         Form::Codex => codex::steps(root, &around),
-        Form::CodexProfile => vec![codex::profile(&source.file, root, &around)],
+        Form::CodexProfile => codex::profile(&source.file, root, &around),
     }
 }
 
