@@ -154,7 +154,7 @@ impl Tool for Shell {
     }
     fn access(&self, _: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let (command, cwd) = ("sh build.sh".into(), context.cwd.clone());
-        Ok(Access::Execute { command, cwd, unconfined_reason: None })
+        Ok(Access::Execute { command, cwd, unconfined_reason: None, hosts: Vec::new() })
     }
     fn title(&self, _: &Value) -> String {
         "sh build.sh".into()

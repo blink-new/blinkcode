@@ -163,7 +163,12 @@ struct Team {
 
 impl Team {
     fn verdict(&self, command: &str, cwd: &Path, rules: &dyn Permissions) -> Verdict {
-        let access = Access::Execute { command: command.into(), cwd: cwd.into(), unconfined_reason: None };
+        let access = Access::Execute {
+            command: command.into(),
+            cwd: cwd.into(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let input = json!({"command": command});
         let mode = self.host.mode();
         rules.check(&PermissionCheck {

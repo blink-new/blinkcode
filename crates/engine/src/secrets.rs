@@ -574,7 +574,12 @@ mod tests {
             only_hosts: None,
         };
         let sandbox = |writable: &[&str], network| hiding(&["/home/.ssh"], writable, network);
-        let command = Access::Execute { command: "one".into(), cwd: "/p".into(), unconfined_reason: None };
+        let command = Access::Execute {
+            command: "one".into(),
+            cwd: "/p".into(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let in_session = |own: &str, walls: &Confinement| {
             let options = SecretOptions { own_folder: Some(own.into()), ..SecretOptions::default() };
             Secrets::new(options, Masker::default()).allowed_of(&command, walls).unwrap()

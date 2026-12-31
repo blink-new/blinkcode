@@ -509,9 +509,12 @@ fn access_of(call: &ToolCall) -> Access {
         return Access::Write { paths: changed };
     }
     match (call.name.as_str(), text(&input, "command"), text(&input, "file_path"), text(&input, "url")) {
-        ("Bash", Some(command), ..) => {
-            Access::Execute { command: command.into(), cwd: PathBuf::new(), unconfined_reason: None }
-        }
+        ("Bash", Some(command), ..) => Access::Execute {
+            command: command.into(),
+            cwd: PathBuf::new(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        },
         ("Read", _, Some(path), _) => Access::Read { paths: vec![path.into()] },
         ("WebFetch", _, _, Some(url)) => Access::Network { url: url.into() },
         _ => Access::None,

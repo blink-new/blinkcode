@@ -102,11 +102,12 @@ impl InCopy {
                 let access = Access::Read { paths: self.all_in_project(paths) };
                 self.as_in_project(request, &access, request.mode)
             }
-            Access::Execute { command, cwd, unconfined_reason } => {
+            Access::Execute { command, cwd, unconfined_reason, hosts } => {
                 let access = Access::Execute {
                     command: self.command_in_project(command),
                     cwd: self.in_project(cwd).swap_remove(0),
                     unconfined_reason: unconfined_reason.clone(),
+                    hosts: hosts.clone(),
                 };
                 let verdict = self.as_in_project(request, &access, request.mode);
                 match &verdict {
@@ -132,7 +133,12 @@ impl InCopy {
     /// copy like any command of the worker.
     fn of_a_command(&self, request: &PermissionCheck<'_>) -> Confinement {
         let command = "true".to_owned();
-        let access = Access::Execute { command, cwd: self.project.clone(), unconfined_reason: None };
+        let access = Access::Execute {
+            command,
+            cwd: self.project.clone(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let input = json!({"command": "true"});
         let check = PermissionCheck { tool: "Bash", input: &input, access: &access, ..*request };
         match self.as_in_project(&check, &access, request.mode) {
@@ -444,7 +450,7 @@ mod tests {
         let read = |path: &Path| folders.say(Access::Read { paths: vec![path.to_owned()] });
         let run = |command: &str| {
             let (command, cwd) = (command.to_owned(), root.clone());
-            folders.say(Access::Execute { command, cwd, unconfined_reason: None })
+            folders.say(Access::Execute { command, cwd, unconfined_reason: None, hosts: Vec::new() })
         };
         assert!(is_no(&read(&root.join("secrets/key"))));
         assert!(is_no(&folders.say(Access::Write { paths: vec![root.join("migrations/1.sql")] })));
@@ -505,7 +511,7 @@ mod tests {
         let folders = folders();
         let run = |confined| {
             let (command, cwd) = ("make".to_owned(), folders.root.clone());
-            let access = Access::Execute { command, cwd, unconfined_reason: None };
+            let access = Access::Execute { command, cwd, unconfined_reason: None, hosts: Vec::new() };
             folders.say_in(PermissionMode::Default, confined, access)
         };
         assert!(matches!(run(true), Verdict::Allow { .. }));

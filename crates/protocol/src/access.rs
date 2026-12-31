@@ -23,6 +23,10 @@ pub enum Access {
         /// Why it must run outside the sandbox. Asking for that is always a question.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unconfined_reason: Option<String>,
+        /// Hosts that this command asked for in the run before and that were refused to it. The program
+        /// fills them in from what its own proxy saw, never the model. Older sessions have none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hosts: Vec<String>,
     },
     Network {
         url: String,

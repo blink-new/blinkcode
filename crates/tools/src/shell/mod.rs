@@ -146,6 +146,7 @@ impl Tool for Bash {
             command: args.command,
             cwd: self.shared.folder(context),
             unconfined_reason: args.unconfined_reason.filter(|reason| !reason.trim().is_empty()),
+            hosts: Vec::new(),
         })
     }
 
@@ -654,6 +655,7 @@ impl Tool for BashOutput {
             command: typed.to_owned(),
             cwd: self.shared.folder(context),
             unconfined_reason: is_outside.then(|| "It is typed into a command that runs there.".to_owned()),
+            hosts: Vec::new(),
         })
     }
 

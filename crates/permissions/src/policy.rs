@@ -135,7 +135,12 @@ fn access(call: &str, project: &Path) -> Option<(String, Access)> {
     let (tool, inside) = call.strip_suffix(')')?.split_once('(')?;
     let paths = || vec![project.join(inside)];
     let access = match tool {
-        "Bash" => Access::Execute { command: inside.into(), cwd: project.into(), unconfined_reason: None },
+        "Bash" => Access::Execute {
+            command: inside.into(),
+            cwd: project.into(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        },
         "Read" => Access::Read { paths: paths() },
         "Edit" | "Write" => Access::Write { paths: paths() },
         "WebFetch" => Access::Network { url: inside.into() },

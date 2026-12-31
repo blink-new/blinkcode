@@ -761,7 +761,12 @@ mod tests {
             request_id: id.into(),
             agent: None,
             call: ToolCall { id: "c".into(), name: "Bash".into(), arguments: "{}".into() },
-            access: Access::Execute { command: command.into(), cwd: "/work".into(), unconfined_reason: None },
+            access: Access::Execute {
+                command: command.into(),
+                cwd: "/work".into(),
+                unconfined_reason: None,
+                hosts: Vec::new(),
+            },
             reason: "no rule allows it".into(),
             rule: Some("Bash(make:*)".into()),
             destructive: false,
@@ -1001,6 +1006,7 @@ mod tests {
             command: "make".into(),
             cwd: "/work".into(),
             unconfined_reason: Some("needs the network".into()),
+            hosts: Vec::new(),
         };
         let destructive = Permission { destructive: true, ..run("2", "make clean") };
         for risky in [outside, destructive] {
@@ -1028,6 +1034,7 @@ mod tests {
             command: command.into(),
             cwd: "/work".into(),
             unconfined_reason: None,
+            hosts: Vec::new(),
         };
         let open = |url: &str| Access::Network { url: url.into() };
         let tool = Access::Mcp { server: "linear".into(), tool: "list".into() };

@@ -585,7 +585,7 @@ impl<'e> View<'e> {
     }
 
     fn answer(self, call: &Call<'_>) -> Evaluation {
-        if let Access::Execute { command, cwd, unconfined_reason } = call.access {
+        if let Access::Execute { command, cwd, unconfined_reason, hosts: _ } = call.access {
             return self.command(call, command, cwd, unconfined_reason.as_deref());
         }
         let for_tool = self.for_tool(call);

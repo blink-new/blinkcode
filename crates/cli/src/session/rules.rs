@@ -399,7 +399,10 @@ mod tests {
 
         fn command(&self, command: &str) -> Verdict {
             let cwd = self.folder.path().join("project");
-            self.check("Bash", &Access::Execute { command: command.into(), cwd, unconfined_reason: None })
+            self.check(
+                "Bash",
+                &Access::Execute { command: command.into(), cwd, unconfined_reason: None, hosts: Vec::new() },
+            )
         }
     }
 
@@ -460,7 +463,12 @@ mod tests {
     fn a_mode_can_be_taken_away() {
         let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
         let cwd = desk.folder.path().join("project");
-        let access = Access::Execute { command: "make".into(), cwd: cwd.clone(), unconfined_reason: None };
+        let access = Access::Execute {
+            command: "make".into(),
+            cwd: cwd.clone(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let runs = || {
             let (input, mode) = (json!({}), PermissionMode::Bypass);
             let check = PermissionCheck {
@@ -526,8 +534,12 @@ mod tests {
     fn what_a_judge_is_told() {
         let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
         let cwd = desk.folder.path().join("project");
-        let access =
-            Access::Execute { command: "sh go.sh".into(), cwd: cwd.clone(), unconfined_reason: None };
+        let access = Access::Execute {
+            command: "sh go.sh".into(),
+            cwd: cwd.clone(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let facts = |mode| {
             let input = json!({});
             let check = PermissionCheck {
@@ -555,7 +567,12 @@ mod tests {
     fn which_calls_a_rule_speaks_about() {
         let desk = Desk::new(walls(), &json!({}));
         let cwd = desk.folder.path().join("project");
-        let run = Access::Execute { command: "git push".into(), cwd: cwd.clone(), unconfined_reason: None };
+        let run = Access::Execute {
+            command: "git push".into(),
+            cwd: cwd.clone(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let edit = Access::Write { paths: vec![cwd.join("src/a.rs")] };
         for (rule, tool, access, fits) in [
             ("Bash(git *)", "Bash", &run, true),

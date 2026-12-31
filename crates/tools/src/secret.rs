@@ -112,6 +112,7 @@ impl Tool for RequestSecret {
             command: command.replace("\r\n", "\n"),
             cwd: self.shared.folder(&context),
             unconfined_reason: args.unconfined_reason.filter(|reason| !reason.trim().is_empty()),
+            hosts: Vec::new(),
         });
         let wish = SecretWish {
             name: args.name,

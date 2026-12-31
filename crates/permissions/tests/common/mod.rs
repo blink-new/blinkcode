@@ -128,7 +128,12 @@ impl World {
         command: &str,
         cwd: &Path,
     ) -> Evaluation {
-        let access = Access::Execute { command: command.into(), cwd: cwd.into(), unconfined_reason: None };
+        let access = Access::Execute {
+            command: command.into(),
+            cwd: cwd.into(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode })
     }
 }

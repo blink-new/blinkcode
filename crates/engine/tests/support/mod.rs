@@ -270,7 +270,12 @@ impl FakeTool {
                 input_schema: json!({"type": "object"}),
             },
             reads: false,
-            access: Access::Execute { command: name.into(), cwd: "/p".into(), unconfined_reason: None },
+            access: Access::Execute {
+                command: name.into(),
+                cwd: "/p".into(),
+                unconfined_reason: None,
+                hosts: Vec::new(),
+            },
             run: Box::new(run),
             gate: None,
             started: AtomicUsize::new(0),

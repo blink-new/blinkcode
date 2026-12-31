@@ -501,8 +501,12 @@ fn servers_agents_and_skills() {
     assert_eq!(task(&deny("Task(Explore)"), "Plan"), Allow);
     let skill = call(&deny("Skill(deploy:*)"), "Skill", json!({"skill": "deploy"}), Access::None);
     assert_eq!(skill.action, Deny);
-    let command =
-        || Access::Execute { command: "ls".into(), cwd: world.root.clone(), unconfined_reason: None };
+    let command = || Access::Execute {
+        command: "ls".into(),
+        cwd: world.root.clone(),
+        unconfined_reason: None,
+        hosts: Vec::new(),
+    };
     let background = deny("Bash(run_in_background:true)");
     assert_eq!(call(&background, "Bash", json!({"run_in_background": true}), command()).action, Deny);
     assert_eq!(call(&background, "Bash", json!({"run_in_background": false}), command()).action, Allow);
@@ -622,6 +626,7 @@ fn the_sandbox_and_the_way_out_of_it() {
             command: command.into(),
             cwd: world.root.clone(),
             unconfined_reason: Some("it needs the daemon".into()),
+            hosts: Vec::new(),
         };
         engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode })
     };

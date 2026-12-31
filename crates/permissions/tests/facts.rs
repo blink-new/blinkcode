@@ -21,6 +21,7 @@ fn outside(world: &World, line: &str) -> Facts {
         command: line.into(),
         cwd: world.root.clone(),
         unconfined_reason: Some("the person approved this".into()),
+        hosts: Vec::new(),
     };
     let engine = world.engine(RuleSet::new(), true);
     let got = engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode: Auto });

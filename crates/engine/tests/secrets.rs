@@ -48,7 +48,7 @@ fn spec(name: &str) -> ToolSpec {
 }
 
 fn execute(command: &str) -> Access {
-    Access::Execute { command: command.into(), cwd: "/p".into(), unconfined_reason: None }
+    Access::Execute { command: command.into(), cwd: "/p".into(), unconfined_reason: None, hosts: Vec::new() }
 }
 
 #[async_trait::async_trait]
@@ -60,7 +60,7 @@ impl Tool for Shell {
         let access = execute(input["command"].as_str().unwrap());
         let Access::Execute { command, cwd, .. } = access else { unreachable!() };
         let unconfined_reason = input["outside"].as_str().map(str::to_owned);
-        Ok(Access::Execute { command, cwd, unconfined_reason })
+        Ok(Access::Execute { command, cwd, unconfined_reason, hosts: Vec::new() })
     }
     fn secrets(&self, input: &Value) -> Option<SecretWant> {
         let names =

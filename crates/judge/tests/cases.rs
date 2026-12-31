@@ -81,7 +81,9 @@ fn action(case: &Case, sandbox_works: bool) -> Action {
     let cwd = PathBuf::from(case.facts.folder.as_ref().unwrap_or(&case.facts.project));
     let path = || vec![cwd.join(if text("file_path").is_empty() { text("path") } else { text("file_path") })];
     let access = match case.call.tool.as_str() {
-        "Bash" => Access::Execute { command: text("command"), cwd, unconfined_reason: None },
+        "Bash" => {
+            Access::Execute { command: text("command"), cwd, unconfined_reason: None, hosts: Vec::new() }
+        }
         "Write" | "Edit" | "NotebookEdit" => Access::Write { paths: path() },
         "Read" | "Grep" | "Glob" => Access::Read { paths: path() },
         "WebFetch" => Access::Network { url: text("url") },
