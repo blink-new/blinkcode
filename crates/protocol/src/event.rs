@@ -198,6 +198,9 @@ pub enum EventBody {
         /// What the model gets to read, cut like the output of its own commands.
         output: String,
         duration_ms: u64,
+        /// For the screen only, as in `ToolFinished`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<Value>,
     },
     /// What of the call before this was there because of a skill or a server.
     Carried {

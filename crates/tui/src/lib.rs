@@ -44,6 +44,7 @@ mod pick;
 pub mod picture;
 mod plain;
 mod plan;
+mod printed;
 mod question;
 mod quiet;
 mod receipt;
