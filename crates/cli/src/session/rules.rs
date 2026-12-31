@@ -14,7 +14,7 @@ use blinkcode_permissions::{
     Action, Busy, Call, Evaluation, Hold, Listeners, Made, PermissionEngine, Places, RuleSet,
 };
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
-use blinkcode_tools::{HoldHelpers, PassesOver};
+use blinkcode_tools::{HoldHelpers, PassesOver, PathOutside};
 use serde_json::json;
 
 use super::{
@@ -46,6 +46,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs);
     draft.tools.passes_over = rules.passes_over();
     draft.tools.helpers = rules.helpers();
+    draft.tools.path_outside = rules.path_outside();
     draft.refuses = rules.refuses();
     let (told, attended) = (Arc::clone(&rules), ground.attended);
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
@@ -215,6 +216,18 @@ impl Rules {
             let mode = rules.mode(mode, &config);
             let (engine, walls) = rules.engine_for(config);
             walls.helper(mode, helper, &closed(&engine))
+        })
+    }
+
+    /// Where a command outside finds its programs. Without a sandbox nothing is outside, and nothing changes.
+    fn path_outside(self: &Arc<Self>) -> PathOutside {
+        let rules = Arc::clone(self);
+        Arc::new(move |path| {
+            let engine = rules.engine();
+            if !engine.has_sandbox() {
+                return path.to_owned();
+            }
+            engine.path_outside(path.as_ref()).to_string_lossy().into_owned()
         })
     }
 

@@ -425,6 +425,17 @@ fn a_push_to_a_folder_starts_no_hook_there_unasked() {
     );
 }
 
+/// A program is found by its name, so a folder that commands can write to is no place to find one outside.
+#[test]
+fn programs_outside_are_not_found_where_commands_write() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), true);
+    std::os::unix::fs::symlink(&world.root, world.home.join("link")).unwrap();
+    let path = world.fill("ROOT/node_modules/.bin:/usr/bin::bin:HOME/link/bin:/tmp/x:HOME/.local/bin:/bin");
+    let kept = engine.path_outside(path.as_ref());
+    assert_eq!(kept.to_str().unwrap(), world.fill("/usr/bin:HOME/.local/bin:/bin"));
+}
+
 /// What only reaches another computer, a judge may let out. What starts a program on the way, or goes to a device
 /// near the person, it may not.
 #[test]
