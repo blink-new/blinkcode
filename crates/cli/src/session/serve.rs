@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Failure, Notes, extensions, failed,
-    files::ProjectFiles,
+    files::{ProjectFiles, Work},
     ground::roots,
     live::Live,
     rules,
@@ -69,8 +69,9 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     // `--continue` must not find an empty session later, so nothing is written to the sessions.
     let unsaved = RunArgs { no_session_persistence: true, ..args.clone() };
     let saved = open_session(&unsaved, &config.paths().data, cwd.clone())?;
-    let journal =
-        saved.store.journal(&saved.writer, roots(&config, &cwd), ChangeLimits::default()).map_err(failed)?;
+    let roots = roots(&config, &cwd);
+    let work = Work::new(&roots);
+    let journal = saved.store.journal(&saved.writer, roots, ChangeLimits::default()).map_err(failed)?;
     let outputs = saved.writer.output_folder();
     let build = |cautious| Walls::new(&config, &trial, &cwd, &outputs, cautious);
     if let Some(why) = build(false).needs_questions().filter(|_| mode == PermissionMode::Bypass) {
@@ -102,7 +103,7 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
         Arc::new(NoModel),
         Arc::new(NoModel),
         Arc::new(NoCommands),
-        Arc::new(ProjectFiles { journal, session: saved.writer.clone(), root }),
+        Arc::new(ProjectFiles { journal, session: saved.writer.clone(), root, work }),
         permissions,
         Arc::new(Unrecorded::default()),
     );
