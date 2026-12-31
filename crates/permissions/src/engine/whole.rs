@@ -1,0 +1,227 @@
+//! What a question says about a whole line. A yes lets all of it happen, so the most serious part comes first, and
+//! code that runs beside it isn't left out.
+
+use blinkcode_protocol::PermissionMode;
+
+use super::{Answer, BY_MODE, Finding, View, named, sentence};
+use crate::{
+    deeds::deletes,
+    judge::{Effect, GOES_ONLINE, Judged, Via, shown_word},
+};
+
+/// Names of files that a sentence can hold.
+const NAMES: usize = 3;
+/// More reasons than these nobody reads.
+const REASONS: usize = 3;
+
+impl View<'_> {
+    /// Which of two parts that need a yes is told first: what destroys, what only a person may allow, what leaves
+    /// the sandbox. Else the first of the line.
+    pub(super) fn weight(self, part: &Judged, finding: &Finding) -> impl Ord + use<> {
+        (finding.destructive, finding.answered_by, self.leaves(part))
+    }
+
+    /// `asks`: the parts that need a yes, each with its reason and the most serious first.
+    pub(super) fn about_all(
+        self,
+        mode: PermissionMode,
+        judged: &[Judged],
+        asks: &[(usize, Finding)],
+    ) -> String {
+        let is_by_mode = |finding: &Finding| finding.why.ends_with(BY_MODE);
+        let (by_mode, others): (Vec<_>, Vec<_>) = asks.iter().partition(|(_, finding)| is_by_mode(finding));
+        let mut told: Vec<String> = Vec::new();
+
+        let out = judged.iter().find(|part| self.leaves(part));
+        if let Some(part) = out.filter(|_| !others.iter().any(|(_, finding)| finding.why.contains(OUTSIDE))) {
+            let why = if part.why == GOES_ONLINE { "needs the network" } else { "can't work in the sandbox" };
+            told.push(format!(
+                "`{}` {why}, so all of this runs {OUTSIDE} after approval",
+                both_ends(&part.shown)
+            ));
+        }
+        // Settings that can't be read are one reason for all parts, and the same part twice needs one.
+        let mut reasons: Vec<(String, &str)> = Vec::new();
+        for (index, finding) in &others {
+            let part = &judged[*index].shown;
+            let whole = if judged.len() == 1 { finding.why.clone() } else { named(part, &finding.why) };
+            if !reasons.iter().any(|(known, _)| *known == whole) {
+                reasons.push((whole, part));
+            }
+        }
+        let (count, parts) = (reasons.len(), judged.len());
+        let shown = |(whole, part): (String, &str)| match parts {
+            1 => whole,
+            _ => whole.replacen(&format!("`{part}`"), &format!("`{}`", both_ends(part)), 1),
+        };
+        let reasons = without_twins(reasons.into_iter().map(shown).collect(), REASONS);
+        let more = count - reasons.len();
+        told.extend(reasons);
+        if more > 0 {
+            let parts = if more == 1 { "part of it needs" } else { "parts of it need" };
+            told.push(format!("{more} more {parts} approval"));
+        }
+
+        let runs = self.runs_besides(judged, |index| others.iter().any(|(asks, _)| *asks == index));
+        let mut does = Vec::new();
+        if out.is_some() && !runs.is_empty() {
+            let verb = if runs.len() == 1 { "runs" } else { "run" };
+            told.push(format!(
+                "{} {verb} {OUTSIDE} with it, and can read and change whatever you can",
+                listed(&runs)
+            ));
+        } else if !runs.is_empty() {
+            does.push(format!("runs {}", listed(&runs)));
+        }
+        for (verb, is_wanted) in [("deletes", true), ("changes", false)] {
+            let parts = by_mode.iter().map(|(index, _)| &judged[*index]);
+            let files = self.files_of(mode, parts, is_wanted);
+            if !files.is_empty() {
+                does.push(format!("{verb} {}", listed(&files)));
+            }
+        }
+        // A comma where one of them has an "and" in it.
+        let does = match does.as_slice() {
+            [start @ .., last] if runs.len() > 1 && !start.is_empty() => {
+                format!("{}, and {last}", start.join(", "))
+            }
+            all => listed(all),
+        };
+        if told.is_empty() {
+            return format!("this command {does}, {BY_MODE}");
+        }
+        told.extend((!does.is_empty()).then(|| format!("it also {does}")));
+        match told.as_slice() {
+            [only] => only.clone(),
+            all => all.iter().map(|text| sentence(text)).collect::<Vec<_>>().join(" "),
+        }
+    }
+
+    /// Code of these parts could do anything, and no reason has named it.
+    fn runs_besides(self, judged: &[Judged], is_told: impl Fn(usize) -> bool) -> Vec<String> {
+        let starts_another =
+            |index: usize| judged.iter().any(|part| part.outer.is_some_and(|(outer, _)| outer == index));
+        let mut names: Vec<Code> = Vec::new();
+        for (index, part) in judged.iter().enumerate() {
+            let runs_code =
+                part.effect == Effect::Unsure && part.why != GOES_ONLINE && !part.words.is_empty();
+            let has_more = runs_code && !deletes(part) && !self.leaves(part);
+            let name = code_of(part);
+            if has_more && !is_told(index) && !starts_another(index) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let shown = names.iter().map(|name| match name {
+            Code::In(language) => format!("{language} code"),
+            Code::Command(name) => format!("`{}`", both_ends(name)),
+        });
+        counted(names.len(), without_twins(shown.collect(), usize::MAX), "program")
+    }
+
+    /// The files about which the mode asks, as they are written.
+    fn files_of<'a>(
+        self,
+        mode: PermissionMode,
+        parts: impl Iterator<Item = &'a Judged>,
+        deleted: bool,
+    ) -> Vec<String> {
+        let mut names: Vec<&str> = Vec::new();
+        for part in parts {
+            for file in part.files.iter().filter(|file| file.writes && file.via != Via::Perhaps) {
+                let is_deleted = file.via == Via::Argument && deletes(part);
+                let is_asked = is_deleted == deleted && self.file(mode, file, None).level == Answer::Ask;
+                if is_asked && !names.contains(&&*file.shown) {
+                    names.push(&file.shown);
+                }
+            }
+        }
+        // One more can stand there itself.
+        let most = if names.len() == NAMES + 1 { NAMES + 1 } else { NAMES };
+        let shown = names.iter().map(|name| as_a_name(name)).collect();
+        counted(names.len(), without_twins(shown, most), "file")
+    }
+}
+
+const OUTSIDE: &str = "outside the sandbox";
+
+/// What runs beside the parts that need a yes: `Python code`, or a command by its name: `make`, `npm test`.
+#[derive(PartialEq)]
+enum Code {
+    In(&'static str),
+    Command(String),
+}
+
+fn code_of(part: &Judged) -> Code {
+    const LANGUAGES: [(&str, &str); 10] = [
+        ("python", "Python"),
+        ("pypy", "Python"),
+        ("ipython", "Python"),
+        ("node", "JavaScript"),
+        ("ruby", "Ruby"),
+        ("perl", "Perl"),
+        ("php", "PHP"),
+        ("lua", "Lua"),
+        ("Rscript", "R"),
+        ("osascript", "AppleScript"),
+    ];
+    let program = part.path.first().map_or("", |program| program.rsplit('/').next().unwrap_or(program));
+    // `python3.12`
+    let program = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if let Some((_, language)) = LANGUAGES.iter().find(|(name, _)| *name == program) {
+        return Code::In(language);
+    }
+    let count = part.named_by.unwrap_or(1).clamp(1, 3).min(part.words.len());
+    Code::Command(part.words[..count].iter().map(shown_word).collect::<Vec<_>>().join(" "))
+}
+
+/// The first `most` of them. Two that were cut to the same letters look like one, so only one of them stays, and
+/// whoever calls this counts the others.
+fn without_twins(shown: Vec<String>, most: usize) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for text in shown {
+        if kept.len() < most && !kept.contains(&text) {
+            kept.push(text);
+        }
+    }
+    kept
+}
+
+/// With how many there are besides: `2 more files`.
+fn counted(all: usize, mut kept: Vec<String>, what: &str) -> Vec<String> {
+    match all - kept.len() {
+        0 => {}
+        1 => kept.push(format!("1 more {what}")),
+        more => kept.push(format!("{more} more {what}s")),
+    }
+    kept
+}
+
+/// The beginning and the end of what is too long for a sentence: names differ at their end.
+fn both_ends(text: &str) -> String {
+    const START: usize = 30;
+    const END: usize = 29;
+    let line = text.lines().next().unwrap_or_default();
+    let more = if line.len() == text.len() { "" } else { "…" };
+    let letters: Vec<char> = line.chars().collect();
+    if letters.len() <= START + END + 1 {
+        return format!("{line}{more}");
+    }
+    let (start, end) = (&letters[..START], &letters[letters.len() - END..]);
+    format!("{}…{}{more}", start.iter().collect::<String>(), end.iter().collect::<String>())
+}
+
+/// A name can hold words that read like ours. Then it stands in quotes.
+fn as_a_name(name: &str) -> String {
+    let is_plain = |c: char| c.is_alphanumeric() || "/._-~@+=:%#*?[]{}()$…".contains(c);
+    let name = both_ends(name);
+    if name.chars().all(is_plain) { name } else { format!("'{name}'") }
+}
+
+/// `a, b and c`
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [start @ .., last] => format!("{} and {last}", start.join(", ")),
+    }
+}

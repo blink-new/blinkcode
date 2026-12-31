@@ -186,19 +186,28 @@ impl System {
     }
 
     pub fn size(&self) -> (usize, usize) {
-        // SAFETY: the pointer is to a live value.
-        let size = unsafe {
-            let mut info = std::mem::zeroed::<CONSOLE_SCREEN_BUFFER_INFO>();
-            let result = GetConsoleScreenBufferInfo(handle(STD_OUTPUT_HANDLE), &raw mut info);
-            (result != 0).then(|| {
-                let window = info.srWindow;
-                let cells =
-                    |from: i16, to: i16| usize::try_from(i32::from(to) - i32::from(from) + 1).unwrap_or(0);
-                (cells(window.Left, window.Right), cells(window.Top, window.Bottom))
-            })
-        };
-        super::or_default_size(size)
+        size()
     }
+}
+
+fn size() -> (usize, usize) {
+    // SAFETY: the pointer is to a live value.
+    let size = unsafe {
+        let mut info = std::mem::zeroed::<CONSOLE_SCREEN_BUFFER_INFO>();
+        let result = GetConsoleScreenBufferInfo(handle(STD_OUTPUT_HANDLE), &raw mut info);
+        (result != 0).then(|| {
+            let window = info.srWindow;
+            let cells =
+                |from: i16, to: i16| usize::try_from(i32::from(to) - i32::from(from) + 1).unwrap_or(0);
+            (cells(window.Left, window.Right), cells(window.Top, window.Bottom))
+        })
+    };
+    super::or_default_size(size)
+}
+
+/// How wide the terminal is that plain lines go to.
+pub fn columns() -> usize {
+    size().0
 }
 
 /// As in `unix.rs`.

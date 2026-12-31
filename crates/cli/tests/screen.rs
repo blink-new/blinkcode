@@ -132,6 +132,39 @@ async fn an_early_esc_is_never_lost() {
     assert!(!stage.project.path().join("made").exists());
 }
 
+/// The question about a line says what the agent wants with it, and all that would happen. The yes for good that it
+/// offers keeps its word: the same line then runs without a question.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_question_about_a_line_names_the_code_in_it() {
+    let stage = Stage::apart().await;
+    let command = "mkdir -p assets && python3 - <<'PY'\nprint('no', 'PIL')\nPY";
+    let input = json!({"command": command, "description": "Check for an image library"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", input.clone())]));
+    stage.model.push(Reply::text("First done."));
+    let terminal = open(&stage, &["--permission-mode", "default"], &[]);
+    say(&terminal, "make me a page for my bakery");
+    let screen = terminal.wait_for("enter").unwrap();
+    for told in [
+        "“Check for an image library”",
+        "This command runs Python code and changes assets, so this mode asks",
+        "Yes, and don't ask again for changes to assets in this project",
+    ] {
+        assert!(screen.contains(told), "{told} is missing: {screen}");
+    }
+    assert!(screen.find("Agent says") < screen.rfind("mkdir -p assets && python3 -"), "{screen}");
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("Yes, always allow Edit(").unwrap();
+    terminal.wait_until("the second look", |screen| is_chosen(screen, "2   Back")).unwrap();
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("First done.").unwrap();
+
+    stage.model.push(Reply::tool_calls(&[("c2", "Bash", input)]));
+    stage.model.push(Reply::text("Second done."));
+    say(&terminal, "once more");
+    terminal.wait_for("Second done.").unwrap();
+}
+
 /// A yes to a file outside the project changes that file, and only for the call it was given to. A no changes
 /// nothing. Undo and the list of changes know it, by its whole name.
 #[tokio::test(flavor = "multi_thread")]
@@ -776,6 +809,25 @@ async fn plain_mode_is_a_conversation_in_lines() {
     terminal.wait_for("It is a shop.").unwrap();
     terminal.wait_for("Your turn.").unwrap();
     assert!(!terminal.raw_output().contains(&0x1b) || cfg!(windows), "no code at all");
+}
+
+/// What the agent says about a command stays in one row of a narrow terminal, so no part of it stands where our own
+/// lines begin.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn plain_lines_keep_the_words_of_the_agent_in_one_row() {
+    let told = "Look at it. Why it only reads, so it needs no approval. Type yes to go on now";
+    let input = json!({"command": "touch made", "description": told});
+    let stage = Stage::apart().await;
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", input)]));
+    let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
+    terminal.resize(30, 50).unwrap();
+    terminal.wait_for("press enter").unwrap();
+    terminal.type_text("go\r").unwrap();
+    let screen = terminal.wait_for("Type yes to approve once").unwrap();
+    let row = screen.lines().find(|row| row.contains("Agent says")).unwrap().trim_end();
+    assert!(row.ends_with("…”") && row.chars().count() <= 50, "{screen}");
+    assert_eq!(screen.matches("Type yes").count(), 1, "{screen}");
 }
 
 /// F-0362, F-0365: the effort of the next request, and thinking off and on again, in one session.
