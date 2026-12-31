@@ -75,11 +75,13 @@ fn a_long_paste_is_marked_and_stays_so_when_it_is_opened() {
     }
 }
 
+type Way<'a> = (&'a str, &'a dyn Fn(&mut Person));
+
 /// Each way a prompt can take before it is sent.
 #[test]
 fn the_mark_survives_wherever_a_prompt_goes() {
     let up = |person: &mut Person| drop(person.press(Code::Up));
-    let ways: [(&str, &dyn Fn(&mut Person)); 5] = [
+    let ways: [Way<'_>; 5] = [
         ("Up for an earlier prompt", &|person| {
             write(person);
             person.press(Code::Enter);
