@@ -43,7 +43,7 @@ use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
 use draft::{Draft, Handles};
-pub use facts::{brings_filters, run_git};
+pub use facts::{needs_trust, run_git};
 use ground::Ground;
 pub use live::Live;
 use own_providers::other_provider;

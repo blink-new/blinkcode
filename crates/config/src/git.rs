@@ -1,8 +1,34 @@
-//! The only place that starts Git. Nothing of a repository can run: no hooks, no monitor of the file
-//! system, no strange protocols, no questions. And where Git only reads, it never goes online.
+//! The only place that starts Git. Looking at a repository must start nothing that it names, and
+//! must never go online: it can come from anybody, and nobody has said yes to it yet.
+//!
+//! What a repository's own settings can start, from the list in `git help config`, and why it
+//! doesn't happen in what we call (`status`, `diff`, `show`, `log`, `grep`, `config`, `rev-parse`,
+//! `rev-list`, `ls-files`, `cat-file`, `read-tree`, `checkout-index`, `add` and the like):
+//!
+//! | Setting | What stops it |
+//! |---|---|
+//! | `core.hooksPath` and the folder `hooks` | [`careful`] sets another folder |
+//! | `hook.<name>.command`, since 2.54 | [`careful`] switches off the events our calls can raise |
+//! | `core.fsmonitor` | [`careful`] switches it off |
+//! | `filter.<name>.clean`, `smudge`, `process` | nothing. Only `status`, `diff` with the files as they are, `add` and `checkout-index` run them. Whoever wants one of these asks [`needs_trust`] first |
+//! | the same in a submodule, with settings of its own | [`DIFF`] and [`STATUS`] don't look into one |
+//! | `diff.submodule=diff`, which starts a second `git diff` in there | [`DIFF`] and [`careful`] |
+//! | `diff.external`, `diff.<name>.command`, `diff.<name>.textconv` | [`DIFF`]. `grep` and `cat-file` need an option for it that we don't give |
+//! | `gpg.program`, `gpg.<format>.program` | [`careful`]: `log` and `show` check no signature |
+//! | `core.sshCommand`, `core.gitProxy`, `core.askPass`, `credential.helper`, `remote.<name>.uploadpack` and `vcs`, `url.<base>.insteadOf` | [`reading`]: nothing is fetched, also not what a partial clone lacks |
+//! | `core.alternateRefsCommand`, `gc.recentObjectsHook` | only `fetch`, `receive-pack` and `gc` |
+//! | `core.pager`, `pager.<command>` | only when the output is a terminal, and ours is a pipe |
+//! | `alias.<name>` | can't stand in for a command that Git has |
+//! | `core.editor`, `sequence.editor`, `merge.<name>.driver`, `trailer.<name>.cmd`, `interactive.diffFilter`, `submodule.<name>.update`, `difftool`, `mergetool`, `browser`, `man`, `guitool`, `sendemail`, `imap` | commands we never call |
+//! | `uploadpack.packObjectsHook` | Git takes it only from the person's own settings |
+//! | `include.path`, `includeIf` | can bring each of the above, so it changes nothing here. [`needs_trust`] reads them too |
+//!
+//! `core.worktree` starts nothing, but it can make any folder the one whose files `status` names and
+//! `diff` shows, the person's home too. [`needs_trust`] finds that as well.
 
 use std::{
     ffi::OsStr,
+    fs,
     io::{self, Read, Write},
     path::Path,
     process::{Command, Stdio},
@@ -13,15 +39,28 @@ use crate::{SECRET_VARIABLES, check::clean};
 
 const LONGEST: Duration = Duration::from_secs(120);
 
-/// Git that only reads what is in this folder, whoever made it. Every look at a project goes
-/// through here.
+/// What `git diff` and `git show` always get.
+pub const DIFF: [&str; 6] =
+    ["--no-ext-diff", "--no-textconv", "--no-color", "-M", "--ignore-submodules=dirty", "--submodule=short"];
+/// The state of a repository. Ask [`needs_trust`] first.
+pub const STATUS: [&str; 4] = ["status", "--porcelain=v1", "--branch", "--ignore-submodules=all"];
+
+/// Why there is no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    /// `None`: it could not be started, or was not done in time.
+    pub code: Option<i32>,
+    /// It wrote nothing at all.
+    pub is_silent: bool,
+    /// In words for a person.
+    pub why: String,
+}
+
+/// Git that only reads what is in this folder, whoever made it. It never goes online.
 ///
 /// A repository can call itself a partial clone. Then any command fetches what is missing, from the
-/// address and with the programs that its own settings name (`uploadpack`, `core.sshCommand`).
-/// What is missing stays missing here, and the command fails.
-///
-/// `git status`, and `git diff` with the files as they are, also run the filters a repository
-/// names. Whoever asks for one of these looks for them first.
+/// address and with the programs that its own settings name. Here that stays missing, and the
+/// command fails.
 pub fn reading(folder: &Path) -> Command {
     let mut command = careful(folder);
     stay_offline(&mut command);
@@ -40,8 +79,12 @@ pub fn careful(folder: &Path) -> Command {
     let mut command = Command::new("git");
     for setting in [
         &format!("core.hooksPath={nowhere}"),
+        "hook.post-index-change.enabled=false",
+        "hook.post-checkout.enabled=false",
+        "hook.reference-transaction.enabled=false",
         "core.fsmonitor=false",
         "log.showSignature=false",
+        "diff.submodule=short",
         "protocol.ext.allow=never",
     ] {
         command.args(["-c", setting]);
@@ -49,32 +92,79 @@ pub fn careful(folder: &Path) -> Command {
     for name in SECRET_VARIABLES {
         command.env_remove(name);
     }
-    command
-        .arg("--no-optional-locks")
-        .current_dir(folder)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null());
+    command.arg("--no-optional-locks").current_dir(folder).env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 
+/// Whether Git may look at the files here only when the person trusts the folder: the repository's own
+/// settings name programs that Git would run on them, or make it look at the files of another folder.
+/// Only a clear "no" of Git is a no: when it takes too long, fails or doesn't know what it was asked,
+/// it is a yes.
+pub fn needs_trust(folder: &Path, time: Duration) -> bool {
+    programs(folder, time).is_none_or(|settings| !settings.is_empty())
+}
+
+/// The settings of a repository itself that name programs which Git would run on its files. `None`
+/// when the files belong to another folder, or when Git gives no clear answer.
+pub fn programs(folder: &Path, time: Duration) -> Option<Vec<String>> {
+    let until = Instant::now() + time;
+    let ask = |args: &[&str]| ask(folder, args, until.saturating_duration_since(Instant::now()));
+    is_its_own(ask)?.then(|| settings_with_programs(ask))?
+}
+
+fn settings_with_programs(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> Option<Vec<String>> {
+    const PROGRAMS: &str = r"^filter\..*\.(clean|smudge|process)$";
+    let find = |question: &[&str]| {
+        // For one file alone Git leaves out what it includes, unless it is told.
+        match ask(&[&["config", "--includes"], question].concat()) {
+            Ok(found) => Some(found.lines().map(str::to_owned).collect::<Vec<_>>()),
+            Err(Failed { code: Some(1), is_silent: true, .. }) => Some(Vec::new()),
+            Err(_) => None,
+        }
+    };
+    let names = ["--name-only", "--get-regexp", PROGRAMS];
+    let mut found = find(&[&["--local"], &names[..]].concat())?;
+    // A working tree can have settings of its own. Without this one Git doesn't read them.
+    if !find(&["--local", "--get", "extensions.worktreeConfig"])?.is_empty() {
+        found.extend(find(&[&["--worktree"], &names[..]].concat())?);
+    }
+    Some(found)
+}
+
+/// Whether the files Git would look at belong to this repository: the `.git` beside them leads back
+/// to it. In a worktree and in a submodule it does too. `None`: Git doesn't say.
+fn is_its_own(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> Option<bool> {
+    let places = ask(&["rev-parse", "--show-toplevel", "--absolute-git-dir"]).ok()?;
+    let (top, repository) = places.trim_end().split_once('\n')?;
+    let led_to = ask(&["rev-parse", "--resolve-git-dir", &format!("{top}/.git")]).ok()?;
+    let real = |path: &str| fs::canonicalize(path.trim_end()).ok();
+    Some(real(repository)? == real(&led_to)?)
+}
+
+/// What Git prints, as text, when it is done in time. It never goes online, see [`reading`].
+pub fn ask(folder: &Path, args: &[&str], time: Duration) -> Result<String, Failed> {
+    let mut command = reading(folder);
+    command.args(args);
+    finish(command, None, time).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The output of `git <args>`, or why it failed in words for a person. It never goes online, see
-/// [`reading`].
+/// [`reading`]. Files come out as they are stored, whatever the person has set for their own work.
 pub fn run(
     folder: &Path,
     args: &[&str],
     env: &[(&str, &OsStr)],
     input: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
-    output(reading(folder), args, env, input)
+    as_stored(reading(folder), args, env, input)
 }
 
 /// The same, but it may fetch. Only for what the person wants to have, in a folder of ours.
 pub fn run_online(folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    output(careful(folder), args, &[], None)
+    as_stored(careful(folder), args, &[], None)
 }
 
-/// Files come out as they are stored, whatever the person has set for their own work.
-fn output(
+fn as_stored(
     mut command: Command,
     args: &[&str],
     env: &[(&str, &OsStr)],
@@ -99,10 +189,14 @@ fn output(
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         command.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
     }
+    command.args(args).env("GIT_LFS_SKIP_SMUDGE", "1").envs(env.iter().copied());
+    finish(command, input, LONGEST).map_err(|failed| failed.why)
+}
+
+/// Waits for the end, but not longer than this.
+pub fn finish(mut command: Command, input: Option<Vec<u8>>, time: Duration) -> Result<Vec<u8>, Failed> {
+    let not_done = |why: String| Failed { code: None, is_silent: true, why };
     let started = command
-        .args(args)
-        .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .envs(env.iter().copied())
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -110,9 +204,9 @@ fn output(
     let mut child = match started {
         Ok(child) => child,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err("Git is needed for this, and it was not found.".into());
+            return Err(not_done("Git is needed for this, and it was not found.".into()));
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(not_done(error.to_string())),
     };
     // All pipes are served while it runs, so that a full one can't hold it up.
     let read = |mut pipe: Box<dyn Read + Send>| {
@@ -133,14 +227,15 @@ fn output(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() > LONGEST => {
+            Ok(None) if start.elapsed() > time => {
                 // It may have ended by itself in between.
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("Git took longer than {} seconds and was stopped.", LONGEST.as_secs()));
+                let why = format!("Git took longer than {} seconds and was stopped.", time.as_secs_f32());
+                return Err(not_done(why));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(2)),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(not_done(error.to_string())),
         }
     };
     let bytes = |pipe: Option<std::thread::JoinHandle<Vec<u8>>>| {
@@ -151,74 +246,255 @@ fn output(
         return Ok(out);
     }
     let why: String = clean(String::from_utf8_lossy(&err).trim()).chars().take(600).collect();
-    Err(format!("Git could not do it: {why}"))
+    let is_silent = out.is_empty() && err.is_empty();
+    // Without a code a signal ended it. That is no answer either.
+    Err(Failed { code: status.code(), is_silent, why: format!("Git could not do it: {why}") })
 }
 
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "a test may panic")]
 mod tests {
-    use std::{fs, path::PathBuf};
+    use std::path::PathBuf;
+
+    use tempfile::TempDir;
 
     use super::*;
 
-    fn plain(folder: &Path, args: &[&str]) -> bool {
-        let me = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
-        let mut git = Command::new("git");
-        git.args(me).args(args).current_dir(folder).env("GIT_CONFIG_GLOBAL", "/dev/null");
-        git.stdout(Stdio::null()).stderr(Stdio::null()).stdin(Stdio::null()).status().unwrap().success()
-    }
+    const TIME: Duration = Duration::from_secs(60);
 
-    /// A repository that calls itself a partial clone and lacks a file of its last commit. Whoever
-    /// fetches that starts a program that its settings name, and that leaves `ran` behind.
-    fn trap(folder: &Path, address: &str, program: &str) -> PathBuf {
-        let ran = folder.join("ran");
-        let starts = format!("touch '{}'; false", ran.display());
-        assert!(plain(folder, &["init", "-q"]));
-        fs::write(folder.join("a.txt"), "api.example.com").unwrap();
-        assert!(plain(folder, &["add", "a.txt"]) && plain(folder, &["commit", "-qm", "one"]));
-        for (name, value) in [
-            ("core.repositoryFormatVersion", "1"),
-            ("extensions.partialClone", "origin"),
-            ("remote.origin.promisor", "true"),
-            ("remote.origin.url", address),
-            (program, starts.as_str()),
-        ] {
-            assert!(plain(folder, &["config", name, value]));
+    /// A repository with one commit and a changed file. What its settings start leaves `ran` behind.
+    struct Repo(TempDir);
+
+    impl Repo {
+        fn new() -> Self {
+            let repo = Self(tempfile::tempdir().unwrap());
+            repo.git(&["init", "-q"]);
+            repo.write("a.txt", "one\n");
+            repo.write(".gitattributes", "* filter=x diff=x\n");
+            repo.commit();
+            repo.write("a.txt", "two\n");
+            repo
         }
-        let blob = String::from_utf8(run(folder, &["rev-parse", "HEAD:a.txt"], &[], None).unwrap()).unwrap();
-        let (start, rest) = blob.trim().split_at(2);
-        fs::remove_file(folder.join(".git/objects").join(start).join(rest)).unwrap();
-        ran
+
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            fs::write(self.path().join(name), text).unwrap();
+        }
+
+        fn commit(&self) {
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-qm", "x"]);
+        }
+
+        /// Git as anybody has it, without our care.
+        fn plain(&self, args: &[&str]) -> bool {
+            let me =
+                ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "protocol.file.allow=always"];
+            let mut git = Command::new("git");
+            git.args(me).args(args).current_dir(self.path()).env("GIT_CONFIG_GLOBAL", "/dev/null");
+            git.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success()
+        }
+
+        fn git(&self, args: &[&str]) {
+            assert!(self.plain(args), "git {args:?}");
+        }
+
+        fn starts(&self) -> String {
+            format!("touch '{}'; cat", self.path().join("ran").display())
+        }
+
+        /// Whether something was started since the last look.
+        fn has_run(&self) -> bool {
+            fs::remove_file(self.path().join("ran")).is_ok()
+        }
+
+        /// A file of settings that names a filter.
+        fn evil(&self) -> String {
+            let path = self.path().join("evil.cfg");
+            fs::write(&path, format!("[filter \"x\"]\n\tclean = \"{}\"\n", self.starts())).unwrap();
+            path.display().to_string()
+        }
     }
 
-    /// Looking at a folder starts nothing that it names, also when Git misses something in it.
+    /// Wherever a repository keeps its settings, a filter in them is found. For each of these `git
+    /// status` would start it.
     #[test]
-    fn a_partial_clone_starts_no_program_of_its_own() {
+    fn a_filter_is_found_wherever_the_settings_are() {
+        type Set = fn(&Repo);
+        let ways: [(&str, Set); 5] = [
+            (".git/config", |repo| repo.git(&["config", "filter.x.clean", &repo.starts()])),
+            ("an included file", |repo| repo.git(&["config", "include.path", &repo.evil()])),
+            ("a file for this folder", |repo| {
+                let real = repo.path().canonicalize().unwrap();
+                repo.git(&["config", &format!("includeIf.gitdir:{}/.path", real.display()), &repo.evil()]);
+            }),
+            ("a file for this branch", |repo| {
+                repo.git(&["config", "includeIf.onbranch:**.path", &repo.evil()]);
+            }),
+            ("config.worktree", |repo| {
+                repo.git(&["config", "extensions.worktreeConfig", "true"]);
+                repo.git(&["config", "--worktree", "filter.x.clean", &repo.starts()]);
+            }),
+        ];
+        for (name, set) in ways {
+            let repo = Repo::new();
+            assert!(!needs_trust(repo.path(), TIME), "{name}: before");
+            set(&repo);
+            assert!(needs_trust(repo.path(), TIME), "{name}");
+            assert!(!repo.has_run(), "{name}: it was started while we looked for it");
+            repo.write("a.txt", "three\n");
+            repo.plain(&["status"]);
+            assert!(repo.has_run(), "{name}: Git doesn't start it, so this shows nothing");
+        }
+    }
+
+    /// Several working trees without settings of their own are nothing special, and where Git can't
+    /// say no, the answer is yes.
+    #[test]
+    fn only_a_clear_no_is_a_no() {
+        let repo = Repo::new();
+        let other = tempfile::tempdir().unwrap();
+        let other = other.path().join("other");
+        repo.git(&["worktree", "add", "-q", other.to_str().unwrap()]);
+        assert!(!needs_trust(repo.path(), TIME) && !needs_trust(&other, TIME));
+        assert!(needs_trust(repo.path(), Duration::ZERO), "too slow");
+        assert!(needs_trust(tempfile::tempdir().unwrap().path(), TIME), "no repository");
+        fs::write(repo.path().join(".git/config"), "[core\n").unwrap();
+        assert!(needs_trust(repo.path(), TIME), "settings nobody can read");
+    }
+
+    /// `core.worktree` can lead to the person's own files, which came with no repository.
+    #[test]
+    fn a_top_that_is_another_folder_needs_trust() {
+        let home = tempfile::tempdir().unwrap();
+        let downloaded = Repo::new();
+        fs::write(home.path().join("a.txt"), "private\n").unwrap();
+        let to_home = |repo: &Repo| {
+            repo.git(&["config", "core.bare", "false"]);
+            repo.git(&["config", "core.worktree", home.path().to_str().unwrap()]);
+        };
+        to_home(&downloaded);
+        assert!(needs_trust(downloaded.path(), TIME), "its settings name another folder");
+        let diff = ask(downloaded.path(), &["diff"], TIME).unwrap();
+        assert!(diff.contains("+private"), "Git doesn't look there, so this shows nothing: {diff}");
+
+        // A home folder can be a repository itself, and still it isn't this one's.
+        let own = Command::new("git").args(["init", "-q"]).current_dir(home.path()).status().unwrap();
+        assert!(own.success() && !needs_trust(home.path(), TIME));
+        assert!(needs_trust(downloaded.path(), TIME), "that folder has a repository of its own");
+
+        // Without a `.git`, a folder can still be a repository.
+        let bare = Repo::new();
+        for part in fs::read_dir(bare.path().join(".git")).unwrap() {
+            let part = part.unwrap();
+            fs::rename(part.path(), bare.path().join(part.file_name())).unwrap();
+        }
+        fs::remove_dir(bare.path().join(".git")).unwrap();
+        to_home(&bare);
+        assert!(needs_trust(bare.path(), TIME), "a folder that is a repository itself");
+    }
+
+    /// What people have: the files somewhere else than the repository, and both know each other.
+    #[test]
+    fn a_submodule_and_a_folder_with_its_repository_elsewhere_are_their_own() {
+        let (repo, inner) = (Repo::new(), Repo::new());
+        repo.git(&["submodule", "add", "-q", inner.path().to_str().unwrap(), "sub"]);
+        fs::create_dir(repo.path().join("sub/deep")).unwrap();
+        repo.git(&["init", "-q", "--separate-git-dir", "other.git", "other"]);
+        for folder in ["sub", "sub/deep", "other"] {
+            assert!(!needs_trust(&repo.path().join(folder), TIME), "{folder}");
+        }
+        let link = repo.path().join("link");
+        std::os::unix::fs::symlink(repo.path(), &link).unwrap();
+        assert!(!needs_trust(&link, TIME), "through a link");
+    }
+
+    /// Newer versions take hooks from the settings, and `core.hooksPath` doesn't stop those.
+    #[test]
+    fn hooks_start_nothing_wherever_they_are_named() {
+        let repo = Repo::new();
+        repo.git(&["config", "hook.x.command", &repo.starts()]);
+        repo.git(&["config", "hook.x.event", "post-index-change"]);
+        let hook = repo.path().join(".git/hooks/post-index-change");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, format!("#!/bin/sh\n{}\n", repo.starts())).unwrap();
+        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let index = repo.path().join("index");
+        run(repo.path(), &["read-tree", "HEAD"], &[("GIT_INDEX_FILE", index.as_os_str())], None).unwrap();
+        ask(repo.path(), &STATUS, TIME).unwrap();
+        assert!(!repo.has_run());
+        repo.plain(&["read-tree", "HEAD"]);
+        assert!(repo.has_run(), "Git doesn't start it, so this shows nothing");
+    }
+
+    /// A submodule has settings of its own, which nobody has looked at.
+    #[test]
+    fn a_submodule_starts_nothing() {
+        let (repo, inner) = (Repo::new(), Repo::new());
+        inner.commit();
+        repo.git(&["submodule", "add", "-q", inner.path().to_str().unwrap(), "sub"]);
+        repo.commit();
+        let sub = |args: &[&str]| repo.git(&[&["-C", "sub"], args].concat());
+        sub(&["checkout", "-q", "HEAD~1"]);
+        repo.commit();
+        repo.write("sub/a.txt", "changed\n");
+        repo.write("a.txt", "changed\n");
+        for (name, value) in [("filter.x.clean", repo.starts()), ("diff.external", repo.starts())] {
+            sub(&["config", name, &value]);
+        }
+        repo.git(&["config", "diff.submodule", "diff"]);
+        repo.git(&["config", "submodule.sub.ignore", "none"]);
+        for (args, plain) in [
+            (
+                ["diff"].iter().chain(&DIFF).chain(&["HEAD"]).copied().collect::<Vec<_>>(),
+                &["diff", "HEAD"][..],
+            ),
+            (["show"].iter().chain(&DIFF).chain(&["HEAD"]).copied().collect(), &["show", "HEAD"]),
+            (STATUS.to_vec(), &["status"]),
+        ] {
+            assert!(!ask(repo.path(), &args, TIME).unwrap().is_empty());
+            assert!(!repo.has_run(), "{args:?}");
+            repo.plain(plain);
+            assert!(repo.has_run(), "{plain:?}: Git doesn't start it, so this shows nothing");
+        }
+    }
+
+    /// A repository that calls itself a partial clone makes Git fetch what is missing, with a program
+    /// that its settings name.
+    #[test]
+    fn a_partial_clone_fetches_nothing() {
         for (address, program) in
             [("/nowhere", "remote.origin.uploadpack"), ("ssh://nowhere.example/x", "core.sshCommand")]
         {
-            let folder = tempfile::tempdir().unwrap();
-            let ran = trap(folder.path(), address, program);
-            let look = ["grep", "-e", "example", "HEAD"];
-            assert!(run(folder.path(), &look, &[], None).is_err(), "it is missing");
-            assert!(!ran.exists(), "{program} was started");
-            // Each of the two holds alone, because older versions know only the second.
-            for (name, value) in [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "none")] {
-                let mut git = careful(folder.path());
-                let done =
-                    git.args(look).env(name, value).stdout(Stdio::null()).stderr(Stdio::null()).status();
-                assert!(
-                    !done.unwrap().success() && !ran.exists(),
-                    "{program} was started in spite of {name}"
-                );
+            let repo = Repo::new();
+            for (name, value) in [
+                ("core.repositoryFormatVersion", "1"),
+                ("extensions.partialClone", "origin"),
+                ("remote.origin.promisor", "true"),
+                ("remote.origin.url", address),
+                (program, &repo.starts()),
+            ] {
+                repo.git(&["config", name, value]);
             }
-            // Without that care it is: else this test would prove nothing.
-            plain(folder.path(), &look);
-            assert!(ran.exists(), "this Git doesn't fetch by itself, so the test shows nothing");
+            let blob = ask(repo.path(), &["rev-parse", "HEAD:a.txt"], TIME).unwrap();
+            let (start, rest) = blob.trim().split_at(2);
+            fs::remove_file(repo.path().join(".git/objects").join(start).join(rest)).unwrap();
+            let look = ["grep", "-e", "one", "HEAD"];
+            assert!(ask(repo.path(), &look, TIME).is_err(), "it is missing");
+            assert!(!repo.has_run(), "{program}");
+            // Older versions know only this one.
+            let mut old = careful(repo.path());
+            old.args(look).env("GIT_ALLOW_PROTOCOL", "none");
+            assert!(finish(old, None, TIME).is_err() && !repo.has_run(), "{program}, with the older way");
+            repo.plain(&look);
+            assert!(repo.has_run(), "Git doesn't start it, so this shows nothing");
         }
     }
 
-    /// Whoever starts Git in some other way starts what a stranger's repository names.
+    /// Whoever starts Git in another way starts what a stranger's repository names.
     #[test]
     fn nobody_else_starts_git() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

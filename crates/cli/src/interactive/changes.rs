@@ -2,9 +2,10 @@
 
 use std::{fs, path::Path, time::Duration};
 
+use blinkcode_config::git::DIFF;
 use blinkcode_tui::Since;
 
-use crate::session::{brings_filters, run_git};
+use crate::session::{needs_trust, run_git};
 
 /// A person waits for it, and a large repository may take a moment.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -29,9 +30,11 @@ async fn find(folder: &Path, since: &Since) -> Result<String, String> {
             "This folder isn't in a Git repository. /diff turn shows the edits of the last turn".into()
         );
     };
-    if brings_filters(folder).await {
+    if needs_trust(folder, PATIENCE).await {
         return Err(
-            "This repository's own settings run programs on every file, so its changes aren't shown".into()
+            "This repository's own settings run programs on every file, or lead to the files of another \
+             folder, so its changes aren't shown"
+                .into(),
         );
     }
     let from = match since {
@@ -40,9 +43,8 @@ async fn find(folder: &Path, since: &Since) -> Result<String, String> {
         _ if git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_none() => EMPTY_TREE.to_owned(),
         _ => "HEAD".to_owned(),
     };
-    let diff = ["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
-    let of_what = ["--ignore-submodules=dirty", &from, "--"];
-    let Some(mut text) = git(folder, &[&diff[..], &of_what].concat()).await else {
+    let diff = [&["-c", "core.quotepath=false", "diff"], &DIFF[..], &[&from, "--"]].concat();
+    let Some(mut text) = git(folder, &diff).await else {
         return Err("Git gave no answer".into());
     };
     let top = Path::new(top.trim_end_matches(['\n', '\r']));

@@ -5,9 +5,10 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    process::Stdio,
     time::{Duration, Instant, SystemTime},
 };
+
+use blinkcode_config::git;
 
 use crate::{Does, File, Git, Host, Is, Made, Place, Remote, Said, Script};
 
@@ -39,7 +40,7 @@ impl Look {
     pub fn new(project: impl Into<PathBuf>, home: Option<PathBuf>, temporary: Vec<PathBuf>) -> Self {
         let project = project.into();
         Self {
-            head: git(&project, &["rev-parse", "--verify", "-q", "HEAD"]).map(|head| head.trim().to_owned()),
+            head: ask(&project, &["rev-parse", "--verify", "-q", "HEAD"]).map(|head| head.trim().to_owned()),
             remotes: remotes(&project),
             names: names(&project),
             began: SystemTime::now(),
@@ -166,7 +167,7 @@ impl Look {
     /// says nothing about the project.
     fn file_that_names(&self, host: &str) -> Option<String> {
         let commit = self.head.as_deref()?;
-        let found = git(&self.project, &["grep", "-IF", "--max-count=20", "-e", host, commit])?;
+        let found = ask(&self.project, &["grep", "-IF", "--max-count=20", "-e", host, commit])?;
         found.lines().find_map(|line| {
             let (file, text) = line.strip_prefix(commit)?.strip_prefix(':')?.split_once(':')?;
             names_host(&text.to_lowercase(), host).then(|| file.to_owned())
@@ -181,8 +182,8 @@ impl Look {
         let branch = head.split("...").next()?.split(' ').next()?;
         let branch = (!head.starts_with("HEAD (no branch)") && !head.starts_with("No commits"))
             .then(|| branch.to_owned());
-        let unpushed = git(&self.project, &["rev-list", "--count", "HEAD", "--not", "--remotes"]);
-        let main = git(&self.project, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        let unpushed = ask(&self.project, &["rev-list", "--count", "HEAD", "--not", "--remotes"]);
+        let main = ask(&self.project, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
             .and_then(|name| Some(name.trim().split_once('/')?.1.to_owned()))
             .or_else(|| {
                 ["main", "master"].into_iter().find(|name| self.names.contains(*name)).map(str::to_owned)
@@ -244,7 +245,7 @@ fn is_local(host: &str) -> bool {
 
 fn remotes(project: &Path) -> Vec<Remote> {
     let listed =
-        git(project, &["config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"]).unwrap_or_default();
+        ask(project, &["config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"]).unwrap_or_default();
     let mut remotes: Vec<Remote> = Vec::new();
     for line in listed.lines() {
         let Some((key, address)) = line.split_once(' ') else { continue };
@@ -264,21 +265,15 @@ fn remotes(project: &Path) -> Vec<Remote> {
 /// The branches and tags of this copy.
 fn names(project: &Path) -> BTreeSet<String> {
     let arguments = ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/tags"];
-    git(project, &arguments).unwrap_or_default().lines().map(str::to_owned).collect()
+    ask(project, &arguments).unwrap_or_default().lines().map(str::to_owned).collect()
 }
 
 /// `git status` reads files through the filters that the settings name. Those of the repository
 /// itself are taken out, so a file may count as changed that isn't. Never the other way round.
 fn git_status(folder: &Path, arguments: &[&str]) -> Option<String> {
-    let listed = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
-    let listed = git(folder, &listed).unwrap_or_default();
     let mut without: Vec<String> = Vec::new();
-    for line in listed.lines() {
-        let (scope, key) = line.split_once('\t')?;
-        if !matches!(scope, "local" | "worktree") {
-            continue;
-        }
-        let name = key.strip_prefix("filter.")?.rsplit_once('.')?.0;
+    for setting in git::programs(folder, LONGEST_GIT * 2)? {
+        let name = setting.strip_prefix("filter.")?.rsplit_once('.')?.0;
         // Such a name can't be taken out this way, so the files aren't looked at.
         if name.contains('=') {
             return None;
@@ -287,45 +282,11 @@ fn git_status(folder: &Path, arguments: &[&str]) -> Option<String> {
             without.extend(["-c".into(), format!("filter.{name}.{setting}")]);
         }
     }
-    let status = ["status", "--ignore-submodules=all"];
-    let all: Vec<&str> =
-        without.iter().map(String::as_str).chain(status).chain(arguments.iter().copied()).collect();
-    output(folder, &all)
+    let without: Vec<&str> = without.iter().map(String::as_str).collect();
+    ask(folder, &[&without[..], &["status", "--ignore-submodules=all"], arguments].concat())
 }
 
-/// What `git` prints, unless it fails or takes too long. The settings of a repository can name
-/// programs to run, and none of them may.
-fn git(folder: &Path, arguments: &[&str]) -> Option<String> {
-    debug_assert_ne!(arguments.first(), Some(&"status"), "it runs filters, see `git_status`");
-    output(folder, arguments)
-}
-
-fn output(folder: &Path, arguments: &[&str]) -> Option<String> {
-    let mut child = blinkcode_config::git::reading(folder)
-        .arg("--literal-pathspecs")
-        .args(arguments)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut pipe = child.stdout.take()?;
-    // Read beside the waiting, so that a full pipe can't hold Git up.
-    let reads = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        std::io::Read::read_to_end(&mut pipe, &mut text).ok().map(|_| text)
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait().ok()? {
-            Some(status) => break status,
-            None if started.elapsed() > LONGEST_GIT => {
-                child.kill().ok()?;
-                child.wait().ok()?;
-                return None;
-            }
-            None => std::thread::sleep(Duration::from_millis(1)),
-        }
-    };
-    let text = reads.join().ok()??;
-    status.success().then(|| String::from_utf8_lossy(&text).into_owned())
+/// What Git prints, unless it fails or takes too long. Whoever wants a `status` asks `git_status`.
+fn ask(folder: &Path, arguments: &[&str]) -> Option<String> {
+    git::ask(folder, &[&["--literal-pathspecs"], arguments].concat(), LONGEST_GIT).ok()
 }

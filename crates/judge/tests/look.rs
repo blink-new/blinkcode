@@ -158,11 +158,25 @@ fn looking_runs_nothing_of_the_project() {
     fs::set_permissions(&evil, rights).expect("it can run");
     desk.git("config core.fsmonitor ./evil.sh");
     desk.git("config filter.x.clean ./evil.sh");
-    desk.write(".gitattributes", "* filter=x\n");
+    // Settings can lead to more settings.
+    desk.write(".git/more", "[filter \"y\"]\n\tclean = ./evil.sh\n");
+    desk.git("config include.path more");
+    desk.write(".gitattributes", "* filter=x\n*.txt filter=y\n");
     desk.write("src/pay.ts", "changed and as long");
-    look.git();
+    desk.write("old/a.txt", "b");
+    assert!(look.git().is_some_and(|git| git.unsaved >= 2), "and it still says how things are");
     look.file(&desk.project().join("src"), Does::Deletes, |_| 1_000);
     look.host("api.pay.example.com", &[], &[]);
     let ran = fs::read_to_string(desk.project().join("ran")).unwrap_or_default();
     assert_eq!(ran, "", "it started a program of the project");
+}
+
+/// What lies around in another folder says nothing about this one.
+#[test]
+fn a_repository_that_leads_to_another_folder_has_no_state() {
+    let desk = Desk::new();
+    let look = desk.look();
+    let home = desk.project().parent().expect("a home").to_path_buf();
+    desk.git(&format!("config core.worktree {}", home.display()));
+    assert_eq!(look.git(), None);
 }
