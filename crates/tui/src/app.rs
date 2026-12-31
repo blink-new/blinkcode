@@ -5,10 +5,9 @@ use std::path::PathBuf;
 
 use blinkcode_protocol::{
     Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
-    ToolContent, event::TurnOutcome,
+    event::TurnOutcome,
 };
 use serde::Deserialize;
-use serde_json::Value;
 
 mod agent_keys;
 mod clicking;
