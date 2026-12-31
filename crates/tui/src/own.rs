@@ -106,22 +106,22 @@ pub fn paths(folder: &Path, home: Option<&Path>, word: &str) -> Vec<String> {
         _ => folder.join(parent),
     };
     let Ok(entries) = fs::read_dir(place) else { return Vec::new() };
-    let mut found: Vec<String> = entries
+    let mut found: Vec<_> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             let is_wanted = name.starts_with(start) && (start.starts_with('.') || !name.starts_with('.'));
-            is_wanted.then(|| (name, entry.path()))
+            is_wanted.then(|| name + if entry.path().is_dir() { "/" } else { "" })
         })
-        .map(|(name, path)| written(parent, &name, path.is_dir()))
         .collect();
+    // By name: a quote around one must not put it first.
     found.sort_unstable();
     found.truncate(MOST);
-    found
+    found.iter().map(|name| written(parent, name)).collect()
 }
 
-fn written(parent: &str, name: &str, is_folder: bool) -> String {
-    let path = format!("{parent}{name}{}", if is_folder { "/" } else { "" });
+fn written(parent: &str, name: &str) -> String {
+    let path = format!("{parent}{name}");
     let is_plain = |letter: char| letter.is_alphanumeric() || "/._-+,:@%".contains(letter);
     if path.strip_prefix("~/").unwrap_or(&path).chars().all(is_plain) {
         return path;
