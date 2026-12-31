@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -58,3 +59,60 @@ def test_the_check_comes_before_everything_else(name):
     lines = [line for line in (SCRIPTS / name).read_text().splitlines() if line and not line.startswith("#")]
     assert lines[:2] == ["set -euo pipefail", f"if [ ! -f {MARK} ]; then"]
     assert lines[4:6] == ["  exit 1", "fi"]
+
+
+@pytest.fixture
+def closed_folder(tmp_path):
+    """A home folder with three logins, two of them where nobody may read, and the script with a mark."""
+    home = tmp_path / "home"
+    folder = home / "work" / "place"
+    for place in (folder / "one", folder / "two", home / "open"):
+        place.mkdir(parents=True)
+        (place / "Cookies").write_bytes(b"SQLite format 3\0" + bytes(200))
+    (home / "notes").write_text("mine")
+    (tmp_path / "mark").touch()
+    script = (SCRIPTS / "no-browser-logins.sh").read_text().replace(str(MARK), str(tmp_path / "mark"))
+    folder.chmod(0)
+    yield folder, script, {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+    if folder.exists():
+        folder.chmod(0o700)
+
+
+def through_a_pipe(script, env, *words):
+    """The way a machine that has slept gets it."""
+    return subprocess.run(
+        ["bash", "-s", "--", *words], input=script, env=env, capture_output=True, text=True, timeout=20
+    )
+
+
+#: This one does delete, so it never runs on somebody's own computer.
+MAY_DELETE = pytest.mark.skipif(
+    sys.platform != "linux" or not (MARK.exists() or os.environ.get("GITHUB_ACTIONS")) or os.getuid() == 0,
+    reason="only for a Linux machine that is thrown away",
+)
+
+
+@MAY_DELETE
+def test_logins_in_a_closed_folder_are_found_and_go(closed_folder):
+    folder, script, env = closed_folder
+    home = folder.parents[1]
+    look = through_a_pipe(script, env, "--look")
+    assert look.returncode == 1
+    for file in (folder / "one" / "Cookies", folder / "two" / "Cookies", home / "open" / "Cookies"):
+        assert str(file) in look.stderr
+    done = through_a_pipe(script, env)
+    assert (done.returncode, done.stderr) == (0, "")
+    folder.chmod(0o700)
+    assert [file for file in home.rglob("*") if file.is_file()] == [home / "notes"]
+
+
+@MAY_DELETE
+def test_a_folder_that_stays_closed_is_named(closed_folder, tmp_path):
+    folder, script, env = closed_folder
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "sudo").write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "tools" / "sudo").chmod(0o755)
+    env["PATH"] = f"{tmp_path / 'tools'}:{env['PATH']}"
+    done = through_a_pipe(script, env)
+    assert done.returncode == 1 and folder.exists()
+    assert str(folder) in done.stderr and "can't look" in done.stderr
