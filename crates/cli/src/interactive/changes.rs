@@ -10,6 +10,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+use super::trust::Waiting;
 use crate::session::{needs_trust, run_git};
 
 /// A person waits for it, and a large repository may take a moment.
@@ -19,6 +20,8 @@ const MOST_NEW: usize = 200;
 const LARGEST_NEW: u64 = 256 * 1024;
 /// The tree without any file, which every repository knows.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+const NO_COMMITS: &str = "This repository has no commits yet";
 
 /// Calls and edits that end close together are one.
 const SETTLED: Duration = Duration::from_millis(50);
@@ -48,39 +51,42 @@ impl Changing {
 }
 
 /// Counts whenever `changed` rings, with the numbers of `/diff`, until the session is over.
-pub async fn keep(folder: String, mut changed: watch::Receiver<()>, inbox: Inbox) {
+pub async fn keep(folder: String, mut changed: watch::Receiver<()>, inbox: Inbox, waiting: Waiting) {
     while changed.changed().await.is_ok() {
         sleep(SETTLED).await;
         changed.borrow_and_update();
         let began = Instant::now();
-        let found = find(Path::new(&folder), &Since::Commit).await;
+        let found = find(Path::new(&folder), &Since::Commit, waiting.is_trusted()).await;
         inbox.in_folder(found.ok().flatten().map(|unified| count_changes(&unified)));
         sleep(began.elapsed() * REST).await;
     }
 }
 
-/// A unified diff as Git writes it, or `None` in a folder without Git.
-pub fn of(folder: &Path, since: &Since) -> Result<Option<String>, String> {
+/// A unified diff as Git writes it, or `None` in a folder without Git. In a folder the person trusts, Git may do
+/// what its settings say.
+pub fn of(folder: &Path, since: &Since, is_trusted: bool) -> Result<Option<String>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
-    runtime.block_on(find(folder, since))
+    runtime.block_on(find(folder, since, is_trusted))
 }
 
-async fn find(folder: &Path, since: &Since) -> Result<Option<String>, String> {
+async fn find(folder: &Path, since: &Since, is_trusted: bool) -> Result<Option<String>, String> {
     let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await else { return Ok(None) };
-    if needs_trust(folder, PATIENCE).await {
+    if !is_trusted && needs_trust(folder, PATIENCE).await {
         return Err(
             "This repository's own settings run programs on every file, or lead to the files of another \
-             folder, so its changes aren't shown"
+             folder. Its changes are shown when you trust it: start blinkcode with --trust"
                 .into(),
         );
     }
+    let has_commits = git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_some();
     let from = match since {
+        Since::Branch if !has_commits => return Err(NO_COMMITS.into()),
         Since::Branch => branch_began(folder).await?,
         // Before the first commit everything is new.
-        _ if git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_none() => EMPTY_TREE.to_owned(),
+        _ if !has_commits => EMPTY_TREE.to_owned(),
         _ => "HEAD".to_owned(),
     };
     let diff = [&["-c", "core.quotepath=false", "diff"], &DIFF[..], &[&from, "--"]].concat();
@@ -92,6 +98,9 @@ async fn find(folder: &Path, since: &Since) -> Result<Option<String>, String> {
     let new = git(folder, &list).await.unwrap_or_default();
     for name in new.split('\0').filter(|name| !name.is_empty()).take(MOST_NEW) {
         text.push_str(&new_file(top, name));
+    }
+    if text.is_empty() && !has_commits {
+        return Err(format!("{NO_COMMITS}, and no files"));
     }
     Ok(Some(text))
 }

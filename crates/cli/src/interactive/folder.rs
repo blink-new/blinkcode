@@ -24,7 +24,7 @@ use blinkcode_tui::{
 };
 use ignore::WalkBuilder;
 
-use super::{changes, ideas, look, news, paying::Paying, settings, trust::Waiting};
+use super::{changes, ideas, look, news, paying::Paying, reviews, settings, trust::Waiting};
 use crate::{models, presence, usage::spent};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -236,7 +236,11 @@ impl Host for Folder {
     }
 
     fn changes(&self, since: &Since) -> Result<Option<String>, String> {
-        changes::of(&self.path, since)
+        changes::of(&self.path, since, self.waiting.is_trusted())
+    }
+
+    fn reviews(&self, query: &str) -> Vec<Choice> {
+        reviews::list(&self.path, query, self.waiting.is_trusted())
     }
 
     fn shortcuts(&self) -> String {
@@ -498,7 +502,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, ..Choice::default() }
 }
 
-fn ago(ms: u64) -> String {
+pub fn ago(ms: u64) -> String {
     let minutes = ms / 60_000;
     let (count, what) = match minutes {
         0 => return "just now".into(),

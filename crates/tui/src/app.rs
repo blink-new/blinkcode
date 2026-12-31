@@ -48,7 +48,7 @@ use crate::{
     menu::{Kind, Menu},
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
-    page::{About, Page},
+    page::{About, Changes, Page},
     payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
@@ -330,6 +330,8 @@ pub struct App {
     asked_since: Option<u64>,
     /// Something to look at, over the conversation.
     page: Option<Page>,
+    /// What a key on the page of the changes has asked for last. Any other answer comes too late.
+    changes_asked: Option<Since>,
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
@@ -368,6 +370,11 @@ pub enum Effect {
     },
     /// Find sessions for the list; answer with [`App::found_sessions`].
     FindSessions {
+        asked: u64,
+        query: String,
+    },
+    /// Find what can be reviewed; answer with [`App::found_sessions`].
+    FindReviews {
         asked: u64,
         query: String,
     },
@@ -645,6 +652,7 @@ impl App {
             waits: waiting::Waits::default(),
             asked_since: None,
             page: None,
+            changes_asked: None,
             receipt: None,
             redo: None,
             rewound: None,
@@ -1476,28 +1484,59 @@ impl App {
         }
     }
 
+    fn look_at_changes(&mut self, since: Since) {
+        match since {
+            Since::Turn(turn) => match self.transcript.changes_of_turn(turn) {
+                Some(files) => self.show_files(&since, files),
+                None => self.no_changes(&since, "There is no such turn in this session"),
+            },
+            since => self.effects.push(Effect::Changes(since)),
+        }
+    }
+
     /// The answer to [`Effect::Changes`]: a unified diff, or why there is none. Without Git there is `None`,
     /// and then the last turn is what one can look at.
     pub fn show_changes(&mut self, since: &Since, found: Result<Option<String>, String>) {
         let no_git = "This folder isn't in a Git repository";
+        let is_from_a_page = self.changes_asked.is_some();
+        if is_from_a_page && !(self.changes_asked.as_ref() == Some(since) && self.is_on_changes()) {
+            // Whoever has gone on meanwhile isn't interrupted.
+            return;
+        }
         match found {
             Ok(Some(unified)) => self.show_files(since, changes::read(&unified)),
-            Ok(None) if *since == Since::Commit => match self.transcript.changes_of_turn(None) {
-                Some(files) if !files.is_empty() => self.show_files(&Since::Turn(None), files),
-                _ => self.say(&format!("{no_git}, and no file was changed in this session")),
-            },
-            Ok(None) => self.say(no_git),
-            Err(why) => self.say(&why),
+            Ok(None) if *since == Since::Commit && !is_from_a_page => {
+                match self.transcript.changes_of_turn(None) {
+                    Some(files) if !files.is_empty() => self.show_files(&Since::Turn(None), files),
+                    _ => self.say(&format!("{no_git}, and no file was changed in this session")),
+                }
+            }
+            Ok(None) => self.no_changes(since, no_git),
+            Err(why) => self.no_changes(since, &why),
         }
+    }
+
+    fn is_on_changes(&self) -> bool {
+        matches!(&self.page, Some(Page { about: About::Changes(_), .. }))
     }
 
     fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>) {
         if files.is_empty() {
             let title = since.title();
-            return self.say(&format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
+            return self.no_changes(since, &format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
         }
         let (title, files) = transcript::changes(&since.title(), files);
-        self.open_page(Page::new(&title, About::Changes(files)));
+        let changes = Changes { since: since.clone(), files, says: String::new() };
+        self.open_page(Page::new(&title, About::Changes(changes)));
+    }
+
+    /// On the page of the changes it stands there, and the keys lead on. Without a page it is one line.
+    fn no_changes(&mut self, since: &Since, why: &str) {
+        if self.changes_asked.is_none() {
+            return self.say(why);
+        }
+        let changes = Changes { since: since.clone(), files: Vec::new(), says: why.to_owned() };
+        self.open_page(Page::new(&since.title(), About::Changes(changes)));
     }
 
     /// The kinds of agents there are: those of the person with what they are for, then ours.

@@ -65,6 +65,11 @@ pub use rules::refuses;
 pub use servers::PATIENCE;
 pub use walls::Held;
 
+/// What `/review` can look at.
+pub mod reviews {
+    pub use super::changes::{Subject, base, commits, subject};
+}
+
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
 pub struct Failure {

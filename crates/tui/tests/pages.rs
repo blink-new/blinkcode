@@ -112,6 +112,57 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
     assert!(!person.press(Code::Escape).contains("a.txt"));
 }
 
+/// 2A9, 2F23: a key for each of the other moments. What isn't there is said on the page, where the keys lead on.
+#[test]
+fn from_one_kind_of_changes_a_key_leads_to_the_others() {
+    let mut person = Person::with_agents(0);
+    let since = blinkcode_tui::Since::Commit;
+    let picture = "diff --git a/a.png b/a.png\nindex 1..2 100644\nBinary files a/a.png and b/a.png differ\n";
+    let text = "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    person.app.show_changes(&since, Ok(Some(format!("{picture}{text}"))));
+    // 2A17: there is nothing in it to be shown, so nothing is offered.
+    let page = person.screen();
+    assert!(page.contains("b branch    t last turn    esc back"), "{page}");
+    assert!(!page.contains("enter ") && !page.contains("c last commit"), "{page}");
+    assert!(person.press(Code::Down).contains("enter fold    b branch"), "{}", person.screen());
+
+    let asked = |person: &mut Person| {
+        let effects = person.app.take_effects();
+        effects.into_iter().rev().find_map(|effect| match effect {
+            Effect::Changes(since) => Some(since),
+            _ => None,
+        })
+    };
+    assert!(person.press(Code::Char('b')).contains("b.txt"), "it stays until the other is there");
+    let branch = asked(&mut person).unwrap();
+    assert_eq!(branch, blinkcode_tui::Since::Branch);
+    person.app.show_changes(&branch, Err("No main branch to compare against".into()));
+    let page = person.screen();
+    assert!(page.contains("Changed on this branch") && page.contains("No main branch to compare"), "{page}");
+    assert!(page.contains("c last commit    t last turn    esc back"), "{page}");
+    let page = person.press(Code::Char('t'));
+    assert!(page.contains("Nothing changed in the last turn") && page.contains("b branch"), "{page}");
+
+    // Git can take a while. What was asked for last is what is shown.
+    person.press(Code::Char('b'));
+    person.press(Code::Char('c'));
+    person.app.show_changes(&branch, Ok(Some(text.into())));
+    assert!(person.screen().contains("Nothing changed in the last turn"), "{}", person.screen());
+    person.app.show_changes(&since, Ok(Some(picture.into())));
+    assert!(person.screen().contains("a.png"), "{}", person.screen());
+
+    // Whoever has left meanwhile isn't brought back.
+    person.press(Code::Char('b'));
+    person.press(Code::Escape);
+    person.app.show_changes(&branch, Ok(Some(text.into())));
+    assert!(!person.screen().contains("b.txt"), "{}", person.screen());
+    person.types("/diff");
+    person.press(Code::Enter);
+    assert_eq!(asked(&mut person), Some(since.clone()));
+    person.app.show_changes(&since, Ok(Some(text.into())));
+    assert!(person.screen().contains("b.txt"), "{}", person.screen());
+}
+
 /// A file with more changes than the window has rows can be read to its end, and so can the files behind it. The
 /// mark follows, so Enter closes the one that is seen.
 #[test]
