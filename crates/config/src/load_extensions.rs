@@ -190,38 +190,92 @@ impl Extensions {
         self.stamps.iter().all(|(path, stamp)| Stamp::of(path) == *stamp)
     }
 
-    /// The list of skills for the model: what may start by itself, with descriptions as long as
-    /// `room` bytes allow. Every name is always in it. Also says how many were shortened.
-    pub fn skill_list(&self, room: usize) -> (String, usize) {
-        let skills: Vec<&Skill> = self
-            .skills
+    /// The skills that the model may start by itself.
+    fn for_model(&self) -> impl Iterator<Item = &Skill> {
+        self.skills
             .iter()
-            .filter(|skill| {
-                skill.for_model
-                    && skill.paths.is_empty()
-                    && matches!(skill.entry.state, State::On | State::NameOnly)
-            })
-            .collect();
-        let names: usize = skills.iter().map(|skill| skill.entry.name.len() + 5).sum();
-        let about = |skill: &Skill| {
-            let when = skill.when_to_use.as_deref().map(|when| format!(" {when}")).unwrap_or_default();
-            format!("{}{when}", skill.entry.description).replace('\n', " ")
-        };
-        let most = 1536.min(room.saturating_sub(names) / skills.len().max(1));
-        let mut shortened = 0;
-        let mut out = String::new();
-        for skill in skills {
-            let mut about = if skill.entry.state == State::NameOnly { String::new() } else { about(skill) };
-            if about.len() > most {
-                shortened += 1;
-                let end = (0..=most).rev().find(|at| about.is_char_boundary(*at)).unwrap_or(0);
-                about.truncate(if most < 24 { 0 } else { end });
-            }
-            let joint = if about.is_empty() { "" } else { ": " };
-            out.push_str(&format!("- {}{joint}{about}\n", skill.entry.name));
-        }
-        (out, shortened)
+            .filter(|skill| skill.for_model && matches!(skill.entry.state, State::On | State::NameOnly))
     }
+
+    /// The list of skills for the model, in about `room` bytes. Every name is in it. When not all
+    /// descriptions fit, those of the skills in `used` do, the first of them before the others, and
+    /// whole: half a sentence says little. Also gives how many have only their name.
+    pub fn skill_list(&self, room: usize, used: &[String]) -> (String, usize) {
+        let skills: Vec<&Skill> = self.for_model().filter(|skill| skill.paths.is_empty()).collect();
+        let mut left = room.saturating_sub(skills.iter().map(|skill| skill.entry.name.len() + 2).sum());
+        let mut fits = |line: &str| {
+            let is_in = line.len() <= left;
+            left -= if is_in { line.len() } else { 0 };
+            is_in
+        };
+        let whole: usize = skills.iter().map(|skill| about(skill).len() + 5).sum();
+        let shown: HashSet<&str> = if whole <= room {
+            skills.iter().map(|skill| skill.entry.name.as_str()).collect()
+        } else {
+            let find = |name: &String| skills.iter().find(|skill| skill.entry.name == *name);
+            let used = used.iter().filter_map(find).filter(|skill| fits(&about(skill)));
+            used.map(|skill| skill.entry.name.as_str()).collect()
+        };
+        // Always in one order, or nothing after a skill that was used would be read from the cache.
+        let (told, named): (Vec<&Skill>, Vec<&Skill>) =
+            skills.into_iter().partition(|skill| shown.contains(skill.entry.name.as_str()));
+        let mut out: String = told.iter().map(|skill| format!("- {}\n", about(skill))).collect();
+        if !named.is_empty() {
+            let names: Vec<&str> = named.iter().map(|skill| skill.entry.name.as_str()).collect();
+            out.push_str(&format!("Only by name: {}\n", names.join(", ")));
+        }
+        (out, named.len())
+    }
+
+    /// Up to `most` skills for the model that these words are about, the best first, each with its
+    /// name and description. A word that few skills have says more than one that many have.
+    pub fn find_skills(&self, words: &str, most: usize) -> Vec<String> {
+        let texts: Vec<(&Skill, Vec<String>, Vec<String>)> = self
+            .for_model()
+            .map(|skill| (skill, words_of(&skill.entry.name), words_of(&about(skill))))
+            .collect();
+        let asked: HashSet<String> = words_of(words).into_iter().collect();
+        let mut worth = vec![0.0; texts.len()];
+        for word in &asked {
+            let has = |all: &[String]| all.iter().any(|other| is_like(word, other));
+            let hits: Vec<(bool, bool)> =
+                texts.iter().map(|(_, name, about)| (has(name), has(about))).collect();
+            let count = hits.iter().filter(|(name, about)| *name || *about).count();
+            let rare = ((texts.len() + 1) as f64 / (count + 1) as f64).ln();
+            for (worth, (name, about)) in worth.iter_mut().zip(hits) {
+                *worth += rare * (f64::from(u8::from(name)) * 2.0 + f64::from(u8::from(about)));
+            }
+        }
+        let mut found: Vec<_> = texts.iter().zip(worth).filter(|(_, worth)| *worth > 0.0).collect();
+        found.sort_by(|(_, one), (_, other)| other.total_cmp(one));
+        found.into_iter().take(most).map(|((skill, ..), _)| about(skill)).collect()
+    }
+}
+
+/// `release: How we publish a version.`
+fn about(skill: &Skill) -> String {
+    const LONGEST: usize = 1536;
+    let name = &skill.entry.name;
+    let when = skill.when_to_use.as_deref().map(|when| format!(" {when}")).unwrap_or_default();
+    let mut text = format!("{}{when}", skill.entry.description).replace('\n', " ");
+    let end = (0..=LONGEST.min(text.len())).rev().find(|at| text.is_char_boundary(*at));
+    text.truncate(end.unwrap_or(0));
+    if text.is_empty() || skill.entry.state == State::NameOnly {
+        name.clone()
+    } else {
+        format!("{name}: {text}")
+    }
+}
+
+fn words_of(text: &str) -> Vec<String> {
+    let words = text.split(|letter: char| !letter.is_alphanumeric());
+    words.filter(|word| word.chars().count() > 1).map(str::to_lowercase).collect()
+}
+
+/// `invoice` and `invoices`, `test` and `testing`.
+fn is_like(one: &str, other: &str) -> bool {
+    let (short, long) = if one.len() <= other.len() { (one, other) } else { (other, one) };
+    short == long || (short.chars().count() > 3 && long.starts_with(short) && long.len() - short.len() <= 4)
 }
 
 fn pick<'a, T>(all: &'a [T], name: &str, entry: impl Fn(&T) -> &Entry) -> Option<&'a T> {

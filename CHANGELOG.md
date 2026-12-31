@@ -4,6 +4,18 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+### Added
+
+- `/view` and Alt+O: see every call as a row, the whole output of each, or only the prompts and what came of them.
+- Alt+S shows the steps of the work above the prompt, and Alt+X, pressed twice, stops all agents.
+- A prompt that you put aside with Ctrl+S is still there after a restart, with its pictures.
+- Skills can be completed in the middle of a prompt: `run the tests, then /com` and Tab.
+- The line under the prompt names the pull request of your branch and how its checks stand, when `gh` is installed.
+
+### Fixed
+
+- What a command of your own printed stands in the conversation once, without the words that go to the model with it.
+
 ## [0.1.2] - 2026-12-31
 
 Every start leads to a model now. With a sign-in that no longer worked, 0.1.0 and 0.1.1 answered each prompt with "Invalid API key" and showed no way on.
@@ -34,6 +46,10 @@ Every start leads to a model now. With a sign-in that no longer worked, 0.1.0 an
 ### Changed
 
 - That plan credits pay is said once, in one line. `blinkcode usage` has the numbers.
+
+### Changed
+
+- Whoever has many skills gets faster and cheaper answers: their list has at most 4,000 tokens in each request, where it could have 20,000. It has every name, and the descriptions of the skills used last. The model finds the others by words.
 
 ### Fixed
 
