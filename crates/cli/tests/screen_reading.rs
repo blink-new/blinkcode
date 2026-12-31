@@ -259,6 +259,7 @@ async fn foreign_text_goes_away_with_ctrl_l() {
 #[tokio::test(flavor = "multi_thread")]
 async fn model_and_effort_change_and_the_conversation_stays() {
     let stage = Stage::new([Reply::text("One."), Reply::text("Two."), Reply::text("Three.")]).await;
+    stage.has_models(&[(MODEL, 200_000), ("test/other", 200_000)]);
     let terminal = ready(&stage, &[]);
     say(&terminal, "first");
     terminal.wait_for("One.").unwrap();
@@ -276,7 +277,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/model test/other").unwrap();
     terminal.wait_for_marked("test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("other    ▸▸ Ask first on").unwrap();
+    terminal.wait_for("other  high    ▸▸ Ask first on").unwrap();
     say(&terminal, "third");
     terminal.wait_for("Three.").unwrap();
     let request = stage.asked().last().unwrap().clone();
