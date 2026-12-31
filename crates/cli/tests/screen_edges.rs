@@ -52,13 +52,10 @@ fn is_painted(terminal: &Terminal, words: &str) -> bool {
 /// through a code.
 #[tokio::test(flavor = "multi_thread")]
 async fn colors_of_a_tool_stay_in_its_output() {
-    let many = r"for n in $(seq 4000); do printf '\033[38;2;105;120;200mword%s ' $n; done; false";
-    let stage = Stage::new([
-        run("a", r"printf '\033[41mred and never reset'; false"),
-        run("b", many),
-        Reply::text("Both have failed."),
-    ])
-    .await;
+    let stage = Stage::new([run("a", "sh one"), run("b", "sh many"), Reply::text("Both have failed.")]).await;
+    // In files, so that the commands themselves have no codes in them.
+    stage.write("one", "printf '\\033[41mred and never reset'; exit 1");
+    stage.write("many", "for n in $(seq 4000); do printf '\\033[38;2;105;120;200mword%s ' $n; done; exit 1");
     let terminal = open(&stage, BASH, &[]);
     terminal.wait_for("Model    model").unwrap();
     say(&terminal, "go");
