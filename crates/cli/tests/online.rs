@@ -210,6 +210,28 @@ async fn a_repository_that_a_command_made_gets_no_way_out() {
     assert!(!taken.contains(SECRET));
 }
 
+/// "Always" for `docker compose up` holds in the next session, and not while a command of the session still runs in
+/// the sandbox: that could change the files between our look and Docker's.
+#[tokio::test]
+async fn compose_is_asked_about_while_something_still_runs() {
+    let stage = Stage::apart().await;
+    // Nobody has this image, so nothing starts where there is a Docker.
+    stage.write("compose.yaml", "services:\n  db:\n    image: localhost:1/none\n");
+    let compose = run("docker compose up -d");
+    let asked = with_a_person(&stage, &[], std::slice::from_ref(&compose), |_| false).await;
+    let rule = asked[0]["suggested_rule"].as_str().unwrap().to_owned();
+    assert!(rule.starts_with("Bash(unchanged:compose.yaml="), "{rule}");
+
+    let stage = Stage::apart().await;
+    stage.write("compose.yaml", "services:\n  db:\n    image: localhost:1/none\n");
+    let waits = json!({"command": "until [ -e go ]; do sleep 0.05; done", "run_in_background": true});
+    let calls = [run("true"), compose.clone(), ("Bash", waits), compose, run("touch go")];
+    let asked = with_a_person(&stage, &["--allowedTools", &rule], &calls, |_| false).await;
+    let [question] = asked.as_slice() else { panic!("{asked:?}") };
+    assert!(reason(question).contains("Another command still runs in the sandbox"), "{question}");
+    assert_eq!(question["call"]["id"], "call_3", "the first one needed no question: {question}");
+}
+
 /// One of them has to leave the sandbox and the other must not go with it.
 #[tokio::test]
 async fn a_push_takes_no_install_outside() {

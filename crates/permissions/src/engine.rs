@@ -2,7 +2,7 @@
 
 mod online;
 
-pub use online::{Listener, Listeners, Opens};
+pub use online::{Busy, Listener, Listeners, Opens};
 
 use std::{
     path::{Path, PathBuf},
@@ -202,6 +202,7 @@ pub struct PermissionEngine {
     /// What commands of this session made for a while.
     made: Arc<Made>,
     listeners: Listeners,
+    busy: Busy,
 }
 
 /// A rule with the folders it speaks of.
@@ -316,6 +317,7 @@ impl PermissionEngine {
             folders: Arc::default(),
             made: Arc::default(),
             listeners: Listeners::default(),
+            busy: Busy::default(),
         }
     }
 
@@ -323,6 +325,11 @@ impl PermissionEngine {
     #[must_use]
     pub fn with_listeners(self, listeners: Listeners) -> Self {
         Self { listeners, ..self }
+    }
+
+    #[must_use]
+    pub fn with_busy(self, busy: Busy) -> Self {
+        Self { busy, ..self }
     }
 
     /// The same one for each engine of a session, so that nothing is forgotten with new settings.
@@ -1530,12 +1537,16 @@ impl<'e> View<'e> {
         if part.uncovered.is_some() || part.hidden.is_some() {
             return Err(None);
         }
-        let files = compose::files(all, index, &self.engine.places).ok_or(None)?;
+        let files = compose::files(all, index, &self.engine.places, &|path| self.can_write(path))?;
         let mut changed = None;
         for ready in self.rules(Behavior::Allow) {
             let Covers::Unchanged { files: then, command } = &ready.rule.covers else { continue };
             if command.allows(part, self.base_of(&ready.rule)).is_none() {
                 continue;
+            }
+            if *then == files && (self.engine.busy.0)() {
+                let why = "another command still runs in the sandbox and could change its files";
+                return Err(Some(why.into()));
             }
             if *then == files {
                 return Ok(&ready.rule);
@@ -1883,7 +1894,7 @@ impl<'e> View<'e> {
     fn offer_while_unchanged(self, mode: PermissionMode, line: &str, judged: &[Judged]) -> Option<Offer> {
         let index = judged.iter().position(|part| self.leaves(part) && has_compose_files(part))?;
         let part = &judged[index];
-        let files = compose::files(judged, index, &self.engine.places)?;
+        let files = compose::files(judged, index, &self.engine.places, &|path| self.can_write(path)).ok()?;
         // Other commands take more words that open something, such as `run -v /:/disk`.
         let ends = part.words.iter().position(|word| matches!(word.literal(), Some("up" | "create")));
         let of_words = |words: &[Word]| {

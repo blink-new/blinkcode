@@ -11,7 +11,7 @@ use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{
-    Action, Call, Evaluation, Hold, Listeners, Made, PermissionEngine, Places, RuleSet,
+    Action, Busy, Call, Evaluation, Hold, Listeners, Made, PermissionEngine, Places, RuleSet,
 };
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver};
@@ -149,6 +149,8 @@ impl Rules {
             let _ = engine.allow(rule, Origin::default());
         }
         let (theirs, before) = (walls.clone(), engine.clone());
+        let live = Arc::clone(&self.live);
+        let engine = engine.with_busy(Busy(Arc::new(move || live.is_busy())));
         let engine = engine.with_listeners(Listeners(Arc::new(move |mode, port| {
             theirs.listener(mode, port, &closed(&before))
         })));
