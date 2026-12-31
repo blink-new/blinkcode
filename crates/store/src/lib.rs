@@ -51,7 +51,7 @@ pub use index::{IndexState, ListQuery, Page, SearchHit, SearchQuery, SessionSumm
 pub use live::{LiveList, LiveSession, SessionState, WaitsFor};
 pub use project::{Project, ProjectId};
 pub use session::{
-    Appended, BrokenLine, EventKind, ForkPoint, LongText, NewSession, OutputFile, Prompt, Record, RecordBody,
-    Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter, Spent,
+    AgentLeft, Appended, BrokenLine, EventKind, ForkPoint, LongText, NewSession, OutputFile, Prompt, Record,
+    RecordBody, Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter, Spent,
 };
 pub use store::{CleanReport, CleanRules, Fork, Store};

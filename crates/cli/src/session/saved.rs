@@ -2,8 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_engine::{Opening, Resume, Spent};
-use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
+use blinkcode_engine::{EarlierAgent, Opening, Resume, Spent};
+use blinkcode_store::{
+    AgentLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
+};
 use tempfile::TempDir;
 
 use super::{Before, Failure, failed, usage};
@@ -70,6 +72,11 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, has_screen: bool) 
     Ok(Saved { store, writer, scratch: None, resume: replay.map(resume), before, is_copy })
 }
 
+fn earlier(agent: AgentLeft) -> EarlierAgent {
+    let AgentLeft { id, name, kind, folder, model, is_done } = agent;
+    EarlierAgent { id, name, kind, folder, model, is_done }
+}
+
 pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
     Ok(resume(writer.reader()?.replay(None)?))
 }
@@ -94,6 +101,7 @@ fn resume(replay: Replay) -> Resume {
         turn: replay.turn,
         spent,
         agents: replay.agents,
+        crew: replay.crew.into_iter().map(earlier).collect(),
         schedules: replay.schedules,
         goal: replay.goal,
         swarm: replay.swarm,
