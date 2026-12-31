@@ -736,7 +736,7 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Elsewhere(what, place) => {
-                    app.found(what, place);
+                    app.others_have(what, place);
                     self.is_dirty = true;
                 }
                 Message::Preview { request_id, path, change, is_new } => {

@@ -253,7 +253,7 @@ pub struct App {
     /// So many notes about the set-up of the person the start page names.
     set_up: usize,
     /// What other programs have for the person, and the command that shows it. Only the very first start says it.
-    found: Option<(String, &'static str)>,
+    others_have: Option<(String, &'static str)>,
     /// What the empty prompt suggests at the start.
     idea: Option<String>,
     /// What came with the version that runs for the first time.
@@ -584,7 +584,7 @@ impl App {
             payer: String::new(),
             is_signed_out: false,
             set_up: 0,
-            found: None,
+            others_have: None,
             idea: None,
             news: String::new(),
             may_move: false,
@@ -1262,8 +1262,8 @@ impl App {
     }
 
     /// The start page says this in the place of that number, and where to go: `/mcp`.
-    pub fn found(&mut self, what: String, place: &'static str) {
-        self.found = Some((what, place));
+    pub fn others_have(&mut self, what: String, place: &'static str) {
+        self.others_have = Some((what, place));
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.

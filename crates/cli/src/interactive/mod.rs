@@ -613,7 +613,7 @@ impl Current {
         let mut current =
             Self { started, was_used, notes: 0, tell, changed, changing: changes::Changing::default() };
         if let Some(line) = current.started.live.take_headline().filter(|_| !was_used) {
-            inbox.found(line.what, line.place);
+            inbox.others_have(line.what, line.place);
         }
         current.count_notes(inbox);
         current

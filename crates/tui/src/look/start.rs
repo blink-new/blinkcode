@@ -41,7 +41,7 @@ pub struct Start<'a> {
     /// So many notes about the set-up of the person wait in `/doctor`.
     pub set_up: usize,
     /// What other programs have for the person, and the command that shows it.
-    pub found: Option<(&'a str, &'static str)>,
+    pub others_have: Option<(&'a str, &'static str)>,
 }
 
 /// Where the parts of the first screen stand.
@@ -287,7 +287,7 @@ impl Start<'_> {
             out.push(news);
         }
         out.extend(rows.into_iter().map(Drawn::new));
-        if let Some((what, place)) = self.found {
+        if let Some((what, place)) = self.others_have {
             let what = text::shorten(what, width.saturating_sub(place.len() + 3));
             let mut row = Drawn::new(Line::default());
             row.push(&format!("{what} · {place}"), SOFT, Hit::Run(place));

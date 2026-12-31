@@ -226,7 +226,7 @@ impl App {
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
             set_up: self.set_up,
-            found: self.found.as_ref().map(|(what, place)| (&**what, *place)),
+            others_have: self.others_have.as_ref().map(|(what, place)| (&**what, *place)),
             is_before: false,
             has_alt: self.has_alt,
             news: &self.news,

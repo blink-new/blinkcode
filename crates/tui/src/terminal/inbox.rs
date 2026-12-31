@@ -268,7 +268,7 @@ impl Inbox {
     }
 
     /// The very first start says this in the place of that number.
-    pub fn found(&self, what: String, place: &'static str) {
+    pub fn others_have(&self, what: String, place: &'static str) {
         self.system(Message::Elsewhere(what, place));
     }
 
