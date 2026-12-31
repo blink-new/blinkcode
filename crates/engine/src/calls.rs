@@ -32,8 +32,6 @@ use crate::{
 
 /// Calls that only read run side by side, up to this many.
 const SIDE_BY_SIDE: usize = 10;
-/// How long an interrupted tool may take to clean up and say what it had done.
-const GRACE: Duration = Duration::from_secs(2);
 /// A last line of defence. Tools limit their results far below this and say where the rest is.
 const LONGEST_RESULT: usize = 400_000;
 
@@ -435,7 +433,7 @@ impl AgentHost {
         tokio::pin!(run);
         let out_of_time = async {
             cancel.cancelled().await;
-            tokio::time::sleep(GRACE).await;
+            tokio::time::sleep(ready.tool.time_to_stop()).await;
         };
         tokio::pin!(out_of_time);
         let outcome = loop {
