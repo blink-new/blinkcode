@@ -64,13 +64,13 @@ pub async fn add_json(
     }
     if has_references(entry) {
         return Err(Error::Invalid(
-            "this refers to a key that was kept for another entry. Give the key itself, or a variable".into(),
+            "This key reference belongs to another server entry. Provide the key itself or use an environment variable.".into(),
         ));
     }
     if scope == Scope::Project && has_keys(entry) {
         return Err(Error::Invalid(format!(
-            "this holds a key, and the file is shared with everyone who works on the project. Put the key in a \
-             variable, and write its name:\n  {}",
+            "This entry contains a key, and the file is shared with everyone on the project. Store the key in an \
+             environment variable and use its name here.\n  {}",
             line_with_variables(name, entry)
         )));
     }
@@ -290,14 +290,14 @@ fn check_scope(scope: Scope) -> Result<(), Error> {
     match scope {
         Scope::Local | Scope::Project | Scope::User => Ok(()),
         Scope::Managed => {
-            Err(Error::Invalid("this server is set by your company and can't be changed here".into()))
+            Err(Error::Invalid("Your company manages this server, so it can't be changed here".into()))
         }
         Scope::Session => {
             Err(Error::Invalid("This server was specified on the command line and isn't saved".into()))
         }
-        Scope::Plugin => {
-            Err(Error::Invalid("this server belongs to a plugin. Switch it off, or remove the plugin".into()))
-        }
+        Scope::Plugin => Err(Error::Invalid(
+            "A plugin provides this server. Disable the server or remove the plugin.".into(),
+        )),
     }
 }
 
@@ -437,7 +437,7 @@ mod tests {
         remove(&settings, &keys(), None, "a").await.unwrap();
         assert_eq!(
             remove(&settings, &keys(), None, "a").await.unwrap_err().to_string(),
-            "there is no MCP server named \"a\""
+            "No MCP server named \"a\""
         );
     }
 
@@ -446,7 +446,7 @@ mod tests {
         let settings = Memory::default();
         settings.write_server(Scope::Managed, "a", Some(&json!({"command": "a"}))).unwrap();
         assert!(
-            remove(&settings, &keys(), None, "a").await.unwrap_err().to_string().contains("your company")
+            remove(&settings, &keys(), None, "a").await.unwrap_err().to_string().contains("Your company")
         );
     }
 

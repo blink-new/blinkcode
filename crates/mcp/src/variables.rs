@@ -124,7 +124,7 @@ impl Variables {
         // lead somewhere else.
         let origin = |url: &str| Url::parse(url).ok().map(|url| url.origin());
         if origin(&url) != origin(&self.fill_for_show(&remote.url)?) {
-            return Err("a key can't be the name of a computer in its address".into());
+            return Err("A key can't change the server URL's protocol, host or port".into());
         }
         Ok(ReadyRemote { url, headers: headers.collect::<Result<_, String>>()? })
     }
@@ -132,7 +132,9 @@ impl Variables {
     /// `${NAME}` and `${NAME:-default}`. Anything else with a `$` stays as it is.
     pub(crate) fn fill(&self, text: &str) -> Result<String, String> {
         self.fill_with(text, |key| {
-            self.keys.get(key).cloned().ok_or_else(|| "its key is missing. Add the server again".to_owned())
+            self.keys.get(key).cloned().ok_or_else(|| {
+                "The server key is missing. The user needs to add the server again.".to_owned()
+            })
         })
     }
 

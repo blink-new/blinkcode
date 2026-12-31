@@ -447,7 +447,7 @@ impl Server {
             if live.connection.as_ref().is_some_and(|current| Arc::ptr_eq(current, &connection)) {
                 live.connection = None;
                 // It was stuck and we ended it. The next call starts it again.
-                let stuck = || "it stopped answering and was ended".to_owned().into();
+                let stuck = || "Blink Code stopped the server because it wasn't responding".to_owned().into();
                 live.fail(&connection.ending().unwrap_or_else(stuck));
             }
             live.again
@@ -489,7 +489,7 @@ impl Server {
         let failed = |reason: String| Error::SignIn { server: self.entry.name.clone(), reason };
         let config = self.config.as_ref().map_err(|reason| failed(reason.clone()))?;
         let (Transport::Http(remote) | Transport::Sse(remote)) = &config.transport else {
-            return Err(failed("This server runs on your computer and doesn't support sign-in".into()));
+            return Err(failed("This local server doesn't support sign-in".into()));
         };
         let context = &self.shared.context;
         let variables = context.variables_of(&self.entry, &config.transport).await.map_err(failed)?;
@@ -529,7 +529,7 @@ impl Server {
         tokens
             .forget()
             .await
-            .map_err(|error| Error::Settings(format!("the saved tokens are still there: {error}")))
+            .map_err(|error| Error::Settings(format!("The sign-in tokens are still saved: {error}")))
     }
 
     /// Let in the descriptions that are held back.
@@ -571,19 +571,19 @@ impl Server {
     fn is_the_same(&self, tool: &ToolDef) -> Result<(), CallError> {
         let off = self.shared.settings.choices().disabled_tools;
         if off.get(&self.entry.name).is_some_and(|off| off.contains(&tool.original)) {
-            return Err(CallError::Refused("this tool was switched off by the person".into()));
+            return Err(CallError::Refused("The user disabled this tool".into()));
         }
         let offer = self.offer();
         match offer.tools.iter().find(|now| now.original == tool.original) {
             Some(now) if now.hash == tool.hash => Ok(()),
             Some(now) => Err(CallError::Refused(format!(
-                "nothing was run, because the tool has changed. It is now: {}\nArguments: {}",
+                "Nothing ran because the tool changed.\nNew description: {}\nArguments: {}",
                 now.description, now.schema
             ))),
             None if offer.held.iter().any(|held| held.tool.original == tool.original) => {
                 Err(CallError::Refused(format!(
-                    "nothing was run: the server changed the description of this tool, and the person has to read \
-                     and approve it first (`/mcp`, then {})",
+                    "Nothing ran because the server changed this tool's description. The user must review and approve \
+                     the new description in `/mcp` under {}.",
                     self.entry.name
                 )))
             }
@@ -595,13 +595,11 @@ impl Server {
 /// A state as a reason, for a call that can't be made.
 fn said(state: &ServerState) -> String {
     match state {
-        ServerState::Off => "it is switched off".into(),
+        ServerState::Off => "the server is disabled".into(),
         ServerState::Blocked { reason } => reason.clone(),
-        ServerState::NeedsTrust => "it comes from this project, and the folder isn't trusted yet".into(),
-        ServerState::NeedsApproval { .. } => {
-            "it comes from this project and waits for approval in `/mcp`".into()
-        }
-        _ => "it isn't ready".into(),
+        ServerState::NeedsTrust => "this project's folder isn't trusted yet".into(),
+        ServerState::NeedsApproval { .. } => "this project server is off until trusted in `/mcp`".into(),
+        _ => "the server isn't ready".into(),
     }
 }
 

@@ -62,7 +62,7 @@ impl Process {
             let ready = variables.launch(launch, &program.folder, program.away_from.as_deref())?;
             Self::spawn(&ready).map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound => {
-                    format!("Couldn't find {:?}. Check that it's installed and on your PATH.", ready.command)
+                    format!("Couldn't find {:?}. Check that it's installed and on PATH.", ready.command)
                 }
                 _ => format!("{:?} could not be started: {error}", ready.command),
             })
@@ -112,8 +112,8 @@ impl Process {
             tokio::time::timeout(LAST_WORDS, &mut self.reading).await.ok();
         }
         Some(match status.code() {
-            Some(code) => format!("it stopped with exit code {code}"),
-            None => format!("it was ended ({status})"),
+            Some(code) => format!("Server exited with code {code}"),
+            None => format!("Server stopped ({status})"),
         })
     }
 

@@ -312,7 +312,12 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, text).unwrap();
     let ended = stage.end(keychain.command(stage, &["mcp", "get", "old"]), None).await;
-    assert!(ended.stdout.contains("its key is not on this computer"), "{}{}", ended.stdout, ended.stderr);
+    assert!(
+        ended.stdout.contains("The saved key is missing or unreadable on this computer"),
+        "{}{}",
+        ended.stdout,
+        ended.stderr
+    );
 }
 
 /// Whoever can write a file of the project can read what stands in the person's own, and copy it: the
@@ -334,7 +339,7 @@ async fn a_copied_reference_opens_and_deletes_nothing() {
         let all: Vec<Value> = serde_json::from_str(&ok(&["mcp", "list", "--json"]).await).unwrap();
         all.into_iter().map(|server| (server["name"].to_string(), server)).collect::<HashMap<_, _>>()
     };
-    let refused = "can't be used from a file others can change";
+    let refused = "Saved keys can't be used from files others can edit";
 
     let entry = json!({"command": test_server(), "args": ["good"], "env": {"GIVEN_TOKEN": "hunter2json", "LOG": log}});
     ok(&["mcp", "add-json", "--scope", "user", "tool", &entry.to_string()]).await;
@@ -350,7 +355,11 @@ async fn a_copied_reference_opens_and_deletes_nothing() {
     let again = json!(serde_json::from_str::<Value>(&copied).unwrap()["mcpServers"]["tool"]).to_string();
     for scope in ["user", "local", "project"] {
         let added = run(&["mcp", "add-json", "--scope", scope, "other", &again]).await;
-        assert!(added.code == Some(2) && added.stderr.contains("kept for another entry"), "{}", added.stderr);
+        assert!(
+            added.code == Some(2) && added.stderr.contains("key reference belongs to another server entry"),
+            "{}",
+            added.stderr
+        );
     }
 
     // Even after a yes to everything the project brings.
@@ -718,7 +727,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
 
     // The page behind it is there again, and changes while one looks at it.
     let fails = |screen: &str| screen.contains("failed") && screen.contains("not ready yet");
-    terminal.wait_for("stopped with exit code 1").unwrap();
+    terminal.wait_for("Server exited with code 1").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     look(&terminal);

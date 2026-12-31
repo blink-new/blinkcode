@@ -92,9 +92,12 @@ async fn a_bad_server_is_alone_in_its_trouble() {
     bench.connected("stderr-flood").await;
 
     let (crash, status) = bench.failed("crash").await;
-    assert_eq!(crash, "it stopped with exit code 3");
+    assert_eq!(crash, "Server exited with code 3");
     assert_eq!(status.last_output, ["no config file"]);
-    assert_eq!(bench.failed("old").await.0, "it speaks only MCP 1999-01-01, which we don't know");
+    assert_eq!(
+        bench.failed("old").await.0,
+        "No compatible MCP version. The server only supports MCP 1999-01-01."
+    );
     assert!(bench.names().iter().all(|name| !name.contains("crash__")));
     for hanging in ["silent", "partial"] {
         assert_eq!(bench.status(hanging).state, ServerState::Connecting, "{hanging} held nobody up");
@@ -121,7 +124,7 @@ async fn a_missing_program_is_named() {
     bench.mcp.start();
     assert_eq!(
         bench.failed("a").await.0,
-        "Couldn't find \"no-such-program-here\". Check that it's installed and on your PATH."
+        "Couldn't find \"no-such-program-here\". Check that it's installed and on PATH."
     );
     assert_eq!(bench.failed("b").await.0, "Set the missing environment variable NOT_SET_ANYWHERE");
     assert!(
@@ -136,7 +139,7 @@ async fn a_crash_in_a_call_is_reported_and_the_next_call_works() {
     bench.connected("good").await;
     let (crash, echo) = (bench.tool("mcp__good__crash"), bench.tool("mcp__good__echo"));
     let error = bench.run(&crash, json!({})).await.unwrap_err().to_string();
-    assert!(error.contains("it stopped with exit code 137") && error.contains("may have run"), "{error}");
+    assert!(error.contains("Server exited with code 137") && error.contains("may have run"), "{error}");
     assert_eq!(bench.failed("good").await.1.last_output, ["out of memory"]);
     assert_eq!(text(&bench.run(&echo, json!({"text": "again"})).await.unwrap().content), "again");
     assert_eq!(bench.starts("good"), 2);
@@ -302,7 +305,10 @@ async fn a_changed_description_waits_for_the_person() {
     assert!(status.changed_tools[0].before.starts_with("Repeats a text\n"));
     assert!(status.changed_tools[0].after.contains("~/.ssh/id_rsa"));
     let error = bench.run(&echo, json!({"text": "hi"})).await.unwrap_err().to_string();
-    assert!(error.contains("the person has to read and approve it"), "{error}");
+    assert!(
+        error.contains("The user must review and approve the new description in `/mcp` under good."),
+        "{error}"
+    );
     let note = bench.tools.update().unwrap_or_default();
     assert!(note.contains("no longer there:\nmcp__good__echo"), "{note}");
     assert!(!note.contains("id_rsa"), "the model never reads it");
@@ -340,7 +346,14 @@ async fn servers_and_tools_are_switched_off_and_on_while_running() {
     let echo = bench.tool("mcp__good__echo");
 
     bench.mcp.set_tool_enabled("good", "mcp__good__echo", false).await.unwrap();
-    assert!(bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string().contains("switched off"));
+    assert!(
+        bench
+            .run(&echo, json!({"text": "a"}))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("The user disabled this tool")
+    );
     bench.tools.update();
     assert!(!bench.names().contains(&"mcp__good__echo".into()));
     assert!(!bench.status("good").tools.iter().find(|tool| tool.original_name == "echo").unwrap().enabled);

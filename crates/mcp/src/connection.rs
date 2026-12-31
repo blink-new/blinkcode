@@ -126,7 +126,7 @@ impl From<Refusal> for Failure {
 
 impl Failure {
     pub(crate) fn sign_in(challenge: String) -> Self {
-        Self { challenge: Some(challenge), ..Self::from("it needs a sign-in".to_owned()) }
+        Self { challenge: Some(challenge), ..Self::from("Sign-in required".to_owned()) }
     }
 }
 
@@ -237,7 +237,7 @@ impl Connection {
                 }
             }
         }
-        Err(failure.unwrap_or_else(|| "it could not be started".to_owned().into()))
+        Err(failure.unwrap_or_else(|| "Couldn't start the server".to_owned().into()))
     }
 
     async fn keep(
@@ -645,7 +645,7 @@ impl Connection {
             tokio::select! {
                 biased;
                 () = limits.cancel.cancelled() => {
-                    waiting.give_up("cancelled by the person");
+                    waiting.give_up("Canceled by the user");
                     self.check_life();
                     return Err(CallError::Cancelled);
                 }
@@ -830,7 +830,7 @@ impl Watch {
     }
 
     async fn ending(&mut self) -> Failure {
-        let closed = || "it closed the connection".to_owned();
+        let closed = || "Server closed the connection".to_owned();
         match self {
             Self::Process(process, stray) => {
                 let reason = process.ending().await.unwrap_or_else(closed);
@@ -871,14 +871,17 @@ pub(crate) fn explain_start(error: &ClientInitializeError) -> String {
     match error {
         ClientInitializeError::NoCompatibleProtocolVersion { server_supported, .. } => {
             let versions: Vec<&str> = server_supported.iter().map(ProtocolVersion::as_str).collect();
-            format!("it speaks only MCP {}, which we don't know", one_line(&versions.join(", "), 100))
+            format!(
+                "No compatible MCP version. The server only supports MCP {}.",
+                one_line(&versions.join(", "), 100)
+            )
         }
         ClientInitializeError::JsonRpcError(error) => {
-            format!("it refused to start: {}", one_line(&error.message, 300))
+            format!("Server refused to start: {}", one_line(&error.message, 300))
         }
         ClientInitializeError::LegacyFallbackFailed { fallback, .. } => explain_start(fallback),
-        ClientInitializeError::ConnectionClosed(_) => "it closed the connection".into(),
-        error => format!("it didn't start as MCP asks: {}", one_line(&error.to_string(), 300)),
+        ClientInitializeError::ConnectionClosed(_) => "Server closed the connection".into(),
+        error => format!("MCP initialization failed: {}", one_line(&error.to_string(), 300)),
     }
 }
 
@@ -886,7 +889,7 @@ fn explain(error: &ServiceError) -> String {
     match error {
         ServiceError::McpError(error) => one_line(&error.message, 1_000),
         ServiceError::TransportClosed => "the connection is closed".into(),
-        ServiceError::TransportSend(_) => "it no longer takes messages".into(),
+        ServiceError::TransportSend(_) => "Server stopped accepting messages".into(),
         error => one_line(&error.to_string(), 300),
     }
 }
