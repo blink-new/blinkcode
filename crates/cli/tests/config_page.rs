@@ -4,7 +4,10 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{Marks as _, is_idle},
+};
 use serde_json::Value;
 use support::{person::*, *};
 
@@ -87,7 +90,10 @@ async fn what_the_list_does_not_have_is_neither_taken_nor_written() {
         assert!(screen.contains("Ask first") && !screen.contains("from now on"), "{row}: {screen}");
         terminal.press(Key::Escape).unwrap();
         terminal.press(Key::Escape).unwrap();
-        terminal.wait_until("the prompt is empty", |screen| !screen.contains(command)).unwrap();
+        // The start page of a Mac names `/model` as well.
+        terminal
+            .wait_until("the prompt is empty", |screen| is_idle(screen) && !screen.marks(command))
+            .unwrap();
     }
 
     // One that is on it counts now, and is written.

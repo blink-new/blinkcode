@@ -690,7 +690,8 @@ mod leaving {
     }
 
     /// S25: the terminal is already ours when the threads begin that read and write it. When the system gives us none,
-    /// the shell gets its terminal back all the same.
+    /// the shell gets its terminal back all the same. macOS counts no threads there, so this limit is only one on Linux.
+    #[cfg(target_os = "linux")]
     #[test]
     fn by_a_start_that_fails_halfway() {
         let home = tempfile::tempdir().unwrap();
