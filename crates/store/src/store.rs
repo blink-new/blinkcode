@@ -15,7 +15,9 @@ use std::{
 use crate::{
     ChangeJournal, ChangeLimits, ExportOptions, ForkPoint, IndexState, ListQuery, NewSession, Page, Project,
     ProjectId, Result, SearchHit, SearchQuery, SessionId, SessionReader, SessionSummary, SessionWriter,
-    StoreError, export, fsio,
+    StoreError,
+    changes::belongs::{Histories, Root},
+    export, fsio,
     index::Index,
     meta, project,
     session::{self, Builder, Header, Imported, Lock, Origin, Paths},
@@ -306,8 +308,17 @@ impl Store {
         self.folders_of(project).into_iter().filter(|folder| folder.exists()).collect()
     }
 
-    fn folders_of(&self, project: &ProjectId) -> [PathBuf; 2] {
-        [self.sessions().join(project.as_str()), self.data.join("changes").join(project.as_str())]
+    fn folders_of(&self, project: &ProjectId) -> Vec<PathBuf> {
+        let changes = self.data.join("changes");
+        let mut all = vec![self.sessions().join(project.as_str()), changes.join(project.as_str())];
+        // `app-3f9a2c1b.2` is of another folder that was in the same place.
+        let more = format!("{}.", project.as_str());
+        let others = fs::read_dir(changes).into_iter().flatten().flatten().map(|entry| entry.path());
+        let is_more = |path: &PathBuf| {
+            path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&more))
+        };
+        all.extend(others.filter(is_more));
+        all
     }
 
     /// Remove every session of a project and what undo knows about it, now and for good. A session
@@ -501,8 +512,22 @@ impl Store {
         mut limits: ChangeLimits,
     ) -> Result<ChangeJournal> {
         limits.own.push(self.data.clone());
-        let project = session.paths().dir().file_name().unwrap_or_default();
-        ChangeJournal::open(self.data.join("changes").join(project), session.clone(), roots, limits)
+        let first = roots.first().ok_or_else(|| StoreError::Changes("no project folder".into()))?;
+        let real = project::real(first).map_err(StoreError::io(first))?;
+        let usual = session.paths().dir().file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let histories = Histories {
+            all: &self.data.join("changes"),
+            root: &Root::new(real.clone()),
+            was_here: &|name| project::was_at(&self.sessions(), name, &real),
+        };
+        let here = || {
+            let project = self.project(&real)?;
+            // So that the history is found with its project, also when no session ever begins here.
+            project::remember(&self.sessions(), &project)?;
+            Ok(project.id.as_str().to_owned())
+        };
+        let history = histories.of(session.id().as_str(), &usual, here)?;
+        ChangeJournal::open(history, session.clone(), roots, limits)
     }
 
     /// Forget changes past their limits, and those of sessions that are gone. Returns the

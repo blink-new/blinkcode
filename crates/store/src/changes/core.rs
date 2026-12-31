@@ -23,6 +23,7 @@ use rusqlite::params;
 use super::{
     BaselineState, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, Conflict, ContentId, FileState,
     OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
+    belongs::{self, Root},
     db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
     hand,
     place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
@@ -45,6 +46,8 @@ const MOST_NAMES: usize = 1000;
 type CallOfAgent = (Option<String>, String);
 
 pub(crate) struct Core {
+    /// Histories of other folders in which this session has changes too.
+    elsewhere: Vec<PathBuf>,
     dir: PathBuf,
     pub session: SessionWriter,
     pub limits: ChangeLimits,
@@ -102,7 +105,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Core {
     pub fn open(
-        dir: PathBuf,
+        (db, elsewhere): (Db, Vec<PathBuf>),
         session: SessionWriter,
         roots: Vec<PathBuf>,
         limits: ChangeLimits,
@@ -110,7 +113,7 @@ impl Core {
         let roots = real_roots(roots)?;
         let project =
             roots.first().cloned().ok_or_else(|| StoreError::Changes("no project folder".into()))?;
-        let db = Db::open(&dir)?;
+        let dir = db.dir().to_owned();
         if !limits.lasts {
             db.never_wait_for_the_disk()?;
         }
@@ -118,6 +121,7 @@ impl Core {
         let core = Self {
             ready: AtomicBool::new(db.fact("ready")? == 1),
             dir,
+            elsewhere,
             session,
             limits,
             roots: RwLock::new(roots),
@@ -533,6 +537,7 @@ impl Core {
                 db.execute("DELETE FROM watches WHERE id = ?1", [watch])?;
             }
             db::set_fact(db, "generation", generation)?;
+            belongs::belongs_to(db, &Root::new(self.project.clone()))?;
             db::set_fact(db, "absorbed", absorbed)?;
             db::set_fact(db, "ready", 1)?;
             Ok(absorbed)
@@ -1222,6 +1227,14 @@ impl Core {
             let path = self.project.clone();
             plan.uncovered.push(Uncovered { path, reason: UncoveredReason::Forgotten, changed: true });
         }
+        for history in &self.elsewhere {
+            let changed = belongs::changed_there(history, self.session.id().as_str(), to_event)?;
+            plan.uncovered.extend(changed.map(|path| {
+                let is_here = path == self.project;
+                let reason = if is_here { UncoveredReason::Replaced } else { UncoveredReason::Elsewhere };
+                Uncovered { path, reason, changed: true }
+            }));
+        }
         drop(contents);
         Ok((plan, restores))
     }
@@ -1380,7 +1393,12 @@ impl Core {
         }
         let run = self.limits.lasts.then(|| fsio::this_run().unwrap_or_default());
         let done = "UPDATE changes SET done = 1, owed = ?1 WHERE id = ?2";
-        locked(&self.db).db.execute(done, params![run, change])?;
+        {
+            let db = locked(&self.db);
+            db.db.execute(done, params![run, change])?;
+            // It may have brought back the project itself.
+            belongs::belongs_to(&db.db, &Root::new(self.project.clone()))?;
+        }
         let event = self.append_rewound(change, body)?;
         drop(alone);
         // Forcing 50,000 files to the disk takes longer than writing them. The person needn't
@@ -1935,8 +1953,8 @@ mod tests {
     use crate::{NewSession, Store};
 
     fn journal(store: &Store, session: &SessionWriter, root: &Path) -> Arc<Core> {
-        let dir = store.data().join("changes/p");
-        Core::open(dir, session.clone(), vec![root.into()], ChangeLimits::default()).unwrap()
+        let db = Db::open(&store.data().join("changes/p")).unwrap();
+        Core::open((db, Vec::new()), session.clone(), vec![root.into()], ChangeLimits::default()).unwrap()
     }
 
     fn start(dir: &Path) -> (Store, SessionWriter, PathBuf) {
@@ -2072,7 +2090,13 @@ mod tests {
         let (store, session, root) = start(dir.path());
         fs::write(root.join("a"), "old").unwrap();
         let limits = ChangeLimits { disk: 10, ..ChangeLimits::default() };
-        let core = Core::open(store.data().join("changes/p"), session, vec![root.clone()], limits).unwrap();
+        let core = Core::open(
+            (Db::open(&store.data().join("changes/p")).unwrap(), Vec::new()),
+            session,
+            vec![root.clone()],
+            limits,
+        )
+        .unwrap();
         let seen = Mutex::default();
         core.read(&seen, &root.join("a"), &File::open(root.join("a")).unwrap()).unwrap();
         let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
@@ -2092,8 +2116,13 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (store, session, root) = start(dir.path());
             let limits = ChangeLimits { lasts, ..ChangeLimits::default() };
-            let core =
-                Core::open(store.data().join("changes/p"), session, vec![root.clone()], limits).unwrap();
+            let core = Core::open(
+                (Db::open(&store.data().join("changes/p")).unwrap(), Vec::new()),
+                session,
+                vec![root.clone()],
+                limits,
+            )
+            .unwrap();
             let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
             core.apply(&Mutex::default(), None, "c", vec![change]).unwrap();
             let plan = core.plan(1, RewindScope::Files).unwrap();

@@ -1,5 +1,6 @@
 //! What the agent did to the person's files, and the way back.
 
+pub(crate) mod belongs;
 mod core;
 mod db;
 mod git;
@@ -11,7 +12,6 @@ mod repository;
 mod text;
 mod walk;
 
-#[cfg(test)]
 pub(crate) use db::Db;
 
 use std::{
@@ -134,12 +134,12 @@ impl FileJournal for ChangeJournal {
 
 impl ChangeJournal {
     pub(crate) fn open(
-        dir: PathBuf,
+        history: (Db, Vec<PathBuf>),
         session: SessionWriter,
         roots: Vec<PathBuf>,
         limits: ChangeLimits,
     ) -> Result<Self> {
-        let core = Core::open(dir, session, roots, limits)?;
+        let core = Core::open(history, session, roots, limits)?;
         Ok(Self { core, agent: None, seen: Arc::default() })
     }
 
@@ -427,6 +427,10 @@ pub enum UncoveredReason {
     Forgotten,
     OnlyOnline,
     TooWide,
+    /// The session went on in another folder, and the change is in this one.
+    Elsewhere,
+    /// The same, and another folder has the place of that one now.
+    Replaced,
 }
 
 impl std::fmt::Display for UncoveredReason {
@@ -444,6 +448,8 @@ impl std::fmt::Display for UncoveredReason {
             Self::Forgotten => "older changes were cleaned up",
             Self::OnlyOnline => "available online only",
             Self::TooWide => "Blink Code never scans the entire home folder",
+            Self::Elsewhere => "changed there, use /undo in that folder",
+            Self::Replaced => "changed in an earlier folder at this path",
         })
     }
 }
