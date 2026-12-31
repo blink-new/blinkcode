@@ -179,6 +179,28 @@ async fn no_command_of_a_worker_reaches_the_persons_folder() {
     assert_eq!(everything(stage.project.path()), before);
 }
 
+/// A worker leaves a server running and lands. The server is gone before the check runs, which would
+/// else pass thanks to it, and nobody waits for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_a_worker_left_running_ends_with_its_work() {
+    let stage = three_broken().await;
+    let check = "grep -q good a/value && rm -f a/beat && sleep 0.5 && ! test -e a/beat";
+    let mut first = part("a", &[]);
+    first["check"] = check.into();
+    proposes(&stage, json!([first, part("b", &[]), part("c", &[])]), None);
+    let serve = "echo good > a/value; while true; do touch a/beat; sleep 0.05; done";
+    let serve = json!({"command": serve, "run_in_background": true});
+    let serve = Reply::tool_calls(&[("s1", "Bash", serve)]);
+    does(&stage, "a", [serve, Reply::tool_calls(&[("l1", "Land", json!({}))])]);
+    ["b", "c"].iter().for_each(|name| repairs(&stage, name));
+    review_finds_nothing(&stage);
+    let ended = swarm(&stage, &["Repair all", "--yes", "--worker-model", "test/small"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stdout.contains("3 of 3 landed"), "{}\n{}", ended.stdout, ended.stderr);
+    assert!(!ended.stderr.contains("did not land"), "{}", ended.stderr);
+}
+
 /// The workers' model may be named with its provider, as the lead's may. One the company forbids
 /// is refused before anything is paid, and so is one of another provider.
 #[tokio::test]

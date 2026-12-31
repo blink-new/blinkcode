@@ -216,6 +216,10 @@ impl AgentHost {
         let watch = self.watch(&id, &access, &context.confinement).await;
         let began = self.shared.evidence.now();
         let started = Instant::now();
+        // Its proof must stand without a server it left running, and nothing goes on after it.
+        if ready.tool.ends_work() {
+            self.end_background().await;
+        }
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
         let took = started.elapsed();
         self.note_evidence(&access, &outcome, began, watch).await;
