@@ -275,7 +275,7 @@ impl Page<'_> {
     fn named(&self, name: &str, words: &Line) -> Line {
         let mut line = Line::new(&format!("{name:<0$}", self.names), SOFT);
         line.push_line(words);
-        if line.width() > self.width { line.slice(0, self.width) } else { line }
+        cut(line, self.width)
     }
 }
 
@@ -285,15 +285,17 @@ fn percent(share: f64) -> String {
     if number > 0.0 && number < 1.0 { "1%".to_owned() } else { format!("{}%", number.floor()) }
 }
 
+fn cut(line: Line, width: usize) -> Line {
+    if line.width() > width { line.slice(0, text::byte_at(&line.text, width)) } else { line }
+}
+
 /// Words at the left edge and at the right one.
 fn columns(left: &[(&str, Style)], right: &[(&str, Style)], width: usize) -> Line {
     let (mut line, mut end) = (Line::default(), Line::default());
     left.iter().for_each(|(words, style)| line.push(words, *style));
     right.iter().for_each(|(words, style)| end.push(words, *style));
     let room = width.saturating_sub(end.width() + 1);
-    if line.width() > room {
-        line = line.slice(0, room);
-    }
+    line = cut(line, room);
     line.push(&" ".repeat(width.saturating_sub(line.width() + end.width())), TEXT);
     line.push_line(&end);
     line
