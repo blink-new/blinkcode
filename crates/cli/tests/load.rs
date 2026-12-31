@@ -138,7 +138,8 @@ fn the_first_frame_is_there_within_50_ms() {
                     cols: 120,
                 };
                 let terminal = Terminal::start_with(options, answers.clone()).unwrap();
-                terminal.wait_for("Ask for anything").unwrap()
+                terminal.wait_for("Ask for anything").unwrap();
+                terminal.elapsed()
             })
             .collect();
         times.sort();
