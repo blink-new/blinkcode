@@ -13,6 +13,7 @@ The first release, an early preview.
 - Sessions in the terminal and single runs with `blinkcode -p`.
 - Models of Blink's gateway, of other providers with your own key, and on your computer.
 - A sandbox for commands on macOS and Linux, and `/undo` for everything a turn changed in the project.
+- `/diff` for what changed, `/keys` for shortcuts of your own, and `--inline` to stay in the terminal's scrollback.
 - Commands on Windows, in the Bash of Git for Windows, after a question for all that do more than read.
 - Rules for what may run: `allow`, `ask` and `deny`, written as for Claude Code.
 - Agents, goals, `blinkcode review`, skills, hooks, plugins and MCP servers.
