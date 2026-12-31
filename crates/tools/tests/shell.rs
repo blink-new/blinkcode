@@ -370,6 +370,9 @@ async fn the_next_command_can_read_a_long_output() {
     bench.confinement = blinkcode_api::Confinement::Sandbox {
         writable: vec![bench.root(), outputs.clone()],
         unreadable: vec![data.path().to_owned()],
+        read_only: vec![],
+        readable: vec![],
+        unix_sockets: vec![],
         network: false,
     };
     let text = bench.ok("Bash", json!({"command": "seq -f %.0f 1 20000"})).await;

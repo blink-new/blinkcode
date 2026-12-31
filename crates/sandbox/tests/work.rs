@@ -122,7 +122,8 @@ async fn pytest() {
                     (tmp_path / 'a').write_text('a'); tempfile.NamedTemporaryFile().close()\n";
     ground.write("test_small.py", test);
     let said = ground.inside("python3 -m pytest -q").await.ok();
-    assert!(said.contains("4 passed") && !said.contains("warning"), "{said}");
+    // It warns when it can't write its cache.
+    assert!(said.contains("4 passed") && !said.contains("PytestCacheWarning"), "{said}");
 }
 
 #[tokio::test]
