@@ -703,23 +703,23 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
 
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
-    terminal.wait_for("this project would run").unwrap();
+    terminal.wait_for("off until you trust").unwrap();
     look(&terminal);
     let screen = terminal.screen();
-    assert!(screen.contains("waits for your yes") && screen.contains("test -e ready"), "{screen}");
+    assert!(screen.contains("needs your trust") && screen.contains("test -e ready"), "{screen}");
     assert!(is_chosen(&screen, "1 Leave it off"), "a careless Enter starts nothing\n{screen}");
     terminal.type_text("2").unwrap();
     terminal.wait_for("team is trusted from now on").unwrap();
 
     // The page behind it is there again, and changes while one looks at it.
-    let fails = |screen: &str| screen.contains("doesn't work") && screen.contains("not ready yet");
+    let fails = |screen: &str| screen.contains("failed") && screen.contains("not ready yet");
     terminal.wait_for("stopped with exit code 1").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     look(&terminal);
     terminal.wait_until("why it doesn't work", fails).unwrap();
     stage.write("ready", "");
-    assert!(is_chosen(&terminal.screen(), "1 Start it again"), "{}", terminal.screen());
+    assert!(is_chosen(&terminal.screen(), "1 Restart server"), "{}", terminal.screen());
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("team was started again").unwrap();
     terminal.press(Key::Escape).unwrap();
@@ -744,7 +744,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     terminal.wait_for("Still without.").unwrap();
     assert!(!knows(2), "{}", stage.asked()[2]);
     look(&terminal);
-    assert!(is_chosen(&terminal.screen(), "1   Switch it on from now on"), "{}", terminal.screen());
+    assert!(is_chosen(&terminal.screen(), "1   Enable server permanently"), "{}", terminal.screen());
 }
 
 /// Somebody with servers elsewhere and none here hears once that they can come over.

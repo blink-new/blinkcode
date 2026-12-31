@@ -203,7 +203,7 @@ fn a_paste_that_was_changed_outside_marks_all_of_it() {
 fn a_message_to_an_agent_is_marked_whole() {
     let mut person = Person::with_agents(1);
     person.ctrl('t');
-    assert!(person.press(Code::Enter).contains("Tell agent 1"));
+    assert!(person.press(Code::Enter).contains("Message agent 1"));
     write(&mut person);
     person.press(Code::Enter);
     let commands = person.sent();

@@ -49,7 +49,7 @@ async fn the_persons_own_files_need_no_yes_wherever_they_start() {
         terminal.wait_for("Ask first").unwrap();
         say(&terminal, "hello");
         let screen = terminal.wait_for("Good morning.").unwrap();
-        for words in ["would run", "/trust", "/doctor", "notes about"] {
+        for words in ["off until you trust", "/trust", "/doctor", "setup notes"] {
             assert!(!screen.contains(words), "{words} in {place}: {screen}");
         }
         assert_has_all(&stage.asked()[at], place);
@@ -61,7 +61,7 @@ async fn the_persons_own_files_need_no_yes_wherever_they_start() {
     stage.write("work/shop/.claude/settings.json", &stage.read(".claude/settings.json"));
     let script = "cd work/shop && exec \"$BLINKCODE\" --permission-mode default";
     let terminal = open_shell(&stage, script, &[("HOME", &home)]);
-    terminal.wait_for("2 things this project would run are off. /trust shows them").unwrap();
+    terminal.wait_for("2 items from this project are off until you trust them · /trust").unwrap();
 }
 
 /// The server and the rule of the home folder, without a screen.
@@ -78,7 +78,7 @@ async fn servers_and_rules_of_the_home_folder_count_there() {
     command.env("HOME", stage.project.path());
     let ended = stage.end(command, None).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
-    for words in ["refused", "would run", "waits"] {
+    for words in ["refused", "off until you trust", "waits"] {
         assert!(!ended.stderr.contains(words), "{}", ended.stderr);
     }
     assert!(stage.project.path().join("made").exists());

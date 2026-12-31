@@ -13,7 +13,7 @@
   "edit": "replace",
   "output_tokens": 131072,
   "system_midway": false,
-  "review": true,
+  "review": false,
   "tool_call_marks": ["<minimax:tool_call>", "<invoke name="],
   "think_tags": true,
   "variants": [

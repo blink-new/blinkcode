@@ -242,11 +242,7 @@ fn in_short(why: &str) -> String {
     }
     let first = why.split([':', ';']).next().unwrap_or(why).split(". ").next().unwrap_or(why);
     let first = first.trim().trim_end_matches('.').trim_start_matches("it ");
-    if first.is_empty() || text::width(first) > LONGEST {
-        "doesn't work".to_owned()
-    } else {
-        first.to_owned()
-    }
+    if first.is_empty() || text::width(first) > LONGEST { "failed".to_owned() } else { first.to_owned() }
 }
 
 fn blank(width: usize) -> Line {
@@ -429,7 +425,7 @@ mod tests {
             ("it did not answer within 30 s: connections?", "no answer within 30 s"),
             ("it stopped with exit code 1: no DATABASE_URL", "stopped with exit code 1"),
             ("it refused to start: a very long sentence of somebody else", "refused to start"),
-            (&"x".repeat(80), "doesn't work"),
+            (&"x".repeat(80), "failed"),
         ] {
             assert_eq!(in_short(why), short, "{why}");
         }

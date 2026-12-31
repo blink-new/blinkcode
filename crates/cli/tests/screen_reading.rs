@@ -25,7 +25,7 @@ fn raw(terminal: &Terminal) -> String {
 }
 
 fn wait_for_the_end(terminal: &Terminal) {
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
 /// F-0606: with wide characters, narrow and wide, and nothing above moves while it is written.
@@ -297,7 +297,7 @@ async fn a_message_reaches_the_work_and_another_waits() {
     stage.model.push(Reply::text("And the third."));
     let terminal = ready(&stage, &[]);
     say(&terminal, "first");
-    terminal.wait_for("esc to stop").unwrap();
+    terminal.wait_for("esc stop").unwrap();
     terminal.type_text("third").unwrap();
     terminal.wait_for_marked("third").unwrap();
     terminal.press(Key::Tab).unwrap();
@@ -349,9 +349,9 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     let screen = shows(&parts).unwrap();
     terminal.type_text("d").unwrap();
     shows(&more).unwrap();
-    assert!(!screen.contains("esc to stop"), "here Esc goes back\n{screen}");
+    assert!(!screen.contains("esc stop"), "here Esc goes back\n{screen}");
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("esc to stop").unwrap();
+    terminal.wait_for("esc stop").unwrap();
 }
 
 /// F-0441: what would change, with its place in the file, and one yes for the whole session.
@@ -701,7 +701,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
         (b"/resume ", "/resume"),
         (b"/usage\r", "Last 7 days"),
         (b"/status\r", "This session"),
-        (b"/trust\r", "nothing that waits"),
+        (b"/trust\r", "Nothing in this project is waiting for your trust"),
         (b"/diff turn\r", "Nothing changed"),
     ];
     for (keys, shows) in screens {
@@ -810,7 +810,7 @@ async fn agents_are_watched_told_and_stopped() {
     terminal.wait_until("only the one that fits", |screen| !screen.contains("the parser")).unwrap();
     terminal.press(Key::Enter).unwrap();
     // Its first words stand in the list too, so they don't say that it is open.
-    terminal.wait_for("esc goes back").unwrap();
+    terminal.wait_for("esc back").unwrap();
     terminal.wait_for("I look at the printer.").unwrap();
     assert!(!terminal.screen().contains("my draft"), "each has a prompt of its own");
     say(&terminal, "be brief");
@@ -855,7 +855,7 @@ async fn enter_and_words_in_one_piece_open_the_agent_and_stand_in_its_prompt() {
     terminal.wait_for("Filter  print").unwrap();
 
     terminal.send(b"\rbe brief").unwrap();
-    terminal.wait_for("esc goes back").unwrap();
+    terminal.wait_for("esc back").unwrap();
     terminal.wait_for_marked("be brief").unwrap();
     terminal.press(Key::Escape).unwrap();
     let screen = terminal.wait_for_marked("my draft").unwrap();
@@ -1064,7 +1064,7 @@ async fn a_line_from_ready_parts_or_written_for_you() {
         terminal.wait_for_marked(part).unwrap();
         terminal.press(Key::Enter).unwrap();
     }
-    terminal.wait_for("✓ The folder, short").unwrap();
+    terminal.wait_for("✓ Short folder path").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     let both = format!("1 turn   {folder}");

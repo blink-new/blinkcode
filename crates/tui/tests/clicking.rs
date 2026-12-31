@@ -94,10 +94,10 @@ fn a_click_goes_to_what_is_on_top() {
     let mut person = Person::with_agents(3);
     person.ctrl('t');
     click(&mut person, "agent 2");
-    assert!(person.screen().contains("Tell agent 2 something"));
+    assert!(person.screen().contains("Message agent 2"));
     person.sees(Some("a2"), json!({"type": "text_delta", "text": "looking looking"}));
-    click(&mut person, "esc goes back");
-    assert!(!person.screen().contains("Tell agent 2 something"), "{}", person.screen());
+    click(&mut person, "esc back");
+    assert!(!person.screen().contains("Message agent 2"), "{}", person.screen());
     person.types("/us");
     click(&mut person, "/usage");
     assert!(person.screen().contains("This session"));

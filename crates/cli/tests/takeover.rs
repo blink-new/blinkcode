@@ -265,7 +265,7 @@ async fn a_session_of_claude_code_goes_on_with_one_key() {
         "pytest -q: expected 1 refund, got 2",
         "tokens, less than a cent",
         "to 127.0.0.1",
-        "only after your yes",
+        "only after your approval",
     ];
     one_key_goes_on(|stage| left_by_claude(stage, &[]), FROM_CLAUDE, &facts).await;
 }

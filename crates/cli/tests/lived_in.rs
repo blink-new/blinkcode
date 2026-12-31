@@ -101,7 +101,7 @@ fn good_morning() -> Reply {
 fn ask(terminal: &Terminal) -> String {
     say(terminal, "hello");
     terminal.wait_for("Good morning.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap()
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap()
 }
 
 /// F-0208: nothing is said that doesn't need the person. What there is to say about their files is one
@@ -120,9 +120,9 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
         terminal
     });
     let [first, terminal] = &terminals;
-    let screen = terminal.wait_for("about your set-up · /doctor").unwrap();
+    let screen = terminal.wait_for("setup notes · /doctor").unwrap();
     let home = stage.home.path().to_str().unwrap();
-    assert_eq!(more_than(&screen, &first.screen()), ["2 notes about your set-up · /doctor"], "{screen}");
+    assert_eq!(more_than(&screen, &first.screen()), ["2 setup notes · /doctor"], "{screen}");
     assert!(!screen.contains("SKILL.md") && !screen.contains(home), "{screen}");
 
     let screen = ask(terminal);
@@ -139,14 +139,14 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     terminal.press(Key::Ctrl('o')).unwrap();
     go_up_to(terminal, "hello");
     terminal.press(Key::Enter).unwrap();
-    let screen = terminal.wait_for("Told the model:").unwrap();
+    let screen = terminal.wait_for("Sent to the model").unwrap();
     assert!(screen.contains("shared-memory"), "{screen}");
     terminal.press(Key::Escape).unwrap();
     say(terminal, "/view normal");
-    terminal.wait_until("it to be gone", |screen| !screen.contains("Told the model:")).unwrap();
+    terminal.wait_until("it to be gone", |screen| !screen.contains("Sent to the model")).unwrap();
 
     say(terminal, "/hooks");
-    let screen = terminal.wait_for("What the model was told beside your words").unwrap();
+    let screen = terminal.wait_for("Additional context sent to the model").unwrap();
     let text = in_one_line(&screen);
     assert!(text.contains("Yours, ~/.claude/settings.json SessionStart echo '<shared-memory>"), "{screen}");
     close_the_page(terminal);
@@ -170,7 +170,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     let terminal = open(stage, &[ASKS, &["--continue"]].concat(), &[]);
     terminal.wait_for("Good morning.").unwrap();
     let screen = terminal.wait_until("an empty prompt", is_idle).unwrap();
-    assert!(!screen.contains("about your set-up"), "{screen}");
+    assert!(!screen.contains("setup notes"), "{screen}");
     say(&terminal, "/doctor");
     terminal.wait_for("modle").unwrap();
 }
@@ -206,7 +206,7 @@ async fn plain_lines_and_doctor_say_as_little() {
     let stage = Stage::new([good_morning()]).await;
     live_in(stage.home.path());
     let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
-    terminal.wait_for("2 notes about your set-up · /doctor").unwrap();
+    terminal.wait_for("2 setup notes · /doctor").unwrap();
     terminal.type_text("hello\r").unwrap();
     let screen = terminal.wait_for("Good morning.").unwrap();
     assert!(!screen.contains("shared-memory") && !screen.contains("SKILL.md"), "{screen}");
@@ -243,7 +243,7 @@ async fn a_guard_that_does_not_work_speaks_up() {
     stage.model.push(good_morning());
     let terminal = open(&stage, ASKS, &[]);
     // An unknown event, and a list of domains that opens nothing.
-    let screen = terminal.wait_for("2 notes about your set-up · /doctor").unwrap();
+    let screen = terminal.wait_for("2 setup notes · /doctor").unwrap();
     let text = in_one_line(&screen);
     for words in [
         "There is no event `PermisionRequest`, so its hooks never run. Did you mean `PermissionRequest`?",
@@ -287,7 +287,7 @@ async fn a_hook_that_does_not_work_is_named_once_in_a_session() {
         stage.model.push(Reply::text(&format!("That was the {word}.")));
         say(&terminal, word);
         terminal.wait_for(&format!("That was the {word}.")).unwrap();
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
         settings["effort"] = json!(effort);
         put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
     }

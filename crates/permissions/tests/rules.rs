@@ -177,6 +177,56 @@ fn refusals_for_commands_see_through_spelling() {
     assert_eq!(world.run(&engine, Bypass, "echo 'open").action, Ask, "a line nobody can read may hold it");
 }
 
+/// A word nobody knows yet asks about a refusal only where the command can still become what is refused. Many
+/// people bring `Bash(rm -rf /*)` along, and with it every `echo $X` would be a question, in each mode.
+#[test]
+fn an_unknown_word_asks_only_about_what_it_can_become() {
+    let world = World::new();
+    let mut wrong = Vec::new();
+    for (rule, command, can_be) in [
+        ("Bash(rm -rf /*)", "echo $TMPDIR", false),
+        ("Bash(rm -rf /*)", "readlink -f \"$(which playwright)\"", false),
+        ("Bash(rm -rf /*)", "FOO=$X npm test $Y", false),
+        ("Bash(rm -rf /*)", "rm notes.txt $X", false),
+        ("Bash(rm -rf /*)", "rm $X", true),
+        ("Bash(rm -rf /*)", "rm -rf $X", true),
+        ("Bash(rm -rf /*)", "/bin/rm -rf $X", true),
+        ("Bash(rm -rf /*)", "$X -rf /", true),
+        ("Bash(rm -rf /*)", "sudo $X", true),
+        ("Bash(rm -rf /*)", "timeout 5 $X", true),
+        ("Bash(rm -rf /*)", "ls | xargs rm -rf $X", true),
+        ("Bash(rm -rf /*)", "sh -c \"$X\"", true),
+        ("Bash(rm -rf /*)", "eval \"$X\"", true),
+        ("Bash(rm -rf /*)", "echo $(rm -rf $X)", true),
+        ("Bash(git push * --force)", "git status $X", false),
+        ("Bash(git push * --force)", "git push $X", true),
+        ("Bash(git * --force)", "git status $X", true),
+        ("Bash(*evil*)", "echo $X", true),
+        ("Bash(git push:*)", "git log $X", false),
+        ("Bash(git push:*)", "git -C src show $X", false),
+        ("Bash(git push:*)", "git $X", true),
+        ("Bash(git push:*)", "git $X push", true),
+        ("Bash(git push:*)", "git pu*h $X", true),
+        ("Bash(git push --force:*)", "git push origin $X", true),
+        ("Bash(npm run evil:*)", "npm run lint $X", false),
+        ("Bash(npm run evil:*)", "npm run $X", true),
+        ("Bash(npm run evil:*)", "npm --prefix app run $X", true),
+        ("Bash(git push)", "git push origin $X", false),
+    ] {
+        let engine = world.engine(RuleSet::new().with(Behavior::Deny, rule), true);
+        for mode in [AcceptEdits, Bypass] {
+            let got = world.run(&engine, mode, command);
+            let asks = got.reason.contains(&format!("may be what your rule `{rule}` refuses"));
+            // One that deletes what nobody knows is a question of its own.
+            let is_right = if can_be { got.action == Ask } else { !asks };
+            if !is_right {
+                wrong.push(format!("{mode:?} {rule}: {command}: {:?} {}", got.action, got.reason));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// SAFE-040 AGENT-110: patterns start from the disk, the home folder or the folder of
 /// the rule, and a refused file stays closed to every tool and command.
 #[test]

@@ -235,7 +235,7 @@ impl Plain {
             EventBody::TakeoverShown { shown } => {
                 self.say(format!("This would be sent to {}:", text::exact(&shown.host)));
                 self.say(text::exact(&shown.text));
-                self.say("That is all. Nothing has been sent. Type yes to go on, or no to start fresh.");
+                self.say("Nothing has been sent. Type yes to continue or no to start fresh.");
             }
             EventBody::TurnStarted { .. } => {
                 self.waiting.retain(|waiting| !matches!(waiting, Waiting::Takeover(..)));
@@ -443,7 +443,7 @@ impl Plain {
         if let Some(command) = line.strip_prefix('!').map(str::trim) {
             if command.is_empty() {
                 return self
-                    .say("Type a command after it, such as ! git status. It runs outside the sandbox.");
+                    .say("Type a command after !, such as ! git status. It runs outside the sandbox.");
             }
             self.own_count += 1;
             let own = OwnCommand::typed_by_the_person(format!("own{}", self.own_count), command);
@@ -459,7 +459,7 @@ impl Plain {
                 }
                 Asked::Help => {
                     self.say("Type what you want done and press enter. /stop stops the work.");
-                    self.say("! and a command runs it yourself, outside the sandbox.");
+                    self.say("Type ! before a command to run it outside the sandbox");
                     for builtin in BUILTINS {
                         self.say(format!("/{} {}: {}", builtin.name, builtin.argument, builtin.description));
                     }
@@ -547,11 +547,11 @@ impl Permission {
     fn how_to_answer(&self) -> String {
         match self.lasting_rule() {
             // One letter isn't enough for what can do harm.
-            _ if self.is_risky() => "Type yes in full to allow it once, or no.".to_owned(),
+            _ if self.is_risky() => "Type yes in full to approve once or no to decline".to_owned(),
             Some(rule) => {
-                format!("Type yes to allow it once, always to allow {rule} in this project, or no.")
+                format!("Type yes to approve once, always to allow {rule} in this project, or no to decline")
             }
-            None => "Type yes to allow it once, or no.".to_owned(),
+            None => "Type yes to approve once or no to decline".to_owned(),
         }
     }
 

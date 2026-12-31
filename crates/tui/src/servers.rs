@@ -123,22 +123,22 @@ impl Server {
                 (format!("{} changed", format::plural(self.changed_tools.len(), "tool", "tools")), WARN)
             }
             ServerState::Works { .. } => {
-                (format!("works, {}", format::plural(self.tools.len(), "tool", "tools")), GOOD)
+                (format!("connected, {}", format::plural(self.tools.len(), "tool", "tools")), GOOD)
             }
             ServerState::Ready => ("starts when used".to_owned(), SOFT),
             ServerState::Blocked(_) => ("not allowed".to_owned(), WARN),
-            ServerState::Starting => ("starting…".to_owned(), SOFT),
+            ServerState::Starting => ("starting".to_owned(), SOFT),
             ServerState::Off => ("off".to_owned(), SOFT),
-            ServerState::NeedsSignIn => ("needs a sign-in".to_owned(), WARN),
-            ServerState::Failed(_) => ("doesn't work".to_owned(), BAD),
-            ServerState::Held(_) => ("waits for your yes".to_owned(), WARN),
+            ServerState::NeedsSignIn => ("sign-in required".to_owned(), WARN),
+            ServerState::Failed(_) => ("failed".to_owned(), BAD),
+            ServerState::Held(_) => ("needs your trust".to_owned(), WARN),
         }
     }
 
     /// What can be done now, the likeliest first. Nothing that runs something new comes first.
     pub fn orders(&self) -> Vec<(ServerOrder, Choice)> {
-        let restart = || (ServerOrder::Restart, Choice::new("Start it again", ""));
-        let off = || (ServerOrder::Switch(false), Choice::new("Switch it off from now on", ""));
+        let restart = || (ServerOrder::Restart, Choice::new("Restart server", ""));
+        let off = || (ServerOrder::Switch(false), Choice::new("Disable server permanently", ""));
         let mut out = match &self.state {
             ServerState::Works { is_signed_in: true } => {
                 vec![restart(), off(), (ServerOrder::SignOut, Choice::new("Sign out", ""))]
@@ -149,13 +149,13 @@ impl Server {
             | ServerState::Failed(_) => vec![restart(), off()],
             ServerState::Blocked(_) => Vec::new(),
             ServerState::Off => {
-                vec![(ServerOrder::Switch(true), Choice::new("Switch it on from now on", ""))]
+                vec![(ServerOrder::Switch(true), Choice::new("Enable server permanently", ""))]
             }
             ServerState::NeedsSignIn => {
-                vec![(ServerOrder::SignIn, Choice::new("Sign in with the browser", "")), off()]
+                vec![(ServerOrder::SignIn, Choice::new("Sign in through your browser", "")), off()]
             }
             ServerState::Held(_) => {
-                vec![(ServerOrder::Approve, Choice::new("Trust it from now on and start it", "y")), off()]
+                vec![(ServerOrder::Approve, Choice::new("Trust permanently and start server", "y")), off()]
             }
         };
         if !self.changed_tools.is_empty() {
@@ -171,7 +171,7 @@ impl Server {
             out.insert(0, Choice::new("Leave it off", "esc"));
             return (out, 0);
         }
-        out.push(Choice::new("Leave it as it is", "esc"));
+        out.push(Choice::new("Cancel", "esc"));
         let last = out.len() - 1;
         (out, last)
     }
@@ -203,7 +203,7 @@ impl Server {
         out.push(Line::default());
         let mark = out.len() + selected;
         out.extend(choices::rows(&choices, selected, armed, width));
-        choices::end(&mut out, choices::keys("choose", "leave as it is", armed, width), height);
+        choices::end(&mut out, choices::keys("choose", "leave", armed, width), height);
         (out, mark)
     }
 
@@ -329,10 +329,10 @@ mod tests {
         for (width, height) in [(80, 30), (30, 12)] {
             let (rows, mark) = failed.rows(0, 0, true, width, height);
             assert!(rows.len() <= height && rows.iter().all(|row| row.width() <= width), "{}", text(&rows));
-            assert!(rows[mark].text.contains("Start it again"));
+            assert!(rows[mark].text.contains("Restart server"));
         }
         let shown = text(&failed.rows(0, 0, true, 80, 30).0);
-        for part in ["doesn't work", "code 1", "no DATABASE_URL", "find_order", "Reads one."] {
+        for part in ["failed", "code 1", "no DATABASE_URL", "find_order", "Reads one."] {
             assert!(shown.contains(part), "{part} is missing in\n{shown}");
         }
     }

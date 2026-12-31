@@ -95,7 +95,7 @@ pub fn pasted(text: &str) -> String {
 
 pub fn leave(mut terminal: Terminal) -> u32 {
     // While it works, Ctrl+C stops the work and doesn't leave.
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     // A window that is drawn in pieces shows that too early now and then. The key has only stopped
     // the turn then, and has to come again.
     let pressed = Cell::new(None::<Instant>);

@@ -541,7 +541,7 @@ async fn used_up_money_is_said_at_the_start_with_the_page() {
     let screen = terminal.wait_for("enter").unwrap();
     assert!(screen.contains("/ai/balance") && screen.contains("Use my own API key"), "{screen}");
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Waiting for what you do on the page").unwrap();
+    terminal.wait_for("Waiting for you to finish in the browser").unwrap();
     take_all(&stage);
     terminal.wait_for("It is done").unwrap();
     first_answer(&terminal, &stage.model);
