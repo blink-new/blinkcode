@@ -363,8 +363,18 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     terminal.wait_for("Nothing to fork yet").unwrap();
     let ask = |prompt: &str, answer: &str| {
         say(&terminal, prompt);
-        terminal.wait_for(answer).unwrap();
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+        // How long it took stands below an answer that is whole. A window drawn in pieces can have the answer
+        // before the row that says how to stop it, and until the end nobody can go to another session.
+        let is_over = |screen: &str| {
+            let below = screen.split_once(answer).map_or("", |(_, below)| below);
+            let is_time = |row: &str| {
+                row.trim()
+                    .strip_suffix('s')
+                    .is_some_and(|time| time.starts_with(|c: char| c.is_ascii_digit()))
+            };
+            below.lines().any(is_time) && !screen.contains("esc stop")
+        };
+        terminal.wait_until("the turn to end", is_over).unwrap();
     };
     ask("about apples", "Apples are red.");
     say(&terminal, "/rename all the fruit");
