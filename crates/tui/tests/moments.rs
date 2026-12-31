@@ -461,3 +461,22 @@ fn an_open_list_follows_what_it_lists() {
     let screen = person.screen();
     assert!(screen.marks("dark") && screen.contains("night"), "{screen}");
 }
+
+/// The answer to a command stays until the next key, whether somebody looks at the screen at once or later.
+#[test]
+fn an_answer_to_a_command_waits_for_whoever_asked() {
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    person.types("/mcp nowhere");
+    let answer = person.press(Code::Enter);
+    let said = "There are no servers here";
+    assert!(answer.contains(said), "{answer}");
+    person.waits(600_000);
+    assert!(person.screen().contains(said));
+    assert!(!person.press(Code::Left).contains(said));
+    // What nobody asked for goes by itself.
+    person.press(Code::Char('x'));
+    assert!(person.press(Code::Escape).contains("esc again empties the prompt"));
+    person.waits(60_000);
+    assert!(!person.screen().contains("esc again"));
+}

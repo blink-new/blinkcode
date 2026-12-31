@@ -170,6 +170,36 @@ async fn the_draft_is_written_in_an_editor() {
     );
 }
 
+/// The editor that is set isn't on this computer, but another one is. With none at all the words that say so stay
+/// until somebody presses a key.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn an_editor_that_is_there_is_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([]).await;
+    let programs = stage.home.path().join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let path = programs.to_str().unwrap();
+    let vim = programs.join("vim");
+    std::fs::write(&vim, "#!/bin/sh\nprintf ' in vim' >> \"$1\"\n/bin/sleep 0.5\n").unwrap();
+    std::fs::set_permissions(&vim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let terminal = open(&stage, &[], &[("EDITOR", "an-editor-of-another-computer"), ("PATH", path)]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.type_text("written").unwrap();
+    terminal.press(Key::Ctrl('g')).unwrap();
+    terminal.wait_for_marked("written in vim").unwrap();
+
+    std::fs::remove_file(&vim).unwrap();
+    terminal.press(Key::Ctrl('g')).unwrap();
+    let said = "No editor was found. Set EDITOR to the one you use";
+    terminal.wait_for(said).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert!(terminal.screen().contains(said), "{}", terminal.screen());
+    terminal.type_text("!").unwrap();
+    terminal.wait_for_marked("written in vim!").unwrap();
+    assert!(!terminal.screen().contains(said), "{}", terminal.screen());
+}
+
 /// F-0597, F-0598: cut and put back, by word in every script, and a paste that was deleted.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_cut_or_deleted_comes_back() {

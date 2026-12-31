@@ -67,6 +67,8 @@ const OWN_LINES: usize = 3;
 
 /// How long a passing line stays.
 const SAID_MS: u64 = 3_000;
+/// What somebody asked for stays until they do something else.
+const UNTIL_A_KEY: u64 = u64::MAX;
 /// How long the second press that leaves may take.
 const LEAVE_MS: u64 = 2_000;
 
@@ -174,6 +176,8 @@ pub struct App {
     effects: Vec<Effect>,
     /// A line above the prompt that goes away by itself, and until when.
     said: Option<(String, u64)>,
+    /// A command was run and no key pressed since, so what is said now is its answer.
+    is_answering: bool,
     /// Ctrl+C or Ctrl+D was pressed, and once more until then leaves.
     leaving_until: u64,
     /// The first letter of the prompt is a slash that was typed, not pasted.
@@ -479,6 +483,7 @@ impl App {
             commands: Vec::new(),
             effects: Vec::new(),
             said: None,
+            is_answering: false,
             leaving_until: 0,
             is_command: false,
             plan: None,
@@ -958,7 +963,10 @@ impl App {
                 }
             }
             Ok(text) => self.draft.take_from_editor(&text),
-            Err(why) => self.say(&why),
+            Err(why) => {
+                self.is_answering = true;
+                self.say(&why);
+            }
         }
         self.is_editing_plan = false;
     }
@@ -1260,7 +1268,8 @@ impl App {
     /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
-        self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));
+        let until = self.now + SAID_MS + text.len() as u64 * 40;
+        self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
         self.notices += 1;
     }
 
@@ -1280,7 +1289,7 @@ impl App {
     pub fn wakes_at(&self) -> Option<u64> {
         let after = |at: u64| Some(at).filter(|at| *at > self.now);
         let mut times = vec![self.arms_at().and_then(after)];
-        times.push(self.said.as_ref().and_then(|(_, until)| after(*until)));
+        times.push(self.said.as_ref().and_then(|(_, until)| after(*until)).filter(|at| *at != UNTIL_A_KEY));
         if let Some(turn) = &self.turn {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
