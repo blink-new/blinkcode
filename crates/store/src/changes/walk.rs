@@ -27,7 +27,7 @@ use ignore::{
 
 use super::{
     ChangeLimits, UncoveredReason,
-    place::{Kind, Stat, is_only_online, is_temporary, kind_of, stat_of},
+    place::{Kind, Stat, is_only_online, is_temporary, kind_of, read_some, stat_of},
 };
 
 #[derive(Debug, Clone)]
@@ -56,9 +56,13 @@ struct Ignored {
 
 impl Ignored {
     fn folder(&self, path: &Path) -> bool {
+        self.matches(path, true)
+    }
+
+    fn matches(&self, path: &Path, is_folder: bool) -> bool {
         let mut at = Some(self);
         while let Some(level) = at {
-            match level.here.matched(path, true) {
+            match level.here.matched(path, is_folder) {
                 Match::Ignore(_) => return true,
                 Match::Whitelist(_) => return false,
                 Match::None => at = level.above.as_deref(),
@@ -122,6 +126,21 @@ pub(crate) fn walk(roots: &[PathBuf], limits: &ChangeLimits, known_large: &HashS
     walked
 }
 
+/// Whether an ignore file of the project names this file or a folder it is in.
+pub(super) fn is_ignored(root: &Path, path: &Path) -> bool {
+    let Ok(inside) = path.strip_prefix(root) else { return false };
+    let mut folder = root.to_path_buf();
+    let mut ignored = ignore_files(root, above(root));
+    for part in inside.parent().into_iter().flat_map(Path::iter) {
+        folder.push(part);
+        if ignored.folder(&folder) {
+            return true;
+        }
+        ignored = ignore_files(&folder, Some(ignored));
+    }
+    ignored.matches(path, false)
+}
+
 /// The ignore files of the repository around a folder that is only a part of it.
 fn above(root: &Path) -> Option<Arc<Ignored>> {
     let outside: Vec<&Path> = root.ancestors().skip(1).collect();
@@ -132,14 +151,23 @@ fn above(root: &Path) -> Option<Arc<Ignored>> {
     outside[..=top].iter().rev().fold(None, |above, folder| Some(ignore_files(folder, above)))
 }
 
+/// Longer lists of what to ignore are nobody's.
+const LONGEST_LIST: u64 = 1 << 20;
+
 fn ignore_files(folder: &Path, above: Option<Arc<Ignored>>) -> Arc<Ignored> {
     let mut builder = GitignoreBuilder::new(folder);
     let mut any = false;
     for name in [".gitignore", ".git/info/exclude"] {
         let path = folder.join(name);
         // Never wait for a pipe that somebody put there.
-        if fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() < 1 << 20) {
-            any |= builder.add(path).is_none();
+        let Some(text) =
+            read_some(&path, LONGEST_LIST).ok().filter(|text| (text.len() as u64) < LONGEST_LIST)
+        else {
+            continue;
+        };
+        for line in String::from_utf8_lossy(&text).trim_start_matches('\u{feff}').lines() {
+            // A line that makes no sense is passed over, as Git does.
+            any |= builder.add_line(Some(path.clone()), line).is_ok();
         }
     }
     match (any, above) {

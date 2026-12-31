@@ -151,6 +151,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: packed, path: packed }
       - run: npm install -g pnpm@12.31.0 yarn@1.22.22 bun@1.5.0
+      # What people have who came first. From here on nothing is asked of npm itself.
+      - run: |
+          mkdir first && cd first
+          npm pack --silent @blinkdotnew/blinkcode@0.1.0 "@blinkdotnew/blinkcode-$(node -p 'process.platform + "-" + process.arch')@0.1.0"
+          echo FIRST=first >> "$GITHUB_ENV"
       - run: node packaging/npm/prove.mjs packed/packages packed/newer
       # npm 12 runs no install scripts and is stricter with options.
       - run: npm install -g npm@12.2.3 && node packaging/npm/prove.mjs packed/packages packed/newer npm
@@ -159,7 +164,7 @@ jobs:
         run: |
           for IMAGE in node:24-alpine node:16-bullseye; do
             echo "== $IMAGE"
-            docker run --rm -v "$PWD:/work:ro" -w /work "$IMAGE" node packaging/npm/prove.mjs packed/packages packed/newer npm
+            docker run --rm -e FIRST -v "$PWD:/work:ro" -w /work "$IMAGE" node packaging/npm/prove.mjs packed/packages packed/newer npm
           done
       - run: node packaging/npm/measure.mjs packed/packages | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -194,7 +199,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -203,9 +208,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: |
           VERSION=$(sed -n '/^\[workspace.package\]/,/^version/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          # npm shows a new version after a while.
-          for TRY in $(seq 20); do
-            npm install -g "@blinkdotnew/blinkcode@$VERSION" && break
+          # npm shows a new version after a while, and an installation without the program ends well too.
+          for TRY in $(seq 40); do
+            npm install -g --prefer-online "blinkcode@$VERSION" && blinkcode --version | grep -F "$VERSION" && exit 0
+            npm uninstall -g blinkcode
             sleep 15
           done
-          blinkcode --version | grep -F "$VERSION"
+          exit 1

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_engine::{Resume, Spent};
+use blinkcode_engine::{Opening, Resume, Spent};
 use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
 use tempfile::TempDir;
 
@@ -60,6 +60,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
+    let needs_opening = !Opening::is_in(&messages);
     Ok(Resume {
         messages,
         todos: replay.todos,
@@ -72,6 +73,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         schedules: replay.schedules,
         goal: replay.goal,
         swarm: replay.swarm,
+        needs_opening,
     })
 }
 
