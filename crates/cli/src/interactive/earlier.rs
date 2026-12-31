@@ -6,6 +6,8 @@ use blinkcode_config::Paths;
 use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, event::TurnOutcome};
 use blinkcode_store::{Record, RecordBody, SessionId, Store};
 
+use crate::plan_credits;
+
 /// Read this many records at a time.
 const PIECE: usize = 2_000;
 
@@ -24,7 +26,10 @@ pub fn events(session_id: &str) -> Vec<Event> {
         out.extend(records.into_iter().filter_map(to_event));
     }
     // The page of `/context` was asked for then. Now it would lie over the conversation.
-    out.retain(|event| !matches!(event.body, EventBody::Context { .. }));
+    let is_past = |body: &EventBody| {
+        matches!(body, EventBody::Context { .. }) || plan_credits::is_old_explanation(body)
+    };
+    out.retain(|event| !is_past(&event.body));
     leave_open_requests_out(&mut out);
     end_what_was_cut_off(&mut out);
     out

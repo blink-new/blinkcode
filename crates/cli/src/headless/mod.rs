@@ -620,8 +620,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         return;
     }
     match &event.body {
-        EventBody::Notice { text } => {
-            plan_credits::once(text, "blinkcode usage").iter().for_each(|text| note(&out::short(text)));
+        EventBody::Notice { text } => note(&out::short(text)),
+        body @ EventBody::UsageUpdated { .. } => {
+            plan_credits::first_time(body, "blinkcode usage").iter().for_each(|text| note(text));
         }
         EventBody::Goal { goal } if goal.rounds == 0 => {
             note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));

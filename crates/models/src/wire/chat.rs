@@ -617,9 +617,8 @@ pub(super) fn read_cost(usage: &Value, to: &mut Emitter) {
     if let Some(credits) = credits.filter(|credits| credits.is_finite() && *credits > 0.0) {
         to.paid(PaidInCredits { credits, whole: usage.text("paid_with") != Some("both") });
     }
-    if let Some(notice) = usage.text("notice") {
-        to.notice(notice);
-    }
+    // Its `notice` explains the prices with every call. Nobody wants that in a conversation, and a session
+    // would keep it: `paid` says all that is needed.
 }
 
 impl Decoder for Reader {
