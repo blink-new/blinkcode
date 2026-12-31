@@ -46,8 +46,9 @@ pub fn find_elsewhere(
         keys: BTreeMap::new(),
     };
     let mut all = find_foreign(places);
-    let used = |tool| Reverse(prompts_in(places, tool));
-    all.sort_by_key(|found| used(found.tool));
+    all.sort_by_key(|found| Reverse(prompts_in(places, found.tool)));
+    let mut tools: Vec<&str> = all.iter().map(|found| found.tool).collect();
+    tools.dedup();
     let (good, bad): (Vec<_>, Vec<_>) = all.into_iter().partition(|found| found.problem.is_none());
     let here: Vec<(&str, Option<String>)> =
         here.iter().map(|entry| (&*entry.name, target(&entry.definition))).collect();
@@ -91,7 +92,8 @@ pub fn find_elsewhere(
             rows.push((found.name.clone(), without_use(found)));
         }
     }
-    rows.sort_by_key(|(_, row)| used(row.server.tool));
+    let place = |row: &Elsewhere| tools.iter().position(|tool| *tool == row.server.tool);
+    rows.sort_by_cached_key(|(_, row)| (place(row), row.server.name.to_lowercase()));
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
