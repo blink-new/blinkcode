@@ -32,6 +32,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0540 | Models trained on patches can change several files with one | One patch adds, changes, moves and deletes four files, or none when a part doesn't fit | core | CX-127 OC-064 |
 | F-0541 | The agent changes, adds and deletes cells of a notebook | Each of the three leaves a valid notebook, and a new cell is first when no place is named | common | CC-265 |
 | F-0542 | After an edit the agent sees the new errors a language server finds | An edit with a wrong type brings the error back without a build, and old errors aren't repeated | common | CX-213 OC-137 |
+| F-0700 | Name a language server of your own, with its command, file endings and the files that mark a project's root | A scripted server from the settings brings its new error back after an edit; one of ours is switched off by its name; the same words in a file of the project start nothing | common | OC-137 |
 | F-0543 | Files are formatted after an edit, with the project's formatter or one you name | A `.go` file is as `gofmt` leaves it before the model reads it again; another ending isn't touched | common | CX-214 OC-138 OC-139 |
 | F-0544 | In a project under Perforce, the agent asks for a file to be opened instead of forcing a change | A write-protected file gives an error that names the command, and the file stays as it is | niche | CC-1224 |
 | F-0545 | The agent finds files by name | `**/*.ts` gives a sorted list, leaves out what Git ignores and stops at a limit it names | core | CC-266 CC-1176 CC-1177 OC-065 |
