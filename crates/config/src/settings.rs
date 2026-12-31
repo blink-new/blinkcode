@@ -484,8 +484,6 @@ settings! {
         reduced_motion "reducedMotion": Option<bool> = Replace, Person;
         /// Start with plain lines for a screen reader, as `--plain` does.
         screen_reader "screenReader": Option<bool> = Replace, Person;
-        /// Show the model's thinking.
-        reasoning "reasoning": Option<bool> = Replace, Person;
         /// Use the mouse. Off leaves it to the terminal, for marking text its own way.
         mouse "mouse": Option<bool> = Replace, Person;
         /// Copy text when it is selected with the mouse.

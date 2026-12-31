@@ -62,6 +62,10 @@ fn declared() -> Vec<Declared> {
     all
 }
 
+/// A provider has a setting of this name as well, which is named by itself, and before a start it is only
+/// checked that the program is there. Take it out when the one at the top runs.
+const SHARED: [&str; 1] = ["apiKeyHelper"];
+
 /// Many names are common words. So one in a group counts as read only where the group is read too.
 #[test]
 fn every_setting_has_an_effect_or_says_that_it_has_none() {
@@ -90,7 +94,7 @@ fn every_setting_has_an_effect_or_says_that_it_has_none() {
         }
         match (found.contains(&true), is_idle(&path)) {
             (false, false) => silent.push(path),
-            (true, true) => wrong.push(path),
+            (true, true) if !SHARED.contains(&path.as_str()) => wrong.push(path),
             _ => {}
         }
     }

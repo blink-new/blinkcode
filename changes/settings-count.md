@@ -5,4 +5,4 @@
 
 ### Removed
 
-- Settings that never had an effect: `plansDirectory`, and in `screen` `syntaxColors`, `autoScroll`, `tips`, `workingWords`, `turnTime`, `suggestions` and `timeFormat`.
+- Settings that never had an effect: `plansDirectory`, and in `screen` `syntaxColors`, `autoScroll`, `tips`, `workingWords`, `turnTime`, `suggestions`, `timeFormat` and `reasoning`.

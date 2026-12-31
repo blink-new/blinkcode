@@ -50,7 +50,6 @@ pub const IDLE: &[Idle] = &[
     idle("commands.maxOutput"),
     Idle { usual: Some("normal"), ..idle("screen.editorMode") },
     Idle { usual: Some("normal"), ..idle("screen.view") },
-    idle("screen.reasoning"),
 ];
 
 impl Idle {

@@ -1101,10 +1101,6 @@
           "type": "boolean",
           "description": "Start with plain lines for a screen reader, as `--plain` does. Ignored in a project's file."
         },
-        "reasoning": {
-          "type": "boolean",
-          "description": "Show the model's thinking. Ignored in a project's file."
-        },
         "mouse": {
           "type": "boolean",
           "description": "Use the mouse. Off leaves it to the terminal, for marking text its own way. Ignored in a project's file."
