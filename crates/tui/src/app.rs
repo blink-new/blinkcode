@@ -298,7 +298,8 @@ impl App {
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),
-            more_models_come: false,
+            // The first list comes a moment after the start.
+            more_models_come: true,
             held: HeldBack::default(),
             has_no_sandbox: false,
             look: Look::default(),
