@@ -445,7 +445,9 @@ async fn agents_of_a_killed_program_can_be_gone_on_with() {
     for n in 2..20 {
         stage.model.answer_to(&format!("Count basket {n}."), Reply::text("never").waits_at(&never));
     }
-    let mut child = stage.command(&STREAM).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    // All have a place, because nobody can say who comes first.
+    let args = [&STREAM[..], &["--settings", r#"{"agents": {"parallel": 20}}"#]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
     let mut talk = Talk::with(&mut child);
     let id = talk.until("session_started").await["session_id"].as_str().unwrap().to_owned();
     // They get their names in the order in which they happen to begin.
@@ -456,8 +458,8 @@ async fn agents_of_a_killed_program_can_be_gone_on_with() {
     }
     let done = talk.until("agent_finished").await["id"].clone();
     assert_eq!(done, names["basket 0"].as_str());
-    // The main one, both answers of basket 0 and 1, and as many others as may work at once.
-    stage.until_asked(1 + 2 + 16).await;
+    // The main one, twenty agents, and basket 1 after it has read.
+    stage.until_asked(1 + 20 + 1).await;
     child.kill().await.unwrap();
     child.wait().await.unwrap();
 

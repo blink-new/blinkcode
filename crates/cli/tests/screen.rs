@@ -39,6 +39,54 @@ async fn a_person_asks_and_a_file_is_changed() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// TUI-259: somebody presses Enter the moment a question appears, and the computer stands still just
+/// then. However long that lasts, the Enter was pressed before anybody could read.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn an_enter_from_before_a_standstill_allows_nothing() {
+    let stage = Stage::new([]).await;
+    let run = json!({"command": "touch made", "unconfined_reason": "the test wants it"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", run)]));
+    stage.model.push(Reply::text("Done."));
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("Run this outside the sandbox?").unwrap();
+    let id = terminal.process_id().unwrap().to_string();
+    let signal = |name: &str| {
+        assert!(std::process::Command::new("kill").args([name, &id]).status().unwrap().success());
+    };
+    signal("-STOP");
+    terminal.press(Key::Enter).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    signal("-CONT");
+    // Long enough for the Enter to be read, and for the question to take answers again.
+    std::thread::sleep(std::time::Duration::from_millis(1_500));
+    assert!(!stage.project.path().join("made").exists(), "{}", terminal.screen());
+    assert!(terminal.screen().contains("Run this outside the sandbox?"), "{}", terminal.screen());
+    // Esc is a no at any time, also before anybody could have read it.
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Done.").unwrap();
+    assert!(!stage.project.path().join("made").exists());
+}
+
+/// TUI-261: Esc allows nothing, so it counts the moment the question is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_early_esc_is_never_lost() {
+    let stage = Stage::new([]).await;
+    let run = json!({"command": "touch made", "unconfined_reason": "the test wants it"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", run)]));
+    stage.model.push(Reply::text("As you like."));
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "go");
+    let screen = terminal.wait_for("Run this outside the sandbox?").unwrap();
+    assert!(!screen.contains("› 1"), "nobody can have read it yet: {screen}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("As you like.").unwrap();
+    assert!(!stage.project.path().join("made").exists());
+}
+
 /// STATE-003, TUI-235: the plan first, then the file and the prompt are back, and a redo returns
 /// to what was undone.
 #[tokio::test(flavor = "multi_thread")]

@@ -30,6 +30,11 @@ impl App {
         self.reading = Some(Reading { item, ..Reading::default() });
     }
 
+    pub(super) fn read_from(&mut self, item: usize) {
+        self.reading = Some(Reading { item, ..Reading::default() });
+        self.transcript.show_top(item);
+    }
+
     pub(super) fn is_searching(&self) -> bool {
         self.reading.as_ref().is_some_and(|reading| reading.left > 0 && !reading.wanted.is_empty())
     }
