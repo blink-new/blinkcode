@@ -1,11 +1,6 @@
 //! Runs one hook: a program with JSON on standard input, or a request to a web address.
 
-use std::{
-    path::Path,
-    process::Stdio,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{path::Path, process::Stdio, time::Duration};
 
 use blinkcode_net::Net;
 use tokio::{
@@ -14,7 +9,6 @@ use tokio::{
 };
 
 use super::{CommandLine, HookCommand};
-use crate::lock;
 
 /// More output than this is not an answer.
 const MOST_OUTPUT: u64 = 1024 * 1024;
@@ -63,9 +57,8 @@ pub(super) async fn command(
     env: Vec<(String, String)>,
     input: &str,
     time: Duration,
-    exported: &Arc<Mutex<Vec<(String, String)>>>,
     folder: &Path,
-) -> Done {
+) -> (Done, Vec<(String, String)>) {
     // Not in the temporary folder: commands write there too, and what it says counts outside their sandbox.
     let new = || std::fs::create_dir_all(folder).and_then(|()| tempfile::NamedTempFile::new_in(folder));
     let env_file = new().ok();
@@ -84,17 +77,15 @@ pub(super) async fn command(
     };
     let Started { _group: group, child } = match hook.start(Box::new(start)).await {
         Ok(started) => started,
-        Err(problem) => return Done::failed(format!("it can't be started: {problem}")),
+        Err(problem) => return (Done::failed(format!("it can't be started: {problem}")), Vec::new()),
     };
     let done = match tokio::time::timeout(time, talk(child, input)).await {
         Ok(done) => done,
         Err(_) => Done::failed(format!("it took longer than {} s and was ended", time.as_secs_f32())),
     };
     drop(group);
-    if let Some(text) = env_file.and_then(|file| std::fs::read_to_string(file.path()).ok()) {
-        lock(exported).extend(read_exports(&text));
-    }
-    done
+    let exports = env_file.and_then(|file| std::fs::read_to_string(file.path()).ok());
+    (done, exports.map(|text| read_exports(&text)).unwrap_or_default())
 }
 
 /// A hook that runs. Dropping it ends the program and what that started.

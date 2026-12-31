@@ -31,6 +31,11 @@ pub trait SessionHost: Send + Sync {
     /// empty note wakes nobody, because the model already knows.
     fn background_event(&self, id: &str, note: String, ended: bool);
 
+    /// Variables that commands have in the sandbox and never outside it.
+    fn lost_outside(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The mode that holds now. It can change while the session runs.
     fn permission_mode(&self) -> PermissionMode {
         PermissionMode::Default
