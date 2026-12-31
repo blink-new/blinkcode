@@ -91,9 +91,10 @@ mod system {
         /// By its real path. Fails when there is a link on the way.
         #[cfg(target_vendor = "apple")]
         pub fn open(real: &Path) -> io::Result<Self> {
-            // `O_NOFOLLOW_ANY`: no part of the path may be a link.
-            let none = OFlags::from_bits_retain(0x2000_0000);
-            Ok(Self { open: openat(CWD, real, OFlags::RDONLY | FOLDER | none, Mode::empty())? })
+            // `O_SEARCH`: going through a folder needs no right to list it. `O_NOFOLLOW_ANY`: no part of the
+            // path may be a link. The system refuses the latter together with `O_NOFOLLOW`.
+            let flags = OFlags::from_bits_retain(0x4000_0000 | 0x2000_0000) | OFlags::DIRECTORY;
+            Ok(Self { open: openat(CWD, real, flags | OFlags::CLOEXEC, Mode::empty())? })
         }
 
         /// By its real path. Fails when there is a link on the way.
@@ -181,7 +182,10 @@ mod system {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{io::Read, os::unix::fs::symlink};
+    use std::{
+        io::Read,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
 
     use super::*;
 
@@ -212,6 +216,13 @@ mod tests {
         names.sort();
         assert_eq!(names, [("file".into(), false), ("link".into(), false)]);
         assert_eq!(Folder::open(&root.join("a")).unwrap().names().unwrap(), [("b".into(), true)]);
+        // A folder that nobody may list still lets one through to a file with a known name.
+        let set = |mode| {
+            std::fs::set_permissions(root.join("a/b"), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set(0o111);
+        assert_eq!(read(&given).as_deref(), Some("text"));
+        set(0o755);
         std::fs::rename(root.join("a/b"), root.join("a/c")).unwrap();
         assert!(b.has("file".as_ref()) && !b.has("other".as_ref()), "it is still the same folder");
     }
