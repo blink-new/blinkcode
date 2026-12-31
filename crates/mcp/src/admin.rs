@@ -467,6 +467,23 @@ mod tests {
         assert!(choices.disabled_servers.contains("c"));
     }
 
+    /// A saved key belongs to one server. A different address needs a new entry.
+    #[tokio::test]
+    async fn a_changed_address_explains_how_to_replace_the_key() {
+        let folder = tempfile::tempdir().unwrap();
+        let keys = Keys::new(crate::SecretPlace::new(None, folder.path()));
+        let settings = Memory::default();
+        let definition = json!({"url": "https://a.example/mcp", "headers": {"X-Api-Key": "test"}});
+        add_json(&settings, &keys, Scope::User, "docs", &definition).await.unwrap();
+        let mut entry = settings.servers().remove(0);
+        entry.definition["url"] = json!("https://b.example/mcp");
+        let server = ServerConfig::parse(&entry.name, &entry.definition).unwrap();
+        assert_eq!(
+            keys.read(&entry, &server.transport).await.unwrap_err(),
+            "The saved key belongs to a different server, address or program. Add the server again."
+        );
+    }
+
     /// A shell must not fill in the variables of a line we propose.
     #[tokio::test]
     async fn a_key_for_the_project_is_refused_with_a_line_to_use() {

@@ -132,9 +132,10 @@ impl Variables {
     /// `${NAME}` and `${NAME:-default}`. Anything else with a `$` stays as it is.
     pub(crate) fn fill(&self, text: &str) -> Result<String, String> {
         self.fill_with(text, |key| {
-            self.keys.get(key).cloned().ok_or_else(|| {
-                "The server key is missing. The user needs to add the server again.".to_owned()
-            })
+            self.keys
+                .get(key)
+                .cloned()
+                .ok_or_else(|| "The server key is missing. Add the server again.".to_owned())
         })
     }
 
@@ -269,6 +270,10 @@ mod tests {
         );
         assert_eq!(variables.fill("${CLAUDE_PROJECT_DIR}/x").unwrap(), "/work/x");
         assert_eq!(variables.fill("${NO}").unwrap_err(), "Set the missing environment variable NO");
+        assert_eq!(
+            variables.fill("${secret:missing}").unwrap_err(),
+            "The server key is missing. Add the server again."
+        );
     }
 
     /// CC-1198
