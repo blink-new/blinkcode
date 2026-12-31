@@ -502,6 +502,104 @@ async fn a_packed_request_nobody_can_read_goes_out_unpacked() {
     assert_eq!(server.requests().len(), 1);
 }
 
+fn long() -> ModelRequest {
+    request("m", vec![Message::user("a word ".repeat(1_000))])
+}
+
+fn packed(server: &FakeModel) -> Vec<bool> {
+    server.requests().iter().map(|request| request.header("content-encoding").is_some()).collect()
+}
+
+/// Somebody between here and the service can't read a packed request, and says so in one of many ways. The same
+/// one goes out at once as it is, inside of one call, and from then on nothing goes packed.
+#[tokio::test]
+async fn whoever_cannot_read_a_packed_request_gets_it_unpacked_at_once() {
+    for status in [400, 403, 411, 413, 415, 422, 500, 502, 503] {
+        let refusal = Reply::error(status, json!("No."));
+        let server = FakeModel::start([refusal, Reply::text("a"), Reply::text("b")]).await.unwrap();
+        let client = client(preset("blink", server.url()));
+        ask(&client, long()).await;
+        ask(&client, long()).await;
+        assert_eq!(packed(&server), [true, false, false], "{status}");
+    }
+}
+
+/// The same without any answer, because the connection is closed as soon as something packed comes, and with a
+/// page that says something to a person.
+#[tokio::test]
+async fn a_packed_request_that_ends_the_connection_goes_unpacked_at_once() {
+    let page =
+        "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 7\r\nconnection: close\r\n\r\nBlocked";
+    let read_it = "HTTP/1.1 418 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    for to_packed in ["", page] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut start = [0; 2_048];
+                let read = stream.read(&mut start).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&start[..read]).to_lowercase();
+                let answer = if head.contains("content-encoding") { to_packed } else { read_it };
+                stream.write_all(answer.as_bytes()).await.ok();
+                stream.shutdown().await.ok();
+                // Whoever goes with something unread takes the answer along.
+                while stream.read(&mut start).await.is_ok_and(|read| read > 0) {}
+            }
+        });
+        let error = fail(&client(preset("blink", &url)), long()).await;
+        assert!(error.to_string().contains("418"), "the second one was read: {error}");
+    }
+}
+
+/// Once the service has answered a packed request, a failure is one like any other: whoever asks tries again
+/// after a pause. That try goes as it is, and the ones after it go packed again.
+#[tokio::test]
+async fn where_packing_works_a_failure_has_another_reason() {
+    let failure = Reply::error(502, json!("No."));
+    let answers = [Reply::text("a"), failure, Reply::text("b"), Reply::text("c")];
+    let server = FakeModel::start(answers).await.unwrap();
+    let client = client(preset("blink", server.url()));
+    ask(&client, long()).await;
+    assert!(collect(&client, long()).await.1.is_some_and(|error| error.may_retry()));
+    ask(&client, long()).await;
+    ask(&client, long()).await;
+    assert_eq!(packed(&server), [true, true, false, true]);
+}
+
+/// What the service says itself is no reason to send anything twice, and it shows that packing works.
+#[tokio::test]
+async fn a_word_of_the_service_is_never_a_doubt() {
+    for (status, code) in [
+        (400, "context_length_exceeded"),
+        (402, "insufficient_credits"),
+        (403, "model_not_allowed"),
+        (404, "model_not_found"),
+        (413, "payload_too_large"),
+        (500, "internal_error"),
+    ] {
+        let said = json!({"error": {"message": "It can't be done.", "code": code}});
+        let server = FakeModel::start([Reply::error(status, said), Reply::text("a")]).await.unwrap();
+        let client = client(preset("blink", server.url()));
+        assert!(collect(&client, long()).await.1.is_some(), "{status}");
+        ask(&client, long()).await;
+        assert_eq!(packed(&server), [true, true], "{status}");
+    }
+}
+
+/// Behind a proxy, or where a company has its own certificate, somebody may open the line. Nothing goes packed
+/// there from the start, for one who never answers would cost minutes.
+#[tokio::test]
+async fn nothing_goes_packed_where_somebody_may_open_the_line() {
+    let long = || request("m", vec![Message::user("a word ".repeat(1_000))]);
+    let proxy = Settings { https_proxy: Some("http://127.0.0.1:9".into()), ..Settings::default() };
+    for (settings, is_packed) in [(Settings::default(), true), (proxy, false)] {
+        let server = FakeModel::start([Reply::text("a")]).await.unwrap();
+        let client = Client::new(preset("blink", server.url()), Net::new(settings), options(&[]));
+        ask(&client, long()).await;
+        assert_eq!(server.requests()[0].header("content-encoding").is_some(), is_packed);
+    }
+}
+
 /// MODEL-146
 #[tokio::test]
 async fn reasoning_the_server_can_no_longer_read_is_left_out_once() {

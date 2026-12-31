@@ -141,16 +141,37 @@ struct Learned {
     reasoning_from: HashMap<String, usize>,
     /// What each conversation was told already. Some notices would come with every call.
     told: HashSet<(Option<String>, String)>,
-    /// A packed request was refused, so all go as they are.
-    sends_unpacked: bool,
+    packing: Packing,
 }
 
-/// Whether a server may have refused a request because it came packed.
-fn is_unreadable(status: u16, said: &[u8]) -> bool {
-    let said = String::from_utf8_lossy(said).to_lowercase();
+/// Whether requests go packed. What stands between us and the service may not be able to read that, and says so
+/// in any way.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Packing {
+    /// Nobody knows before the service has answered a packed one, and there is one try to find out.
+    #[default]
+    Untried,
+    Works,
+    /// It works, but the last request failed for some other reason. Until one is answered they go as they are,
+    /// which leaves no doubt.
+    Paused,
+    /// For the rest of the session.
+    Off,
+}
+
+/// Whether the service itself said this, in the form it has for errors. Then it has read the request.
+fn is_of_the_service(status: u16, said: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(said).to_lowercase();
     let is_about_reading =
-        ["gzip", "encoding", "compress", "decode", "parse", "json"].iter().any(|word| said.contains(word));
-    status == 415 || (matches!(status, 400 | 422) && is_about_reading)
+        ["gzip", "encoding", "compress", "decode", "parse", "json"].iter().any(|word| text.contains(word));
+    let has_its_form = serde_json::from_slice::<Value>(said)
+        .is_ok_and(|said| said.get("error").is_some_and(Value::is_object));
+    has_its_form && status != 415 && !(matches!(status, 400 | 422) && is_about_reading)
+}
+
+/// Those that a proxy gives for a request it can't read, and the ones for a fault of its own.
+fn may_be_about_packing(status: u16) -> bool {
+    !(400..500).contains(&status) || matches!(status, 400 | 403 | 411 | 413 | 415 | 422)
 }
 
 /// When a request began, and when its answer did.
@@ -686,6 +707,27 @@ impl Client {
         Ok(Prepared { format, url, body, size: size + size / 8 + 4_096, names, origin, profile, model })
     }
 
+    /// A packed request failed, and not by a word of the service. Says whether the same one has to go out at
+    /// once as it is, because nobody knows yet that packing works here.
+    fn doubt_packing(&self, was_packed: bool) -> bool {
+        let mut learned = self.learned();
+        let is_first = was_packed && learned.packing == Packing::Untried;
+        if is_first {
+            learned.packing = Packing::Off;
+        } else if was_packed && learned.packing == Packing::Works {
+            learned.packing = Packing::Paused;
+        }
+        is_first
+    }
+
+    /// The service has answered.
+    fn trust_packing(&self, was_packed: bool) {
+        let mut learned = self.learned();
+        if was_packed || learned.packing == Packing::Paused {
+            learned.packing = Packing::Works;
+        }
+    }
+
     /// Sends it and waits for the first sign of life.
     async fn send(
         &self,
@@ -705,7 +747,8 @@ impl Client {
         // On a slow line the upload is a good part of the wait, and text gets to less than half.
         let is_packed =
             endpoint.dialect.gzip_up_to.is_some_and(|most| (SMALLEST_PACKED..=most).contains(&bytes))
-                && !self.learned().sends_unpacked;
+                && matches!(self.learned().packing, Packing::Untried | Packing::Works)
+                && !self.0.net.is_opened_on_the_way();
         if is_packed {
             body = gzip(&body).map_err(|error| ModelError::BadRequest {
                 message: format!("Couldn't compress the request: {error}"),
@@ -724,12 +767,14 @@ impl Client {
         let mut response = match tokio::time::timeout(patience, self.ask(request, &prepared.url)).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
+                let was_unreadable = self.doubt_packing(is_packed);
                 self.0.net.renew().await;
                 let error = place.unreachable(error);
                 tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
-                return Err(error.into());
+                return Err(Refused { was_unreadable, ..error.into() });
             }
             Err(_) => {
+                let was_unreadable = self.doubt_packing(is_packed);
                 self.0.net.renew().await;
                 let message = format!(
                     "{} didn't start responding within {} s ({})",
@@ -737,12 +782,12 @@ impl Client {
                     patience.as_secs(),
                     place.url
                 );
-                return Err(ModelError::Unavailable {
+                let error = ModelError::Unavailable {
                     message: place.clean(&message),
                     retry_after: None,
                     status: None,
-                }
-                .into());
+                };
+                return Err(Refused { was_unreadable, ..error.into() });
             }
         };
         let status = response.status().as_u16();
@@ -752,12 +797,19 @@ impl Client {
         }
         let is_page = header(&response, "content-type").is_some_and(|kind| kind.contains("text/html"));
         if response.status().is_success() && !is_page {
+            self.trust_packing(is_packed);
             response.extensions_mut().insert(Begun { at: started, first_byte: started.elapsed() });
             return Ok(response);
         }
         let mut refusal = refusal(&response);
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
         refusal.sent = bytes;
+        let was_unreadable = if !is_page && is_of_the_service(status, &refusal.body) {
+            self.trust_packing(is_packed);
+            false
+        } else {
+            may_be_about_packing(status) && self.doubt_packing(is_packed)
+        };
         let mut error = place.refused(&refusal);
         if is_without_tools(&refusal) {
             error = self.needs_tools(&place.model);
@@ -767,7 +819,7 @@ impl Client {
             no_such_model: is_no_model(&refusal),
             unreadable_call: unreadable_call(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
-            was_unreadable: is_packed && is_unreadable(status, &refusal.body),
+            was_unreadable,
         })
     }
 
@@ -854,9 +906,7 @@ impl Client {
                         key = self.key(true).await?;
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);
-                    } else if refused.was_unreadable
-                        && !std::mem::replace(&mut self.learned().sends_unpacked, true)
-                    {
+                    } else if refused.was_unreadable {
                         tracing::debug!(target: "model", "once more, unpacked");
                     } else {
                         return Err(refused);
@@ -949,7 +999,7 @@ pub(crate) struct Refused {
     unreadable_call: Option<String>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
-    /// It went packed, and the server may not have been able to read that.
+    /// It went packed, and somebody on the way may not have been able to read that.
     was_unreadable: bool,
 }
 
