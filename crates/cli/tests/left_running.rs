@@ -13,8 +13,9 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
-use support::{calls::*, *};
+use support::{calls::*, person::*, *};
 
 const JSON: &[&str] = &["-p", "go", "--permission-mode", "bypass", "--output-format", "json"];
 
@@ -179,4 +180,35 @@ async fn a_run_that_keeps_nothing_names_no_file() {
     let before = beats();
     until("it to go on", || beats() > before + 20).await;
     end(left);
+}
+
+/// What isn't left running on purpose is gone when we are, and not only told to go: nobody would end it any more.
+#[tokio::test]
+async fn a_command_that_took_too_long_ends_with_the_run() {
+    let stage = Stage::apart().await;
+    let beat = "while true; do echo x >> beats; sleep 0.05; done";
+    let (result, said) = play(&stage, &[("Bash", json!({"command": beat, "timeout": 1000}))]).await;
+    let last = stage.read("beats");
+    assert_eq!(result["left_running"], json!([]));
+    assert!(said.contains("shell_1 still ran and ends with this run"), "{said}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(stage.read("beats"), last, "it goes on without us");
+}
+
+/// The same when a person leaves the screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_in_the_background_ends_with_the_screen() {
+    let stage = Stage::apart().await;
+    let beat = "echo $$ > pid; while true; do echo x >> beats; sleep 0.05; done";
+    let call = json!({"command": beat, "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", call)]));
+    stage.model.push(Reply::text("It runs."));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    say(&terminal, "start it");
+    terminal.wait_for("It runs.").unwrap();
+    until("it to run", || stage.project.path().join("beats").exists()).await;
+    assert_eq!(leave(terminal), 0);
+    let last = stage.read("beats");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(stage.read("beats"), last, "it goes on without us");
 }
