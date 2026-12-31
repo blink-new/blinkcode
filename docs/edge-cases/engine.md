@@ -553,7 +553,7 @@ How to read this list: [edge-cases.md](../edge-cases.md).
 | MODEL-265 | The balance runs out for 50 agents at once | 402 for all in the same second | One message and one question; the agents pause and go on afterwards | confusing, sometimes | ours |
 | MODEL-270 | Resume or fork counts the cost twice or not at all | Session with $3.20, resume, fork, rewind, then /usage | Resume shows $3.20; money spent stays after rewind; a fork does not add its parent's cost to the day | money, sometimes | ours |
 | MODEL-271 | A limit is started again by a new process | Limit $5 for a goal; kill and resume 5 times | The amount already spent counts | money, sometimes | ours |
-| MODEL-272 | The cheap plan is used up by many small calls | paid_with plan_credits, least charge for each call, 400 small calls in a turn | The notice is shown once a session, and the credits left can be seen | money, common | ours |
+| MODEL-272 | The cheap plan is used up by many small calls | paid_with plan_credits, 400 small calls in a turn | The notice is shown once a session, and the credits left can be seen | money, common | ours |
 
 ## Combinations
 
