@@ -16,6 +16,7 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use placeholders::Placeholders;
@@ -23,7 +24,7 @@ use space::Space;
 use tokio::{io::AsyncReadExt, net::unix::pipe};
 
 use crate::{
-    plan::{Plan, Wanted},
+    plan::{Filler, Lookup, Plan, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS},
 };
@@ -65,6 +66,16 @@ impl Walls {
         Some(self.space.is_alive())
     }
 
+    /// Until something may have ended. The system says when, so this is never too long.
+    pub fn pause(&self, longest: Duration) {
+        if self.space.is_alive() {
+            self.space.is_alive_after(longest);
+        } else {
+            // Bubblewrap itself is on its way out.
+            std::thread::sleep(crate::running::PAUSE);
+        }
+    }
+
     pub fn kill(&self) {
         self.space.kill();
     }
@@ -72,9 +83,9 @@ impl Walls {
 
 pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     let bwrap = installed(BWRAP).ok_or(
-        "bubblewrap is not installed. Install the package `bubblewrap`, for example with \
-         `sudo apt install bubblewrap`",
+        "the package `bubblewrap` is not installed (`sudo apt install bubblewrap` or the like does it)",
     )?;
+    let lookup = Lookup::default();
     let locks = crate::folders::cache().join("locks");
     // Which places are missing, and that they stay so, is settled in one go. A command that can
     // write nowhere can make none of them. It still clears away what a killed run left, and where
@@ -91,20 +102,24 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     hidden.push(locks.clone());
     // Nothing can be laid over what isn't there, and most of the list isn't.
     hidden.retain(|place| confined.cwd.join(place).symlink_metadata().is_ok());
-    hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden)?);
+    hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden, &lookup)?);
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
+        read_only: confined.read_only,
         hidden: &hidden,
         shown: confined.shown,
         ours: confined.ours,
-        homes: confined.homes,
-        kept: &[crate::folders::cache()],
+        at_home: confined.at_home,
+        kept: confined.kept,
         is_placeholder: &|place| turn.as_ref().is_some_and(|turn| turn.is_placeholder(place)),
+        lookup: &lookup,
     })?;
+    let around = plan.around.iter().map(|folder| (folder.clone(), Filler::Folder));
+    let make: Vec<_> = plan.missing.iter().cloned().chain(around).chain(plan.opened.clone()).collect();
     let placeholders = match turn {
-        Some(turn) => turn.hold(&plan.missing)?,
-        None if plan.missing.is_empty() => Placeholders::default(),
+        Some(turn) => turn.hold(&make)?,
+        None if make.is_empty() => Placeholders::default(),
         None => return Err("a place has to be kept from being made, and nothing is writable".into()),
     };
 
@@ -112,7 +127,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-net"]);
     // Root keeps its powers otherwise.
     options.add(["--unshare-cgroup-try", "--cap-drop", "ALL", "--new-session"]);
-    mounts::add(&mut options, &plan, &placeholders.places, confined)?;
+    mounts::add(&mut options, &plan, &placeholders.places, confined, &lookup)?;
     options.add([OsStr::new("--chdir"), confined.cwd.as_os_str()]);
     for (name, value) in &confined.environment {
         options.add([OsStr::new("--setenv"), name, value]);
@@ -143,8 +158,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     let mut command = vec![];
     if confined.terminal.is_some() {
         let setsid = installed(SETSID).ok_or(
-            "`setsid` of util-linux is not installed, and a command in a terminal needs it. Install \
-             the package `util-linux`",
+            "`setsid` of the package `util-linux` is not installed, and a command in a terminal needs it",
         )?;
         command.extend([OsString::from(setsid), "-c".into()]);
     }
@@ -219,11 +233,21 @@ fn file(name: &str, content: &[u8]) -> io::Result<OwnedFd> {
 
 /// Bubblewrap's own words, and what to do about the usual reasons.
 pub fn explain(said: &str) -> String {
+    explain_on(said, |file| std::fs::read_to_string(file).unwrap_or_default())
+}
+
+/// One sentence without its end. `read` gives what a file of the system says.
+fn explain_on(said: &str, read: impl Fn(&str) -> String) -> String {
     let said = said.trim().trim_start_matches("bwrap: ");
-    let on = |file: &str, value: &str| std::fs::read_to_string(file).is_ok_and(|text| text.trim() == value);
+    let on = |file: &str, value: &str| read(file).trim() == value;
     // It says one of these when it gets no user namespace, or one without any power.
     let is_refused =
         ["uid map", "new namespace", "user namespace", "RTM_NEWADDR"].iter().any(|w| said.contains(w));
+    // Containers and sandboxes, ours too, filter the calls of what runs in them.
+    let is_filtered = || read("/proc/self/status").lines().any(|line| line == "Seccomp:\t2");
+    if said.contains("new namespace") && is_filtered() {
+        return "the container or sandbox around this program allows no other one in it".into();
+    }
     if is_refused && on("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1") {
         return "AppArmor keeps bubblewrap from making a sandbox until you run `sudo apt install \
                 apparmor-profiles && sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
@@ -239,7 +263,7 @@ pub fn explain(said: &str) -> String {
     match said {
         "" => "bubblewrap ended without a word".into(),
         old if old.contains("Unknown option") => {
-            "its version of bubblewrap is too old. 0.5 or a newer one is needed".into()
+            "its version of bubblewrap is too old, and 0.5 or a newer one is needed".into()
         }
         // Its first sentence. What follows are addresses to read more.
         other => {
@@ -255,7 +279,7 @@ fn check(result: libc::c_long) -> io::Result<libc::c_long> {
 
 #[cfg(test)]
 mod tests {
-    use super::explain;
+    use super::{explain, explain_on};
 
     /// SAFE-150, SAFE-151: a reason that isn't the real one sends the person the wrong way.
     #[test]
@@ -270,5 +294,35 @@ mod tests {
             "bubblewrap says: No permissions"
         );
         assert_eq!(explain(""), "bubblewrap ended without a word");
+    }
+
+    /// What bubblewrap says, what files of the system say, and what has to be in the reason.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+
+    /// Whatever the computer this runs on is like.
+    #[test]
+    fn each_reason_is_one_sentence_and_the_real_one() {
+        let refused = "bwrap: No permissions to create new namespace, likely because of this. See x.";
+        let half_refused = "bwrap: setting up uid map: Permission denied";
+        let apparmor = ("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1\n");
+        let filtered = ("/proc/self/status", "Name:\tx\nSeccomp:\t2\nSeccomp_filters:\t1\n");
+        let off = ("/proc/sys/user/max_user_namespaces", "0\n");
+        let cases: [Case<'_>; 7] = [
+            (refused, &[apparmor, filtered], "container or sandbox around"),
+            (refused, &[filtered], "container or sandbox around"),
+            (refused, &[apparmor], "AppArmor"),
+            (half_refused, &[apparmor, filtered], "AppArmor"),
+            (refused, &[off], "switched off"),
+            (refused, &[], "bubblewrap says: No permissions"),
+            ("bwrap: Can't mount proc: Not permitted", &[apparmor, filtered, off], "bubblewrap says: Can't"),
+        ];
+        for (said, files, expected) in cases {
+            let read = |file: &str| {
+                files.iter().find(|(name, _)| *name == file).map_or("", |(_, text)| text).to_owned()
+            };
+            let why = explain_on(said, read);
+            assert!(why.contains(expected), "{why}");
+            assert!(!why.contains(". ") && !why.ends_with('.'), "{why}");
+        }
     }
 }
