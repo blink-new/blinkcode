@@ -15,7 +15,7 @@ use crate::{
 const LONGEST: usize = 64 * 1024;
 /// The same for a hidden one. It has all of this from the beginning: text that grows is copied to
 /// a new place, and the old one would keep the beginning of a key.
-const LONGEST_HIDDEN: usize = 16 * 1024;
+const LONGEST_HIDDEN: usize = 64 * 1024;
 /// More dots than this say nothing more, and how long a password is is nobody's business.
 const DOTS: usize = 24;
 /// Something this short can't be found again in what a command prints.
@@ -66,6 +66,15 @@ impl Field {
     /// So short that it could show up in what a command prints without anybody noticing.
     pub fn is_short(&self) -> bool {
         !self.is_empty() && self.text.trim().chars().count() < SHORTEST_SAFE
+    }
+
+    /// The same for a password, in which a space may be a part of it. Only the line end goes that a
+    /// paste brings.
+    pub fn take_exactly(&mut self) -> Secret {
+        self.cursor = 0;
+        let secret = Secret::new(self.text.trim_end_matches(['\r', '\n']));
+        self.text.zeroize();
+        secret
     }
 
     /// Give it away, and be empty again.

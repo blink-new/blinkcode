@@ -256,16 +256,21 @@ fn the_state_line_says_what_it_waits_for() {
     assert!(screen.contains("Nothing from the model for  45s"), "{screen}");
     person.sees(
         None,
-        json!({"type": "retrying", "attempt": 3, "max_attempts": 10, "delay_ms": 8_000, "reason": "The service is overloaded (529)"}),
+        json!({"type": "retrying", "attempt": 3, "max_attempts": 10, "delay_ms": 8_000, "reason": "The service is overloaded (529). The fault is at the provider, not here"}),
     );
     let screen = person.screen();
-    assert!(screen.contains("Trying again in 8s, 3 of 10: The service is overloaded (529)"), "{screen}");
-    person.size.0 = 110;
-    let screen = person.screen();
+    assert!(screen.contains("Trying again in 8s, 3 of 10: The service"), "{screen}");
     assert!(screen.contains("enter to try now   esc to stop"), "{screen}");
     person.sent();
-    person.press(Code::Enter);
+    let screen = person.press(Code::Enter);
     assert_eq!(person.sent(), [Command::RetryNow]);
+    // From here on it is a call like any other, and its silence is measured from here.
+    assert!(!screen.contains("Trying again"), "{screen}");
+    person.press(Code::Enter);
+    assert!(person.sent().is_empty(), "once is enough");
+    person.waits(12_000);
+    let screen = person.screen();
+    assert!(screen.contains("Nothing from the model for  12s"), "{screen}");
     let call = json!({"id": "c", "name": "Bash", "arguments": "{\"command\":\"make all\"}"});
     person.sees(
         None,

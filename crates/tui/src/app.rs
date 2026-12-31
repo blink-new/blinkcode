@@ -43,6 +43,7 @@ use crate::{
     screen::Screen,
     servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
+    small::{self, Small},
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     tasks::Tasks,
@@ -313,6 +314,8 @@ pub enum Effect {
         name: String,
         order: ServerOrder,
     },
+    /// Hand this picture to the terminal, for the characters that stand for it.
+    ShowPicture(Small),
     /// Show these parts under the prompt from now on.
     SaveLine(Vec<String>),
     /// Have a line like this written; answer with [`App::send_words`].
@@ -855,7 +858,8 @@ impl App {
         let Some(files) = files else { return self.draft.paste(text) };
         for file in files {
             match file {
-                Dropped::Image(chip) => {
+                Dropped::Image(chip, small) => {
+                    self.effects.extend(small.map(Effect::ShowPicture));
                     self.draft.attach(chip);
                     self.draft.type_text(" ");
                     self.warn_of_blind_model();

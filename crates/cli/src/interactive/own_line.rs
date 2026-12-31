@@ -93,15 +93,15 @@ impl Facts {
     /// The ready parts, in the order of the settings. A name nobody knows is left out.
     fn parts(&self, names: &[String]) -> String {
         let part = |name: &String| {
-            let used = |of: u64| if self.window == 0 { 0 } else { of * 100 / self.window };
+            let used = (self.context * 100).checked_div(self.window).unwrap_or(0).min(100);
             Some(match name.as_str() {
                 "folder" => self.folder.rsplit(['/', '\\']).next()?.to_owned(),
                 "branch" => folder::branch(Path::new(&self.folder))?,
                 "model" => self.model.rsplit('/').next()?.to_owned(),
                 "effort" => format!("effort {}", self.effort.as_ref()?),
                 "mode" => serde_json::to_value(self.mode).ok()?.as_str()?.to_owned(),
-                "context" => format!("{}% full", used(self.context)),
-                "left" => format!("{}% left", 100 - used(self.context).min(100)),
+                "context" => format!("{used}% full"),
+                "left" => format!("{}% left", 100 - used),
                 "cost" => tui::dollars(self.dollars),
                 "tokens" => format!("{} read, {} written", tui::count(self.input), tui::count(self.output)),
                 "time" => tui::elapsed(self.worked_ms),

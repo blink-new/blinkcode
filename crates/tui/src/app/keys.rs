@@ -285,7 +285,10 @@ impl App {
                 self.draft.key(Code::Backspace.into());
                 self.draft.type_text("\n");
             }
-            Code::Enter if is_plain && self.draft.is_empty() && self.waits_to_retry() => {
+            Code::Enter if is_plain && self.draft.is_blank() && self.waits_to_retry() => {
+                // No event says that a try has begun, so the clock is set to it.
+                let now = self.now;
+                self.turn.iter_mut().flat_map(|turn| &mut turn.retry).for_each(|retry| retry.at = now);
                 self.commands.push(Command::RetryNow);
             }
             Code::Enter if is_plain => self.send(),
@@ -338,7 +341,8 @@ impl App {
 
     /// A countdown runs until the model is asked again.
     pub(super) fn waits_to_retry(&self) -> bool {
-        self.shown_agent.is_none() && self.turn.as_ref().is_some_and(|turn| turn.retry.is_some())
+        let retry = self.turn.as_ref().and_then(|turn| turn.retry.as_ref());
+        self.shown_agent.is_none() && retry.is_some_and(|retry| retry.at > self.now)
     }
 
     /// A backslash and then Enter is a new line, as in a shell. In a paste that comes as keys

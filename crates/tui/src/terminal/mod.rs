@@ -42,7 +42,7 @@ use windows as system;
 
 use crate::{
     Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input, own,
-    shortcuts, theme::Wish,
+    shortcuts, small, theme::Wish,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -61,6 +61,8 @@ pub struct Setup {
     pub depth: Depth,
     /// Can show OSC 8 links.
     pub links: bool,
+    /// Can draw pictures where characters stand for them.
+    pub pictures: bool,
     /// Where text goes that something prints to standard error meanwhile.
     pub log: Option<PathBuf>,
     /// The file of earlier prompts.
@@ -98,7 +100,8 @@ impl Setup {
         // Old versions of the terminal in GNOME print the codes of a link.
         let old_vte = variable("VTE_VERSION").parse::<u32>().is_ok_and(|version| version < 5_000);
         let links = !is_old && !old_vte && program != "Apple_Terminal";
-        Self { term, depth, links, log: None, history: None, inline: false, no_mouse: false }
+        let pictures = small::can_draw(variable);
+        Self { term, depth, links, pictures, log: None, history: None, inline: false, no_mouse: false }
     }
 }
 
@@ -152,6 +155,8 @@ pub fn run(first: Opened, setup: &Setup, inbox: &Inbox, opener: &mut dyn Opener)
         wakes_at: None,
         is_first_read: true,
         stored_at: None,
+        draws_pictures: setup.pictures && matches!(setup.depth, Depth::Many | Depth::True),
+        has_pictures: false,
         history: setup.history.clone(),
         title: String::new(),
         codes: Vec::new(),
@@ -162,6 +167,10 @@ pub fn run(first: Opened, setup: &Setup, inbox: &Inbox, opener: &mut dyn Opener)
     let mut sessions = Sessions::new(first);
     let result = window.run(&mut sessions, opener);
     window.end_inline(&mut sessions.front().app);
+    if window.has_pictures {
+        window.writer.wait_until_free(Duration::from_millis(500));
+        let _ = system::write_all(small::FORGET_ALL);
+    }
     window.writer.stop();
     system.close(inbox);
     result
@@ -205,6 +214,9 @@ struct Window<'a> {
     wakes_at: Option<u64>,
     /// Nothing has been read yet.
     is_first_read: bool,
+    /// The terminal draws pictures, and it has got some.
+    draws_pictures: bool,
+    has_pictures: bool,
     /// When the files were asked last about sessions, and `None` while nobody wants to know.
     stored_at: Option<Instant>,
     history: Option<PathBuf>,
@@ -361,7 +373,7 @@ impl Window<'_> {
             Effect::Suspend => self.suspend(&mut session.app)?,
             Effect::Redraw => self.screen.forget(),
             Effect::FindFiles { asked, query } => session.finder.ask(asked, query),
-            Effect::Drop { text, paths } => read_dropped(&session.inbox, text, paths),
+            Effect::Drop { text, paths } => read_dropped(&session.inbox, text, paths, self.draws_pictures),
             Effect::FindPaths { asked, folder, word } => {
                 let inbox = session.inbox.clone();
                 thread::spawn(move || {
@@ -404,11 +416,11 @@ impl Window<'_> {
                 });
             }
             Effect::TakeClipboard => {
-                let inbox = session.inbox.clone();
+                let (inbox, draws) = (session.inbox.clone(), self.draws_pictures);
                 thread::spawn(move || {
                     inbox.system(match clipboard::take() {
                         clipboard::Taken::Picture(bytes) => {
-                            let files = Some(vec![attach::picture("from the clipboard", &bytes)]);
+                            let files = Some(vec![attach::picture("from the clipboard", &bytes, draws)]);
                             Message::Dropped { text: String::new(), files }
                         }
                         clipboard::Taken::Text(text) => Message::Pasted(text),
@@ -429,6 +441,11 @@ impl Window<'_> {
                     let output = open::end_of_file(Path::new(&file));
                     inbox.system(Message::Output { title, output });
                 });
+            }
+            Effect::ShowPicture(small) => {
+                self.has_pictures = true;
+                self.codes.extend(small.codes());
+                self.is_dirty = true;
             }
             Effect::SaveLine(parts) => {
                 let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
@@ -796,10 +813,10 @@ fn read_shortcuts(session: &Session) {
     thread::spawn(move || inbox.system(Message::Shortcuts(host.shortcuts(), None)));
 }
 
-fn read_dropped(inbox: &Inbox, text: String, paths: Vec<String>) {
+fn read_dropped(inbox: &Inbox, text: String, paths: Vec<String>, draws: bool) {
     let inbox = inbox.clone();
     thread::spawn(move || {
-        let files = attach::read(&paths);
+        let files = attach::read(&paths, draws);
         inbox.system(Message::Dropped { text, files });
     });
 }

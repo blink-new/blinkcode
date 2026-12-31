@@ -97,7 +97,7 @@ enum Body {
     Thinking { text: String, since: u64, took: Option<u64>, open: bool },
     Tool(Box<Tool>),
     Note { text: String, style: Style },
-    Receipt { receipt: Box<Receipt>, ms: u64, since: u64 },
+    Receipt { receipt: Box<Receipt>, ms: u64, since: u64, open: bool },
     Counted { count: u64, since: u64 },
     Todos(Vec<Todo>),
 }
@@ -236,7 +236,7 @@ impl Transcript {
     }
 
     pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
-        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now });
+        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: false });
     }
 
     /// A model call begins: what comes now is live until its message arrives.
@@ -894,6 +894,8 @@ impl Transcript {
         let has_more = match body {
             Some(Body::Tool(tool)) => !matches!(tool.detail, Detail::None),
             Some(Body::Thinking { .. }) => true,
+            // It has no row that stands for all of it.
+            Some(Body::Receipt { receipt, .. }) => return receipt::hides(receipt),
             _ => false,
         };
         has_more && self.is_first_row(point)
@@ -919,6 +921,7 @@ impl Transcript {
                 });
             }
             Body::Thinking { open, .. } => *open = !*open,
+            Body::Receipt { receipt, open, .. } if receipt::hides(receipt) => *open = !*open,
             _ => return false,
         }
         *rows = None;
@@ -983,7 +986,7 @@ impl Transcript {
             }
             Body::Receipt { receipt, ms, .. } => {
                 let mut rows = Vec::new();
-                receipt::rows(receipt, *ms, 80, &mut rows);
+                receipt::rows(receipt, *ms, true, 80, &mut rows);
                 ("the receipt", rows.iter().skip(1).map(|row| format!("{}\n", row.text)).collect())
             }
             Body::Counted { count, .. } => ("the line", counted(*count).text),
@@ -1230,7 +1233,7 @@ impl Body {
                 }
             }
             Self::Tool(tool) => tool.rows(width, out),
-            Self::Receipt { receipt, ms, .. } => receipt::rows(receipt, *ms, width, out),
+            Self::Receipt { receipt, ms, open, .. } => receipt::rows(receipt, *ms, *open, width, out),
             Self::Counted { count, .. } => out.push(counted(*count)),
             Self::Todos(todos) => {
                 for todo in todos {
