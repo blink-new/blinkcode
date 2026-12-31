@@ -16,7 +16,7 @@ use crate::{
         start::{Head, Start},
     },
     screen::Screen,
-    style::{ACCENT, Paper, SOFT, TEXT},
+    style::{Paper, SOFT, TEXT},
     text::{self, Line, wrap},
 };
 
@@ -364,12 +364,10 @@ impl Connect {
         } else {
             choices::keys("choose", leave, true, width)
         };
-        let (what, how) = ("Screen reader", "blinkcode --plain");
-        let needs = what.len() + how.len() + 1;
-        if !self.page.has_a_page_before && line.width() + needs + 2 * GAP.len() <= width {
-            line.push(&" ".repeat(width - line.width() - needs), TEXT);
-            line.push(&format!("{what} "), SOFT);
-            line.push(how, ACCENT);
+        let reader = format!("Screen reader{GAP}blinkcode --plain");
+        if !self.page.has_a_page_before && line.width() + reader.len() + 2 * GAP.len() <= width {
+            line.push(&" ".repeat(width - line.width() - reader.len()), TEXT);
+            line.push(&reader, SOFT);
         }
         line
     }
@@ -446,7 +444,7 @@ mod tests {
         let rows = drawn(&connect(page()), 120, 36);
         for (row, col, words) in [
             (11, 33, "Blink Code"),
-            (13, 33, "~/code/orders  on main"),
+            (13, 33, "~/code/orders   on main"),
             (18, 17, "How do you want to connect?"),
             (20, 23, "Sign in with Blink"),
             (20, 54, "One balance"),

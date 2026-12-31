@@ -231,7 +231,8 @@ impl App {
         let changed = changed.unwrap_or_default();
         let room = place.width.saturating_sub(changed.width() + 3);
         let (folder, branch) = (&self.options.folder, self.options.branch.as_deref());
-        let mut line = Line::new("Blink Code    ", TEXT);
+        let mut line = Line::new("Blink Code", TEXT);
+        line.push(GAP, TEXT);
         line.push_line(&start::folder(folder, branch, usize::MAX, TEXT));
         if line.width() > room {
             // Which program this is, one knows sooner than where it works.

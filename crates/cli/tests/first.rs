@@ -168,6 +168,77 @@ async fn a_typed_key_is_counted_and_never_shown() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// For a screen reader: each page once and in words, without a single code for the terminal. What is typed
+/// is said to be there, and nothing of it is shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_page_in_words() {
+    let (stage, other) = (Stage::new([]).await, gateway(&["z-ai/glm-5.4", "tiny"]).await);
+    settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
+    let key = ("OPENROUTER_API_KEY", "sk-or-v1-mine");
+    let terminal = open(&stage, &["--plain"], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
+    let screen = terminal.wait_for("Type a number from 1 to 3. Esc leaves.").unwrap();
+    assert!(screen.contains("2. Use my own API key: OPENROUTER_API_KEY is set"), "{screen}");
+    terminal.type_text("abc").unwrap();
+    terminal.wait_for("What you type is not shown.").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("It is dropped.").unwrap();
+    let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+    assert!(!raw.contains('\u{1b}') && !raw.contains("abc"), "{raw:?}");
+    assert_eq!(raw.matches("How do you want to connect?").count(), 1, "{raw}");
+    terminal.type_text("2").unwrap();
+    other.push(Reply::text("Hello."));
+    terminal.wait_for("Model z-ai/glm-5.4").unwrap();
+    terminal.type_text("hi").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Hello.").unwrap();
+    assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-mine");
+}
+
+/// In the terminal's own scrollback the page stands below what was there, and nothing is left of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_page_in_the_scrollback() {
+    let (stage, other) = (Stage::new([]).await, gateway(&["z-ai/glm-5.4", "tiny"]).await);
+    settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
+    let key = ("OPENROUTER_API_KEY", "sk-or-v1-mine");
+    let terminal = open(&stage, &["--inline"], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
+    terminal.wait_for("esc quit").unwrap();
+    // The same page is drawn over itself.
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.press(Key::Down).unwrap();
+    let screen = terminal.wait_until("the second to be marked", |_| true).unwrap();
+    assert_eq!(screen.matches("How do you want to connect?").count(), 1, "{screen}");
+    assert!(!String::from_utf8_lossy(&terminal.raw_output()).contains("\u{1b}[?1049h"));
+    terminal.press(Key::Enter).unwrap();
+    first_answer(&terminal, &other);
+    assert!(!terminal.scrollback().unwrap().contains("How do you want"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+}
+
+/// The page opens over a session, too. Afterwards the keys and the size of the window are the session's again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_gets_its_terminal_back_from_the_page() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    refuse_all(&stage);
+    save(&stage, DEAD);
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, OVER_SSH]);
+    terminal.wait_for(ENDED).unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Paste your API key").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for(ENDED).unwrap();
+    terminal.resize(70, 30).unwrap();
+    terminal
+        .wait_until("the new size", |screen| screen.lines().all(|line| line.chars().count() <= 70))
+        .unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.type_text("still here").unwrap();
+    terminal.wait_for_marked("still here").unwrap();
+}
+
 /// Nothing runs yet. The page says what to start, and goes on by itself when it runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_sign_in_a_model_on_this_computer_answers() {
