@@ -8,7 +8,7 @@ mod support;
 
 use std::{fs, path::Path};
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{Key, Reply, Terminal, look::is_idle};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -127,11 +127,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
 
     let screen = ask(terminal);
     let more = more_than(&screen, &ask(first));
-    assert_eq!(
-        more,
-        ["2 notes about your set-up · /doctor"],
-        "the first answer comes with nothing: {screen}"
-    );
+    assert_eq!(more, [""; 0], "the first answer comes with nothing: {screen}");
     let request = &stage.asked()[0]["messages"].to_string();
     assert!(
         request.contains("shared-memory") && request.contains("It is a quiet day."),
@@ -168,6 +164,15 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
         assert!(text.contains(words), "{words}: {screen}");
     }
     assert!(!screen.contains("inputs") && !screen.contains(home), "{screen}");
+    drop(terminals);
+
+    // Whoever goes on with a conversation has read it, and sees the conversation and no page of that time.
+    let terminal = open(stage, &[ASKS, &["--continue"]].concat(), &[]);
+    terminal.wait_for("Good morning.").unwrap();
+    let screen = terminal.wait_until("an empty prompt", is_idle).unwrap();
+    assert!(!screen.contains("about your set-up"), "{screen}");
+    say(&terminal, "/doctor");
+    terminal.wait_for("modle").unwrap();
 }
 
 /// Skills, agents and commands of other programs are no mistake, so there is nothing at all to say about them.

@@ -334,7 +334,7 @@ impl AgentHost {
             return self.note_on_set_up(text);
         }
         // Exit codes and what a shell says are for whoever mends it.
-        let is_kept = self.shared.parts.surroundings.keeps_note(&text, true);
+        let is_kept = self.shared.parts.surroundings.keeps_note(&text);
         let short = format!("The hook `{name}` doesn't work, so it stops nothing · /doctor");
         // In the main conversation, whichever agent's call went through.
         self.shared.outbox.emit(None, EventBody::Notice { text: if is_kept { short } else { text } });
@@ -342,7 +342,7 @@ impl AgentHost {
 
     /// About what the person set up themselves. It can wait until they ask, if somebody keeps it.
     pub fn note_on_set_up(&self, text: String) {
-        if !self.shared.parts.surroundings.keeps_note(&text, false) {
+        if !self.shared.parts.surroundings.keeps_note(&text) {
             self.emit(EventBody::Notice { text });
         }
     }
