@@ -520,9 +520,8 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     let ended = office.run(&["-p", "hi", "--model", "a/model"]).await;
     assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Kept by nobody."), "{}", ended.stderr);
     assert_eq!(office.stage.asked()[3]["provider"]["zdr"], true);
-    let mut command = office.command(&["-p", "hi", "--model", "a/model"]);
-    command.env("BLINK_APIS_URL", "https://blink.example.com");
-    let ended = office.stage.end(command, None).await;
+    let elsewhere = [("BLINK_APIS_URL", Path::new("https://blink.example.com"))];
+    let ended = office.run_with(&["-p", "hi", "--model", "a/model"], &elsewhere).await;
     assert_eq!(ended.code, Some(2), "{}", ended.stderr);
     assert!(ended.stderr.contains("only providers that keep nothing"), "{}", ended.stderr);
 }
