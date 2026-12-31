@@ -219,10 +219,10 @@ function aKeyAfterAnUpdate() {
       // The newer package holds the same bytes. With another name in its signature it is another
       // program for the system, as every new version of ours is.
       const program = fs.realpathSync(findProgram(computer))
-      const print = () => computer.run(`codesign -dvvv "${program}"`).match(/CDHash=(\w+)/)[1]
-      const before = print()
+      // The one for Intel has no signature at first, which only ARM asks for.
+      const before = fs.readFileSync(program)
       computer.run(`codesign --force --sign - --identifier blinkcode-of-the-next-version "${program}"`)
-      assert.notEqual(print(), before)
+      assert.ok(!fs.readFileSync(program).equals(before))
     }
     assert.match(turn(), /It works\./)
   } finally {
