@@ -86,13 +86,16 @@ impl ServerPage {
         }
     }
 
-    /// All that can be ticked, or none when they are ticked already.
-    pub fn tick_all(&mut self) {
+    /// All that can be ticked, or none when they are ticked already. Gives the row where the mark belongs then:
+    /// Enter adds them from there, and opens the server that it stands on.
+    pub fn tick_all(&mut self, marked: usize, here: &[Server]) -> usize {
         let can: Vec<bool> = self.can_tick().collect();
         let all = self.has_all();
         for (tick, can) in self.ticks.iter_mut().zip(can) {
             *tick = can && !all;
         }
+        let first = self.ticks.iter().position(|tick| *tick);
+        first.filter(|_| marked < here.len()).map_or(marked, |at| here.len() + at)
     }
 
     fn has_all(&self) -> bool {
@@ -158,9 +161,15 @@ impl ServerPage {
             Enter::Open(_) => "open".to_owned(),
             Enter::Tick => "tick it".to_owned(),
             Enter::Add(_) => format!("add {ticked}"),
-            Enter::Nothing if self.is_adding => format!("adding {ticked}…"),
             Enter::Nothing => String::new(),
         };
+        let could = self.can_tick().filter(|can| *can).count();
+        if self.is_adding {
+            sheet.aside = format!("Adding {ticked}…");
+        } else if could > 0 && !here.is_empty() {
+            // They can stand below the last row that fits.
+            sheet.aside = format!("{could} more to add");
+        }
         if self.can_tick().any(|can| can) {
             sheet.keys = vec![(' ', "tick"), ('a', if self.has_all() { "tick none" } else { "tick all" })];
         }
@@ -337,7 +346,7 @@ mod tests {
             assert!(!together(0).contains(&whole), "cut, and not marked: {width}");
             assert!(together(1).contains(&whole), "{width}: {}", drawn(&page, &[], 1, width));
         }
-        page.tick_all();
+        page.tick_all(0, &[]);
         for width in [100, 60, 30] {
             let shown: String = drawn(&page, &[], 0, width).split_whitespace().collect();
             let whole: String = command.split_whitespace().collect();
@@ -352,11 +361,11 @@ mod tests {
         assert_eq!(page.enter(0, &[]), Enter::Nothing);
         page.tick(0, &[]);
         assert_eq!(page.ticked(), []);
-        page.tick_all();
+        page.tick_all(0, &[]);
         assert_eq!(page.ticked().len(), 1);
         assert!(matches!(page.enter(0, &[]), Enter::Add(which) if which[0].name == "good"));
         assert!(drawn(&page, &[], 1, 80).contains("It names no program"));
-        page.tick_all();
+        page.tick_all(0, &[]);
         assert_eq!((page.ticked().len(), page.enter(1, &[])), (0, Enter::Tick));
     }
 

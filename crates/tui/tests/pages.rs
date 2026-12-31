@@ -173,6 +173,25 @@ fn the_servers_of_other_tools_are_added_with_two_keys() {
     assert_eq!(person.sent(), []);
 }
 
+/// With servers here the mark stands on the first of them, where Enter opens it. After `a` it adds.
+#[test]
+fn a_and_enter_add_them_from_anywhere() {
+    let mut person = Person::new();
+    person.app.set_servers(here(&["one", "two"]));
+    run(&mut person, "/mcp");
+    person.app.set_more_servers(more(&[
+        other("broken", "", false, Some("It names no program")),
+        other("files", "npx files", false, None),
+    ]));
+    assert!(person.screen().contains("1 more to add"), "{}", person.screen());
+    person.waits(1_000);
+    assert!(person.press(Code::Char('a')).contains("enter add 1"), "{}", person.screen());
+    person.waits(1_000);
+    let page = person.press(Code::Enter);
+    assert!(page.contains("Adding 1…"), "{page}");
+    assert_eq!(added(&mut person), ["files"]);
+}
+
 /// Servers come and go while somebody looks: the mark stays on the same one. When that one is gone, an Enter
 /// that was meant for it does nothing.
 #[test]

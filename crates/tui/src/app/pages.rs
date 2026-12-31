@@ -67,7 +67,9 @@ impl App {
                 }
             }
             (About::Servers(servers), Did::Key(' ', at)) => servers.tick(at, &self.servers),
-            (About::Servers(servers), Did::Key('a', _)) => servers.tick_all(),
+            (About::Servers(servers), Did::Key('a', at)) => {
+                page.selected = servers.tick_all(at, &self.servers)
+            }
             (About::Servers(servers), Did::Choice(at)) => match servers.enter(at, &self.servers) {
                 Enter::Open(name) => self.open_server(&name),
                 Enter::Tick => servers.tick(at, &self.servers),
