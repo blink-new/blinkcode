@@ -12,7 +12,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::words::Words;
+use crate::{composer::Kept, drafts, words::Words};
 
 /// Read at most the end of the file: the newest prompts, and a start that is never slow.
 const MAX_READ: u64 = 4 * 1024 * 1024;
@@ -33,15 +33,17 @@ struct Entry {
 }
 
 /// What was written in a folder, oldest first, each only once.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Earlier {
     pub prompts: Vec<Words>,
     /// Commands that were run after `!`.
     pub own: Vec<Words>,
+    /// Prompts that were put aside, with the names of their files.
+    pub aside: Vec<(String, Kept)>,
 }
 
 pub fn read(path: &Path, folder: &str) -> Earlier {
-    let mut earlier = Earlier::default();
+    let mut earlier = Earlier { aside: drafts::read(path, folder), ..Earlier::default() };
     let mut seen = std::collections::HashSet::new();
     for line in read_end(path).unwrap_or_default().split(|byte| *byte == b'\n').rev() {
         // A line that was cut off by a crash, or isn't ours, is skipped.
@@ -104,13 +106,18 @@ fn is_of(line: &[u8], mut wanted: impl FnMut(&str) -> bool) -> bool {
 /// How many prompts of the wanted folders are kept. `wanted` gets the folder as it was shown on the
 /// screen, such as `~/code/orders`.
 pub fn count(path: &Path, mut wanted: impl FnMut(&str) -> bool) -> usize {
+    count_sent(path, &mut wanted) + drafts::count(path, wanted)
+}
+
+fn count_sent(path: &Path, mut wanted: impl FnMut(&str) -> bool) -> usize {
     let bytes = fs::read(path).unwrap_or_default();
     bytes.split(|byte| *byte == b'\n').filter(|line| is_of(line, &mut wanted)).count()
 }
 
 /// Take the prompts of the wanted folders out. Those of others stay as they are.
 pub fn forget(path: &Path, mut wanted: impl FnMut(&str) -> bool) -> io::Result<()> {
-    if count(path, &mut wanted) == 0 {
+    drafts::forget(path, &mut wanted)?;
+    if count_sent(path, &mut wanted) == 0 {
         return Ok(());
     }
     let bytes = fs::read(path)?;

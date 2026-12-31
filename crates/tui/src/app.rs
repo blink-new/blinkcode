@@ -28,7 +28,7 @@ use crate::{
     attach::{self, Dropped},
     changes::{self, Since},
     commands::{self, CustomCommand},
-    composer::Composer,
+    composer::{Composer, Kept},
     diff::Diff,
     format, fuzzy,
     input::{Code, Input, Key},
@@ -216,8 +216,8 @@ pub struct App {
     rekeying: Option<&'static str>,
     /// `u` was pressed for undo. When letters follow it was the beginning of a word.
     asked_with_u: bool,
-    /// Drafts put aside for later, the newest last.
-    aside: Vec<Composer>,
+    /// Drafts put aside for later with the names of their files, the newest last.
+    aside: Vec<(String, Composer)>,
     /// A second Esc until then does more.
     escaping_until: u64,
     /// The mode that was asked for last, until the engine says which one holds.
@@ -280,6 +280,13 @@ pub enum Effect {
         words: Words,
         is_own: bool,
     },
+    /// Keep a prompt that was put aside, under this name.
+    KeepDraft {
+        name: String,
+        draft: Kept,
+    },
+    /// It was taken back.
+    DropDraft(String),
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
     Edit(String),
     /// Tell somebody who looks elsewhere.
@@ -660,7 +667,8 @@ impl App {
                     self.draft.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
                 }
                 if let Some(command) = command {
-                    self.aside.push(std::mem::replace(&mut self.draft, command));
+                    let waited = std::mem::replace(&mut self.draft, command);
+                    self.keep_aside(waited);
                     self.say(
                         "What waited was not sent and is put aside. ctrl+s on an empty prompt brings it back",
                     );

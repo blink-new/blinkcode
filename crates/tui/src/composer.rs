@@ -4,7 +4,10 @@
 //! nobody can type. So it moves, is deleted, undone and cut like a letter, and what it stands
 //! for can't be broken by editing beside it.
 
+use std::ops::Range;
+
 use blinkcode_protocol::Part;
+use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
@@ -25,16 +28,17 @@ const PASTE_BYTES: usize = 1_200;
 const MAX_UNDO: usize = 400;
 
 /// Something in the text that is shown by a short name.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Chip {
     /// Made once: counting the lines of a long paste for every frame would be felt.
     label: String,
     content: Content,
     /// Number, columns and rows of its picture, in a terminal that draws them.
+    #[serde(skip)]
     picture: Option<(u8, usize, usize)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum Content {
     Paste(String),
     Image { path: String, media_type: String, data: String },
@@ -88,6 +92,20 @@ enum Last {
     Typing,
 }
 
+/// A draft as it stands in a file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    text: String,
+    /// Where it came from elsewhere, in bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pasted: Vec<Range<usize>>,
+    cursor: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_own: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chips: Vec<Chip>,
+}
+
 #[derive(Debug, Default)]
 pub struct Composer {
     now: State,
@@ -116,6 +134,27 @@ pub struct Row {
 }
 
 impl Composer {
+    pub fn kept(&self) -> Kept {
+        let is_used =
+            |number: usize| self.text().chars().any(|letter| letter as usize == FIRST_CHIP as usize + number);
+        // What was taken out of the text again isn't written down.
+        let chip =
+            |(number, chip): (usize, &Chip)| if is_used(number) { chip.clone() } else { Chip::paste("") };
+        Kept {
+            text: self.text().to_owned(),
+            pasted: self.now.words.ranges().to_vec(),
+            cursor: self.now.cursor,
+            is_own: self.now.is_own,
+            chips: self.chips.iter().enumerate().map(chip).collect(),
+        }
+    }
+
+    pub fn from_kept(kept: Kept) -> Self {
+        let Kept { text, pasted, cursor, is_own, chips } = kept;
+        let cursor = (0..=cursor.min(text.len())).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
+        Self { now: State { words: Words::with(text, pasted), cursor, is_own }, chips, ..Self::default() }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.now.text().is_empty()
     }

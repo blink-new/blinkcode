@@ -18,6 +18,7 @@ mod commands;
 mod composer;
 mod diff;
 #[allow(dead_code, reason = "the views for providers and secrets are its first users")]
+mod drafts;
 mod field;
 mod foreign_keys;
 mod format;

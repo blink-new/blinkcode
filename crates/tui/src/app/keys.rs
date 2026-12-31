@@ -400,14 +400,24 @@ impl App {
     fn put_aside(&mut self) {
         if self.draft.is_empty() {
             match self.aside.pop() {
-                Some(draft) => self.draft = draft,
+                Some((name, draft)) => {
+                    self.draft = draft;
+                    self.effects.push(Effect::DropDraft(name));
+                }
                 None => self.say("Nothing was put aside"),
             }
         } else {
-            self.aside.push(std::mem::take(&mut self.draft));
+            let draft = std::mem::take(&mut self.draft);
+            self.keep_aside(draft);
             self.menu = None;
             self.say("Put aside. ctrl+s on an empty prompt brings it back");
         }
+    }
+
+    pub(super) fn keep_aside(&mut self, draft: Composer) {
+        let name = format!("{:013}-{}-{}", self.now, std::process::id(), self.aside.len());
+        self.effects.push(Effect::KeepDraft { name: name.clone(), draft: draft.kept() });
+        self.aside.push((name, draft));
     }
 
     /// Esc with nothing to stop or to close: twice empties the draft, and with an empty one it
@@ -719,6 +729,13 @@ impl App {
     // ---- Earlier prompts ----
 
     pub fn set_history(&mut self, earlier: Earlier) {
+        let before = earlier.aside.into_iter().map(|(name, draft)| (name, Composer::from_kept(draft)));
+        let newer = std::mem::take(&mut self.aside);
+        self.aside = before.filter(|(name, _)| !newer.iter().any(|(newer, _)| newer == name)).collect();
+        if !self.aside.is_empty() {
+            self.say("A prompt is put aside from before. ctrl+s on an empty prompt brings it back");
+        }
+        self.aside.extend(newer);
         for (history, read) in [(&mut self.history, earlier.prompts), (&mut self.own_history, earlier.own)] {
             // What was sent while the file was being read is newer.
             let newer = std::mem::replace(history, read);
@@ -787,6 +804,8 @@ impl App {
             Some((Kind::Argument, from))
         } else if self.is_command && word == 0 && word_text.starts_with('/') {
             Some((Kind::Command, word + 1))
+        } else if word > 0 && !self.custom.is_empty() && is_name_after_slash(word_text) {
+            Some((Kind::Skill, word + 1))
         } else {
             word_text.starts_with('@').then_some((Kind::File, word + 1))
         };
@@ -797,11 +816,13 @@ impl App {
         let is_open = self.menu.as_ref().is_some_and(|menu| (menu.kind, menu.from) == (kind, from));
         if !is_open {
             // Only the sign itself, typed now, opens it: Esc keeps it closed for this word.
-            let is_sign = match kind {
-                Kind::Argument => key.code == Code::Char(' '),
-                _ => matches!(key.code, Code::Char('/' | '@')),
+            let (is_sign, typed) = match kind {
+                Kind::Argument => (key.code == Code::Char(' '), 0),
+                // In the middle of a sentence a slash alone means many things.
+                Kind::Skill => (matches!(key.code, Code::Char(_)), 1),
+                _ => (matches!(key.code, Code::Char('/' | '@')), 0),
             };
-            if !is_sign || before.len() != from {
+            if !is_sign || before.len() != from + typed {
                 return;
             }
             self.menu = Some(Menu::new(kind, from));
@@ -810,6 +831,10 @@ impl App {
             }
         }
         self.search(before[from..].to_owned());
+        // It may as well be a path. Then nothing stands in the way.
+        if kind == Kind::Skill && self.menu.as_ref().is_some_and(|menu| menu.count() == 0) {
+            self.menu = None;
+        }
     }
 
     /// Where the argument of a command begins, when we know what may stand there.
@@ -982,6 +1007,7 @@ impl App {
         }
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(),
+            Kind::Skill => self.custom_commands().collect(),
             Kind::Argument => self.arguments(),
             Kind::Turn => {
                 let prompt = |(seq, text, files): (u64, &str, FileCount)| Item {
@@ -1035,15 +1061,18 @@ impl App {
                     ),
             )
         });
-        let custom = self.custom.iter().map(|custom| {
+        builtin.chain(self.custom_commands()).collect()
+    }
+
+    fn custom_commands(&self) -> impl Iterator<Item = Item> {
+        self.custom.iter().map(|custom| {
             let what = [&*custom.argument, &*custom.description].join(if custom.argument.is_empty() {
                 ""
             } else {
                 "  "
             });
             Item::new(format!("/{}", custom.name), what).that_wants_more(!custom.argument.is_empty())
-        });
-        builtin.chain(custom).collect()
+        })
     }
 
     /// Files that fit, for the list that asked. Answers to an older question are dropped.
@@ -1085,11 +1114,12 @@ impl App {
             }
             Code::Tab => self.take_item(false),
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
-                if menu.marked().is_none() {
+                // In a sentence Enter sends, unless somebody has chosen in the list.
+                if menu.marked().is_none() || (menu.kind == Kind::Skill && !menu.has_moved()) {
                     // Nothing fits, so there is nothing to take, and Enter means what it always
                     // does. Who is quicker than the search may still want one of its files.
                     let sends = match menu.kind {
-                        Kind::Command | Kind::Argument => true,
+                        Kind::Command | Kind::Argument | Kind::Skill => true,
                         Kind::File => !menu.is_searching,
                         Kind::History | Kind::Turn | Kind::Own => false,
                     };
@@ -1139,6 +1169,9 @@ impl App {
                     self.menu = Some(Menu::new(Kind::File, menu.from));
                     self.search(item.label);
                 }
+            }
+            Kind::Skill => {
+                self.draft.complete(menu.from, &format!("{} ", item.label.trim_start_matches('/')));
             }
             Kind::Command => {
                 self.draft.complete(menu.from, item.label.trim_start_matches('/'));
@@ -1378,6 +1411,12 @@ fn keys_page(own: &Shortcuts) -> String {
     let mine = if mine.is_empty() { mine } else { format!("**Your keys**\n\n| | |\n|---|---|\n{mine}\n") };
     let rows = KEYS.iter().map(|(keys, what)| format!("| {keys} | {what} |\n"));
     format!("{mine}**Keys**\n\n| | |\n|---|---|\n{}", rows.collect::<String>())
+}
+
+/// It may be the beginning of a command's name, and is no path.
+fn is_name_after_slash(word: &str) -> bool {
+    let is_name = |name: &str| !name.is_empty() && !name.contains(['/', '.', '\\']);
+    word.strip_prefix('/').is_some_and(is_name)
 }
 
 /// Is `name` this command, or another word for it?
