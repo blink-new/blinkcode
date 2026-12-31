@@ -12,7 +12,7 @@ mod catalog;
 mod client;
 mod decision;
 mod endpoint;
-mod estimate;
+pub mod estimate;
 mod failure;
 mod fallback;
 mod history;
