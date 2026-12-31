@@ -3,7 +3,7 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"receipt\", 80, 34)"
 ---
 
-      B   orders  /  main        2 files changed  +40 −2   /diff turn  /undo
+      B   orders  on main        2 files changed  +40 −2   /diff turn  /undo
           The client ignores Retry-After when the server sends a date. Fix …
 
 
