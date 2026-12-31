@@ -6,7 +6,10 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::Stdio;
 
-use blinkcode_testkit::{Reply, look::is_idle};
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{Marks as _, is_chosen, is_idle, takes_keys},
+};
 use serde_json::{Value, json};
 
 mod support;
@@ -15,7 +18,7 @@ use support::calls::GO;
 use support::{
     Ended, Stage,
     calls::{plan, results},
-    person::{leave, open, say},
+    person::{click, leave, open, say},
 };
 
 const VALUE: &str = "sk_live_51HxQw7zPq9RtYvB";
@@ -576,4 +579,222 @@ async fn a_command_with_a_secret_gets_no_socket_that_the_person_opened() {
     let calls = [run("python3 ask.py"), with_secret("python3 ask.py")];
     let (_, got) = play(&stage, &[], &calls).await;
     assert!(got[0].contains("hello from outside") && !got[1].contains("hello from outside"), "{got:#?}");
+}
+
+/// A person at the screen of a session whose agent wants a secret for `command` first.
+async fn asked_for(command: &str, more: &[(&str, Value)]) -> (Stage, Terminal) {
+    let stage = stage().await;
+    let wish = json!({
+        "name": "STRIPE_KEY",
+        "label": "Stripe secret key",
+        "why": "To list the plans of the shop",
+        "page": "https://dashboard.stripe.com/apikeys",
+        "command": command,
+    });
+    plan(&stage, &[&[("RequestSecret", wish)], more].concat());
+    let log = ["--permission-mode", "bypass", "--debug", "--debug-file", "debug.txt"];
+    let terminal = open(&stage, &log, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "list the plans");
+    until_chosen(&terminal, "1 Type or paste it");
+    (stage, terminal)
+}
+
+/// For a file of the project: undo keeps those, so the value itself can't stand in one.
+fn backwards() -> String {
+    VALUE.chars().rev().collect()
+}
+
+/// There is this answer, and a key takes one now.
+fn until_chosen(terminal: &Terminal, words: &str) -> String {
+    terminal.wait_until(words, |screen| is_chosen(screen, words)).unwrap()
+}
+
+fn open_the_field(terminal: &Terminal) {
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Nobody sees it").unwrap();
+}
+
+/// Everything that the program wrote, sent or left anywhere.
+fn traces_of(stage: &Stage, written: &[u8]) -> Vec<String> {
+    let mut found = traces("the terminal", written);
+    for (at, request) in stage.asked().iter().enumerate() {
+        found.extend(traces(&format!("request {at}"), request.to_string().as_bytes()));
+    }
+    found.extend(traces_below(stage.home.path()));
+    found.extend(traces_below(stage.project.path()));
+    found
+}
+
+/// F-0690. What is typed into the hidden field is in the variable of the one command that needs it. It is in no
+/// request, session file, log, draft or export, and not on the screen, also when that command prints it as it is or
+/// as Base64.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_secret_reaches_its_command_and_nothing_else() {
+    let proof = r#"[ "$(printf %s "$STRIPE_KEY" | rev)" = "$(cat expected)" ] && echo "it is right"; echo "$STRIPE_KEY"; printf %s "$STRIPE_KEY" | base64"#;
+    let next = run(r#"echo "<$STRIPE_KEY>"; env | grep -c STRIPE"#);
+    let (stage, terminal) = asked_for(proof, &[with_secret(proof), next]).await;
+    stage.write("expected", &backwards());
+    let card = terminal.screen();
+    for part in [
+        "“Stripe secret key”",
+        "“To list the plans of the shop”",
+        "$(cat expected)",
+        "$STRIPE_KEY",
+        "Reaches",
+        "Open the page of dashboard.stripe.com",
+    ] {
+        assert!(card.contains(part), "{part} is missing:\n{card}");
+    }
+
+    // A click opens the field. Half of it is typed, with a slip, and half of it pasted.
+    click(&terminal, "Type or paste it");
+    terminal.wait_for("Nobody sees it").unwrap();
+    terminal.type_text(&format!("{}x", &VALUE[..12])).unwrap();
+    terminal.press(Key::Backspace).unwrap();
+    terminal.paste(&VALUE[12..]).unwrap();
+    terminal.wait_for("••••••").unwrap();
+    // Without the sandbox of Linux nothing holds the command, and then the answer has to be chosen.
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_for("enter give it").unwrap();
+    assert_eq!(stage.asked().len(), 1, "nothing was given yet");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Done.").unwrap();
+
+    // Neither the prompts from before nor a step back have it.
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_until("the prompt from before", |screen| screen.marks("list the plans")).unwrap();
+    terminal.press(Key::Ctrl('_')).unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let written = terminal.raw_output();
+    assert_eq!(leave(terminal), 0);
+    let got = results(&stage);
+    assert!(got[1].starts_with("it is right\n[hidden]\n[hidden]"), "{got:#?}");
+    assert!(got[2].starts_with("<>\n0"), "the next command has nothing: {}", got[2]);
+    // Nor has the session when it goes on later.
+    stage.model.push(Reply::text("Again."));
+    let again = stage.run(&["-p", "and again", "--continue"]).await;
+    assert_eq!(again.stdout, "Again.\n", "{}", again.stderr);
+    assert!(stage.asked().last().unwrap().to_string().contains("it is right"));
+    assert_eq!(traces_of(&stage, &written), [""; 0]);
+}
+
+/// F-0690. A program that is killed while somebody types leaves its files as they are at that moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_is_killed_leaves_no_typed_secret_behind() {
+    let (stage, terminal) = asked_for("stripe plans", &[]).await;
+    open_the_field(&terminal);
+    terminal.type_text(VALUE).unwrap();
+    terminal.wait_for("••••••••••").unwrap();
+    // Longer than a draft waits before it is written.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let process = terminal.process_id().unwrap().to_string();
+    assert!(std::process::Command::new("kill").args(["-9", &process]).status().unwrap().success());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(traces_of(&stage, &terminal.raw_output()), [""; 0]);
+}
+
+/// F-0691. The person sees which command gets it and where that can go, and says for how long. The same command has it
+/// for the rest of the session then. Another one is a question, which names the secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_counts_as_long_as_the_person_says() {
+    let list = r#"test -n "$STRIPE_KEY" && echo "it had it""#;
+    let other = r#"echo "$STRIPE_KEY" > counted"#;
+    let calls = [with_secret(list), with_secret(list), with_secret(other)];
+    let (stage, terminal) = asked_for(list, &calls).await;
+    open_the_field(&terminal);
+    terminal.type_text("hunter2").unwrap();
+    terminal.wait_for("This is short.").unwrap();
+    // Esc goes back a step, and what was typed is gone.
+    terminal.press(Key::Escape).unwrap();
+    until_chosen(&terminal, "1 Type or paste it");
+    open_the_field(&terminal);
+    terminal.paste(VALUE).unwrap();
+    terminal.wait_for("••••••").unwrap();
+    let screen = terminal.screen();
+    assert!(screen.contains("until this session ends"), "{screen}");
+    terminal.press(Key::Up).unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for("enter give it").unwrap();
+    terminal.press(Key::Enter).unwrap();
+
+    // Twice without a word, and now the other one.
+    let asks = |screen: &str| screen.contains("> counted") && screen.contains("Gets") && takes_keys(screen);
+    let question = terminal.wait_until("the question about the other command", asks).unwrap();
+    assert!(question.contains("$STRIPE_KEY") && question.contains("Reaches"), "{question}");
+    let got = results(&stage);
+    assert!(got[1].contains("it had it") && got[2].contains("it had it"), "{got:#?}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    assert!(!stage.project.path().join("counted").exists());
+
+    // The page has the name, how long it is kept, and the command. Then it is gone.
+    say(&terminal, "/secrets");
+    let page = terminal.wait_for("until this session ends").unwrap();
+    assert!(page.contains("$STRIPE_KEY") && page.contains("it had it") && !page.contains(VALUE), "{page}");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    terminal.type_text("x").unwrap();
+    terminal.wait_for("There are none.").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0690. Without a value the agent hears a no, and nothing runs with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_has_to_give_one() {
+    let (stage, terminal) = asked_for("touch ran", &[with_secret("touch ran")]).await;
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("$STRIPE_KEY was not given").unwrap();
+    terminal.wait_for("Done.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let told = results(&stage);
+    assert!(told[0].contains("STRIPE_KEY"), "{told:?}");
+    assert!(!stage.project.path().join("ran").exists(), "{told:?}");
+}
+
+/// A key in a prompt goes out as a name. The agent uses it by that name, and the command is a question.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_in_a_prompt_is_a_secret_and_no_text() {
+    let stage = stage().await;
+    let proof = r#"test "$(printf %s "$STRIPE_KEY" | rev)" = "$(cat expected)" && echo "it is right""#;
+    stage.write("expected", &backwards());
+    plan(&stage, &[with_secret(proof)]);
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.paste(&format!("list my plans with {VALUE} please")).unwrap();
+    terminal.wait_for("list my plans").unwrap();
+    // What somebody pastes stands in the prompt for them to read, so the terminal has it until here.
+    let before = terminal.raw_output().len();
+    terminal.press(Key::Enter).unwrap();
+    until_chosen(&terminal, "1 Send only the name, $STRIPE_KEY");
+    assert!(stage.asked().is_empty(), "nothing was sent yet");
+    terminal.press(Key::Enter).unwrap();
+    let asks = |screen: &str| screen.contains("Gets") && screen.contains("Reaches") && takes_keys(screen);
+    terminal.wait_until("the question about the command", asks).unwrap();
+    // Nothing holds it where the sandbox can't, and then Enter alone says no.
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("Done.").unwrap();
+    let written = terminal.raw_output().split_off(before);
+    assert_eq!(leave(terminal), 0);
+    assert!(stage.asked()[0].to_string().contains("list my plans with $STRIPE_KEY (a secret) please"));
+    assert!(results(&stage)[0].contains("it is right"), "{:?}", results(&stage));
+    assert_eq!(traces_of(&stage, &written), [""; 0]);
+}
+
+/// In plain lines everything that is typed can be seen. So nobody is asked for one there, and the agent hears what to
+/// do instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_lines_ask_for_no_secret() {
+    let stage = stage().await;
+    let wish = json!({"name": "STRIPE_KEY", "label": "Stripe key", "why": "to list the plans"});
+    plan(&stage, &[("RequestSecret", wish)]);
+    let terminal = open(&stage, &["--plain", "--permission-mode", "bypass"], &[]);
+    terminal.wait_for("press enter").unwrap();
+    terminal.type_text("go\r").unwrap();
+    terminal.wait_for("Done.").unwrap();
+    let told = &results(&stage)[0];
+    assert!(told.contains("--secret-env STRIPE_KEY"), "{told}");
 }
