@@ -29,7 +29,7 @@ pub(crate) struct Pursuit {
     pub purse: Arc<Meter>,
     /// The turn that runs is a round of it.
     pub is_running: bool,
-    /// The moment it was set. What was checked before was checked for something else.
+    /// The moment it was set, or taken up again. What was checked before was checked for something else.
     pub since: u64,
     was_doubted: bool,
     still: u32,
@@ -76,7 +76,8 @@ impl Pursuit {
     }
 
     /// The person wants it to go on. A limit that was met is given once more.
-    pub fn go_on(&mut self) {
+    pub fn go_on(&mut self, since: u64) {
+        self.since = since;
         if self.goal.budget_usd - self.goal.spent_usd < BUDGET_USD / 10.0 {
             self.goal.budget_usd += BUDGET_USD;
             self.purse.set_usd(Some(self.goal.budget_usd));
@@ -134,7 +135,7 @@ impl Pursuit {
                 }
                 (None, true) => {
                     self.was_doubted = true;
-                    "You say it is reached, but no command has shown it since the goal was set and since the last change. Run the check that \
+                    "You say it is reached, but no command has shown it since the work on the goal began and since the last change. Run the check that \
                      shows it. If no command can, say how the person can see it, and end with the same line again."
                         .to_owned()
                 }
@@ -257,7 +258,7 @@ mod tests {
         }
         assert_eq!(end(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], false))).0, GoalEnd::Stuck);
         still.goal.until = 1;
-        still.go_on();
+        still.go_on(0);
         words(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], false)));
         assert_eq!(
             end(still.after(TurnOutcome::Interrupted, "", &standing(&[], &[], true))).0,

@@ -762,7 +762,7 @@ impl Desk {
             ("stop", Some(_)) => self.end_goal(GoalEnd::Stopped, "you stopped it".into(), false),
             ("go on", Some(_)) if !self.goal_rests => self.say("The work on the goal goes on already."),
             ("go on", Some(goal)) => {
-                goal.go_on();
+                goal.go_on(self.host.shared.evidence.now());
                 self.goal_rests = false;
                 self.begin_round();
             }
