@@ -171,14 +171,17 @@ impl ServerPage {
         }
         let ticked = self.ticks.iter().filter(|tick| **tick).count();
         sheet.enter = match self.enter(marked, here) {
-            Enter::Open(_) => "open".to_owned(),
-            Enter::Tick => "tick it".to_owned(),
-            Enter::Add(_) => format!("add {ticked}"),
-            Enter::Nothing => String::new(),
+            Enter::Open(_) => "open",
+            Enter::Tick => "tick",
+            Enter::Add(which) if which.len() == 1 => "add it",
+            Enter::Add(_) => "add them",
+            Enter::Nothing => "",
         };
         let could = self.can_tick().filter(|can| *can).count();
         if self.is_adding {
             sheet.aside = format!("Adding {ticked}…");
+        } else if ticked > 0 {
+            sheet.aside = format!("{ticked} ticked");
         } else if could > 0 && !here.is_empty() {
             // They can stand below the last row that fits.
             sheet.aside = format!("{could} more to add");

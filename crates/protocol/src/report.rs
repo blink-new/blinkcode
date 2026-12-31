@@ -60,6 +60,9 @@ pub struct RewindPlan {
     /// Files that go back, in the order to show them. May be cut short; `file_count` is not.
     pub files: Vec<FileRewind>,
     pub file_count: u64,
+    /// How many of them are ignored files, which stand last in `files`.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub ignored: u64,
     /// Files somebody else changed since. They stay as they are unless named in `overwrite`.
     pub conflicts: Vec<String>,
     /// Those of `conflicts` that changed while a command ran. Nothing shows that the command
@@ -80,6 +83,13 @@ pub struct FileRewind {
     /// Git could not have brought it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_in_git: bool,
+    /// An ignore file names it, or it lies in a folder that programs fill by themselves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_ignored: bool,
+}
+
+fn is_none(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +304,8 @@ pub struct Check {
     /// Such as `12 passed`, read from its output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// What the fresh reviewer said.

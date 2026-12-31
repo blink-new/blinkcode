@@ -7,7 +7,7 @@ use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
 use crate::{
     ask::Done,
-    commands::{Asked, BUILTINS},
+    commands::{Asked, BUILTINS, SessionWish},
     history::Earlier,
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
@@ -23,11 +23,17 @@ const BY_HAND_MS: u64 = 15;
 const CLICK_MS: u64 = 300;
 /// More than this is a file, and not a command.
 const LONGEST_COMMAND: usize = 16 * 1024;
-/// How many results a list asks for.
+/// How many files a list asks for.
 pub const RESULTS: usize = 50;
+/// The level of a model for which nobody has chosen one.
+pub const OWN_LEVEL: &str = "default";
 
 impl App {
     pub fn input(&mut self, input: Input) {
+        if matches!(input, Input::Key(_) | Input::Paste(_) | Input::Burst(_)) {
+            self.is_answering = false;
+            self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
+        }
         match input {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),
@@ -47,6 +53,13 @@ impl App {
     fn key(&mut self, key: Key) {
         self.may_move = false;
         self.has_alt |= key.alt && matches!(key.code, Code::Char(_));
+        if key.code != Code::Enter {
+            // Only the very next Enter is the second one.
+            self.confirmed_message = None;
+        }
+        if key.code != Code::Char('/') {
+            self.answered = None;
+        }
         (self.pointer, self.clicked) = (None, None);
         if let Some(action) = self.rekeying.take() {
             return self.new_key(action, key);
@@ -158,8 +171,13 @@ impl App {
         if self.agent_list.is_some() && self.questions.is_empty() {
             return self.look_for_agents(text);
         }
-        (self.reading, self.page) = (None, None);
+        if self.paste_in_search(text) {
+            return;
+        }
+        self.stop_reading();
+        self.page = None;
         self.shortcuts.forget_waiting();
+        self.confirmed_message = None;
         self.uncover_prompt();
         self.questions.key_pressed(self.now);
         if self.draft.cursor() == 0 {
@@ -234,6 +252,7 @@ impl App {
             turn.is_stopping = true;
             self.commands.push(Command::Interrupt);
         }
+        self.tell_why_it_waits();
     }
 
     fn leave(&mut self, key: &str) {
@@ -251,6 +270,7 @@ impl App {
                 ),
                 (false, _) if !self.own.is_empty() => "stops your command and leaves".to_owned(),
                 (false, _) if !self.queue.is_empty() => "leaves, and drops what is queued".to_owned(),
+                (false, _) if self.goals.has_loop() => "ends the loop and leaves".to_owned(),
                 (false, _) => "leaves".to_owned(),
             };
             self.say(&format!("{key} again {what}. The session can be opened again"));
@@ -281,6 +301,10 @@ impl App {
         }
         let is_reading_question = !self.questions.is_empty() && !key.shift;
         if matches!(self.panel, Some(Panel { what: What::Takeover(_, Some(_)), .. })) {
+            return false;
+        }
+        if self.menu.is_some() && self.questions.is_empty() && self.agent_list.is_none() && !key.shift {
+            // The list over the prompt has them.
             return false;
         }
         match key.code {
@@ -351,6 +375,8 @@ impl App {
                 self.commands.push(Command::RetryNow);
             }
             Code::Enter if is_plain => self.send(),
+            // The field says that Esc brings it back, so it must not stop the work.
+            Code::Escape if self.has_covered_draft() => self.uncover_draft(),
             // Its place is kept for the next look.
             Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
             Code::Escape if self.transcript.is_scrolled() => self.transcript.go_to_end(),
@@ -358,17 +384,14 @@ impl App {
             Code::Escape if self.own.iter().any(|own| !own.is_stopping) => self.stop_own(),
             // From an agent the way back is to the main conversation, not to stop its work.
             Code::Escape if self.turn.is_some() => self.stop(),
-            Code::Escape => self.escape(),
-            Code::Char('u')
-                if is_plain && !key.burst && self.draft.is_empty() && self.transcript.offers_undo() =>
-            {
-                self.asked_with_u = true;
-                self.commands.push(Command::PlanRewind { to_event: None });
+            // Between two rounds a loop is what goes on.
+            Code::Escape if self.draft.is_empty() && self.goals.has_loop() => {
+                self.commands.push(Command::Interrupt);
             }
+            Code::Escape => self.escape(),
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
-                let keys = keys_page(&self.shortcuts, self.has_alt);
-                self.open_words("Keys", keys.trim_start_matches("**Keys**"));
+                self.open_page(Page::new(pages::KEYS, About::Keys));
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
@@ -381,7 +404,7 @@ impl App {
             Code::Char('r') if key.ctrl => self.open_history(),
             Code::Char('o') if key.ctrl => {
                 if !self.draft.open_chip() {
-                    self.start_reading();
+                    self.read_more();
                 }
             }
             Code::Up
@@ -411,18 +434,17 @@ impl App {
     }
 
     pub(super) fn edit_draft(&mut self, key: Key) {
-        if std::mem::take(&mut self.asked_with_u)
-            && matches!(key.code, Code::Char(_))
-            && !key.ctrl
-            && self.draft.is_empty()
-        {
-            self.draft.type_text("u");
-        }
         self.typed_at = self.now;
         if self.begins_own(key) {
             return;
         }
+        if key.code == Code::Char('/') && self.answered.take().as_deref() == Some(self.draft.text()) {
+            // The line had its answer, so this begins the next one. Up brings the old one back.
+            self.remember();
+            self.draft.take();
+        }
         let was_empty = self.draft.is_empty();
+        let is_model = self.is_choosing_model();
         self.draft.key(key);
         match key.code {
             Code::Char(letter) if !key.ctrl => {
@@ -432,6 +454,7 @@ impl App {
                 self.complete(key);
             }
             Code::Backspace | Code::Delete => self.complete(key),
+            _ if is_model => self.search_model(),
             _ => self.menu = None,
         }
         if self.draft.is_empty() {
@@ -441,11 +464,17 @@ impl App {
 
     /// Begin a command with a key. What was being written waits, and comes back afterwards.
     pub(super) fn type_command(&mut self, start: &str) {
+        self.keeps_choice = false;
         if self.covered.is_none() {
             self.covered = Some(std::mem::take(&mut self.draft));
         }
         self.draft.take();
         start.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+    }
+
+    /// Something was being written before a key began a command.
+    pub(super) fn has_covered_draft(&self) -> bool {
+        self.covered.as_ref().is_some_and(|draft| !draft.is_empty())
     }
 
     pub(super) fn uncover_draft(&mut self) {
@@ -483,6 +512,9 @@ impl App {
     /// Esc with nothing to stop or to close: twice empties the draft, and with an empty one it
     /// goes back in the conversation.
     fn escape(&mut self) {
+        if self.take_back_queue() {
+            return;
+        }
         let is_second = self.now <= self.escaping_until;
         self.escaping_until = if is_second { 0 } else { self.now + LEAVE_MS };
         match (self.draft.is_empty(), is_second) {
@@ -506,27 +538,36 @@ impl App {
 
     /// The prompts of this session, to go back to before one of them.
     fn open_prompts(&mut self) {
+        if self.transcript.prompts().next().is_none() {
+            return;
+        }
         self.unsent = Some(std::mem::take(&mut self.draft));
         self.said = None;
         self.menu = Some(Menu::new(Kind::Turn, 0));
         self.search(String::new());
     }
 
-    /// The modes in the order of what may happen without a question. The one without any
-    /// limits isn't one key away.
+    /// The modes in the order of what may happen without a question. The one that never asks is there
+    /// only for who started with it, because one key must not lead there.
     fn next_mode(&mut self) {
-        const MODES: [PermissionMode; 4] = [
+        const MODES: [PermissionMode; 5] = [
             PermissionMode::Default,
             PermissionMode::AcceptEdits,
             PermissionMode::Plan,
             PermissionMode::Auto,
+            PermissionMode::Bypass,
         ];
         let now = self.wanted_mode.unwrap_or(self.mode);
         let at = MODES.iter().position(|mode| *mode == now).map_or(0, |at| at + 1);
         let mut next = MODES.iter().cycle().skip(at).take(MODES.len());
-        let Some(mode) = next.find(|mode| !self.options.forbidden_modes.contains(mode)) else { return };
+        let Some(mode) = next.find(|mode| self.may_choose(**mode)) else { return };
         self.wanted_mode = Some(*mode);
         self.commands.push(Command::SetPermissionMode { mode: *mode });
+    }
+
+    fn may_choose(&self, mode: PermissionMode) -> bool {
+        !self.options.forbidden_modes.contains(&mode)
+            && (mode != PermissionMode::Bypass || self.began_with_all)
     }
 
     fn send(&mut self) {
@@ -583,7 +624,7 @@ impl App {
         self.commands.push(Command::Prompt { parts });
     }
 
-    fn model_name(&self) -> String {
+    pub(super) fn model_name(&self) -> String {
         self.model_title(&self.model)
     }
 
@@ -614,6 +655,22 @@ impl App {
         self.queue.push(std::mem::take(&mut self.draft));
     }
 
+    /// After a stop nobody would send what is queued, so all of it goes back into the empty prompt.
+    pub(super) fn take_back_queue(&mut self) -> bool {
+        let is_free = self.draft.is_empty()
+            && !self.draft.is_own()
+            && self.menu.is_none()
+            && self.browsing.is_none()
+            && self.shown_agent.is_none();
+        if self.queue.is_empty() || !is_free {
+            return false;
+        }
+        for queued in std::mem::take(&mut self.queue) {
+            self.draft.append(&queued);
+        }
+        true
+    }
+
     /// What is in the prompt, before it is sent or run.
     pub(super) fn remember(&mut self) {
         let (words, is_own) = (self.draft.words(), self.draft.is_own());
@@ -635,6 +692,7 @@ impl App {
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
+        self.is_answering = true;
         if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
             self.say(&format!("/{name} is for the main conversation. esc goes there"));
             return true;
@@ -643,6 +701,7 @@ impl App {
             _ if self.custom.iter().any(|custom| custom.name == name) => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
+                self.answered = Some(text.to_owned());
                 // Not a paid message by accident.
                 let nearest = self.nearest_command(&name);
                 let nearest = nearest.map(|name| format!("The nearest is {name}. ")).unwrap_or_default();
@@ -653,10 +712,19 @@ impl App {
                 return true;
             }
             Asked::Wrong(why) => {
+                self.answered = Some(text.to_owned());
                 self.say(&why);
                 return true;
             }
+            Asked::Elsewhere(why) => {
+                self.answered = Some(text.to_owned());
+                self.say(why);
+                return true;
+            }
             _ => {}
+        }
+        if std::mem::take(&mut self.keeps_choice) && self.covered.is_some() {
+            self.keep_choice(&asked);
         }
         self.remember();
         self.draft.take();
@@ -666,22 +734,40 @@ impl App {
             {
                 self.say("This mode isn't allowed here. /status says by whom");
             }
+            Asked::Engine(Command::Context) => self.open_context(),
             Asked::Engine(command) => self.commands.push(command),
+            Asked::Goal if self.goals.is_set() => self.open_page(Page::new("Goal", About::Goal)),
+            Asked::Goal => self.say(goals::NO_GOAL),
+            Asked::Planned { only_loops } if self.goals.plans(only_loops).is_empty() => {
+                self.say(if only_loops { goals::NO_LOOP } else { goals::NOTHING_PLANNED });
+            }
+            Asked::Planned { only_loops } => {
+                let title = if only_loops { "Loops" } else { "Planned prompts" };
+                self.open_page(Page::new(title, About::Planned { only_loops, open: None }));
+            }
             // Asks once more only when something would be lost.
-            Asked::Exit if self.turn.is_some() || !self.queue.is_empty() || !self.own.is_empty() => {
+            Asked::Exit
+                if self.turn.is_some()
+                    || !self.queue.is_empty()
+                    || !self.own.is_empty()
+                    || self.goals.has_loop() =>
+            {
                 self.leave("ctrl+c");
             }
             Asked::Exit => {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
-            Asked::Switch(_) if self.turn.is_some() || !self.own.is_empty() => {
+            Asked::New | Asked::Session(SessionWish::Open(_) | SessionWish::Fork)
+                if self.turn.is_some() || !self.own.is_empty() =>
+            {
                 self.say("It is still working. Esc stops it, and then you can go");
             }
-            Asked::Switch(session) => {
-                self.commands.push(Command::Shutdown);
-                self.effects.push(Effect::Switch(session));
+            Asked::Session(SessionWish::Fork) if self.transcript.has_not_begun() => {
+                self.say("Nothing was said yet, so there is nothing to copy");
             }
+            Asked::New => self.go(None),
+            Asked::Session(wish) => self.effects.push(Effect::Session(wish)),
             Asked::Line(words) if words.is_empty() => self.type_command("/statusline "),
             Asked::Line(words) => self.change_line(words),
             Asked::Theme(name) => match self.theme_named(&name) {
@@ -708,6 +794,7 @@ impl App {
                 }
             }
             Asked::Copy => self.copy_answer(),
+            Asked::Search(words) => self.search_conversation(&words),
             Asked::Plan => match self.plan.clone() {
                 Some(plan) => self.open_words("The plan you approved", &plan),
                 None => self.say("No plan was approved yet. shift+tab goes to plan mode"),
@@ -729,6 +816,7 @@ impl App {
             }
             Asked::Trust => self.effects.push(Effect::Held),
             Asked::Help => self.show_help(),
+            Asked::Skills => self.show_skills(),
             Asked::Usage => self.show_usage(),
             Asked::Login => self.effects.push(Effect::SignIn),
             Asked::Logout => {
@@ -737,10 +825,13 @@ impl App {
                 }
                 self.effects.push(Effect::SignOut);
             }
-            Asked::Status => self.effects.push(Effect::Status),
+            Asked::Status => self.open_status(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
-            Asked::Wrong(_) | Asked::Unknown => {}
+            Asked::Kinds => self.effects.push(Effect::Kinds),
+            Asked::Config(change) if change.is_empty() => self.open_settings(),
+            Asked::Config(change) => self.effects.push(Effect::Configure(change)),
+            Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}
         }
         true
     }
@@ -764,9 +855,17 @@ impl App {
         self.open_words("Help", &help);
     }
 
-    fn show_usage(&mut self) {
-        let page = self.meter.page();
-        self.open_words("Usage", &page);
+    fn show_skills(&mut self) {
+        let mut page = String::from("| | |\n|---|---|\n");
+        for custom in &self.custom {
+            let [name, what] = [&custom.name, &custom.description].map(|text| crate::pages::cell(text));
+            page.push_str(&format!("| /{name} | {what} |\n"));
+        }
+        if self.custom.is_empty() {
+            page =
+                "None yet. A skill is a folder with a SKILL.md in ~/.claude/skills or .claude/skills.".into();
+        }
+        self.open_words("Skills", &page);
     }
 
     /// The steps of the work stand above the prompt, or go again.
@@ -843,6 +942,9 @@ impl App {
     }
 
     fn open_history(&mut self) {
+        if self.earlier().is_empty() {
+            return self.say("Nothing in the history yet");
+        }
         if self.unsent.is_none() {
             self.unsent = Some(std::mem::take(&mut self.draft));
         }
@@ -895,7 +997,9 @@ impl App {
                 self.effects.push(Effect::FindThemes);
             }
         }
-        self.search(before[from..].to_owned());
+        // The cursor may stand anywhere in the name of a model.
+        let until = if self.is_choosing_model() { self.draft.text().len() } else { before.len() };
+        self.search(self.draft.text()[from..until].to_owned());
         // It may as well be a path. Then nothing stands in the way.
         if kind == Kind::Skill && self.menu.as_ref().is_some_and(|menu| menu.count() == 0) {
             self.menu = None;
@@ -907,8 +1011,10 @@ impl App {
         let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
         let is_one_word = !rest.contains(char::is_whitespace);
         let is_known = !commands::choices(name).is_empty() || is("keys", name) || is("model", name);
-        // Sessions are found by what was said in them, so by any number of words.
-        ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
+        // Sessions are found by what was said in them, so by any number of words. Modes have names of two, and
+        // models are found by the words of theirs.
+        let takes_words = ["resume", "mode", "model"].iter().any(|command| is(command, name));
+        ((is_one_word && is_known) || takes_words).then(|| before.len() - rest.len())
     }
 
     fn arguments(&self) -> Vec<Item> {
@@ -952,13 +1058,26 @@ impl App {
             let once = all.filter(|choice| choice.model.as_ref().is_none_or(|model| seen.insert(&model.id)));
             return once.map(row).collect();
         }
+        if is("effort", name) {
+            // Only what the model of this session knows, under the names `/model` has for them.
+            let known = self.models.iter().filter_map(|choice| choice.model.as_ref());
+            let levels = known.filter(|model| model.id == self.model).map(|model| &model.efforts).next();
+            let knows = |level: &str| {
+                levels
+                    .filter(|levels| !levels.is_empty())
+                    .is_none_or(|levels| levels.iter().any(|known| foot::effort_name(*known) == level))
+            };
+            let levels = commands::choices(name).iter().filter(|(level, _)| knows(level));
+            // Nobody has chosen one yet, and Enter right away leaves it at that.
+            let own = self.effort.is_none().then(|| item(OWN_LEVEL, "What the model does by itself"));
+            return own.into_iter().chain(levels.map(|(level, detail)| item(level, detail))).collect();
+        }
         let mode = |value: &str| match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
             _ => None,
         };
-        let forbidden = &self.options.forbidden_modes;
         let is_allowed = |value: &str| match commands::read(&format!("/{name} {value}")) {
-            Asked::Engine(Command::SetPermissionMode { mode }) => !forbidden.contains(&mode),
+            Asked::Engine(Command::SetPermissionMode { mode }) => self.may_choose(mode),
             _ => true,
         };
         let choices = commands::choices(name).iter().filter(|(value, _)| is_allowed(value));
@@ -966,7 +1085,9 @@ impl App {
             .map(|(value, detail)| match mode(value) {
                 // By the name that stands in the last line, and found by what is typed as well.
                 Some(name) => {
-                    Item { value: Some((*value).to_owned()), label: name.to_owned(), ..item(value, detail) }
+                    let has_none = self.sandbox == Some(false);
+                    let detail = commands::without_sandbox(value).filter(|_| has_none).unwrap_or(detail);
+                    Item { value: Some(name.to_owned()), label: name.to_owned(), ..item(value, detail) }
                         .that_is(value)
                 }
                 None => item(value, detail),
@@ -980,6 +1101,9 @@ impl App {
 
     /// Choosing it would change nothing.
     pub(super) fn is_in_use(&self, name: &str, value: &str) -> bool {
+        if is("effort", name) && value == OWN_LEVEL {
+            return self.effort.is_none();
+        }
         match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetModel { model }) => {
                 model == self.model || self.model_known_as(&model).is_some_and(|known| known.id == self.model)
@@ -1055,6 +1179,9 @@ impl App {
             None if self.menu.is_none() => self.offer_what_follows("model"),
             None => {}
         }
+        if !(self.models.is_empty() && more_come) && std::mem::take(&mut self.enter_waits) {
+            self.menu_key(Key::new(Code::Enter));
+        }
     }
 
     /// Open the list of what may follow this command, when the prompt ends right behind it.
@@ -1064,7 +1191,7 @@ impl App {
         }
     }
 
-    fn search(&mut self, query: String) {
+    pub(super) fn search(&mut self, query: String) {
         self.look_for(query, true);
     }
 
@@ -1081,8 +1208,11 @@ impl App {
             return;
         }
         if kind == Kind::Argument && is("resume", self.command_name()) {
+            let is_all = query.trim().is_empty();
             if let Some(menu) = &mut self.menu {
                 menu.is_searching = true;
+                menu.nothing =
+                    Some(if is_all { "No earlier sessions in this folder" } else { "No session matches" });
             }
             self.effects.push(Effect::FindSessions { asked: self.asked, query });
             return;
@@ -1103,24 +1233,32 @@ impl App {
                 self.earlier().iter().rev().map(item).collect()
             }
         };
-        let found = if matches!(kind, Kind::Command | Kind::Skill) {
-            Some(nearest_first(&query, &all))
-        } else {
-            fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false)
+        let is_model = kind == Kind::Argument && is("model", self.command_name());
+        let found = match kind {
+            _ if is_model => Some(self.models_that_fit(&query, &all)),
+            Kind::Command | Kind::Skill => Some(nearest_first(&query, &all)),
+            _ => fuzzy::best(&query, all.iter().map(Item::sought), all.len(), || false),
         };
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
-            Some(found) if !query.is_empty() => found,
-            _ => (0..all.len().min(if is_choice { usize::MAX } else { RESULTS })).collect(),
+            Some(found) if is_model || !query.is_empty() => found,
+            _ => (0..all.len()).collect(),
         };
         // Enter right away changes nothing.
         let name = self.command_name();
         let in_use = is_choice.then(|| {
-            all.iter().position(|item| self.is_in_use(name, item.value.as_ref().unwrap_or(&item.label)))
+            order
+                .iter()
+                .position(|at| self.is_in_use(name, all[*at].value.as_ref().unwrap_or(&all[*at].label)))
         });
         let more_come = is("model", name) && self.more_models_come;
+        let nothing = match name {
+            _ if kind != Kind::Argument || is("model", name) => None,
+            _ if is("statusline", name) => Some("No such part. Enter has the agent write a line like this"),
+            _ => Some("Nothing matches"),
+        };
         if let Some(menu) = &mut self.menu {
-            menu.holds(all.len());
+            menu.nothing = nothing;
             menu.grows(more_come);
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), is_new);
             if !menu.has_moved() {
@@ -1142,7 +1280,11 @@ impl App {
             let takes_words = !builtin.argument.is_empty();
             Item::new(format!("/{name}"), builtin.description).that_wants_more(takes_words)
         });
-        builtin.chain(self.custom_commands()).collect()
+        // One that is none here, for whoever typed the whole of it: else Enter took what begins like it.
+        let is_own = self.custom.iter().any(|custom| custom.name.eq_ignore_ascii_case(query));
+        let elsewhere = commands::elsewhere(query).filter(|_| !is_own);
+        let elsewhere = elsewhere.map(|why| Item::new(format!("/{query}"), why));
+        builtin.chain(elsewhere).chain(self.custom_commands()).collect()
     }
 
     /// The command somebody may have meant with this name that is none, with its slash.
@@ -1189,26 +1331,40 @@ impl App {
 
     /// Returns false for keys that go on to the prompt.
     fn menu_key(&mut self, key: Key) -> bool {
-        if matches!(key.code, Code::Left | Code::Right) && self.places.has_models && self.is_choosing_model()
-        {
-            self.next_level(key.code == Code::Right);
+        if key.code == Code::Tab && self.places.has_models && self.is_choosing_model() {
+            self.next_level(!key.shift);
+            return true;
+        }
+        self.enter_waits = key.code == Code::Enter
+            && self.is_choosing_model()
+            && self.models.is_empty()
+            && self.more_models_come;
+        if self.enter_waits {
             return true;
         }
         let Some(menu) = &mut self.menu else { return false };
         let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
+        let is_argument = menu.kind == Kind::Argument;
         match key.code {
             Code::Up => menu.go(false),
             Code::Down => menu.go(true),
             Code::Char('p') if key.ctrl => menu.go(false),
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
+            Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
             Code::Escape => {
                 self.menu = None;
                 if is_history {
                     self.draft = self.unsent.take().unwrap_or_default();
+                } else if is_argument {
+                    // Nothing was chosen, so nothing stays behind.
+                    self.draft.take();
+                    self.is_command = false;
                 }
                 self.uncover_draft();
             }
             Code::Tab => self.take_item(false),
+            // There is nothing to choose from at all, and the list says so.
+            Code::Enter if menu.kind == Kind::Argument && menu.query.is_empty() && menu.count() == 0 => {}
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 // In a sentence Enter sends, unless somebody has chosen in the list. A command whose letters
                 // only happen to be in what was typed isn't taken either.
@@ -1289,8 +1445,14 @@ impl App {
                     self.edit_draft(Code::Char(' ').into());
                 }
             }
+            Kind::Argument if is("effort", self.command_name()) && item.label == OWN_LEVEL => {
+                self.draft.take();
+                self.is_command = false;
+                self.uncover_draft();
+            }
             Kind::Argument => {
                 let level = self.chosen_level(&item.label);
+                self.draft.hold_behind(usize::MAX);
                 self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
                     self.send();
@@ -1442,10 +1604,6 @@ impl App {
                 self.page = None;
                 return;
             }
-            if self.asked_with_u {
-                // Somebody writes a word that begins with it, and never asked for anything.
-                return;
-            }
             self.say(match what {
                 Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
                 Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
@@ -1519,7 +1677,6 @@ impl App {
     }
 
     pub(super) fn take_panel(&mut self, choice: usize) {
-        self.asked_with_u = false;
         let Some(Panel { what, .. }) = self.panel.take() else { return };
         match (what, choice) {
             (What::Takeover(offer, _), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
@@ -1544,6 +1701,7 @@ impl App {
                 Some(undo::Act::Go { files, conversation, overwrite }) => {
                     let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
                     let to_event = plan.to_event;
+                    self.uncounted = plan.ignored;
                     self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
                 }
                 Some(undo::Act::Further) => self.open_prompts(),
@@ -1581,7 +1739,7 @@ fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
     };
     let mut found: Vec<_> = all.iter().enumerate().filter_map(near).collect();
     found.sort_unstable();
-    found.into_iter().take(RESULTS).map(|(_, index)| index).collect()
+    found.into_iter().map(|(_, index)| index).collect()
 }
 
 /// Is `name` this command, or another word for it?
@@ -1593,7 +1751,10 @@ pub(super) fn is(command: &str, name: &str) -> bool {
 const KEYS: &[(&str, &str)] = &[
     ("enter", "Send. While it works: add to what it is doing"),
     ("shift+enter, ctrl+j, \\ and enter", "New line"),
-    ("tab", "While it works: send this after it is done. Up takes it back"),
+    (
+        "tab",
+        "While it works: send this after it is done, Up takes it back. With several questions: the next one",
+    ),
     ("ctrl+t", "The agents: open one, answer it, stop it"),
     ("ctrl+g", "Write the prompt in your own editor"),
     ("esc", "Stop the work, or close what is open"),
@@ -1607,9 +1768,7 @@ const KEYS: &[(&str, &str)] = &[
         "Run a command yourself, outside the sandbox. tab completes it, backspace on an empty one goes back",
     ),
     ("ctrl+b", "Leave what runs to itself, and go on. In tmux press it twice"),
-    ("u", "After a turn that changed files: see what can go back, and take it back"),
     ("ctrl+p", "Everything that can be done. What you are writing waits meanwhile"),
-    ("tab", "While several questions wait: look at the next one first"),
     ("shift+tab", "What it may do without asking: the next mode"),
     ("alt+p, alt+t", "Another model; how long it thinks"),
     ("alt+s", "The steps of the work above the prompt, or away"),
@@ -1618,7 +1777,7 @@ const KEYS: &[(&str, &str)] = &[
     ("esc esc", "Empty the prompt. With an empty one: go back to an earlier prompt"),
     ("up, down", "Earlier prompts"),
     ("ctrl+r", "Search earlier prompts"),
-    ("ctrl+o", "Read: move, open, search and copy. Beside a long paste: show it as text"),
+    ("ctrl+o", "Read all of what is cut short, and search in it. Beside a long paste: show it as text"),
     ("ctrl+_", "Undo in the prompt; ctrl+alt+z brings it back"),
     ("ctrl+a, ctrl+e", "Start and end of the line"),
     ("ctrl+w, ctrl+u, ctrl+k", "Cut the word, to the start, to the end; ctrl+y puts it back"),
@@ -1676,6 +1835,18 @@ mod tests {
                 assert!(commands::find(name).is_some_and(|found| found.name == builtin.name), "{typed}");
             }
         }
+        // Those that are none here say what to use. A skill that begins like it isn't taken for it.
+        for name in ["voice", "vim", "sandbox", "debug", "Memory"] {
+            let typed = format!("/{name}");
+            let longer = CustomCommand {
+                name: format!("{}-maker", name.to_lowercase()),
+                argument: String::new(),
+                description: String::new(),
+            };
+            let got = after(&typed, [skills(), vec![longer]].concat(), true);
+            let why = commands::elsewhere(name).unwrap();
+            assert_eq!(got, [typed, why.to_owned(), NOTHING.to_owned()]);
+        }
         let own = after("/kstack-kstack-kstack-171", skills(), true);
         assert!(own[2].contains("Prompt"), "typed whole, it runs: {own:?}");
     }
@@ -1694,6 +1865,129 @@ mod tests {
         assert!(!of("/bcd")[1].contains("nearest"), "{:?}", of("/bcd"));
         assert!(of("/doc")[2].contains("Status"), "the beginning is enough: {:?}", of("/doc"));
         assert!(of("/skill-cr")[0].contains("skill-creator"), "{:?}", of("/skill-cr"));
+    }
+
+    fn typed(app: &mut App, keys: &[Code]) {
+        for code in keys {
+            app.set_time(app.now + 100);
+            app.input(Input::Key((*code).into()));
+        }
+    }
+
+    fn letters(text: &str) -> Vec<Code> {
+        text.chars().map(Code::Char).collect()
+    }
+
+    /// Only the Enter right after the warning is the second one. Later the same words are asked about again.
+    #[test]
+    fn any_other_key_ends_the_second_enter() {
+        let mut app = App::new(Options::default());
+        let line = [letters("/nonsense"), vec![Code::Enter]].concat();
+        typed(&mut app, &line);
+        assert!(app.take_commands().is_empty());
+        typed(&mut app, &[Code::Escape, Code::Escape]);
+        assert!(app.draft.is_empty(), "{}", app.draft.text());
+        typed(&mut app, &line);
+        assert!(app.take_commands().is_empty(), "it was sent at the first Enter");
+        typed(&mut app, &[Code::Enter]);
+        assert!(matches!(&app.take_commands()[..], [Command::Prompt { .. }]));
+    }
+
+    /// The next slash begins a new line, and nothing of two commands goes to the model.
+    #[test]
+    fn a_slash_after_an_answer_begins_a_new_line() {
+        for first in ["/nonsense now", "/vim", "/effort 7"] {
+            let mut app = App::new(Options::default());
+            typed(&mut app, &[letters(first), vec![Code::Enter]].concat());
+            assert_eq!(app.draft.text(), first, "it stays, to be put right");
+            typed(&mut app, &letters("/und"));
+            assert_eq!(app.draft.text(), "/und");
+            assert!(app.menu.is_some(), "with its list");
+            assert!(app.take_commands().is_empty());
+        }
+        let mut app = App::new(Options::default());
+        typed(&mut app, &[letters("/etc"), vec![Code::Enter], letters(" x/y")].concat());
+        assert_eq!(app.draft.text(), "/etc x/y", "after any other key it belongs to the line");
+    }
+
+    /// Page by page through a long list, and not beyond its ends.
+    #[test]
+    fn a_list_has_pages() {
+        let mut app = App::new(Options::default());
+        app.set_commands(skills());
+        typed(&mut app, &letters("/"));
+        let at = |app: &App| app.menu.as_ref().unwrap().selected;
+        typed(&mut app, &[Code::PageUp]);
+        assert_eq!(at(&app), 0);
+        typed(&mut app, &[Code::PageDown, Code::PageDown, Code::PageUp]);
+        assert_eq!(at(&app), 8);
+        typed(&mut app, &[Code::PageDown; 60]);
+        assert_eq!(at(&app), BUILTINS.len() + 300 - 1);
+    }
+
+    #[test]
+    fn the_skills_are_listed_with_what_they_are_for() {
+        let mut app = App::new(Options::default());
+        let what = "Tidies up a|b".to_owned();
+        app.set_commands(vec![CustomCommand {
+            name: "tidy".into(),
+            argument: String::new(),
+            description: what,
+        }]);
+        typed(&mut app, &[letters("/skills"), vec![Code::Enter]].concat());
+        let page = app.page.as_ref().expect("a page");
+        assert_eq!(page.title, "Skills");
+    }
+
+    /// The list is as high as what is in it, and says how many more there are.
+    #[test]
+    fn the_list_has_no_empty_rows_and_counts_all() {
+        let mut app = App::new(Options::default());
+        app.set_commands(skills());
+        let mut rows = |text: &str| {
+            app.draft.clear();
+            typed(&mut app, &letters(text));
+            let menu = app.menu.take().unwrap();
+            menu.rows(80).0.iter().map(|line| line.text.trim_end().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(rows("/undo").len(), 1, "{:?}", rows("/undo"));
+        assert_eq!(rows("/qqqq").len(), 1);
+        let all = rows("/");
+        assert_eq!(all[8], format!("{} more ↓", BUILTINS.len() + 300 - 8), "{all:?}");
+        assert!(all.iter().all(|row| !row.is_empty()), "{all:?}");
+    }
+
+    /// Whoever has no earlier session hears that, and Enter has nothing to choose.
+    #[test]
+    fn a_list_without_sessions_says_so() {
+        let mut app = App::new(Options::default());
+        typed(&mut app, &letters("/resume "));
+        let said = |app: &App| app.menu.as_ref().unwrap().rows(80).0[0].text.clone();
+        app.found_sessions(app.asked, Vec::new());
+        assert_eq!(said(&app), "No earlier sessions in this folder");
+        typed(&mut app, &[Code::Enter]);
+        assert_eq!(
+            (said(&app).as_str(), app.take_commands().len()),
+            ("No earlier sessions in this folder", 0)
+        );
+        typed(&mut app, &letters("zebra"));
+        app.found_sessions(app.asked, Vec::new());
+        assert_eq!(said(&app), "No session matches");
+    }
+
+    /// What was being written waits while a key opens the commands, and one Esc brings it back.
+    #[test]
+    fn a_draft_waits_for_a_command_and_comes_back() {
+        let mut app = App::new(Options::default());
+        app.event(Event { seq: 1, at: 0, agent_id: None, body: EventBody::TurnStarted { turn: 1 } });
+        typed(&mut app, &letters("fix the loader"));
+        app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('p')) }));
+        assert!(app.has_covered_draft() && app.menu.is_some());
+        typed(&mut app, &letters("effort "));
+        app.menu = None;
+        typed(&mut app, &[Code::Escape]);
+        assert_eq!((app.draft.text(), app.has_covered_draft()), ("fix the loader", false));
+        assert!(app.take_commands().is_empty(), "the work goes on");
     }
 
     #[test]

@@ -23,7 +23,6 @@ use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
 use super::{Draft, Failure, Ground, Live, Note, Notes, draft::measures, facts::Beginning, live, usage};
-use crate::out;
 
 /// More agents at once than this need a yes, when the settings say nothing.
 const MANY_AGENTS: usize = 8;
@@ -155,21 +154,9 @@ pub fn hooks(
     Hooks { list, env, net: Some(net), ..Hooks::default() }
 }
 
-/// The hooks that count, for somebody who asks: the moment, and what runs then and by whose word.
-/// With `bare` only those of the company.
-pub fn in_words(config: &Config, extensions: &Extensions, bare: bool) -> Vec<(String, String)> {
-    let counts = |hook: &blinkcode_config::Hook| {
-        EVENTS.contains(&hook.event.as_str()) && (!bare || hook.origin.level == Level::Company)
-    };
-    let row = |found: blinkcode_config::Hook| {
-        let only = found.matcher.as_deref().filter(|only| !only.is_empty());
-        let event = only.map_or_else(|| found.event.clone(), |only| format!("{} {only}", found.event));
-        let handler = found.handler();
-        let what = handler.command.or(handler.url).unwrap_or_default();
-        let by = found.plugin.as_ref().map(|(id, _)| format!("the plugin {id}"));
-        (event, out::short(&format!("{what}, from {}", by.unwrap_or_else(|| found.origin.to_string()))))
-    };
-    config.hooks(extensions).into_iter().filter(counts).map(row).collect()
+/// The place of a moment among those of a session. `None` for one that never comes in this version.
+pub fn moment(event: &str) -> Option<usize> {
+    EVENTS.iter().position(|known| *known == event)
 }
 
 fn hook(
@@ -391,6 +378,15 @@ fn value_of<'a>(variables: &'a Variables, name: &str) -> Option<&'a str> {
 /// Windows takes `Path` and `PATH` for one variable, and gives its name as somebody once wrote it.
 fn is_same_variable(one: &str, other: &str) -> bool {
     if cfg!(windows) { one.eq_ignore_ascii_case(other) } else { one == other }
+}
+
+/// The kinds of agents for somebody who reads: those of the person, and ours without the ones that they have
+/// replaced.
+pub fn kinds(own: &[AgentDefinition]) -> [Vec<(String, String)>; 2] {
+    let said = |kind: &AgentDefinition| (kind.name.clone(), kind.description.clone());
+    let is_ours = |kind: &&AgentDefinition| !own.iter().any(|own| own.name == kind.name);
+    let ours = AgentDefinition::built_in();
+    [own.iter().map(said).collect(), ours.iter().filter(is_ours).map(said).collect()]
 }
 
 /// The kinds of agents the model may start.

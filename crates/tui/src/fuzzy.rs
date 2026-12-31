@@ -106,6 +106,8 @@ fn score_letters<T: PartialEq + Copy + Into<char>>(
     }
     let is_gap = |letter: T| matches!(letter.into(), '/' | '\\' | '_' | '-' | '.' | ' ' | ':');
     let name = text.iter().rposition(|letter| matches!((*letter).into(), '/' | '\\')).map_or(0, |at| at + 1);
+    // Of two files with the same name the one nearer to the top of the project is meant more often.
+    let folders = text[..name].iter().filter(|letter| matches!((**letter).into(), '/' | '\\')).count();
     // The name says more than the folders: when the whole query fits there, look only there.
     let in_name = fits(query, &text[name..], &lower);
     let from = if in_name { name } else { 0 };
@@ -138,7 +140,7 @@ fn score_letters<T: PartialEq + Copy + Into<char>>(
     let score = best[text.len()];
     // It fits only behind what was scored.
     let score = if score <= NONE / 2 { 0 } else { score };
-    Some(score + if in_name { 40 } else { 0 } - (text.len() / 4) as i32)
+    Some(score + if in_name { 40 } else { 0 } - (text.len() / 4) as i32 - 2 * folders.min(10) as i32)
 }
 
 const MAX_SCORED: usize = 400;
@@ -225,6 +227,18 @@ mod tests {
         // Only against a hang.
         assert!(begun.elapsed().as_secs() < 30, "{:?} in a debug build", begun.elapsed());
         assert!(best("m", files.iter().map(String::as_str), 8, || true).is_none());
+    }
+
+    #[test]
+    fn a_file_near_the_top_goes_before_the_same_name_further_down() {
+        let files = ["examples/typescript/package.json", "examples/package.json", "package.json"];
+        assert_eq!(first("pack", &files), "package.json");
+        assert_eq!(first("pack", &files[..2]), "examples/package.json");
+        assert_eq!(first("typack", &files), "examples/typescript/package.json");
+        assert_eq!(
+            first("orders", &["ocr/readers.rs", "src/deep/down/orders.rs"]),
+            "src/deep/down/orders.rs"
+        );
     }
 
     #[test]

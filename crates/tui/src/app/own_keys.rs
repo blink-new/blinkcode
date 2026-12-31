@@ -192,7 +192,6 @@ impl App {
             }
             _ => {
                 let mut menu = Menu::new(Kind::Own, 0);
-                menu.holds(items.len());
                 menu.show(items, true);
                 self.menu = Some(menu);
             }

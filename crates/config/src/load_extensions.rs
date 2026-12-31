@@ -733,6 +733,10 @@ impl Builder<'_> {
         let header: H = serde_json::from_value(node.to_value()).ok()?;
         let body = read.body.trim().to_owned();
         let mut name = own_name(&header).unwrap_or(found.name);
+        if matches!(found.kind, Thing::Skill | Thing::Command) {
+            // It is typed as one word.
+            name = name.split_whitespace().collect::<Vec<_>>().join("-");
+        }
         if let Err(why) = check_name(&name, found.kind) {
             self.problem(
                 &origin,

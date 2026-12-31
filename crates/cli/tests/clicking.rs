@@ -36,16 +36,16 @@ async fn every_screen_can_be_clicked_through() {
     // The words of the last row open their lists, and a click takes a row of a list.
     click(&terminal, "Ask first");
     terminal.wait_for_marked("Ask first").unwrap();
-    click(&terminal, "Edits inside the project");
+    click(&terminal, "Edits the project");
     terminal.wait_for("▸▸ Accept edits on").unwrap();
     click(&terminal, "▸▸ Accept edits on");
-    terminal.wait_for("Asks before it writes").unwrap();
-    click(&terminal, "Asks before it writes");
+    terminal.wait_for("Asks before edits").unwrap();
+    click(&terminal, "Asks before edits");
     terminal.wait_for("▸▸ Ask first on").unwrap();
     terminal.type_text("/us").unwrap();
     terminal.wait_for("/usage").unwrap();
     click(&terminal, "/usage");
-    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("This session").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
 
@@ -85,13 +85,13 @@ async fn every_screen_can_be_clicked_through() {
     assert_eq!(stage.read("a.txt"), "two\n");
 
     // A block folds, and the receipt takes the turn back.
-    assert!(!terminal.screen().contains("+  two"), "a turn that is over shows its changes as rows");
+    assert!(terminal.screen().contains("+  two"), "a small change stays open when its turn is over");
     click(&terminal, "Edit        ");
-    terminal.wait_for("+  two").unwrap();
+    terminal.wait_until("the change to fold", |screen| !screen.contains("+  two")).unwrap();
     // Two clicks at once mark the word.
     a_moment();
     click(&terminal, "Edit        ");
-    terminal.wait_until("the change to fold", |screen| !screen.contains("+  two")).unwrap();
+    terminal.wait_for("+  two").unwrap();
     click(&terminal, "/undo");
     terminal.wait_for("1 file goes back").unwrap();
     let is_ready = |screen: &str| is_chosen(screen, "1 ");

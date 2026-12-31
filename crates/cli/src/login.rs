@@ -137,11 +137,11 @@ async fn in_browser(here: &Here, arguments: &Arguments) -> Result<Option<SignedI
         place == Place::Here && !arguments.no_browser && open_browser(sign_in.address(), &here.environment);
     let can_type = io::stdin().is_terminal() && io::stderr().is_terminal();
     let words = match (opened, can_type) {
-        (true, true) => "Your browser should open now. You can also paste a key here.",
+        (true, true) => "Your browser should open now. You can also paste a Blink key (blnk_ak_…).",
         (true, false) => "Your browser should open now.",
         (false, true) => {
             "If the browser is on another computer, its last page will not load. That is fine: copy the \
-             address of that page and paste it here. You can also paste a key."
+             address of that page and paste it here. You can also paste a Blink key (blnk_ak_…)."
         }
         (false, false) => "Waiting for the browser.",
     };

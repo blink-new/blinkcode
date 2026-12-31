@@ -1,7 +1,7 @@
 {"found": [
  {"name":"sentry","from":["Claude Code","Codex","Cursor"],"target":"https://mcp.sentry.dev/mcp","is_ticked":true,"about":""},
  {"name":"notion","from":["Claude Code"],"target":"https://mcp.notion.com/mcp","is_ticked":true},
- {"name":"files","from":["Claude Code","Codex"],"target":"npx -y @modelcontextprotocol/server-filesystem /home/robin/code /home/robin/notes --read-only","is_program":true,"about":"Its key is copied to where your sign-ins are kept"},
+ {"name":"files","from":["Claude Code","Codex"],"target":"npx -y @modelcontextprotocol/server-filesystem /home/ada/code /home/ada/notes --read-only","is_program":true,"about":"Its key is copied to where your sign-ins are kept"},
  {"name":"postgres-of-the-shop-in-production","from":["Codex"],"target":"docker run --rm -i -e DATABASE_URL shop/postgres-mcp:latest","is_program":true},
  {"name":"old","from":["Cursor"],"target":"","problem":"It names neither a program nor an address"}
 ]}

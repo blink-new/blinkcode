@@ -1,39 +1,39 @@
 ---
 source: crates/tui/tests/look.rs
-expression: "screen_after(\"receipt\", (120, 36), ask_for_a_model)"
+expression: "screen_after(\"receipt\", (120, 36), ask)"
 ---
 
       B   Blink Code   ~/code/orders   on main                           2 files changed  +40 −2   /diff turn  /undo
 
 
-          Choose a model
-
+          Choose a model                                                                        $ per million tokens
 
       ›    Type a model or its maker
 
+          Model                                   Good for                     Context           Input        Output
+          Used lately
+      ›   DeepSeek V4.1 Flash  in use             cheap                             1M          $0.25        $1.00
+          Claude Opus 4.8                                                           1M          $5.00       $25.00
 
-                                                                   USD per million tokens
-          Model                            Context        Input         Cached        Output        Cost to switch
-          ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-          Kimi K3.2 Flash                       1M        $0.30         $0.006         $1.20               $0.0134
-
-      ›   DeepSeek V4.1 Flash  Current          1M        $0.25         $0.005         $1.00               $0.0000
-
-          GLM 5.4                               1M        $1.40          $0.18         $4.40               $0.0624
-
-
-
-
-          ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-          DeepSeek V4.1 Flash   ·   deepseek/deepseek-v4.1-flash   ·   sees pictures
-
-          This session runs on it
-
-          Thinks   no thinking  low  high  max
+          Recommended
+          Kimi K3.2 Flash                         fast, cheap                       1M          $0.30        $1.20
+          Claude Opus 5.6                         long tasks                        1M          $4.00       $20.00
+          Claude Sonnet 5.6                       everyday work                     1M          $2.00       $10.00
+          GPT-6.3 Astra                           hard problems                     1M          $8.00       $40.00
+          GLM 5.4                                 coding                            1M          $1.40        $4.40
+          Gemini 4 Neon                           fast answers                      1M          $3.00       $15.00
+          GPT-6 Luna                              small tasks                       1M          $0.056       $0.2248
 
 
-          ↑↓ move    ← → thinks    enter switch    esc cancel
 
-          DeepSeek V4.1 Flash  high    ▸▸ Ask first on    1 agent                                         5% context
+
+
+          Type to find 352 others
+
+          deepseek/deepseek-v4.1-flash   1M context   sees pictures and PDFs
+
+          Thinking   off  low  high  max
+
+          ↑↓ move    tab thinking    enter switch    esc cancel
+
+          DeepSeek V4.1 Flash  high    ▸▸ Ask first on    1 agent (ctrl+t)                                5% context

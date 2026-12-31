@@ -20,21 +20,7 @@ pub fn block(text: &str) -> String {
     format!("{fence}\n{text}\n{fence}")
 }
 
-/// What fills the window.
-pub fn context(report: &ContextReport) -> String {
-    let mut page = format!("**{}**\n", used(report));
-    // What can be done about it comes before the long list.
-    for advice in &report.advice {
-        page.push_str(&format!("\n{}\n", text::exact(advice)));
-    }
-    page.push_str("\n| Tokens | |\n|--:|---|\n");
-    for (tokens, what) in parts(report) {
-        page.push_str(&format!("| {} | {} |\n", format::count(tokens), cell(&what)));
-    }
-    page
-}
-
-/// The same in plain lines.
+/// What fills the window, in plain lines.
 pub fn context_lines(report: &ContextReport) -> Vec<String> {
     let parts = parts(report).into_iter();
     let parts =

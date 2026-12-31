@@ -19,7 +19,8 @@ use std::{
 use blinkcode_protocol::{Command, Effort, Event};
 use blinkcode_tui::{
     App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Model, Options,
-    Price, Screen, ServerOrder, Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
+    Price, Screen, ServerOrder, SessionReply, SessionWish, Setup, Since, Theme, Trusted, end_by, picture,
+    run, run_plain,
 };
 
 struct Arguments {
@@ -267,6 +268,13 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
 struct ThisFolder;
 
 impl Host for ThisFolder {
+    fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
+        match wish {
+            SessionWish::Open(session) => Ok(SessionReply::Go(session.clone())),
+            _ => Err("There is only a recording here".into()),
+        }
+    }
+
     fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
         Ok(format!("{name}: {order:?}"))
     }
@@ -305,8 +313,8 @@ impl Host for ThisFolder {
                 price: Some(Price { read: price[0], cached: price[1], written: price[2] }),
                 efforts: efforts.into(),
                 about: "sees pictures".into(),
-                host: "core.blink.new".into(),
                 unavailable: None,
+                ..Model::default()
             }),
             ..Choice::default()
         };

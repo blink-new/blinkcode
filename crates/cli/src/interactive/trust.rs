@@ -12,6 +12,7 @@ use similar::TextDiff;
 use tokio::sync::Notify;
 
 use super::{
+    hooks,
     servers::Desk,
     status::{self, About},
 };
@@ -50,6 +51,12 @@ impl Waiting {
         shown
     }
 
+    /// The session on the screen. Nothing before it has started.
+    pub fn session_id(&self) -> Option<String> {
+        let waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.as_ref()?.about.start["session_id"].as_str().map(str::to_owned)
+    }
+
     /// The servers of the session, once it has started. What is done with them can take long, such as
     /// a sign-in, and nothing else waits for that.
     pub fn desk(&self) -> Result<Desk, String> {
@@ -81,13 +88,18 @@ impl Waiting {
         self.ask(|held| status::rows(&held.about, &held.config))
     }
 
-    /// The hooks that count, and what runs at which moment.
-    pub fn hooks(&self) -> Vec<(String, String)> {
-        self.ask(|held| held.about.hooks.clone())
+    /// The hooks as they are now, and which of them can't run.
+    pub fn hooks(&self) -> Vec<tui::HookRow> {
+        self.ask(|held| hooks::rows(&held.about.live.now(), held.about.is_bare))
     }
 
-    fn ask(&self, about: impl Fn(&Held) -> Vec<(String, String)>) -> Vec<(String, String)> {
-        self.started().as_ref().map_or_else(Vec::new, about)
+    /// The kinds of agents, those of the person and ours.
+    pub fn kinds(&self) -> [Vec<(String, String)>; 2] {
+        self.ask(|held| held.about.kinds.clone())
+    }
+
+    fn ask<T: Default>(&self, about: impl Fn(&Held) -> T) -> T {
+        self.started().as_ref().map_or_else(T::default, about)
     }
 
     /// What waits right now. A hook or its script may have changed since the start. `None` before the
@@ -221,7 +233,7 @@ mod tests {
         let about = About {
             start: serde_json::Value::Null,
             live: Arc::clone(&live),
-            hooks: Vec::new(),
+            kinds: Default::default(),
             is_bare: false,
         };
         waiting.hold(config, Vec::new(), about, None, Arc::default());

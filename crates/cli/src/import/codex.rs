@@ -306,7 +306,7 @@ fn screen(own: &Map<String, Value>) -> Vec<Step> {
         steps.push(Step::set("tui.notifications", &["screen", "notify"], "off"));
     }
     if is("show_tooltips", false) {
-        steps.push(Step::set("tui.show_tooltips", &["screen", "tips"], false));
+        steps.push(Step::no_equal("tui.show_tooltips", "there are no tips here"));
     }
     if let Some(copy) = own.get("copy_on_select").filter(|copy| copy.is_boolean()) {
         steps.push(Step::set("tui.copy_on_select", &["screen", "copyOnSelect"], copy.clone()));

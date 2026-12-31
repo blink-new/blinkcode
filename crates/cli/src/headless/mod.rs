@@ -11,6 +11,7 @@ use std::{
 };
 
 use blinkcode_engine::Session;
+use blinkcode_models::Client;
 use blinkcode_protocol::{
     Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, Receipt, Role, Schedule, ToolCall,
     TurnOutcome, Usage, When,
@@ -136,6 +137,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         keep_running: false,
         background: handles.background,
         payer: handles.payer,
+        client: handles.client,
         session_id,
         start,
         live,
@@ -163,6 +165,7 @@ struct Run {
     background: Background,
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
+    client: Client,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
@@ -365,6 +368,7 @@ async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer)
         line["isReplay"] = json!(true);
         printer.line(line.to_string()).await;
     }
+    session::look_for_new(&run.client, &order.command).await;
     session.send(order.command).await;
 }
 
@@ -573,8 +577,7 @@ impl Report {
         let (sum, paid) = self.models.entry(model.to_owned()).or_default();
         *sum += usage;
         if let Some(cost) = cost {
-            let before = paid.unwrap_or(Cost { usd: 0.0, reported: true });
-            *paid = Some(Cost { usd: before.usd + cost.usd, reported: before.reported && cost.reported });
+            *paid = Some(paid.map_or(cost, |before| before + cost));
         }
     }
 
@@ -632,7 +635,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         }
         EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
             let seconds = (*delay_ms as f64 / 1e3).ceil();
-            note(&format!("{reason} Trying again in {seconds} s ({attempt} of {max_attempts})."));
+            let count =
+                if *max_attempts > 0 { format!(" ({attempt} of {max_attempts})") } else { String::new() };
+            note(&format!("{reason} Trying again in {seconds} s{count}."));
         }
         EventBody::PermissionDenied { call, reason, .. } => {
             note(&format!("{} was refused. {reason}", call.name))

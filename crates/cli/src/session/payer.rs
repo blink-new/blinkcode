@@ -6,17 +6,33 @@ use std::sync::{
 };
 
 use blinkcode_account::{
-    Account, AccountError, ActiveProfile, ChosenKey, Dollars, Environment, Hosts, KeyKind, KeyRequest,
-    KeySource, NextStep, NoKey, Profiles, Standing, WaitFor, choose_key,
+    Account as Service, AccountError, ActiveProfile, ChosenKey, Dollars, Environment, Hosts, KeyKind,
+    KeyRequest, KeySource, NextStep, NoKey, Profiles, Standing, WaitFor, choose_key,
 };
 use blinkcode_config::Config;
 use blinkcode_models::Client;
 use blinkcode_net::Net;
 use blinkcode_protocol::ErrorKind;
-use blinkcode_tui::{Answer, Help, SignedIn};
+use blinkcode_tui::{
+    Answer, Help, SignedIn,
+    usage::{Account, Allowance, KeyLimit},
+};
+use jiff::{Timestamp, tz::TimeZone};
 
 use super::{Failure, usage};
 use crate::{auth, whose_key};
+
+/// `Max`: `GET /key` writes the name of a plan small.
+fn with_capital(plan: &str) -> String {
+    let mut letters = plan.chars();
+    letters.next().map_or_else(String::new, |first| format!("{}{}", first.to_uppercase(), letters.as_str()))
+}
+
+/// `Jan 14`, on this computer's clock.
+fn day(time: &str) -> Option<String> {
+    let time: Timestamp = time.parse().ok()?;
+    Some(time.to_zoned_datetime(TimeZone::system()).strftime("%b %-d").to_string())
+}
 
 const NO_MONEY: &str = "Your AI balance and your plan credits are used up.";
 const TOO_LITTLE: &str = "What is left doesn't cover this call.";
@@ -25,7 +41,7 @@ const TOO_LITTLE: &str = "What is left doesn't cover this call.";
 pub struct Payer {
     /// Everything of this session that sends a Blink key. Agents have clones of them.
     clients: Vec<Client>,
-    account: Account,
+    account: Service,
     config: Config,
     /// `--profile`
     named: Option<String>,
@@ -59,7 +75,7 @@ impl Payer {
         let now = choose(config, named.clone(), false).map_err(usage)?;
         Ok(Some(Self {
             clients,
-            account: Account::new(net.clone(), hosts),
+            account: Service::new(net.clone(), hosts),
             config: config.clone(),
             named,
             now: Mutex::new(now),
@@ -136,12 +152,40 @@ impl Payer {
         self.now().source == KeySource::Variable
     }
 
+    /// What `/usage` shows of the account. What one question can't answer is left out, and the others stand.
+    pub async fn account(&self) -> Option<Account> {
+        let key = self.now().key.clone();
+        let (standing, plan) = tokio::join!(self.account.standing(&key), self.account.plan(&key));
+        let standing = standing.ok()?;
+        let page =
+            standing.credits.map(|_| self.account.hosts().add_money_page(self.now().workspace_id.as_deref()));
+        let (info, plan) = (&standing.key, plan.ok().flatten().unwrap_or_default());
+        let allowance = plan.allowance().map(|(limit, used)| Allowance {
+            limit: limit.0,
+            used: used.0,
+            new_on: plan.credits_reset_at.as_deref().and_then(day),
+        });
+        Some(Account {
+            plan: plan.name.or_else(|| info.plan.as_deref().map(with_capital)),
+            allowance,
+            credits_left: standing.credits.map(|credits| credits.plan_credits.0),
+            extra: plan.credits_extra.map(|extra| extra.0),
+            balance: standing.credits.map(|credits| credits.balance.0),
+            key: info.limit.zip(info.limit_remaining).map(|(limit, left)| KeyLimit {
+                limit: limit.0,
+                left: left.0,
+                new_on: info.limit_resets_at.as_deref().and_then(day),
+            }),
+            spent: Some([info.spent_today.0, info.spent_this_week.0, info.spent_this_month.0]),
+            page: page.map(|page| page.to_string()),
+            workspace: standing.workspace.map(|workspace| workspace.name),
+        })
+    }
+
     /// `Blink Max`: the plan as [`Self::trouble`] heard of it.
     pub fn plan(&self) -> Option<String> {
         let plan = lock(&self.plan).clone()?;
-        let mut letters = plan.chars();
-        let first = letters.next()?.to_uppercase();
-        Some(format!("Blink {first}{}", letters.as_str()))
+        Some(format!("Blink {}", with_capital(&plan)))
     }
 
     /// What is wrong with this sign-in, asked before anybody has typed in vain. `None` when it works.

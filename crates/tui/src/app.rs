@@ -5,23 +5,26 @@ use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_protocol::{
     Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
-    Takeover, event::TurnOutcome,
+    Takeover, event::TurnOutcome, report::FileCount,
 };
 use serde::Deserialize;
 
 mod agent_keys;
 mod clicking;
 mod draw;
+mod key_page;
 mod keys;
 mod models;
 mod own_keys;
 mod pages;
 mod paying;
 mod reading;
+mod reading_page;
 mod selecting;
 
-pub use keys::RESULTS;
+pub use keys::{OWN_LEVEL, RESULTS};
 use reading::Reading;
+pub use reading_page::Call;
 
 use crate::{
     agents::{Agent, AgentList, Agents},
@@ -30,10 +33,12 @@ use crate::{
     ask::Ask,
     attach::{self, Dropped},
     changes::{self, Since},
-    commands::{self, CustomCommand},
+    commands::{self, CustomCommand, SessionReply, SessionWish},
     composer::{Composer, Kept},
     diff::Diff,
     format, fuzzy,
+    goals::{self, Goals},
+    hooks::{self, HookRow},
     input::{Code, Input, Key},
     look::{foot, frame::Place, signs, wordmark},
     menu::Menu,
@@ -67,6 +72,8 @@ const OWN_LINES: usize = 3;
 
 /// How long a passing line stays.
 const SAID_MS: u64 = 3_000;
+/// What somebody asked for stays until they do something else.
+const UNTIL_A_KEY: u64 = u64::MAX;
 /// How long the second press that leaves may take.
 const LEAVE_MS: u64 = 2_000;
 
@@ -114,6 +121,9 @@ pub struct Look {
     pub text_width: Option<usize>,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
+    /// The window keeps the name it has.
+    pub leaves_title: bool,
+    pub attention: Attention,
     /// What each answer and the session cost stands on the screen all the time.
     pub cost: bool,
     pub view: View,
@@ -129,6 +139,18 @@ pub struct PullRequest {
     pub running: usize,
 }
 
+/// How somebody who looks elsewhere is told that they are needed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Attention {
+    /// As well as this terminal can.
+    #[default]
+    Auto,
+    Bell,
+    /// A notice of the desktop, also where it isn't known whether the terminal shows one.
+    Desktop,
+    Off,
+}
+
 #[derive(Debug)]
 struct Turn {
     since: u64,
@@ -142,10 +164,18 @@ struct Turn {
 #[derive(Debug)]
 struct Retry {
     attempt: u32,
+    /// 0 when nothing is counted.
     of: u32,
     at: u64,
     reason: String,
+    /// How often in a row it failed.
+    times: u32,
+    /// The reason stands in the conversation.
+    is_told: bool,
 }
+
+/// Whoever waits this long wants to know why.
+const LONG_WAIT_MS: u64 = 5_000;
 
 pub struct App {
     options: Options,
@@ -156,11 +186,16 @@ pub struct App {
     effort: Option<Effort>,
     mode: PermissionMode,
     mode_is_known: bool,
+    /// The session was started with full access. Only then does the engine let it go back to that.
+    began_with_all: bool,
+    /// Which call each open permission question is about.
+    asked_about: Vec<(String, String)>,
     transcript: Transcript,
     questions: Questions,
     meter: Meter,
     turn: Option<Turn>,
     agents: Agents,
+    goals: Goals,
     /// The list of agents is on screen.
     agent_list: Option<AgentList>,
     /// The agent whose conversation is on screen. `transcript` is then its, and the main
@@ -174,6 +209,8 @@ pub struct App {
     effects: Vec<Effect>,
     /// A line above the prompt that goes away by itself, and until when.
     said: Option<(String, u64)>,
+    /// A command was run and no key pressed since, so what is said now is its answer.
+    is_answering: bool,
     /// Ctrl+C or Ctrl+D was pressed, and once more until then leaves.
     leaving_until: u64,
     /// The first letter of the prompt is a slash that was typed, not pasted.
@@ -188,6 +225,8 @@ pub struct App {
     /// Column and row of the pointer, until a key is pressed.
     pointer: Option<(usize, usize)>,
     confirmed_message: Option<String>,
+    /// A command that was just answered with words and still stands in the prompt.
+    answered: Option<String>,
     custom: Vec<CustomCommand>,
     /// Up was the last key, and there was no earlier prompt yet.
     asked_for_older: bool,
@@ -202,6 +241,8 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// Enter was pressed for a model before anybody knew which there are.
+    enter_waits: bool,
     /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
     /// unless somebody has set them otherwise.
     has_alt: bool,
@@ -239,14 +280,18 @@ pub struct App {
     unsent: Option<Composer>,
     /// What stood in the prompt when a key opened a command. It comes back afterwards.
     covered: Option<Composer>,
+    /// What is chosen in that list is for every session, because it was opened from the page of settings.
+    keeps_choice: bool,
     /// When a letter was last put into the prompt.
     typed_at: u64,
     shortcuts: Shortcuts,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
-    /// `u` was pressed for undo. When letters follow it was the beginning of a word.
-    asked_with_u: bool,
     pull_request: Option<PullRequest>,
+    /// What isn't committed in the folder. Nothing where Git can't tell.
+    in_folder: Option<FileCount>,
+    /// The last turn changed files, and nobody has looked at the folder since.
+    is_counting: bool,
     /// The session stands in the terminal's own scrollback.
     is_inline: bool,
     /// Drafts put aside for later with the names of their files, the newest last.
@@ -261,11 +306,21 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
+    /// Since when somebody is asked something.
+    asked_since: Option<u64>,
     /// Something to look at, over the conversation.
     page: Option<Page>,
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
+    /// The last step, and whether it was a return: going back to before a step returns to what was there.
+    rewound: Option<(u64, bool)>,
+    /// Ignored files among those that go back now. The plan has told them apart from the others.
+    uncounted: u64,
+    /// The prompt that a step back has put into the line, as long as nothing came after it.
+    given_back: Option<Words>,
+    /// How full the conversation was after which event, for the way back.
+    contexts: Vec<(u64, u64)>,
     panel: Option<Panel>,
     paying: paying::Paying,
     /// Commands of the person that run, the newest last.
@@ -296,6 +351,7 @@ pub enum Effect {
     },
     /// Close this session and open that one, or a new one.
     Switch(Option<String>),
+    Session(SessionWish),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].
     Drop {
         text: String,
@@ -324,7 +380,7 @@ pub enum Effect {
     DropDraft(String),
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
     Edit(String),
-    /// Tell somebody who looks elsewhere.
+    /// Tell somebody who looks elsewhere, in the way of [`Look::attention`].
     Notify(String),
     /// Open a web address or a file of the project.
     Open(String),
@@ -351,8 +407,15 @@ pub enum Effect {
     SaveLine(Vec<String>),
     /// Have a line like this written; answer with [`App::send_words`].
     WriteLine(String),
+    /// The kinds of agents; answer with [`App::show_kinds`].
+    Kinds,
     /// Read the themes from files; answer with [`App::set_themes`].
     FindThemes,
+    /// Ask who pays, how much is left and what was spent; answer with [`App::learn_usage`].
+    Usage {
+        /// Also what was spent in the last days.
+        days: bool,
+    },
     /// Show what is new.
     Changelog,
     /// Look for servers of other tools; answer with [`App::set_more_servers`].
@@ -363,6 +426,10 @@ pub enum Effect {
     Status,
     /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
     Held,
+    /// Read the settings for the page; answer with [`App::show_settings`].
+    Settings,
+    /// Write `key=value` to the person's own file; answer with [`App::configured`].
+    Configure(String),
     /// Collect the hooks that count; answer with [`App::show_hooks`].
     Hooks,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
@@ -470,11 +537,14 @@ impl App {
             has_clock: false,
             effort: None,
             mode: PermissionMode::Default,
+            began_with_all: false,
+            asked_about: Vec::new(),
             transcript: Transcript::default(),
             questions: Questions::default(),
             meter,
             turn: None,
             agents: Agents::default(),
+            goals: Goals::default(),
             agent_list: None,
             shown_agent: None,
             parked: Default::default(),
@@ -483,6 +553,7 @@ impl App {
             commands: Vec::new(),
             effects: Vec::new(),
             said: None,
+            is_answering: false,
             leaving_until: 0,
             is_command: false,
             plan: None,
@@ -492,6 +563,7 @@ impl App {
             clicked: None,
             pointer: None,
             confirmed_message: None,
+            answered: None,
             custom: Vec::new(),
             asked_for_older: false,
             panels: 0,
@@ -500,6 +572,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
+            enter_waits: false,
             has_alt: !cfg!(target_os = "macos"),
             payer: String::new(),
             is_signed_out: false,
@@ -521,11 +594,13 @@ impl App {
             browsing: None,
             unsent: None,
             covered: None,
+            keeps_choice: false,
             typed_at: 0,
             shortcuts: Shortcuts::default(),
             rekeying: None,
-            asked_with_u: false,
             pull_request: None,
+            in_folder: None,
+            is_counting: false,
             is_inline: false,
             aside: Vec::new(),
             escaping_until: 0,
@@ -534,9 +609,14 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
+            asked_since: None,
             page: None,
             receipt: None,
             redo: None,
+            rewound: None,
+            uncounted: 0,
+            given_back: None,
+            contexts: Vec::new(),
             panel: None,
             paying: paying::Paying::default(),
             own: Vec::new(),
@@ -592,6 +672,25 @@ impl App {
         }
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
+        match &event.body {
+            EventBody::SessionStarted { permission_mode: mode, .. } => {
+                self.began_with_all = *mode == PermissionMode::Bypass;
+            }
+            // In a session that goes on, what holds now comes after all that was, and has no number.
+            EventBody::PermissionModeChanged { mode } if event.seq == 0 => {
+                self.began_with_all = *mode == PermissionMode::Bypass;
+            }
+            _ => {}
+        }
+        let listed = self.listed_plans();
+        let said = self.goals.hear(&event);
+        self.follow_plans(&listed);
+        if let Some(said) = said {
+            self.transcript_of(None).note(&said.text, said.style);
+            if matches!(event.body, EventBody::GoalEnded { .. }) {
+                self.notify(said.text);
+            }
+        }
         match event.body {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
@@ -605,7 +704,12 @@ impl App {
                 if is_main {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
+                    self.contexts.push((event.seq, self.meter.context));
                 }
+            }
+            EventBody::Compacted { after_tokens, .. } if is_main => {
+                self.contexts.push((event.seq, after_tokens));
+                self.main_event(event.body);
             }
             EventBody::PermissionRequested {
                 request_id,
@@ -616,6 +720,7 @@ impl App {
                 destructive,
             } => {
                 let agent = self.asker(event.agent_id);
+                self.asked_about.push((request_id.clone(), call.id.clone()));
                 self.notify("A permission is needed".to_owned());
                 self.questions.ask(Permission {
                     request_id,
@@ -627,6 +732,7 @@ impl App {
                     destructive,
                     may_free_edits: self.mode == PermissionMode::Default,
                     preview: None,
+                    is_new: false,
                 });
             }
             // Whoever has begun something else isn't asked any more.
@@ -641,8 +747,6 @@ impl App {
                     *shown = Some(takeover::Shown::new(text));
                 }
             }
-            // Whoever went on writing after `u` never meant undo.
-            EventBody::RewindPlanned { .. } if self.asked_with_u && !self.draft.is_empty() => {}
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 let agent = self.asker(event.agent_id);
@@ -663,17 +767,27 @@ impl App {
                     self.transcript.note("You approved the plan. /plan shows it again", SOFT);
                 }
             }
-            EventBody::PermissionResolved { request_id, .. }
-            | EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
+            EventBody::PermissionResolved { request_id, allowed, by } => {
+                if let Some(at) = self.asked_about.iter().position(|(id, _)| *id == request_id) {
+                    let (_, call_id) = self.asked_about.swap_remove(at);
+                    if !allowed && by.starts_with("person") {
+                        self.transcript_of(event.agent_id.as_deref()).declined(&call_id);
+                    }
+                }
+                self.withdraw(&request_id);
+            }
+            EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
             EventBody::AgentStarted { id, name, model, task, .. } => {
                 let mut agent = Agent::new(id, name, model, task, self.now);
                 agent.transcript.set_folder(&self.folder);
+                let main = if self.shown_agent.is_some() { &self.parked.0 } else { &self.transcript };
+                agent.asked = main.asked_for_agent(&agent.name);
                 self.agents.add(agent);
             }
             EventBody::AgentFinished { id, ok, summary, .. } => {
                 let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
-                    agent.ended = Some((now, ok, summary));
+                    agent.ended = Some((now, ok, transcript::report_of(&summary).to_owned()));
                 }
             }
             EventBody::Rewound { to_event, files, conversation } => {
@@ -684,10 +798,23 @@ impl App {
         }
     }
 
+    /// The whole reason, once, where it stays.
+    fn tell_why_it_waits(&mut self) {
+        let retry = self.turn.as_mut().and_then(|turn| turn.retry.as_mut()).filter(|retry| !retry.is_told);
+        let Some(retry) = retry else { return };
+        retry.is_told = true;
+        let reason = text::exact(&retry.reason).into_owned();
+        self.transcript_of(None).note(&reason, WARN);
+    }
+
     fn asker(&mut self, id: Option<String>) -> Option<Asker> {
         let id = id?;
-        let name = self.agents.get(&id).map_or(&id, |agent| &agent.name).clone();
-        Some(Asker { id, name })
+        let (now, waits_already) = (self.now, self.questions.agents().contains(&id));
+        let Some(agent) = self.agents.get(&id) else { return Some(Asker { name: id.clone(), id }) };
+        if !waits_already {
+            agent.needs_you_since = now;
+        }
+        Some(Asker { name: agent.name.clone(), id })
     }
 
     /// The conversation of the main agent, or of another one, wherever it is kept.
@@ -748,6 +875,7 @@ impl App {
                 (self.folder, self.command_folder) = (cwd, None);
                 self.model = model;
                 (self.mode, self.mode_is_known) = (permission_mode, true);
+                self.models_again();
             }
             EventBody::TurnStarted { .. } => {
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
@@ -756,9 +884,16 @@ impl App {
                 self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
             }
-            EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
+            EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.meter.prompts += 1;
+                self.meter.worked_ms += duration_ms;
+                self.end_turn(outcome, duration_ms)
+            }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
-            EventBody::MessageAdded { message } => self.transcript_of(None).message(&message, now),
+            EventBody::MessageAdded { message } => {
+                self.take_back_what_was_given();
+                self.transcript_of(None).message(&message, now);
+            }
             EventBody::PromptsReturned { prompts } => {
                 // Words for the agent never become part of a command.
                 let command = self.draft.is_own().then(|| std::mem::take(&mut self.draft));
@@ -804,7 +939,15 @@ impl App {
             EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
                 self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
-                    turn.retry = Some(Retry { attempt, of: max_attempts, at: now + delay_ms, reason });
+                    let before = turn.retry.take();
+                    let (times, is_told) =
+                        before.map_or((1, false), |retry| (retry.times + 1, retry.is_told));
+                    let at = now + delay_ms;
+                    turn.retry = Some(Retry { attempt, of: max_attempts, at, reason, times, is_told });
+                    // Two quick tries are nothing to speak of.
+                    if times > 2 || delay_ms >= LONG_WAIT_MS {
+                        self.tell_why_it_waits();
+                    }
                 }
             }
             EventBody::TodosChanged { todos } => self.transcript_of(None).todos(&todos),
@@ -819,7 +962,10 @@ impl App {
                 self.transcript_of(None).note(&why, WARN);
             }
             // The effort of the new one is told right after it, if it has such a setting.
-            EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
+            EventBody::ModelChanged { model } => {
+                (self.model, self.effort) = (model, None);
+                self.models_again();
+            }
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
                 if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {
@@ -830,7 +976,7 @@ impl App {
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
             }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
-            EventBody::Context { report } => self.open_words("Context", &crate::pages::context(&report)),
+            EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
             }
@@ -852,14 +998,35 @@ impl App {
 
     fn rewound(&mut self, seq: u64, to_event: u64, files: u64, conversation: bool) {
         self.redo = Some(seq);
-        if conversation && let Some(prompt) = self.transcript_of(None).rewind(seq, to_event) {
-            // The words that led there can be changed and sent again.
-            if self.draft.is_empty() {
+        let is_redo = self.rewound == Some((to_event, false));
+        self.rewound = Some((seq, is_redo));
+        self.take_back_what_was_given();
+        if conversation {
+            if let Some(prompt) = self.transcript_of(None).rewind(seq, to_event)
+                && self.draft.is_empty()
+            {
+                // The words that led there can be changed and sent again.
                 self.draft.set(&prompt);
+                self.given_back = Some(self.draft.words());
             }
+            let before = self.contexts.iter().rev().find(|(at, _)| *at < to_event);
+            self.meter.context = before.map_or(0, |(_, tokens)| *tokens);
+            self.contexts.push((seq, self.meter.context));
         }
-        let now = self.now;
-        self.transcript_of(None).files_are_back(files, now);
+        // After a return everything is as it was, and no note says that something was undone.
+        if !is_redo {
+            let (now, uncounted) = (self.now, std::mem::take(&mut self.uncounted));
+            let known = files.saturating_sub(uncounted);
+            self.transcript_of(None).files_are_back(if known == 0 { files } else { known }, now);
+        }
+    }
+
+    /// The conversation went on, also when that is only read from a file: what a step back had put into the
+    /// line has been answered, and nobody has touched it.
+    fn take_back_what_was_given(&mut self) {
+        if self.given_back.take().is_some_and(|words| words == self.draft.words()) {
+            self.draft.clear();
+        }
     }
 
     /// Words that somebody was writing to a question that is gone now stand in the prompt again.
@@ -878,6 +1045,7 @@ impl App {
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
         if let Some(receipt) = self.receipt.take() {
+            self.is_counting = receipt.files != FileCount::default();
             {
                 let now = self.now;
                 let cost = receipt.cost.filter(|_| self.look.cost);
@@ -925,7 +1093,9 @@ impl App {
     }
 
     fn notify_about_turn(&mut self, outcome: TurnOutcome, ms: u64) {
-        if outcome == TurnOutcome::Done && self.queue.is_empty() {
+        if self.goals.is_round() {
+            // The end of the goal is told, and not that of each round.
+        } else if outcome == TurnOutcome::Done && self.queue.is_empty() {
             let more = match self.agents.running() {
                 0 => String::new(),
                 1 => ". 1 agent still works".to_owned(),
@@ -939,11 +1109,22 @@ impl App {
         if outcome == TurnOutcome::Done && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
             self.send_parts(next.take());
+        } else {
+            self.take_back_queue();
         }
     }
 
-    /// For the title of the window: what it is about, and whether somebody is needed.
-    pub fn title(&self) -> String {
+    /// How the person wants to be told while they look elsewhere.
+    pub fn attention(&self) -> Attention {
+        self.look.attention
+    }
+
+    /// For the title of the window: what it is about, and whether somebody is needed. `None` leaves the
+    /// one that is there.
+    pub fn title(&self) -> Option<String> {
+        if self.look.leaves_title {
+            return None;
+        }
         let folder = self.options.folder.rsplit(['/', '\\']).next().unwrap_or("");
         let state = if !self.questions.is_empty() {
             "needs you: "
@@ -952,7 +1133,7 @@ impl App {
         } else {
             ""
         };
-        format!("{state}{}", if folder.is_empty() { "Blink Code" } else { folder })
+        Some(format!("{state}{}", if folder.is_empty() { "Blink Code" } else { folder }))
     }
 
     /// The text for the editor outside, and what came back from it.
@@ -965,7 +1146,10 @@ impl App {
                 }
             }
             Ok(text) => self.draft.take_from_editor(&text),
-            Err(why) => self.say(&why),
+            Err(why) => {
+                self.is_answering = true;
+                self.say(&why);
+            }
         }
         self.is_editing_plan = false;
     }
@@ -1061,8 +1245,8 @@ impl App {
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.
-    pub fn preview(&mut self, request_id: String, path: &str, change: &str) {
-        self.questions.preview(request_id, Diff::parse(path, change));
+    pub fn preview(&mut self, request_id: String, path: &str, change: &str, is_new: bool) {
+        self.questions.preview(request_id, Diff::parse(path, change), is_new);
     }
 
     /// The project would run these, and may not yet. That stops nothing else.
@@ -1114,6 +1298,13 @@ impl App {
 
     pub fn set_pull_request(&mut self, pull: Option<PullRequest>) {
         self.pull_request = pull;
+    }
+
+    /// Says whether anything looks different now.
+    pub fn set_in_folder(&mut self, files: Option<FileCount>) -> bool {
+        let before = (self.in_folder, self.is_counting);
+        (self.in_folder, self.is_counting) = (files, false);
+        before != (files, false)
     }
 
     /// What the person's own status command printed. Nothing takes its lines away.
@@ -1199,36 +1390,33 @@ impl App {
         self.open_page(Page::new(&title, About::Changes(files)));
     }
 
-    /// What the session runs on, together with what only the outside knows.
-    pub fn show_status(&mut self, more: &[(String, String)]) {
-        let mut page = String::from("| | |\n|---|---|\n");
-        let mut row = |name: &str, value: &str| {
-            if !value.is_empty() {
-                page.push_str(&format!("| {name} | {} |\n", crate::pages::cell(value)));
+    /// The kinds of agents there are: those of the person with what they are for, then ours.
+    pub fn show_kinds(&mut self, own: &[(String, String)], ours: &[(String, String)]) {
+        let mut page = String::new();
+        match self.agents.count() {
+            0 => {}
+            1 => page.push_str("One has worked in this session. `ctrl+t` shows it.\n"),
+            count => page.push_str(&format!("{count} have worked in this session. `ctrl+t` shows them.\n")),
+        }
+        for (title, kinds) in [("Yours", own), ("Always there", ours)] {
+            if kinds.is_empty() {
+                continue;
             }
-        };
-        row("Version", env!("CARGO_PKG_VERSION"));
-        row("Folder", &self.options.folder);
-        row("Branch", self.options.branch.as_deref().unwrap_or(""));
-        row("Model", &self.model);
-        row("Thinking", self.effort.map_or("", foot::effort_name));
-        row("Mode", foot::mode_name(self.mode));
-        more.iter().for_each(|(name, value)| row(name, value));
-        self.open_words("This session", &page);
+            page.push_str(&format!("\n**{title}**\n\n| | |\n|---|---|\n"));
+            for (name, about) in kinds {
+                let [name, about] = [name, about].map(|text| crate::pages::cell(text));
+                page.push_str(&format!("| {name} | {about} |\n"));
+            }
+        }
+        if own.is_empty() {
+            page.push_str("\nA file in `.claude/agents` or `.blinkcode/agents` makes one of your own.\n");
+        }
+        self.open_words("Agents", &page);
     }
 
     /// The hooks that count, and all that the model was told beside the words of the person.
-    pub fn show_hooks(&mut self, hooks: &[(String, String)]) {
-        let mut page = String::new();
-        if hooks.is_empty() {
-            page.push_str("No hook runs in this session.\n");
-        } else {
-            page.push_str("| | |\n|---|---|\n");
-        }
-        for (event, what) in hooks {
-            let [event, what] = [event, what].map(|text| crate::pages::cell(text));
-            page.push_str(&format!("| {event} | {what} |\n"));
-        }
+    pub fn show_hooks(&mut self, rows: &[HookRow]) {
+        let mut page = hooks::page(rows);
         for (at, told) in self.transcript.told().enumerate() {
             if at == 0 {
                 page.push_str("\n**What the model was told beside your words**\n");
@@ -1248,6 +1436,23 @@ impl App {
         }
     }
 
+    /// Leaves this session for another one, or for a new one.
+    pub(crate) fn go(&mut self, session: Option<String>) {
+        self.commands.push(Command::Shutdown);
+        self.effects.push(Effect::Switch(session));
+    }
+
+    /// What came of something about the session as a whole.
+    pub fn session_replied(&mut self, reply: Result<SessionReply, String>) {
+        match reply {
+            // The person began something in the meantime, and nothing takes them away from it.
+            Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),
+            Ok(SessionReply::Go(id)) => self.go(Some(id)),
+            Ok(SessionReply::Said(words)) => self.say(&words),
+            Err(why) => self.say(&why),
+        }
+    }
+
     pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {
         match result {
             Ok(trust::Trusted { said, left }) => {
@@ -1261,7 +1466,8 @@ impl App {
     /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
-        self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));
+        let until = self.now + SAID_MS + text.len() as u64 * 40;
+        self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
         self.notices += 1;
     }
 
@@ -1281,7 +1487,7 @@ impl App {
     pub fn wakes_at(&self) -> Option<u64> {
         let after = |at: u64| Some(at).filter(|at| *at > self.now);
         let mut times = vec![self.arms_at().and_then(after)];
-        times.push(self.said.as_ref().and_then(|(_, until)| after(*until)));
+        times.push(self.said.as_ref().and_then(|(_, until)| after(*until)).filter(|at| *at != UNTIL_A_KEY));
         if let Some(turn) = &self.turn {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.

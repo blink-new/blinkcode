@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_testkit::{
@@ -13,6 +13,7 @@ use blinkcode_testkit::{
 };
 use serde_json::{Value, json};
 use support::{person::*, *};
+use tokio::sync::Barrier;
 
 /// F-0613: a sentence over three rows is one line in the clipboard, and code keeps its margin and has
 /// no signs of ours.
@@ -36,9 +37,9 @@ async fn marked_text_is_copied_as_it_was_written() {
     assert_eq!(copied(&terminal), format!("{code}\n\nDone."));
 }
 
-/// F-0617: one row says that it thought, with the end of it. All of it is there when somebody opens it.
+/// F-0617: it is there while the model thinks and goes when the answer comes. The view with all details has it.
 #[tokio::test(flavor = "multi_thread")]
-async fn thoughts_are_folded_until_somebody_opens_them() {
+async fn thoughts_go_until_somebody_wants_them() {
     let piece = |delta: Value| json!({"choices": [{"index": 0, "delta": delta}]});
     let thought = format!("The bridge is older than the road.\n\n{}", "Two ways lead there. ".repeat(8));
     let reply = Reply::chunks(vec![
@@ -51,14 +52,12 @@ async fn thoughts_are_folded_until_somebody_opens_them() {
     terminal.wait_for("Ask first").unwrap();
     say(&terminal, "which way?");
     let screen = terminal.wait_for("Take the bridge.").unwrap();
-    assert!(screen.contains("Thought") && !screen.contains("older than"), "{screen}");
+    assert!(!screen.contains("Thought") && !screen.contains("older than"), "{screen}");
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
-    terminal.press(Key::Ctrl('o')).unwrap();
-    go_up_to(&terminal, "Thought");
-    terminal.press(Key::Enter).unwrap();
+    say(&terminal, "/view verbose");
     terminal.wait_for("The bridge is older than the road.").unwrap();
-    terminal.press(Key::Enter).unwrap();
-    terminal.wait_until("it to be folded", |screen| !screen.contains("older than")).unwrap();
+    say(&terminal, "/view normal");
+    terminal.wait_until("it to go", |screen| !screen.contains("older than")).unwrap();
 }
 
 /// F-0659: a whole piece of work with a question, for a screen reader. Every state has its words, and
@@ -132,6 +131,57 @@ async fn all_agents_are_stopped_with_one_key_pressed_twice() {
     terminal.wait_for("I am still here.").unwrap();
 }
 
+/// F-0634, F-0235: an agent whose model says nothing at all, not even that it heard the request.
+/// The keys end it at once, one alone and all of them, and it goes when the person goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_without_an_answer_ends_with_the_keys_and_when_it_is_not_needed() {
+    // Nobody comes to its gate.
+    let silent = || Reply::text("Never said.").waits_at(&Arc::new(Barrier::new(2)));
+    let job = || Reply::tool_calls(&[("t", "Task", json!({"description": "the parser", "prompt": "Look."}))]);
+    let write = json!({"file_path": "price.txt", "content": "12\n"});
+    let stage = Stage::new([job(), silent(), Reply::text("One was stopped.")]).await;
+    let review = r#"{"review": {"when": "always"}}"#;
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits", "--settings", review], &[]);
+    terminal.wait_for("Accept edits").unwrap();
+    let is_alone = |screen: &str| !screen.contains("1 agent") && !screen.contains("esc to stop");
+    say(&terminal, "go");
+    terminal.wait_for("1 agent").unwrap();
+    stage.until_asked(2).await;
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("ctrl+x").unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_for("ctrl+x again stops").unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("One was stopped.").unwrap();
+    let screen = terminal.wait_until("it to be gone", is_alone).unwrap();
+    assert!(screen.contains("stopped by the person") && !screen.contains("resume"), "{screen}");
+
+    for reply in [job(), silent(), Reply::text("All were stopped.")] {
+        stage.model.push(reply);
+    }
+    say(&terminal, "again");
+    terminal.wait_for("1 agent").unwrap();
+    stage.until_asked(5).await;
+    alt(&terminal, 'x');
+    terminal.wait_for("alt+x again stops 1 agent").unwrap();
+    alt(&terminal, 'x');
+    terminal.wait_for("All were stopped.").unwrap();
+    terminal.wait_until("nobody to be at work", is_alone).unwrap();
+
+    let made = [Reply::tool_calls(&[("w", "Write", write)]), Reply::text("It is made.")];
+    for reply in made.into_iter().chain([silent(), Reply::text("I go on.")]) {
+        stage.model.push(reply);
+    }
+    say(&terminal, "make it");
+    terminal.wait_for("It is made.").unwrap();
+    terminal.wait_for("1 agent").unwrap();
+    stage.until_asked(9).await;
+    say(&terminal, "and now?");
+    terminal.wait_for("I go on.").unwrap();
+    terminal.wait_until("the reviewer to be gone", is_alone).unwrap();
+}
+
 /// F-0629: the steps stand above the prompt with their state, fold to one row in a small window, and go
 /// again with the same key.
 #[tokio::test(flavor = "multi_thread")]
@@ -199,7 +249,10 @@ async fn one_chooses_how_much_one_sees() {
 
     click(&terminal, "30 calls");
     terminal.wait_for("file28").unwrap();
-    terminal.press(Key::Ctrl('o')).unwrap();
+    say(&terminal, "/search");
+    terminal.wait_for("▸").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("{ } prompts").unwrap();
     go_up_to(&terminal, "go");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_until("the calls to go", |screen| !screen.contains("file28")).unwrap();
@@ -406,4 +459,19 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
         terminal.press(Key::Ctrl('c')).unwrap();
         terminal.wait_until("an empty prompt", is_idle).unwrap();
     }
+}
+
+/// `/agents` shows the agents that the person has written, before any of them has worked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_of_the_person_are_on_a_page() {
+    let stage = Stage::new([]).await;
+    let file = stage.home.path().join(".claude/agents/critic.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "---\nname: critic\ndescription: Finds faults in a change.\n---\nFind them.")
+        .unwrap();
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask first").unwrap();
+    say(&terminal, "/agents");
+    let screen = terminal.wait_for("Finds faults in a change.").unwrap();
+    assert!(screen.contains("critic") && screen.contains("explore"), "{screen}");
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_idle},
+    look::{Marks as _, has_begun, is_idle},
 };
 use serde_json::json;
 use support::{person::*, *};
@@ -65,6 +65,29 @@ async fn a_command_of_the_person_runs_and_the_agent_knows() {
     let screen = terminal.screen();
     assert!(!screen.contains("own-command"), "the words for the model aren't shown\n{screen}");
     assert_eq!(leave(terminal), 0);
+}
+
+/// A session with nothing but a command is a session: the way out names it, `--continue` opens it, and
+/// `/resume` has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_begins_with_the_first_command() {
+    let stage = Stage::new([]).await;
+    let terminal = begin(&stage);
+    run(&terminal, "echo $((40 + 2)) apples");
+    terminal.wait_for("42 apples").unwrap();
+    terminal.wait_until("nothing to stop", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("To go on: blinkcode --resume").unwrap();
+
+    let terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("42 apples").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = begin(&stage);
+    terminal.type_text("/resume ").unwrap();
+    let screen = terminal.wait_for("just now").unwrap();
+    assert!(screen.marks("! echo $((40 + 2)) apples"), "{screen}");
 }
 
 /// F-0587: a sign of its own, a history of its own, and the way back.

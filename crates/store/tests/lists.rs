@@ -137,6 +137,33 @@ fn wait_until_ready(store: &Store) {
     }
 }
 
+/// Work of the person's own is kept from the first command on, by its name, until a prompt says more.
+#[test]
+fn a_session_of_commands_alone_is_listed() {
+    let place = Place::new();
+    let session = place.store.create(new_in(&place.project)).unwrap();
+    add(&session, started(&place.project));
+    let own = |command: &str| EventBody::OwnStarted { id: command.into(), command: command.into() };
+    add(&session, own("ls -la\npwd"));
+    add(&session, own("make"));
+    let listed = |title: &str, prompts: u64| {
+        let sessions = place.store.list(&ListQuery::default()).unwrap().sessions;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!((sessions[0].title.as_str(), sessions[0].prompts), (title, prompts));
+    };
+    listed("! ls -la pwd", 0);
+    place.store.refresh_index().unwrap();
+    listed("! ls -la pwd", 0);
+    assert_eq!(found(&place.store, "make"), ["! ls -la pwd"]);
+    let project = place.store.project(&place.project).unwrap().id;
+    assert_eq!(place.store.latest(&project).unwrap().unwrap().id, *session.id());
+
+    add(&session, user("why does it fail?"));
+    add(&session, user("and now?"));
+    place.store.refresh_index().unwrap();
+    listed("why does it fail?", 2);
+}
+
 /// STATE-002, STATE-033, STATE-168, STATE-169: the files are the truth.
 #[test]
 fn an_index_that_is_behind_catches_up() {

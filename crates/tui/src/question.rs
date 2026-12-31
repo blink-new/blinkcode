@@ -23,6 +23,7 @@ use crate::{
     format,
     input::{Code, Key},
     look::frame,
+    own_folder::without_cd,
     plan::Plan,
     quiet::Quiet,
     style::{Paper, SOFT, TEXT, WARN},
@@ -54,6 +55,8 @@ pub struct Permission {
     pub may_free_edits: bool,
     /// The whole change with its place in the file, when somebody could work it out.
     pub preview: Option<Diff>,
+    /// The file isn't there yet.
+    pub is_new: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +109,7 @@ pub struct Questions {
     /// The question in the last frame that was drawn.
     in_frame: Option<String>,
     /// Changes of questions that haven't come yet.
-    previews: Vec<(String, Diff)>,
+    previews: Vec<(String, Diff, bool)>,
     /// The page of a form with all its answers is in the last frame that was drawn. Each time it comes
     /// it has another number, because the answers on it may be others.
     last_page_in_frame: Option<u64>,
@@ -120,6 +123,8 @@ pub struct Questions {
     is_writing: bool,
     /// The folder that the head of the window names.
     folder: Option<String>,
+    /// The folder of the project.
+    pub root: String,
 }
 
 /// What can be read in a frame. The same as before only when nothing about it has changed.
@@ -186,15 +191,15 @@ impl Questions {
     }
 
     /// The change that a waiting question is about. It may come before the question.
-    pub fn preview(&mut self, request_id: String, diff: Diff) {
+    pub fn preview(&mut self, request_id: String, diff: Diff, is_new: bool) {
         let is_first = self.permission().is_some_and(|first| first.request_id == request_id);
         let waiting = self.waiting.iter_mut().find_map(|question| match question {
             Pending::Permission(permission) if permission.request_id == request_id => Some(permission),
             _ => None,
         });
         match waiting {
-            Some(permission) => permission.preview = Some(diff),
-            None => self.previews.push((request_id, diff)),
+            Some(permission) => (permission.preview, permission.is_new) = (Some(diff), is_new),
+            None => self.previews.push((request_id, diff, is_new)),
         }
         if is_first {
             // It looks different now, so it has to be read again, and a frame that is still on its
@@ -204,8 +209,9 @@ impl Questions {
     }
 
     pub fn ask(&mut self, mut question: Permission) {
-        if let Some(at) = self.previews.iter().position(|(id, _)| *id == question.request_id) {
-            question.preview = Some(self.previews.swap_remove(at).1);
+        if let Some(at) = self.previews.iter().position(|(id, ..)| *id == question.request_id) {
+            let (_, diff, is_new) = self.previews.swap_remove(at);
+            (question.preview, question.is_new) = (Some(diff), is_new);
         }
         self.add(Pending::Permission(question));
     }
@@ -466,7 +472,7 @@ impl Questions {
             (self.words.place(&drawn), drawn)
         });
         let Some(question) = self.permission() else { return Panel::default() };
-        let mut head = vec![question.title(width, self.len() - 1)];
+        let mut head = vec![question.title(&self.root, width, self.len() - 1)];
         question.places(width, &mut head);
         let mut facts = Vec::new();
         question.facts(self.folder.as_deref(), width, &mut facts);
@@ -484,7 +490,7 @@ impl Questions {
             cursor = Some((col, row));
         }
         let mut subject = Vec::new();
-        question.subject(width, &mut subject);
+        question.subject(self.folder.as_deref(), width, &mut subject);
         let esc = if self.confirming || self.is_writing { "back" } else { "no" };
         let keys = choices::keys(if self.is_writing { "send" } else { "choose" }, esc, armed, width);
 
@@ -513,15 +519,12 @@ impl Questions {
         if gap > 0 {
             head.push(Line::default());
         }
-        // With room to spare the choices stand apart, so that none is hit by mistake.
-        let air = usize::from(head.len() + 2 * choices.len() + 2 <= height);
         let mut areas = Vec::new();
         if self.len() > 1 {
             areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
         }
         let mut mark = 0;
         for (at, choice) in choices.into_iter().enumerate() {
-            head.extend((at > 0 && air > 0).then(Line::default));
             if at == self.selected {
                 mark = head.len();
             }
@@ -555,7 +558,8 @@ impl Questions {
                     choices::Choice::new("Yes, and don't ask again for edits in this session", "")
                 }
                 Choice::Always => {
-                    choices::Choice::new(format!("Yes, and don't ask again for {}", in_words(&rule)), "")
+                    let what = in_words(&rule);
+                    choices::Choice::new(format!("Yes, and don't ask again in this project for {what}"), "")
                 }
                 Choice::No => choices::Choice::new("No", "esc"),
                 Choice::Instead => choices::Choice::new("No, and say what to do instead", ""),
@@ -698,11 +702,15 @@ impl Permission {
         }
     }
 
-    pub fn title(&self, width: usize, more: usize) -> Line {
+    /// `root` is the folder of the project, without which a file in it is named.
+    pub fn title(&self, root: &str, width: usize, more: usize) -> Line {
+        let named = |paths| name_files(self.named(paths).0, root, width);
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
-            Access::Read { paths } => format!("Read {}?", name_files(self.named(paths).0)),
-            Access::Write { paths } => format!("Change {}?", name_files(self.named(paths).0)),
+            Access::Read { paths } => format!("Read {}?", named(paths)),
+            Access::Write { paths } => {
+                format!("{} {}?", if self.is_new { "Create" } else { "Change" }, named(paths))
+            }
             Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
@@ -733,8 +741,8 @@ impl Permission {
         if self.is_risky() { Paper::Careful } else { Paper::Panel }
     }
 
-    /// Exactly what will run or change.
-    pub fn subject(&self, width: usize, out: &mut Vec<Line>) {
+    /// Exactly what will run or change. `known` is the folder that the window names already.
+    pub fn subject(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
         let quoted = |text: &str, language: Option<&'static Language>, out: &mut Vec<Line>| {
             let paper = self.paper();
             let fill = TEXT.on(paper);
@@ -747,7 +755,11 @@ impl Permission {
             }
         };
         match &self.access {
-            Access::Execute { command, .. } => quoted(command, Language::named("sh"), out),
+            Access::Execute { command, cwd, .. } => {
+                // Elsewhere the way back is part of what happens.
+                let known = known.filter(|known| cwd.as_os_str() == *known);
+                quoted(without_cd(command, known.unwrap_or_default()), Language::named("sh"), out);
+            }
             Access::Network { url } => quoted(url, None, out),
             Access::Read { paths } => {
                 let paths: Vec<_> =
@@ -839,11 +851,23 @@ fn is_the_same_on_a_mac(name: &Path, place: &Path) -> bool {
     place.strip_prefix("/private").is_ok_and(|rest| name.strip_prefix("/").is_ok_and(|name| name == rest))
 }
 
-fn name_files(paths: &[PathBuf]) -> String {
+/// Cells of a title that aren't the name of the file, and how much of a name stays in a narrow window.
+const LEAST_BESIDE: usize = 28;
+const LEAST_NAME: usize = 16;
+
+/// With its folder, because many files have the same name. The path of one outside the project is there in full or
+/// not at all: all of it stands under the title.
+fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
     match paths {
         [only] => {
-            let name = only.file_name().unwrap_or(only.as_os_str()).to_string_lossy();
-            text::exact(&name).into_owned()
+            let inside =
+                only.strip_prefix(root).ok().filter(|rest| !root.is_empty() && rest.file_name().is_some());
+            let name = text::exact(&inside.unwrap_or(only).to_string_lossy()).into_owned();
+            let room = width.saturating_sub(LEAST_BESIDE).max(LEAST_NAME);
+            let is_shown = inside.is_some() || text::width(&name) <= room;
+            let last = only.file_name().filter(|_| !is_shown).map(|name| name.to_string_lossy());
+            let name = last.map_or(name, |last| text::exact(&last).into_owned());
+            text::shorten_middle(&name, room).into_owned()
         }
         many => format!("{} files", many.len()),
     }
@@ -867,6 +891,22 @@ mod tests {
             destructive: false,
             may_free_edits: false,
             preview: None,
+            is_new: false,
+        }
+    }
+
+    #[test]
+    fn a_question_leaves_out_the_way_into_the_folder_that_stands_above_it() {
+        let question = run("r", "cd /work && make");
+        let shown = |known| {
+            let mut out = Vec::new();
+            question.subject(known, 80, &mut out);
+            out.iter().map(|line| line.text.trim_end().to_owned()).collect::<Vec<_>>().join("\n")
+        };
+        assert_eq!(shown(Some("/work")), "make");
+        // The shell stands somewhere else, or nobody has said where: then it is part of what happens.
+        for known in [Some("/work/shop"), None] {
+            assert_eq!(shown(known), "cd /work && make");
         }
     }
 
@@ -877,10 +917,10 @@ mod tests {
         let title = |name: &str, access: &Access| {
             let mut question = run("r", "");
             (question.call.name, question.access) = (name.into(), access.clone());
-            question.title(80, 0).text
+            question.title("/work", 80, 0).text
         };
-        assert!(title("Read", &Access::Read { paths: paths.clone() }).starts_with("Read a.rs? "));
-        assert!(title("Write", &Access::Write { paths: paths.clone() }).starts_with("Change a.rs? "));
+        assert!(title("Read", &Access::Read { paths: paths.clone() }).starts_with("Read /tmp/a.rs? "));
+        assert!(title("Write", &Access::Write { paths: paths.clone() }).starts_with("Change /tmp/a.rs? "));
     }
 
     /// The person reads where a yes really leads, for reading and for changing, and nothing that helps nobody.
@@ -1023,7 +1063,7 @@ mod tests {
         let mut questions = Questions::default();
         questions.ask(question);
         let shown = text(&questions.rows(60, 30));
-        assert!(shown.contains("Change a.rs?"), "{shown}");
+        assert!(shown.contains("Change /work/src/a.rs?"), "{shown}");
         assert!(shown.contains("    −  let a = 1;\n    +  let a = 2;\n"), "{shown}");
     }
 
@@ -1056,7 +1096,7 @@ mod tests {
     fn a_change_that_comes_later_has_to_be_read_again() {
         let mut questions = Questions::default();
         let diff = Diff::parse("a.rs", "@@ -7,3 +7,3 @@\n before\n-old\n+new\n after\n");
-        questions.preview("2".into(), diff.clone());
+        questions.preview("2".into(), diff.clone(), false);
         for id in ["1", "2"] {
             let access = Access::Write { paths: vec!["/work/a.rs".into()] };
             questions.ask(Permission { access, ..run(id, "") });
@@ -1065,7 +1105,7 @@ mod tests {
         assert!(questions.is_armed());
         // A frame with the old text is still on its way to the terminal.
         questions.draw();
-        questions.preview("1".into(), diff);
+        questions.preview("1".into(), diff, false);
         questions.drawn(1_000);
         questions.settle(9_000);
         assert!(!questions.is_armed());

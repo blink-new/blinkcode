@@ -54,7 +54,7 @@ async fn a_table_lines_up_while_it_is_written() {
     }
 }
 
-/// F-0609: folded, then whole.
+/// F-0609: folded, then whole on a page of its own, with one key.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folded_result_opens_and_is_complete() {
     let stage = Stage::new([]).await;
@@ -68,9 +68,6 @@ async fn a_folded_result_opens_and_is_complete() {
     let screen = terminal.wait_for("I read it.").unwrap();
     assert!(!screen.contains("row 30 of the file"), "folded\n{screen}");
     terminal.press(Key::Ctrl('o')).unwrap();
-    // The answer comes after it, and what the program says about the turn.
-    go_up_to(&terminal, "Read");
-    terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("row 60 of the file").unwrap();
     assert!((1..=60).all(|line| screen.contains(&format!("row {line} of the file"))), "{screen}");
 }
@@ -262,6 +259,7 @@ async fn foreign_text_goes_away_with_ctrl_l() {
 #[tokio::test(flavor = "multi_thread")]
 async fn model_and_effort_change_and_the_conversation_stays() {
     let stage = Stage::new([Reply::text("One."), Reply::text("Two."), Reply::text("Three.")]).await;
+    stage.has_models(&[(MODEL, 200_000), ("test/other", 200_000)]);
     let terminal = ready(&stage, &[]);
     say(&terminal, "first");
     terminal.wait_for("One.").unwrap();
@@ -279,7 +277,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/model test/other").unwrap();
     terminal.wait_for_marked("test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("other    ▸▸ Ask first on").unwrap();
+    terminal.wait_for("other  high    ▸▸ Ask first on").unwrap();
     say(&terminal, "third");
     terminal.wait_for("Three.").unwrap();
     let request = stage.asked().last().unwrap().clone();
@@ -336,23 +334,21 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     terminal.type_text("/status").unwrap();
     terminal.wait_for_marked("/status").unwrap();
     terminal.press(Key::Enter).unwrap();
-    let parts = [
-        env!("CARGO_PKG_VERSION"),
-        "test/model",
-        "low",
-        "Askfirst",
-        "BLINK_API_KEY",
-        "1allow,1deny",
-        "settings.json:",
-        "Thinkingsetin",
-    ];
+    let parts =
+        [env!("CARGO_PKG_VERSION"), "test/model", "low", "Askfirst", "BLINK_API_KEY", "blinkcode--resume"];
+    // The rest is one key away.
+    let more = ["1allow,1deny", "settings.json:", "Thinkingsetin"];
     // It opens at once, and what has to be read from files comes a moment later.
-    let is_whole = |screen: &str| {
-        // A long path goes over several rows, in the middle of a word.
-        let joined: String = screen.split_whitespace().collect();
-        parts.iter().all(|part| joined.contains(part))
+    let shows = |parts: &[&str]| {
+        terminal.wait_until(&format!("all of {parts:?}"), |screen| {
+            // A long path goes over several rows, in the middle of a word.
+            let joined: String = screen.split_whitespace().collect();
+            parts.iter().all(|part| joined.contains(part))
+        })
     };
-    let screen = terminal.wait_until(&format!("all of {parts:?}"), is_whole).unwrap();
+    let screen = shows(&parts).unwrap();
+    terminal.type_text("d").unwrap();
+    shows(&more).unwrap();
     assert!(!screen.contains("esc to stop"), "here Esc goes back\n{screen}");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("esc to stop").unwrap();
@@ -474,6 +470,7 @@ async fn the_changes_of_a_turn_a_commit_and_a_branch() {
         wait_for_the_end(&terminal);
     }
     stage.write("not-known.txt", "brand new\n");
+    stage.write(".env", "PORT=3000\nPASSWORD=nobody-reads-this\n");
     let view = |what: &str, title: &str| {
         terminal.type_text(&format!("/diff {what}")).unwrap();
         terminal.wait_for_marked(&format!("/diff {what}")).unwrap();
@@ -487,11 +484,56 @@ async fn the_changes_of_a_turn_a_commit_and_a_branch() {
     };
     let turn = view("turn 1", "Changed in turn 1: 1 file, +1 −1");
     assert!(turn.contains("+  ONE") && !turn.contains("b.txt"), "{turn}");
-    let commit = view("commit", "Changed since the last commit: 3 files, +3 −2");
+    let commit = view("commit", "Changed since the last commit: 4 files, +3 −2");
     assert!(commit.contains("+  brand new") && commit.contains("+  changed"), "{commit}");
     assert!(!commit.contains("on-branch.txt"), "{commit}");
-    let branch = view("branch", "Changed on this branch: 4 files, +4 −2");
+    assert!(commit.contains(".env") && !commit.contains("nobody-reads-this"), "{commit}");
+    let branch = view("branch", "Changed on this branch: 5 files, +4 −2");
     assert!(branch.contains("on-branch.txt") && branch.contains("+  ONE"), "{branch}");
+}
+
+/// The head counts what `/diff` shows, also after a command: a commit takes the number away.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_head_and_the_page_of_changes_say_the_same() {
+    let stage = Stage::apart().await;
+    let git = "git -c user.name=t -c user.email=t@example.com";
+    stage.write("a.txt", "one\n");
+    let set_up = format!("git init -q -b main . && git add a.txt && {git} commit -qm start");
+    let done =
+        std::process::Command::new("sh").args(["-c", &set_up]).current_dir(stage.project.path()).status();
+    assert!(done.unwrap().success());
+    let path = stage.project.path().join("a.txt");
+    let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+    let commit = json!({"command": format!("{git} commit -qam more")});
+    for calls in [&[("r1", "Read", json!({"file_path": path}))][..], &[("e1", "Edit", edit)]] {
+        stage.model.push(Reply::tool_calls(calls));
+    }
+    stage.model.push(Reply::text("It is changed."));
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", commit)]));
+    stage.model.push(Reply::text("It is committed."));
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let head = |screen: &str| screen.lines().take(3).collect::<String>();
+    say(&terminal, "change it");
+    terminal.wait_for("It is changed.").unwrap();
+    wait_for_the_end(&terminal);
+    let counts = |screen: &str| head(screen).contains("1 file changed  +1 −1   /diff  /undo");
+    terminal.wait_until("the head to count the change", counts).unwrap();
+    // One that Git doesn't know stands on the page, so it counts here as well.
+    stage.write("new.txt", "a\nb\n");
+    say(&terminal, "commit it");
+    terminal.wait_for("It is committed.").unwrap();
+    wait_for_the_end(&terminal);
+    let counts = |screen: &str| head(screen).contains("1 file changed  +2") && !head(screen).contains("−1");
+    terminal.wait_until("only the new file to be left", counts).unwrap();
+    // What the turn before did stands in its receipt again.
+    terminal.wait_for("/undo").unwrap();
+    std::fs::remove_file(stage.project.path().join("new.txt")).unwrap();
+    terminal.type_text("!true").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_quiet = |screen: &str| !head(screen).contains("changed");
+    terminal.wait_until("nothing to be left", is_quiet).unwrap();
 }
 
 /// F-0577: one press doesn't end it. Afterwards the terminal is as it was, and the line that is
@@ -568,8 +610,10 @@ async fn every_block_is_reached_and_copied_with_the_keyboard() {
         let codes = seen.split("\x1b]52;c;").skip(1);
         codes.map(|code| decoded(&code[..code.find(['\x07', '\x1b']).unwrap()])).collect::<Vec<_>>()
     };
-    terminal.press(Key::Ctrl('o')).unwrap();
+    say(&terminal, "/search");
     terminal.wait_for("▸").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("{ } prompts").unwrap();
     // To the start, then block by block to the end, each one copied.
     terminal.type_text("g").unwrap();
     for block in 0..8 {
@@ -645,7 +689,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
     terminal.wait_for("An answer.").unwrap();
     wait_for_the_end(&terminal);
     let screens: [(&[u8], &str); 14] = [
-        (b"?", "Run a command yourself"),
+        (b"?", "run a command"),
         (b"\x10", "/help"),
         (b"\x12", "hello"),
         (b"\x14", "agents"),
@@ -653,9 +697,9 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
         (b"\x1b[112;3u", "context"),
         (b"\x1b[116;3u", "For hard problems"),
         (b"/theme ", "auto"),
-        (b"/mode ", "Asks before it writes"),
+        (b"/mode ", "Asks before edits"),
         (b"/resume ", "/resume"),
-        (b"/usage\r", "Written by the model"),
+        (b"/usage\r", "Last 7 days"),
         (b"/status\r", "This session"),
         (b"/trust\r", "nothing that waits"),
         (b"/diff turn\r", "Nothing changed"),
@@ -765,6 +809,8 @@ async fn agents_are_watched_told_and_stopped() {
     terminal.type_text("printer").unwrap();
     terminal.wait_until("only the one that fits", |screen| !screen.contains("the parser")).unwrap();
     terminal.press(Key::Enter).unwrap();
+    // Its first words stand in the list too, so they don't say that it is open.
+    terminal.wait_for("esc goes back").unwrap();
     terminal.wait_for("I look at the printer.").unwrap();
     assert!(!terminal.screen().contains("my draft"), "each has a prompt of its own");
     say(&terminal, "be brief");
@@ -786,6 +832,34 @@ async fn agents_are_watched_told_and_stopped() {
     }
     terminal.wait_for("1 agent ").unwrap();
     terminal.wait_for_marked("my draft").unwrap();
+}
+
+/// Over a slow line Enter and the words behind it come in one piece. That is no paste for the prompt behind
+/// the list: the agent opens, and the words are for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_and_words_in_one_piece_open_the_agent_and_stand_in_its_prompt() {
+    let stage = Stage::new([]).await;
+    let task = json!({"description": "the printer", "prompt": "Work on it.", "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("c1", "Task", task)]));
+    let long = Reply::text(&format!("I look at the printer. {}", "word ".repeat(2_000)));
+    stage.model.answer_to("Work on it.", long.with_pause(Duration::from_millis(50)));
+    stage.model.push(Reply::text("It is at work."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "go");
+    terminal.wait_for("It is at work.").unwrap();
+    terminal.type_text("my draft").unwrap();
+    terminal.wait_for_marked("my draft").unwrap();
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("the printer").unwrap();
+    terminal.type_text("print").unwrap();
+    terminal.wait_for("Filter  print").unwrap();
+
+    terminal.send(b"\rbe brief").unwrap();
+    terminal.wait_for("esc goes back").unwrap();
+    terminal.wait_for_marked("be brief").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_for_marked("my draft").unwrap();
+    assert!(!screen.contains("be brief"), "{screen}");
 }
 
 /// F-0633: 200 agents, of which as many ask as may work at once. Tab goes to each question in

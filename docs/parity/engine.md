@@ -100,9 +100,9 @@ How to read this list: [parity.md](../parity.md).
 | F-0266 | A session in the background works in a copy, so that it doesn't disturb your files | Your folder is unchanged after its run | common | CC-560 CC-845 |
 | F-0267 | Start a plain command in the background and find it in the same list | Its output can be read there | niche | CC-065 CC-841 |
 | F-0268 | Sessions on this computer can send each other a message, which never counts as your yes | The text of one is in the next request of the other, marked with its sender | niche | CC-238 CC-362 CC-422 CC-860 CC-862 CC-1203 CC-1204 |
-| F-0269 | Give a goal with `/goal`: the agent goes on until it is proved, impossible, or the limit is reached | With one failing test it goes on; with a goal nobody can reach it stops and says why; it never passes the budget | common | CC-224 CC-859 CC-1179 CX-094 CX-136 OC-060 AG-057 |
-| F-0270 | Repeat a prompt every few minutes with `/loop`, or when the agent thinks it is time | `/loop 1m say hi` starts one turn each minute, and Esc ends it; without a time the agent names the next one | core | CC-223 CC-857 CC-1188 CX-095 |
-| F-0271 | Plan a prompt for a time or at fixed times in this session | A single one runs once and is gone; after a resume the others are still there | common | CC-286 CC-858 CC-1095 AG-055 |
+| F-0269 | Give a goal with `/goal`: the agent goes on until it is proved, impossible, or the limit is reached | With one failing test it goes on; with a goal nobody can reach it stops and says why; it never passes the budget; on the screen a row shows how far it is, and Esc lets it rest | common | CC-224 CC-859 CC-1179 CX-094 CX-136 OC-060 AG-057 |
+| F-0270 | Repeat a prompt every few minutes with `/loop`, or when the agent thinks it is time | `/loop 1m say hi` starts one turn each minute, and Esc ends it, on the screen too while it waits; without a time the agent names the next one | core | CC-223 CC-857 CC-1188 CX-095 |
+| F-0271 | Plan a prompt for a time or at fixed times in this session | A single one runs once and is gone; after a resume the others are still there; `/schedule` on the screen lists them and takes one away | common | CC-286 CC-858 CC-1095 AG-055 |
 | F-0272 | Run a prompt at fixed times without an open session, with rights you gave it once | A job of one minute runs twice in two minutes, and does nothing it wasn't allowed | niche | OC-080 AG-056 |
 
 ## Worktrees and Git

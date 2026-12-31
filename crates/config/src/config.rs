@@ -215,6 +215,13 @@ impl Config {
         &self.options.paths
     }
 
+    /// The script that a hook starts with, when nothing is there. For somebody who asks; nothing is run.
+    pub fn missing_script(&self, hook: &Hook) -> Option<PathBuf> {
+        let line = crate::runs::lines_of_hook(&hook.handler).pop()?;
+        let plugin = hook.plugin.as_ref().map(|(_, folder)| folder.as_path());
+        crate::runs::missing(&line, &self.project, plugin, self.paths().home.as_deref())
+    }
+
     pub fn project(&self) -> &Project {
         &self.project
     }
@@ -350,6 +357,10 @@ impl Config {
         self.origin_at(&key.split('.').collect::<Vec<_>>())
     }
 
+    pub(crate) fn value_at(&self, key: &str) -> Option<Value> {
+        self.merged.at(&key.split('.').collect::<Vec<_>>()).map(Node::to_value)
+    }
+
     pub(crate) fn text_of(&self, origin: &Origin) -> Option<&str> {
         let is_it = |source: &&Source| source.level == origin.level && source.file == origin.file;
         self.sources.iter().find(is_it).map(|source| &*source.text)
@@ -364,6 +375,14 @@ impl Config {
             Some(source) => Origin { level: source.level, file: source.file.clone(), line: node.line },
             None => Origin::default(),
         }
+    }
+
+    /// What our own files set. Somebody who set up another program didn't ask us for anything.
+    pub(crate) fn set_for_us(&self) -> Vec<Value> {
+        let ours = self.sources.iter().filter(|source| {
+            source.file.parent().and_then(Path::file_name).is_none_or(|folder| folder != ".claude")
+        });
+        ours.map(|source| source.node.to_value()).collect()
     }
 
     /// The keys a level sets, by file. Rules and the policy have words of their own.

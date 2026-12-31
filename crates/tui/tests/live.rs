@@ -197,10 +197,16 @@ fn a_theme_is_seen_before_it_is_chosen() {
     assert!(paints_dark(&terminal.raw_output()) > 0, "seen while it is only marked");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("the list to close", |screen| !screen.marks("dark")).unwrap();
+    // Esc took it back, and it stays like that.
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     let before = paints_dark(&terminal.raw_output());
-    terminal.type_text("dark").unwrap();
+    terminal.type_text("x").unwrap();
+    terminal.wait_for_marked("x").unwrap();
+    assert_eq!(paints_dark(&terminal.raw_output()), before, "nothing is dark any more");
+    terminal.press(Key::Backspace).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/theme dark").unwrap();
     terminal.wait_for_marked("/theme dark").unwrap();
-    assert_eq!(paints_dark(&terminal.raw_output()), before, "Esc took it back");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("dark, from now on").unwrap();
     assert!(paints_dark(&terminal.raw_output()) > before);
@@ -288,7 +294,7 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
     assert_eq!(played.commands(2)[1], serde_json::json!({"type": "set_effort", "effort": "max"}));
 
     terminal.type_text("/model my-own/model").unwrap();
-    terminal.wait_for("Nothing known fits").unwrap();
+    terminal.wait_for("No model fits").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(3)[2]["model"], "my-own/model");
 }

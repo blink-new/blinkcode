@@ -237,7 +237,7 @@ fn a_frame_allocates_and_writes_little() {
 mod live {
     use std::{fs, thread};
 
-    use blinkcode_testkit::{Answers, Key as TerminalKey, Terminal, TerminalOptions, look::is_idle};
+    use blinkcode_testkit::{Answers, Terminal, TerminalOptions, look::is_idle};
 
     use super::*;
 
@@ -347,7 +347,7 @@ mod live {
         let held = line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1_000;
         println!("memory, idle: {held} MB, limit 40 MB");
         assert!(held < 40, "{line}");
-        terminal.press(TerminalKey::Ctrl('c')).unwrap();
+        terminal.press(blinkcode_testkit::Key::Ctrl('c')).unwrap();
         terminal.wait_for("ctrl+c again leaves").unwrap();
     }
 }

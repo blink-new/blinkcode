@@ -74,7 +74,8 @@ settings! {
         language "language": Option<String> = Replace, Anyone;
         /// Lines added to commits and pull requests.
         attribution "attribution": Attribution = Join, Anyone;
-        /// Tell the model how to write commits and pull requests.
+        /// Show the model your latest commits as an example, and the line to end one with. On unless
+        /// you switch it off.
         git_instructions "gitInstructions": Option<bool> = Replace, Anyone;
 
         /// Limits on what is spent. The smallest limit of all levels counts.
@@ -89,8 +90,6 @@ settings! {
         sessions "sessions": Sessions = Join, Person;
         /// How Git worktrees are made.
         worktree "worktree": Worktree = Join, Trusted;
-        /// Where plans are saved, relative to the project.
-        plans_directory "plansDirectory": Option<String> = Replace, Trusted;
 
         /// How the screen looks and behaves.
         screen "screen": Screen = Join, Person;
@@ -310,7 +309,8 @@ settings! {
         timeout_ms "timeoutMs": Option<u64> = Replace, Trusted;
         /// How many characters of output the model gets.
         max_output "maxOutput": Option<u64> = Replace, Anyone;
-        /// The shell for commands you type.
+        /// The shell for commands you type after `!`: `bash`, `zsh`, `sh`, or another that reads their
+        /// language.
         shell "shell": Option<String> = Replace, Person;
     }
 
@@ -482,16 +482,10 @@ settings! {
         view "view": Option<View> = Replace, Person;
         /// Hold everything still.
         reduced_motion "reducedMotion": Option<bool> = Replace, Person;
-        /// Plain output for a screen reader.
+        /// Start with plain lines for a screen reader, as `--plain` does.
         screen_reader "screenReader": Option<bool> = Replace, Person;
-        /// Show the model's thinking.
-        reasoning "reasoning": Option<bool> = Replace, Person;
         /// Show all the time what each answer and the session cost. `/usage` always says it.
         cost "cost": Option<bool> = Replace, Person;
-        /// Color code.
-        syntax_colors "syntaxColors": Option<bool> = Replace, Person;
-        /// Follow new text to the bottom.
-        auto_scroll "autoScroll": Option<bool> = Replace, Person;
         /// Use the mouse. Off leaves it to the terminal, for marking text its own way.
         mouse "mouse": Option<bool> = Replace, Person;
         /// Copy text when it is selected with the mouse.
@@ -500,20 +494,10 @@ settings! {
         prose_width "proseWidth": Option<u64> = Replace, Person;
         /// Tell you when a turn ends or a question waits: auto, bell, desktop or off.
         notify "notify": Option<Notify> = Replace, Person;
-        /// Show tips while the agent works.
-        tips "tips": Option<bool> = Replace, Person;
-        /// Your own words for working, such as `Baking`.
-        working_words "workingWords": Vec<String> = Replace, Person;
-        /// Show how long a turn took.
-        turn_time "turnTime": Option<bool> = Replace, Person;
-        /// Name the terminal's window after the session.
+        /// Name the terminal's window after the folder, and say there when you are needed.
         terminal_title "terminalTitle": Option<bool> = Replace, Person;
-        /// Suggest what to type next.
-        suggestions "suggestions": Option<bool> = Replace, Person;
-        /// Leave files that Git ignores out of the `@` list.
+        /// Leave files that Git ignores out of the `@` list. On unless you switch it off.
         respect_gitignore "respectGitignore": Option<bool> = Replace, Person;
-        /// The time in the program: auto, 12-hour or 24-hour.
-        time_format "timeFormat": Option<TimeFormat> = Replace, Person;
     }
 
     /// The line under the prompt: ready parts, or a command that prints it.
@@ -623,14 +607,6 @@ words! {
         Bell = "bell",
         Desktop = "desktop",
         Off = "off",
-    }
-
-    /// How times are written.
-    pub enum TimeFormat {
-        #[default]
-        Auto = "auto",
-        Hours12 = "12-hour",
-        Hours24 = "24-hour",
     }
 
     /// Which versions to follow.

@@ -1,0 +1,16 @@
+### Added
+
+- `ctrl+o` opens all of what is cut short on a page: the arrows scroll, long lines go on in the next row, `/` finds words and counts every place, and Esc closes it.
+- `/search` goes through the whole conversation.
+- `/agents` shows the agents that you have written, and ours.
+- "↓ end" at the right says that you have scrolled up. A click on it goes to the end.
+
+### Changed
+
+- A small change stays open when its turn is over.
+- What the model thought goes when the next step comes. `/view verbose` keeps it.
+- Esc closes the list of agents, whatever was typed in it.
+- `?` shows the keys in columns, those that matter most first. `/help` has all of them.
+- The clock of a turn rests while a question waits for you.
+- A question about a file names its folder too.
+- In a narrow window the name of a model loses its end, not its beginning.

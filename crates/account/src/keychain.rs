@@ -30,12 +30,18 @@ impl SystemKeychain {
         let store = windows_native_keyring_store::Store::new();
         #[cfg(not(windows))]
         let store = zbus_secret_service_keyring_store::Store::new();
-        let store: Arc<keyring_core::CredentialStore> = store.map_err(words)?;
+        let store: Arc<keyring_core::CredentialStore> = store.map_err(Self::why)?;
         keyring_core::Entry::new_in_store(&store, "blinkcode", account).map_err(words)
     }
 }
 
 impl SystemKeychain {
+    /// Most servers have no keychain, and what the system says about that is for nobody.
+    #[cfg(not(target_os = "macos"))]
+    fn why(error: keyring_core::Error) -> String {
+        if Self.is_there() { words(error) } else { "this computer has none".into() }
+    }
+
     /// Whether this computer has one, locked or not. Most servers have none. May block.
     pub fn is_there(self) -> bool {
         #[cfg(all(unix, not(target_os = "macos")))]

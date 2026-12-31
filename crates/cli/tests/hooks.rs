@@ -4,9 +4,9 @@
 
 mod support;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Key, Reply, look::is_idle};
 use serde_json::{Value, json};
-use support::*;
+use support::{person::*, *};
 
 /// A hook that keeps what it is told in the home folder, and then does `then`.
 fn saving(event: &str, then: &str) -> Value {
@@ -312,4 +312,38 @@ async fn a_new_hook_counts_at_once() {
     }
     talk.finish().await;
     assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// F-0290: what hooks tell the model is between the two. The row of a command that failed shows what the
+/// command said, and the words of the hooks stand only where somebody asks for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_to_the_model_are_not_in_the_conversation() {
+    let fails = Reply::tool_calls(&[("c1", "Bash", json!({"command": "echo no such door; exit 3"}))]);
+    let stage = Stage::new([fails, Reply::text("It is closed.")]).await;
+    let adds = json!({"hookSpecificOutput": {"additionalContext": "Look at the window."}});
+    let settings = json!({"hooks": {
+        "SessionStart": [{"hooks": [command("echo 'Branch: main.'")]}],
+        "PostToolUseFailure": [{"hooks": [command(&format!("echo '{adds}'"))]}],
+    }});
+    let terminal = open(&stage, &["--permission-mode", "bypass", "--settings", &settings.to_string()], &[]);
+    terminal.wait_until("the prompt", is_idle).unwrap();
+    say(&terminal, "open the door");
+    terminal.wait_for("It is closed.").unwrap();
+    let screen = terminal.wait_until("the turn to end", is_idle).unwrap();
+    let sent = stage.asked()[1].to_string();
+    assert!(sent.contains("Branch: main.") && sent.contains("Look at the window."), "{sent}");
+    let is_quiet =
+        |screen: &str| !screen.contains("Branch: main.") && !screen.contains("Look at the window.");
+    assert!(screen.contains("no such door") && is_quiet(&screen), "{screen}");
+    // Opening everything there is changes nothing about it.
+    terminal.press(Key::Ctrl('o')).unwrap();
+    go_up_to(&terminal, "open the door");
+    terminal.press(Key::Enter).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    say(&terminal, "/hooks");
+    let screen = terminal.wait_for("What the model was told beside your words").unwrap();
+    assert!(!is_quiet(&screen), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_until("the page to close", is_idle).unwrap();
+    assert!(is_quiet(&screen), "{screen}");
 }

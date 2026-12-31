@@ -1,7 +1,7 @@
 //! The mouse chooses what the keys can choose.
 
 use super::*;
-use crate::{areas::Hit, input::Mouse};
+use crate::{areas::Hit, find::Find, input::Mouse};
 
 /// Two presses this close together are one gesture, and not a second thought.
 const DOUBLE_MS: u64 = 400;
@@ -42,6 +42,8 @@ impl App {
             Hit::Agents => self.open_agents(),
             Hit::Key(key) => self.known_key(key),
             Hit::Address(address) => self.effects.push(Effect::Open(address)),
+            Hit::Call(item) => self.open_call(item, Find::default()),
+            Hit::Newest => self.transcript.go_to_end(),
             Hit::Undo => self.commands.push(Command::PlanRewind { to_event: None }),
             Hit::List(command) if self.questions.is_empty() => self.type_command(command),
             Hit::Run(command) if self.questions.is_empty() => drop(self.run_command(command)),

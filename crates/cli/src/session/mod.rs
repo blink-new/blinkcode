@@ -51,12 +51,14 @@ use tempfile::TempDir;
 use crate::{exit::Exit, headless::args::RunArgs, out};
 pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
+pub use extensions::moment;
 pub use facts::{needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 use live::Headline;
 pub use live::{Live, said as problems};
 pub use own_providers::other_provider;
+pub use parts::look_for_new;
 use provider::connect;
 pub use rules::refuses;
 pub use walls::Held;
@@ -159,8 +161,8 @@ pub struct Assembled {
     pub held: Vec<HeldBack>,
     /// Skills and the person's own commands.
     pub skills: Vec<Skill>,
-    /// The hooks that count: the moment, and what runs then.
-    pub hooks: Vec<(String, String)>,
+    /// The kinds of agents, those of the person and ours, each with what it is for.
+    pub kinds: [Vec<(String, String)>; 2],
     pub handles: Handles,
 }
 
@@ -172,9 +174,9 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { cli, notes, saved, config, live, waits, found, provider, .. } = ground;
+    let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
     notes.give_to(&live);
-    let hooks = extensions::in_words(&config, &found, cli.bare);
+    let kinds = extensions::kinds(&options.agents.definitions);
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
@@ -185,7 +187,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         live,
         held: waits,
         skills: found.skills().to_vec(),
-        hooks,
+        kinds,
         handles,
     })
 }

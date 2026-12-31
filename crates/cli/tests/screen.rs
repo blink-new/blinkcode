@@ -173,8 +173,11 @@ async fn a_yes_to_a_file_outside_the_project_counts_once() {
     terminal.wait_for("enter").unwrap();
     assert_eq!(text(), "two\n", "the yes counted: {}", terminal.screen());
     terminal.press(Key::Escape).unwrap();
-    yes("Change new.txt?");
-    terminal.wait_for("All tried.").unwrap();
+    yes("Create new.txt?");
+    let screen = terminal.wait_for("All tried.").unwrap();
+    // A no is nothing that went wrong, and what the model hears about it isn't for the person.
+    assert!(screen.contains("declined") && !screen.contains("failed"), "{screen}");
+    assert!(!screen.contains("said no"), "{screen}");
     assert_eq!(text(), "two\n", "a no changes nothing");
     assert_eq!(std::fs::read_to_string(file.with_file_name("new.txt")).unwrap(), "new\n");
 
@@ -231,6 +234,28 @@ async fn undo_gives_the_file_and_the_prompt_back_and_redo_returns() {
     terminal.wait_for("Fixed.").unwrap();
     assert_eq!(stage.read("greeting.txt"), "hello world\n");
     assert_eq!(leave(terminal), 0);
+}
+
+/// Our own folders lie in the project, and undo speaks only of what the command did.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_never_offers_the_programs_own_files() {
+    let stage = Stage::new([]).await;
+    let command = json!({"command": "echo apples > groceries.txt; mkdir -p .cache/theirs"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", command)]));
+    stage.model.push(Reply::text("Written."));
+    let own = stage.project.path().join(".local/share/blinkcode");
+    let cache = stage.project.path().join(".cache");
+    let more = [("BLINKCODE_HOME", own.to_str().unwrap()), ("XDG_CACHE_HOME", cache.to_str().unwrap())];
+    let terminal = open(&stage, &["--permission-mode", "bypassPermissions"], &more);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "a list of groceries");
+    terminal.wait_for("Written.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Leave everything as it is").unwrap();
+    assert!(screen.contains("groceries.txt") && screen.contains("nothing is lost"), "{screen}");
+    assert!(!screen.contains("blinkcode"), "{screen}");
 }
 
 /// F-0018: it works in the folder that was named, wherever it was started.
@@ -294,6 +319,119 @@ async fn a_session_goes_on_after_a_restart() {
     let asked = stage.asked().last().unwrap().to_string();
     assert!(asked.contains("The answer is 42.") && asked.contains("say it again"), "{asked}");
     assert_eq!(leave(second), 0);
+}
+
+/// Words that fit no session leave the person where they are, and the real one shows what was said in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_goes_only_to_a_session_that_is_there() {
+    let stage = Stage::new([Reply::text("Apples are red."), Reply::text("Pears are green.")]).await;
+    let id = "0198f0a0-0000-7000-8000-000000000007";
+    let first = open(&stage, &["--session-id", id, "about apples"], &[]);
+    first.wait_for("Apples are red.").unwrap();
+    first.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(leave(first), 0);
+
+    let terminal = open(&stage, &["about pears"], &[]);
+    terminal.wait_for("Pears are green.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    say(&terminal, "/resume zzz nothing like this");
+    let screen = terminal.wait_for("No session is called “zzz nothing like this”").unwrap();
+    assert!(screen.contains("Pears are green."), "{screen}");
+
+    // The list has the other one and not the one on the screen, and says nothing about money.
+    terminal.type_text("/resume ").unwrap();
+    let screen = terminal.wait_for("just now").unwrap();
+    assert!(screen.marks("about apples") && screen.contains("just now   1 prompt"), "{screen}");
+    assert!(!screen.contains('$'), "{screen}");
+    assert_eq!(screen.matches("just now").count(), 1, "{screen}");
+    terminal.press(Key::Enter).unwrap();
+    let screen = terminal.wait_for("Apples are red.").unwrap();
+    assert!(screen.marks("about apples") && !screen.contains("Pears"), "{screen}");
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// `/fork` goes on in a copy, `/rename` gives it a name, and by its name it is found again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_copied_and_named_at_the_screen() {
+    let replies = ["Apples are red.", "Pears are green.", "Plums are blue."].map(Reply::text);
+    let stage = Stage::new(replies).await;
+    let id = "0198f0a0-0000-7000-8000-000000000010";
+    let terminal = open(&stage, &["--session-id", id], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "/fork");
+    terminal.wait_for("Nothing was said yet, so there is nothing to copy").unwrap();
+    let ask = |prompt: &str, answer: &str| {
+        say(&terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    };
+    ask("about apples", "Apples are red.");
+    say(&terminal, "/rename all the fruit");
+    terminal.wait_for("It is called “all the fruit” now").unwrap();
+    say(&terminal, "/fork");
+    let is_copy = |screen: &str| screen.contains("Apples are red.") && !screen.contains("/fork");
+    terminal.wait_until("the copy to be there", is_copy).unwrap();
+    ask("about pears", "Pears are green.");
+
+    // The first one has only what was said in it.
+    say(&terminal, "/resume all the fruit");
+    let is_first = |screen: &str| screen.contains("Apples are red.") && !screen.contains("Pears are green.");
+    terminal.wait_until("the first session to be there", is_first).unwrap();
+    ask("about plums", "Plums are blue.");
+    let asked = stage.asked();
+    let (copy, first) = (asked[1].to_string(), asked[2].to_string());
+    assert!(copy.contains("Apples are red.") && copy.contains("about pears"), "{copy}");
+    assert!(first.contains("Apples are red.") && !first.contains("about pears"), "{first}");
+}
+
+/// Whatever there is to say about the set-up stands in one line, so the conversation is what the person sees.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_list_of_notes_does_not_hide_the_conversation() {
+    let stage = Stage::new([Reply::text("Apples are red."), Reply::text("Pears are green.")]).await;
+    let wrong: serde_json::Map<_, _> = (0..30).map(|n| (format!("wrong{n}"), json!(1))).collect();
+    let settings = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(settings, json!(wrong).to_string()).unwrap();
+    let id = "0198f0a0-0000-7000-8000-000000000008";
+    assert_eq!(stage.run(&["-p", "about apples", "--session-id", id]).await.code, Some(0));
+
+    let terminal = open(&stage, &["about pears"], &[]);
+    terminal.wait_for("Pears are green.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    say(&terminal, &format!("/resume {id}"));
+    let screen = terminal.wait_for("Apples are red.").unwrap();
+    let note = screen.find("30 notes about your set-up").unwrap();
+    assert!(note < screen.find("about apples").unwrap(), "what was said last stands last: {screen}");
+    assert!(!screen.contains("wrong1"), "{screen}");
+}
+
+/// No screen opens for a session that isn't there: one line says it, and the shell goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_earlier_session_nothing_opens() {
+    let stage = Stage::new([]).await;
+    for (args, says) in [
+        (&["-c"][..], "There is no session in this folder to go on with. `blinkcode` begins a new one."),
+        (&["--resume", "nothing like this"], "No session is called “nothing like this”."),
+    ] {
+        let mut terminal = open(&stage, args, &[]);
+        assert_eq!(terminal.wait_for_exit().unwrap(), 2);
+        wait_for_words(&terminal, says);
+    }
+}
+
+/// Whatever else keeps a session from beginning stands on a screen that is whole, and Ctrl+C gets out of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_does_not_begin_can_be_left() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let id = "0198f0a0-0000-7000-8000-000000000009";
+    assert_eq!(stage.run(&["-p", "hello", "--session-id", id]).await.code, Some(0));
+    let mut terminal = open(&stage, &["--session-id", id], &[]);
+    wait_for_words(&terminal, "exists already");
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    assert_ne!(terminal.wait_for_exit().unwrap(), 0);
 }
 
 /// Nobody is signed in and nobody wants to be: the exit code says it to scripts.
@@ -527,6 +665,15 @@ async fn effort_and_thinking_change_with_the_next_request() {
     };
     let stage = Stage::new([think("The first."), Reply::text("At once."), think("The third.")]).await;
     let glm = "zai/glm-5.4";
+    let row = |id: &str, levels: &[&str]| {
+        json!({"id": id, "type": "language", "context_window": 200_000, "supported_parameters": ["tools"],
+            "reasoning_options": [{"type": "effort", "values": levels}]})
+    };
+    let rows = [
+        row(glm, &["low", "high", "max"]),
+        row("deepseek/deepseek-v4.1-flash-1214", &["none", "low", "high", "max"]),
+    ];
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": rows})));
     let terminal = open(&stage, &["--model", glm], &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     // Text that follows Enter at once is a paste, so each command has to be gone first.

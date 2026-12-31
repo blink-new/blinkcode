@@ -98,8 +98,14 @@ impl State {
         let text = out::short(&note.text);
         if note.speaks_up {
             self.news.push(text);
-        } else if !self.set_up.iter().any(|known| known.text == text) {
-            self.set_up.push(Waiting { text, is_counted: false });
+        } else {
+            self.keep(text, false);
+        }
+    }
+
+    fn keep(&mut self, text: String, is_counted: bool) {
+        if !self.set_up.iter().any(|known| known.text == text) {
+            self.set_up.push(Waiting { text, is_counted });
         }
     }
 }
@@ -208,10 +214,10 @@ impl Live {
     }
 
     /// Keeps a note about the person's set-up until they ask. False without a screen, where nobody
-    /// can ask.
-    pub fn keeps(&self, text: &str) -> bool {
+    /// can ask. One that a line on the screen has named isn't counted there again.
+    pub fn keeps(&self, text: &str, is_named: bool) -> bool {
         if self.has_screen {
-            self.take(Note { text: text.to_owned(), speaks_up: false });
+            self.state().keep(out::short(text), is_named);
         }
         self.has_screen
     }
@@ -301,8 +307,8 @@ mod tests {
             managed: Vec::new(),
         };
         let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap(), true);
-        let one = |text: &str| assert!(live.keeps(text));
-        assert!(live.news().is_empty());
+        let one = |text: &str| assert!(live.keeps(text, false));
+        assert!(live.keeps("named", true) && live.news().is_empty(), "a line speaks of it already");
         one("a");
         one("a");
         one("b");
@@ -310,7 +316,7 @@ mod tests {
         assert_eq!(live.news(), ["This is off.", "2 notes about your set-up · /doctor"]);
         one("c");
         assert!(live.news().is_empty(), "once is enough");
-        assert_eq!(live.set_up(), ["a", "b", "c"]);
+        assert_eq!(live.set_up(), ["named", "a", "b", "c"]);
 
         let offer = |tools: &[&'static str]| Offer { count: 15, tools: tools.to_vec() };
         let first = |settings: &[&'static str], servers: Option<Offer>, others: usize| {
@@ -350,10 +356,10 @@ mod tests {
         std::fs::write(&file, r#"{"modle": "x"}"#).unwrap();
         live.now();
         assert_eq!(live.news(), ["2 notes about your set-up · /doctor"], "c was never counted");
-        assert!(live.set_up()[3].contains("Did you mean `model`?"));
+        assert!(live.set_up()[4].contains("Did you mean `model`?"));
         std::fs::write(&file, "{ }").unwrap();
         live.now();
-        assert_eq!((live.news().len(), live.set_up().len()), (0, 3), "it is mended");
+        assert_eq!((live.news().len(), live.set_up().len()), (0, 4), "it is mended");
         std::fs::write(&file, r#"{"permissions": {"dny": 1}, "sandbox": {"what": 1}}"#).unwrap();
         live.now();
         assert!(live.news().iter().any(|text| text.contains("`what` isn't a setting")), "it speaks up");
