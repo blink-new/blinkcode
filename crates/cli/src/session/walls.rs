@@ -84,7 +84,8 @@ impl Walls {
         let repository = repository_of(project);
         folders.extend(repository.clone());
         folders.extend(settings.writable.iter().map(place));
-        let folders = folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect();
+        let folders: Vec<PathBuf> =
+            folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect();
         let mut hidden: Vec<PathBuf> = settings.unreadable.iter().map(place).collect();
         hidden.push(config.paths().data.clone());
         // Keys of other providers, as text, where there is no keychain.
