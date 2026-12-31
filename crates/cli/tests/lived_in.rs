@@ -157,7 +157,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     say(terminal, "/context");
     let screen = terminal.wait_for("Your own set-up adds about").unwrap();
     let text = in_one_line(&screen);
-    assert!(text.contains("~/.claude/CLAUDE.md") && text.contains("the list of skills"), "{screen}");
+    assert!(text.contains("~/.claude/CLAUDE.md") && text.contains("names of your skills"), "{screen}");
     close_the_page(terminal);
     say(terminal, "/doctor");
     let screen = terminal.wait_for("no such notifier").unwrap();

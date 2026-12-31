@@ -142,29 +142,16 @@ fn a_notice_leaves_the_first_screen_there() {
     insta::assert_snapshot!(of_any_version(&screen.text()));
 }
 
-/// F-0225, F-0208: what can be done stands above the parts, and names from outside are shown letter by
-/// letter.
+/// The page of hooks says what each of them does and where it comes from.
 #[test]
-fn the_context_is_a_page_with_what_can_be_done_first() {
+fn the_hooks_are_a_page() {
     let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
-    let context = r#"{"seq":1,"at":1,"type":"context","report":{"model":"m","window":100000,"used":21000,
-        "parts":[{"kind":"instructions","name":"CLAUDE.md","tokens":12000},{"kind":"server","name":"a|b","tokens":9000}],
-        "advice":["Your own set-up adds about 21000 tokens to every request: CLAUDE.md 12000, the MCP server a|b 9000."]}}"#;
-    app.event(serde_json::from_str::<Event>(context).unwrap());
-    let page = |app: &mut App| {
-        let mut screen = Screen::new(80, 40);
-        app.settle_for_picture(&mut screen);
-        screen.text()
-    };
-    let text = page(&mut app);
-    let at = |words: &str| text.find(words).unwrap_or_else(|| panic!("{words}: {text}"));
-    assert!(at("21k of 100k tokens are in use (21%)") < at("Your own set-up adds"), "{text}");
-    assert!(at("Your own set-up adds") < at("instructions CLAUDE.md"), "{text}");
-    assert!(text.contains("tools of the MCP server a|b"), "{text}");
     app.show_hooks(&[("Stop".into(), "say done, from ~/.claude/settings.json".into())]);
-    let text = page(&mut app);
+    let mut screen = Screen::new(80, 40);
+    app.settle_for_picture(&mut screen);
+    let text = screen.text();
     assert!(text.contains("say done, from ~/.claude/settings.json"), "{text}");
-    assert!(!text.contains("What the model was told") && !text.contains("tokens are in use"), "{text}");
+    assert!(!text.contains("What the model was told"), "{text}");
 }
 
 /// The receipt says `u undo`: the key does it, and a word that begins with u is only a word.

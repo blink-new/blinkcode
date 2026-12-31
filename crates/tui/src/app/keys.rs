@@ -633,7 +633,7 @@ impl App {
         self.commands.push(Command::Prompt { parts });
     }
 
-    fn model_name(&self) -> String {
+    pub(super) fn model_name(&self) -> String {
         self.model_title(&self.model)
     }
 
@@ -743,6 +743,7 @@ impl App {
             {
                 self.say("This mode isn't allowed here. /status says by whom");
             }
+            Asked::Engine(Command::Context) => self.open_context(),
             Asked::Engine(command) => self.commands.push(command),
             Asked::Goal if self.goals.is_set() => self.open_page(Page::new("Goal", About::Goal)),
             Asked::Goal => self.say(goals::NO_GOAL),
