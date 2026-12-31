@@ -260,6 +260,7 @@ impl Agent {
                 TurnOutcome::Interrupted
             }
             Err(Stop::Budget(text)) => {
+                self.last_error = Some(text.clone());
                 self.host.emit(EventBody::Notice { text });
                 TurnOutcome::BudgetLimit
             }

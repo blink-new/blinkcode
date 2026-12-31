@@ -15,7 +15,7 @@ use blinkcode_api::{
     CommandError, CommandOutput, CommandRequest, CommandRunner, Confinement, FileChange, RunningCommand,
     Stream, Tool, ToolContext, ToolError, ToolOutput,
 };
-use blinkcode_engine::{Agents, Price, Resume, Session, SwarmSetup};
+use blinkcode_engine::{Agents, Limits, Price, Resume, Session, SwarmSetup};
 #[cfg(unix)]
 use blinkcode_engine::{Hook, HookAction};
 use blinkcode_protocol::{
@@ -517,6 +517,33 @@ async fn the_swarm_has_a_limit_of_its_own() {
     session.send(Command::Swarm(SwarmOrder::GoOn { budget_usd: Some(9.0) })).await;
     let (end, _) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
     assert_eq!((end.count(TaskState::Landed), end.plan.budget_usd), (2, 9.0));
+}
+
+/// The limit of the session is below the swarm's. More for the swarm would change nothing, so nobody
+/// is told to give it, and as soon as there is room it goes on with the limit it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_that_is_not_the_swarms_own_is_named_as_what_it_is() {
+    let mut world = World::new(&[("x", "")]);
+    world.stage.limits = Limits { usd: Some(1.0), ..Limits::default() };
+    world.worker("a", [writes("w1", "a.txt", "ok").costs(0.995), say("Did a.")]);
+    world.worker("b", [writes("w2", "b.txt", "ok"), say("Did b.")]);
+    let session = world.stage.start();
+    world.start(&session, &two_parts()).await;
+    let pauses = || {
+        let events = world.stage.disk.events.lock().unwrap();
+        let of = |event: &Event| match &event.body {
+            EventBody::Swarm(SwarmStep::Paused { reason, detail }) => Some((*reason, detail.clone())),
+            _ => None,
+        };
+        events.iter().filter_map(of).collect::<Vec<_>>()
+    };
+    world.until(&session, |_| pauses().len() == 1).await;
+    session.send(Command::Swarm(SwarmOrder::GoOn { budget_usd: None })).await;
+    world.until(&session, |_| pauses().len() == 2).await;
+    for (reason, detail) in pauses() {
+        assert_eq!(reason, PauseReason::Budget);
+        assert!(detail.starts_with("The limit of $1.00 is reached"), "{detail}");
+    }
 }
 
 /// No key gets into the session file through what a check prints, and a check may write only in

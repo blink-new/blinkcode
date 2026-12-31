@@ -59,6 +59,7 @@ struct State {
     /// In billionths of a dollar, because ten thousand small sums must add up exactly.
     spent_nano: u64,
     reserved_nano: u64,
+    is_at_limit: bool,
 }
 
 /// Money set aside for one call. Dropping it without a price gives the money back.
@@ -152,8 +153,15 @@ impl Meter {
 
     /// The person gives more, or less. Calls that wait look again.
     pub fn set_usd(&self, limit: Option<f64>) {
-        lock(&self.state).limits.usd = limit;
+        let mut state = lock(&self.state);
+        (state.limits.usd, state.is_at_limit) = (limit, false);
+        drop(state);
         self.settled.notify_waiters();
+    }
+
+    /// A call had no room in here, and nobody has given more since.
+    pub fn is_at_limit(&self) -> bool {
+        lock(&self.state).is_at_limit
     }
 
     pub fn read(&self) -> Reading {
@@ -190,6 +198,7 @@ impl Meter {
         if let Some(limit) = state.limits.usd {
             let limit_nano = nano(limit);
             if state.spent_nano + nano_usd > limit_nano {
+                state.is_at_limit = true;
                 return Err(format!(
                     "The limit of ${limit:.2} is reached: {} is spent, and the next call costs at least {}.",
                     in_words(state.spent_nano),
