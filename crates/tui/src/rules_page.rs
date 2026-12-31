@@ -1,6 +1,6 @@
 //! `/permissions`: what the mode does by itself, the rules that count beside it, and where each comes from.
 
-use crate::pages::cell;
+use crate::pages::{literal, literal_code};
 
 /// One rule as it counts now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,15 +47,13 @@ pub fn page(mode: &str, does: &str, rows: &[RuleRow]) -> String {
             continue;
         }
         files.push(from);
-        page.push_str(&format!("**{}**\n\n| | | |\n|---|---|---|\n", cell(from)));
+        page.push_str(&format!("**{}**\n\n| | | |\n|---|---|---|\n", literal(from)));
         for row in rows.iter().filter(|row| row.from == *from) {
             let more = match &row.problem {
-                Some(problem) => format!("**{}**", cell(problem).replace('`', "")),
+                Some(problem) => format!("**{}**", literal(problem)),
                 None => row.place(),
             };
-            // Stars and brackets in a rule are no Markdown.
-            let rule = cell(&row.rule).replace('`', "'");
-            page.push_str(&format!("| {} | `{rule}` | {more} |\n", row.does));
+            page.push_str(&format!("| {} | {} | {more} |\n", row.does, literal_code(&row.rule)));
         }
         page.push('\n');
     }
