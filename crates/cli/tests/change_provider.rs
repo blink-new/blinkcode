@@ -223,6 +223,46 @@ async fn the_list_has_the_models_of_every_provider() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// F-0368: `modelPicker` says which models the list has, and in which order. One that no provider lists
+/// is there with the window and the price of the settings, and goes out as it was written.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_has_what_the_person_picked() {
+    let stage = Stage::new([Reply::text("Mine.")]).await;
+    let row = |id: &str| json!({"id": id, "context_window": 1_000_000, "supported_parameters": ["tools"]});
+    let listed = json!({"data": [row("test/first"), row("test/second"), row("test/unwanted")]});
+    stage.model.route("/api/v1/ai/models", Reply::json(listed));
+    let openai = other().await;
+    settings(
+        &stage,
+        &json!({
+            "modelPicker": ["test/second", "Lab/Special_1", "openai:gpt-6-luna", "test/first"],
+            "models": {"Lab/Special_1": {"contextWindow": 96_000, "price": {"input": 3.0, "output": 9.0}}},
+            "providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}},
+        }),
+    );
+    let terminal = open(&stage, &[], &[("OPENAI_API_KEY", OTHER_KEY)]);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/model ").unwrap();
+    terminal.wait_for("openai:gpt-6-luna").unwrap();
+    let screen = terminal.screen();
+    let place = |name: &str| screen.find(name).unwrap_or_else(|| panic!("{name} is missing: {screen}"));
+    let places = ["test/second", "Lab/Special_1", "openai:gpt-6-luna", "test/first"].map(place);
+    assert!(places.is_sorted(), "{screen}");
+    let special = screen.lines().find(|line| line.contains("Lab/Special_1")).unwrap();
+    assert!(special.contains("96k context   $3.00 in, $9.00 out"), "{special}");
+    for unwanted in ["test/unwanted", "deepseek", "kimi"] {
+        assert!(!screen.contains(unwanted), "{unwanted}: {screen}");
+    }
+    terminal.type_text("Lab").unwrap();
+    terminal.wait_until("one row", |screen| !screen.contains("test/first")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    wait_for_bottom(&terminal, "Special_1");
+    say(&terminal, "go");
+    terminal.wait_for("Mine.").unwrap();
+    assert_eq!(asked(&stage.model)[0].body["model"], "Lab/Special_1");
+    assert_eq!(leave(terminal), 0);
+}
+
 /// F-0395: another model has read nothing yet, and one line says what that costs before anything is
 /// sent. A short talk is not worth one.
 #[tokio::test(flavor = "multi_thread")]

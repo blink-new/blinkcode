@@ -10,7 +10,7 @@ use blinkcode_api::ModelError;
 use blinkcode_config::Config;
 use blinkcode_models::{Endpoint, ModelInfo};
 
-use super::{BLINK, Notes, connect};
+use super::{BLINK, Notes, connect, other_provider};
 use crate::{exit::Exit, headless::args::RunArgs};
 
 /// A server on this computer answers at once.
@@ -48,6 +48,16 @@ pub async fn offered(cli: &RunArgs, config: &Config) -> Vec<Offered> {
     all
 }
 
+/// What this provider calls the model somebody named, if it is one of its own.
+fn at<'a>(config: &Config, provider: &str, name: &'a str) -> Option<&'a str> {
+    match name.split_once(':') {
+        Some((named, id)) if named == BLINK || other_provider(config, named).is_some() => {
+            (named == provider).then_some(id)
+        }
+        _ => (provider == BLINK).then_some(name),
+    }
+}
+
 async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered> {
     let own = config.settings().providers.get(&provider);
     let prefix = if provider == BLINK { String::new() } else { format!("{provider}:") };
@@ -81,9 +91,12 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         .map(|model| (*client.model(&model.id)).clone())
         .filter(|_| !refused)
         .collect();
-    for id in own.iter().flat_map(|own| &own.models) {
-        if !refused && !known.iter().any(|model| model.id == *id) {
-            known.push((*client.model(id)).clone());
+    // Those the person names count as well, whether the provider lists them or not.
+    let picked = config.settings().model_picker.iter().filter_map(|name| at(config, &provider, name));
+    let picked = picked.map(|id| client.full_name(id));
+    for id in own.iter().flat_map(|own| own.models.iter().cloned()).chain(picked) {
+        if !refused && !known.iter().any(|model| model.id == id) {
+            known.push((*client.model(&id)).clone());
         }
     }
     let now = SystemTime::now();

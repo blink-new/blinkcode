@@ -125,9 +125,12 @@ impl Host for Folder {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
         let known = Catalog::new(&Endpoint::blink().id, cache).list();
         let known: Vec<ModelInfo> = known.iter().map(|model| (**model).clone()).collect();
-        found(of_blink(known.into_iter().filter(|model| model.tools != Some(false)).collect()));
+        let known = of_blink(known.into_iter().filter(|model| model.tools != Some(false)).collect());
+        let config = look::load(&self.path).ok();
+        let wanted = config.as_ref().map_or(&[][..], |config| &config.settings().model_picker);
+        found(chosen(wanted, known));
         let asked = || {
-            let config = look::load(&self.path).ok()?;
+            let config = config.clone()?;
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
             Some(runtime.block_on(offered(&self.args, &config)))
         };
@@ -142,8 +145,18 @@ impl Host for Folder {
                 list.extend(one.models.into_iter().map(|(name, model)| choice(name, &model, is_local)));
             }
         }
-        found(list);
+        found(chosen(wanted, list));
     }
+}
+
+/// Only those the person wants to see, in their order. Nobody named any: all of them.
+fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
+    if wanted.is_empty() {
+        return all;
+    }
+    let find =
+        |name: &String| all.iter().find(|one| one.value == *name.strip_prefix("blink:").unwrap_or(name));
+    wanted.iter().filter_map(find).cloned().collect()
 }
 
 /// The short names first, then the newest, which is what people look for.
