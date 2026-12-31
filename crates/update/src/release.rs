@@ -21,7 +21,12 @@ pub struct Releases {
     pages: Arc<Url>,
     list: Arc<Url>,
     file_hosts: &'static [&'static str],
+    /// The versions on npm count, not those of the releases.
+    is_npm: bool,
 }
+
+/// What npm's registry says about a package: `{"latest": "0.1.0", "next": "0.2.0-rc.1"}`
+const NPM: &str = "https://registry.npmjs.org/";
 
 impl Releases {
     pub fn on_github(net: Net) -> Self {
@@ -32,7 +37,18 @@ impl Releases {
             pages: address("https://github.com/blink-new/blinkcode/releases/"),
             list: address("https://api.github.com/repos/blink-new/blinkcode/releases?per_page=20"),
             file_hosts: &FILE_HOSTS,
+            is_npm: false,
         }
+    }
+
+    /// For a copy that came from npm, whose next version comes from there too. `registry` is a
+    /// company's own, from the person's settings of npm.
+    pub fn on_npm(net: Net, registry: Option<&Url>) -> Option<Self> {
+        let base = registry.map_or(NPM, Url::as_str).trim_end_matches('/');
+        let name = crate::install::NPM_PACKAGE.replace('/', "%2f");
+        let list = Url::parse(&format!("{base}/-/package/{name}/dist-tags")).ok()?;
+        let pages = Url::parse(&format!("{base}/")).ok()?;
+        Some(Self { net, pages: Arc::new(pages), list: Arc::new(list), file_hosts: &[], is_npm: true })
     }
 
     /// A copy at `base`, which holds `latest`, `download/v1.2.3/…` and, for previews, `list`.
@@ -41,12 +57,15 @@ impl Releases {
         let text = format!("{}/", base.as_str().trim_end_matches('/'));
         let pages = Url::parse(&text).ok()?;
         let list = pages.join("list").ok()?;
-        Some(Self { net, pages: Arc::new(pages), list: Arc::new(list), file_hosts: &[] })
+        Some(Self { net, pages: Arc::new(pages), list: Arc::new(list), file_hosts: &[], is_npm: false })
     }
 
     /// The newest version. For stable ones this reads where GitHub's page of the latest release
     /// leads, which has no limit of requests, unlike the API.
     pub async fn newest(&self, channel: Channel) -> Result<Version, UpdateError> {
+        if self.is_npm {
+            return self.newest_on_npm(channel).await;
+        }
         match channel {
             Channel::Stable => {
                 let address = self.page("latest")?;
@@ -68,6 +87,19 @@ impl Releases {
                     .ok_or_else(|| UpdateError::Unreadable("there is no release yet".into()))
             }
         }
+    }
+
+    async fn newest_on_npm(&self, channel: Channel) -> Result<Version, UpdateError> {
+        let answer = self.ask(&self.list).await?;
+        if answer.status().as_u16() == 404 {
+            return Err(UpdateError::Unreadable("there is no release on npm yet".into()));
+        }
+        let bytes = self.read(answer, LARGEST_LIST, |_, _| {}).await?;
+        let tags: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| UpdateError::Unreadable("npm's answer is not what we expect".into()))?;
+        let names: &[&str] = if channel == Channel::Latest { &["latest", "next"] } else { &["latest"] };
+        let versions = names.iter().filter_map(|name| Version::parse(tags[*name].as_str()?).ok());
+        versions.max().ok_or_else(|| UpdateError::Unreadable("npm names no version".into()))
     }
 
     /// The packed program, checked against the checksum of its release.

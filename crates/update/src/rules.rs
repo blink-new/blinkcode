@@ -64,8 +64,7 @@ impl Rules {
     pub(crate) fn offer(&self, current: &Version, newest: &Version) -> Option<Offer> {
         let pinned = self.pin.is_some();
         let wanted = if pinned { newest != current } else { newest > current };
-        let notes =
-            Url::parse(&format!("https://github.com/blink-new/blinkcode/releases/tag/v{newest}")).ok()?;
+        let notes = Url::parse("https://github.com/blink-new/blinkcode/blob/main/CHANGELOG.md").ok()?;
         (wanted && self.company_allows(newest).is_ok()).then(|| Offer {
             version: newest.clone(),
             notes,

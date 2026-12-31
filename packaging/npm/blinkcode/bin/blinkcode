@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+// Starts the program of this system, which npm has put beside this package. Nothing runs when the
+// package is installed. Instead, the first start puts the program in the place of this file, where
+// that works, and from then on no Node.js stands in front of it.
+'use strict'
+
+const fs = require('fs')
+
+const system = `${process.platform}-${process.arch}`
+const name = `@blinkdotnew/blinkcode-${system}`
+const isWindows = process.platform === 'win32'
+
+function find() {
+  try {
+    return require.resolve(`${name}/bin/blinkcode${isWindows ? '.exe' : ''}`)
+  } catch {
+    const known = Object.keys(require('../package.json').optionalDependencies)
+    console.error(
+      known.includes(name)
+        ? `Blink Code is not complete: ${name} is missing. It is an optional dependency, and this ` +
+            'installation left those out. Install it again with them, such as: ' +
+            'npm install -g --include=optional @blinkdotnew/blinkcode'
+        : `Blink Code has no program for ${system} yet. There is one for: ` +
+            known.map((other) => other.replace('@blinkdotnew/blinkcode-', '')).join(', ')
+    )
+    process.exit(1)
+  }
+}
+
+// Only where the name that people type is a link to this file. Others, such as pnpm and Windows,
+// have written down that Node.js starts it. A folder that can't be written stays as it is.
+function takeThisPlace(program) {
+  try {
+    if (isWindows || !fs.lstatSync(process.argv[1]).isSymbolicLink()) return
+    const next = `${__filename}.${process.pid}`
+    fs.linkSync(program, next)
+    fs.renameSync(next, __filename)
+  } catch {}
+}
+
+function start(program, args) {
+  if (process.execve) return process.execve(program, ['blinkcode', ...args], process.env)
+  const child = require('child_process').spawn(program, args, { stdio: 'inherit' })
+  child.on('error', (error) => {
+    console.error(`Blink Code could not start: ${error.message}`)
+    process.exit(1)
+  })
+  // Ctrl+C reaches the program by itself, and what it means is up to the program.
+  for (const signal of ['SIGINT', 'SIGQUIT']) process.on(signal, () => {})
+  for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal))
+  child.on('exit', (code, signal) => {
+    if (!signal) process.exit(code)
+    process.removeAllListeners(signal)
+    process.kill(process.pid, signal)
+  })
+}
+
+const program = find()
+if (!isWindows) {
+  try {
+    fs.accessSync(program, fs.constants.X_OK)
+  } catch {
+    // Some ways to copy a folder lose this right.
+    try {
+      fs.chmodSync(program, 0o755)
+    } catch {}
+  }
+}
+takeThisPlace(program)
+start(program, process.argv.slice(2))
