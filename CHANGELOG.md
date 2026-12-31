@@ -4,6 +4,10 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+### Security
+
+- Where a company lets only its own rules allow anything (`companyRulesOnly`), a "don't ask again" and the yes of a person's, a project's or a plugin's hook no longer count. Until now they let such a call run without a question.
+
 ### Added
 
 - `!` in an empty prompt runs a command of your own. The agent sees the command and its output with your next prompt. Tab completes it, and Ctrl+B lets it go on in the background.
