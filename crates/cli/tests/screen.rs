@@ -440,6 +440,8 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     ask("about apples", "Apples are red.");
     say(&terminal, "/rename all the fruit");
     terminal.wait_for("It is called “all the fruit” now").unwrap();
+    let head = |screen: &str| screen.lines().find(|row| row.contains("Blink Code")).unwrap().to_owned();
+    assert!(head(&terminal.screen()).contains("all the fruit"), "{}", terminal.screen());
     say(&terminal, "/fork");
     let is_copy = |screen: &str| screen.contains("Apples are red.") && !screen.contains("/fork");
     terminal.wait_until("the copy to be there", is_copy).unwrap();
@@ -447,6 +449,7 @@ async fn a_session_is_copied_and_named_at_the_screen() {
         &terminal,
         "This is a copy, called “all the fruit (fork)”. The original session stays as it is",
     );
+    assert!(head(&terminal.screen()).contains("all the fruit (fork)"), "{}", terminal.screen());
     ask("about pears", "Pears are green.");
 
     // The first one has only what was said in it.
@@ -1042,8 +1045,6 @@ async fn each_prompt_says_what_going_back_there_takes() {
     terminal.wait_until("both prompts to say what goes", counted).unwrap();
 }
 
-/// The first screen suggests a question about the file that was changed last, and says once what is new since
-/// the version before. `/changelog` opens it all, and nothing of that stays in the conversation.
 /// Undo takes the file back, and leaves what Git did. That is said before anybody answers.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -1067,6 +1068,8 @@ async fn undo_says_that_a_commit_stays() {
     assert!(screen.contains("one.txt") && screen.contains("The commit made since then stays."), "{screen}");
 }
 
+/// The first screen suggests a question about the file that was changed last, and says once what is new since
+/// the version before. `/changelog` opens it all, and nothing of that stays in the conversation.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_screen_suggests_something_real_and_says_what_is_new() {
     let stage = Stage::new([]).await;

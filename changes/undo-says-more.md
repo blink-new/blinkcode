@@ -1,10 +1,15 @@
+### Added
+
+- The name of a session stands in the first row.
+
 ### Changed
 
+- The list of earlier sessions doesn't count prompts that were taken back.
 - "Go back further" says for each prompt what going back to exactly there would bring back. Before, a turn with two prompts had its number at the second one.
+- `/undo` says when a commit was made since then: it takes the files back, and the commit stays.
 - `/undo` says how many ignored files go back, and ctrl+o shows the names of all files.
 
 ### Fixed
 
 - Undo asks about what a command changed after Blink Code was closed, also when only something that the command had started went on. The next session in the folder ends the watch, so later changes of your own are not taken for its work.
-- `/undo` says when a commit was made since then: it takes the files back, and the commit stays.
 - On Windows, a damaged list of sessions that a second window had open stayed on the disk for good. It goes with the next start.

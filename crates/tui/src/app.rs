@@ -337,6 +337,8 @@ pub struct App {
     /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
     payer: String,
     is_signed_out: bool,
+    /// The name of the session. Empty when nobody gave it one.
+    name: String,
     /// So many notes about the set-up of the person the start page names.
     set_up: usize,
     /// What other programs have for the person, and the command that shows it. Only the very first start says it.
@@ -726,6 +728,7 @@ impl App {
             has_alt: true,
             payer: String::new(),
             is_signed_out: false,
+            name: String::new(),
             set_up: 0,
             others_have: None,
             idea: None,
@@ -1573,6 +1576,11 @@ impl App {
         self.transcript.set_view(self.look.view);
     }
 
+    /// The name somebody gave this session. It stands in the first row.
+    pub fn set_name(&mut self, name: &str) {
+        self.name = text::exact(name).replace('\n', " ");
+    }
+
     /// Who is paid for the model. `None` when nobody is signed in.
     pub fn set_payer(&mut self, payer: Option<String>) {
         self.is_signed_out = payer.is_none();
@@ -1827,6 +1835,10 @@ impl App {
             Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),
             Ok(SessionReply::Go(_)) if !self.own.is_empty() => self.say("Not now: your command still runs"),
             Ok(SessionReply::Go(id)) => self.go(Some(id)),
+            Ok(SessionReply::Named(name)) => {
+                self.set_name(&name);
+                self.say(&format!("It is called “{name}” now"));
+            }
             Ok(SessionReply::Said(words)) => self.say(&words),
             // Several fit, one on each line, which in Markdown takes two spaces.
             Err(why) if why.contains('\n') => {

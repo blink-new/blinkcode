@@ -45,6 +45,8 @@ pub enum Message {
     Gone,
     /// Who is paid for the model, or `None` when nobody is signed in.
     Payer(Option<String>),
+    /// The name somebody gave the session.
+    Named(String),
     /// What the empty prompt can suggest.
     Idea(String),
     News(String),
@@ -215,6 +217,11 @@ impl Inbox {
     /// Who is paid for the model, such as `Blink Max` or `OpenRouter`. `None` when nobody is signed in.
     pub fn payer(&self, payer: Option<String>) {
         self.system(Message::Payer(payer));
+    }
+
+    /// The name somebody gave this session.
+    pub fn named(&self, name: String) {
+        self.system(Message::Named(name));
     }
 
     /// What came with the version that runs for the first time, in a few words.

@@ -332,6 +332,12 @@ impl App {
             line =
                 start::folder(folder.rsplit(['/', '\\']).next().unwrap_or(folder), branch, room, TEXT.bold());
         }
+        // The name of the session, where there is room for enough of it to know it by.
+        let left = room.saturating_sub(line.width() + GAP.len());
+        if !self.name.is_empty() && self.shown_agent.is_none() && left >= text::width(&self.name).min(16) {
+            line.push(GAP, TEXT);
+            line.push(&text::shorten(&self.name, left), SOFT);
+        }
         put_row(screen, place, 1, &line.with_sign(signs::OURS));
         let from = place.right.saturating_sub(changed.width());
         screen.put_line(from, 1, place.right, &changed);

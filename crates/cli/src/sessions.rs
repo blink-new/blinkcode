@@ -289,7 +289,7 @@ pub fn fulfil(wish: &SessionWish, session: Option<&str>, here: &Path) -> Result<
         }
         SessionWish::Rename(name) => {
             store.rename(&current()?, name).map_err(|error| error.to_string())?;
-            Ok(SessionReply::Said(format!("It is called “{name}” now")))
+            Ok(SessionReply::Named(name.clone()))
         }
         SessionWish::Export(file) => {
             let id = current()?;

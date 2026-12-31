@@ -796,6 +796,10 @@ impl Window<'_> {
                     app.set_models(models, more_come);
                     self.is_dirty = true;
                 }
+                Message::Named(name) => {
+                    app.set_name(&name);
+                    self.is_dirty = true;
+                }
                 Message::Payer(payer) => {
                     app.set_payer(payer);
                     self.is_dirty = true;

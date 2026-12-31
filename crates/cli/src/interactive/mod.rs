@@ -313,6 +313,8 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
+    /// The name somebody gave it.
+    name: Option<String>,
     held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     rules: Option<crate::session::Look>,
     /// Who pays, when that is a Blink account.
@@ -375,8 +377,10 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     })
     .await?;
     let mut before = Vec::new();
+    let mut name = args.name.clone();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
+        name = folder::given_name(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
     // The one it begins with. Another one can come later, and what is asked here is before that.
@@ -405,6 +409,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         live,
         id,
         before,
+        name,
         held_by: handles.held_by,
         rules: handles.rules,
         payer: handles.payer,
@@ -822,6 +827,7 @@ struct Current {
 impl Current {
     fn show(mut started: Started, inbox: &Inbox, waiting: &Waiting) -> Self {
         let before = std::mem::take(&mut started.before);
+        started.name.take().into_iter().for_each(|name| inbox.named(name));
         let is_use = |body: &EventBody| {
             matches!(
                 body,

@@ -523,6 +523,13 @@ fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, used: &[String]) -> V
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 
+/// The name that somebody gave this session.
+pub fn given_name(id: &str) -> Option<String> {
+    let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+    let summary = store.summary(&id.parse().ok()?).ok()?;
+    summary.named.then_some(summary.title)
+}
+
 /// Whether there is a session to go on with in this folder.
 pub fn has_sessions(here: &Path) -> bool {
     let latest = || {
