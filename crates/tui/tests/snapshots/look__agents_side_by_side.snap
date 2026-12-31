@@ -1,0 +1,39 @@
+---
+source: crates/tui/tests/look.rs
+expression: "screen_after(\"side\", (120, 36), open)"
+---
+
+      B   Blink Code   ~/code/orders   on main
+
+
+      ›   Look for the same mistake in three places at once: the mail, the prices and the opening hours.
+
+          Three places that don't depend on each other, so three agents look at once.
+
+          3 agents   2 working   1 done
+
+      1   Check the mail                    2   Check the prices                  3   Check the opening hours
+          ─────────────────────────────         ─────────────────────────────         ──────────────────────────────
+
+          Reading                   10s         Done                       8s         Searching                  10s
+          The mail builds the day with          Prices count nights, no day           The opening hour comes from
+          getDate(), so it uses the zo…         is read.                              src/dates.ts. I check which t…
+
+          src/mail.ts                           src/prices.ts                         src/dates.ts
+          src/page.ts                           test/prices.test.ts                   src/server.ts
+
+          ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+      1   Check the mail   src/mail.ts
+
+            `${booking.boat} is expected on ${dayOf(booking.from)}.`,
+            `Berth ${booking.berth.id}, until ${dayOf(booking.to)}.`,
+          ].join("\n");
+
+          Now I trace how it formats the date.
+
+          Read        src/mail.ts
+
+          ← → select    enter open    ctrl+x stop this agent    esc back
+
+          deepseek-v4.1-flash  high    Asks first    2 agents                     4k / 1M context    $0.003 of $2.00

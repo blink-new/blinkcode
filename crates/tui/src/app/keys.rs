@@ -1,5 +1,7 @@
 //! What each key does. The topmost thing on the screen gets it first.
 
+use std::collections::HashSet;
+
 use super::*;
 use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
@@ -29,6 +31,7 @@ impl App {
         match input {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),
+            Input::Burst(text) => self.burst(&text),
             Input::Mouse(mouse) => self.mouse(mouse),
             // Told again, it is no news, and nobody did anything.
             Input::Focus(is_front) if self.is_in_front == Some(is_front) => {}
@@ -114,6 +117,24 @@ impl App {
         }
     }
 
+    /// In the prompt they are a paste. A list to look something up in has one line, so there they were typed:
+    /// Enter ends the first of them, and the rest belongs to whatever has the keyboard then. Nothing of it is
+    /// lost, and nothing of it answers a question.
+    fn burst(&mut self, text: &str) {
+        let has_one_line = self.agent_list.is_some() && self.questions.is_empty();
+        let (line, rest) = match text.split_once('\n') {
+            Some(_) if !has_one_line => return self.paste(text),
+            Some((line, rest)) => (line, Some(rest)),
+            None => (text, None),
+        };
+        let press = |code| Key { burst: true, ..Key::new(code) };
+        line.chars().for_each(|letter| self.key(press(Code::Char(letter))));
+        if let Some(rest) = rest {
+            self.key(press(Code::Enter));
+            self.burst(rest);
+        }
+    }
+
     /// A paste is always text. It opens no list, runs no command and answers nothing.
     fn paste(&mut self, text: &str) {
         if self.questions.is_armed()
@@ -128,6 +149,9 @@ impl App {
         }
         if let Some(words) = self.questions.words() {
             return words.paste(text);
+        }
+        if self.agent_list.is_some() && self.questions.is_empty() {
+            return self.look_for_agents(text);
         }
         self.reading = None;
         self.shortcuts.forget_waiting();
@@ -549,7 +573,7 @@ impl App {
     }
 
     fn model_name(&self) -> String {
-        text::exact(self.model.rsplit('/').next().unwrap_or(&self.model)).into_owned()
+        self.model_title(&self.model)
     }
 
     fn is_model_blind(&self) -> bool {
@@ -868,6 +892,7 @@ impl App {
                 return;
             }
             self.menu = Some(Menu::new(kind, from));
+            self.level = None;
             if self.is_choosing_theme() {
                 self.effects.push(Effect::FindThemes);
             }
@@ -926,25 +951,48 @@ impl App {
             return builtin.chain(own).collect();
         }
         if is("model", name) {
-            return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
+            // One that has a short name stands there once, with that.
+            let mut seen = HashSet::new();
+            let row = |choice: &commands::Choice| {
+                let id = choice.model.as_ref().map_or("", |model| &model.id);
+                item(&choice.value, &choice.detail).that_is(id)
+            };
+            let all = self.models.iter();
+            let once = all.filter(|choice| choice.model.as_ref().is_none_or(|model| seen.insert(&model.id)));
+            return once.map(row).collect();
         }
+        let mode = |value: &str| match commands::read(&format!("/{name} {value}")) {
+            Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
+            _ => None,
+        };
         let forbidden = &self.options.forbidden_modes;
         let is_allowed = |value: &str| match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetPermissionMode { mode }) => !forbidden.contains(&mode),
             _ => true,
         };
         let choices = commands::choices(name).iter().filter(|(value, _)| is_allowed(value));
-        choices.map(|(value, detail)| item(value, detail)).collect()
+        choices
+            .map(|(value, detail)| match mode(value) {
+                // By the name that stands in the last line, and found by what is typed as well.
+                Some(name) => {
+                    Item { value: Some((*value).to_owned()), label: name.to_owned(), ..item(value, detail) }
+                        .that_is(value)
+                }
+                None => item(value, detail),
+            })
+            .collect()
     }
 
-    fn command_name(&self) -> &str {
+    pub(super) fn command_name(&self) -> &str {
         self.draft.text().trim_start_matches('/').split(' ').next().unwrap_or("")
     }
 
     /// Choosing it would change nothing.
-    fn is_in_use(&self, name: &str, value: &str) -> bool {
+    pub(super) fn is_in_use(&self, name: &str, value: &str) -> bool {
         match commands::read(&format!("/{name} {value}")) {
-            Asked::Engine(Command::SetModel { model }) => model == self.model,
+            Asked::Engine(Command::SetModel { model }) => {
+                model == self.model || self.model_known_as(&model).is_some_and(|known| known.id == self.model)
+            }
             Asked::Engine(Command::SetEffort { effort }) => Some(effort) == self.effort,
             Asked::Engine(Command::SetPermissionMode { mode }) => mode == self.mode,
             Asked::View(view) => view == self.look.view,
@@ -1068,8 +1116,7 @@ impl App {
                 self.earlier().iter().rev().map(item).collect()
             }
         };
-        let found =
-            fuzzy::best(&query, all.iter().map(|item| item.label.trim_start_matches('/')), RESULTS, || false);
+        let found = fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false);
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
             Some(found) if !query.is_empty() => found,
@@ -1077,7 +1124,9 @@ impl App {
         };
         // Enter right away changes nothing.
         let name = self.command_name();
-        let in_use = is_choice.then(|| all.iter().position(|item| self.is_in_use(name, &item.label)));
+        let in_use = is_choice.then(|| {
+            all.iter().position(|item| self.is_in_use(name, item.value.as_ref().unwrap_or(&item.label)))
+        });
         let more_come = is("model", name) && self.more_models_come;
         if let Some(menu) = &mut self.menu {
             menu.holds(all.len());
@@ -1145,6 +1194,11 @@ impl App {
 
     /// Returns false for keys that go on to the prompt.
     fn menu_key(&mut self, key: Key) -> bool {
+        if matches!(key.code, Code::Left | Code::Right) && self.places.has_models && self.is_choosing_model()
+        {
+            self.next_level(key.code == Code::Right);
+            return true;
+        }
         let Some(menu) = &mut self.menu else { return false };
         let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
         match key.code {
@@ -1230,9 +1284,11 @@ impl App {
                 }
             }
             Kind::Argument => {
+                let level = self.chosen_level(&item.label);
                 self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
                     self.send();
+                    self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
                 }
             }
         }
@@ -1508,7 +1564,7 @@ fn is_name_after_slash(word: &str) -> bool {
 }
 
 /// Is `name` this command, or another word for it?
-fn is(command: &str, name: &str) -> bool {
+pub(super) fn is(command: &str, name: &str) -> bool {
     commands::find(name).is_some_and(|builtin| builtin.name == command)
 }
 

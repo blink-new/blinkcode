@@ -90,7 +90,7 @@ pub const BUILTINS: &[Builtin] = &[
 ];
 
 /// A choice that may follow a command.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Choice {
     pub value: String,
     /// What the person reads, when that isn't the value itself.
@@ -98,6 +98,36 @@ pub struct Choice {
     pub detail: String,
     /// A model that can't be shown pictures. False also when nobody says.
     pub is_blind: bool,
+    /// What it is, when it is a model.
+    pub model: Option<Model>,
+}
+
+/// What is known about a model, for the page to choose one on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Model {
+    /// `Kimi K3.2 Flash`
+    pub name: String,
+    /// What requests call it. A short name may stand for it.
+    pub id: String,
+    pub window: Option<u64>,
+    pub price: Option<Price>,
+    /// The levels it knows, the lowest first.
+    pub efforts: Vec<Effort>,
+    /// In a few words, such as what it can look at.
+    pub about: String,
+    /// The computer that gets what is sent to it.
+    pub host: String,
+    /// Why it can't be used right now.
+    pub unavailable: Option<String>,
+}
+
+/// Dollars for a million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Price {
+    pub read: f64,
+    /// For what it has read before.
+    pub cached: f64,
+    pub written: f64,
 }
 
 /// The ready parts of the line under the prompt.
@@ -145,7 +175,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
             ("accept-edits", "Edits inside the project go through, the rest asks"),
             ("plan", "Reads and thinks, and ends with a plan"),
             ("auto", "Works in the sandbox by itself, asks to leave it"),
-            ("dont-ask", "Never asks, and refuses what no rule allows"),
+            ("dont-ask", "Runs what your rules allow, and refuses the rest"),
         ],
         _ => &[],
     }

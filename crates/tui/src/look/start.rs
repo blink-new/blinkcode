@@ -15,6 +15,7 @@ use crate::{
     text::{self, Line},
 };
 
+#[derive(Default)]
 pub struct Start<'a> {
     pub folder: &'a str,
     pub branch: Option<&'a str>,
@@ -30,9 +31,55 @@ pub struct Arranged {
     rows: Vec<(usize, Place, Drawn)>,
     /// The row after the last one of the field to write in, when it has three.
     pub field_end: usize,
-    /// The first row of the sign, large or small.
+    head: Head,
+    /// Its first row.
     top: usize,
-    is_large: bool,
+}
+
+/// The sign, large or in one row, and beside it the name and the folder.
+#[derive(Clone, Copy)]
+pub struct Head {
+    pub height: usize,
+    beside: Place,
+    /// The rows of the two, counted from its first one.
+    name: usize,
+    folder: usize,
+}
+
+impl Head {
+    /// Beside the large sign there is air. The small one is as high as the two rows beside it.
+    pub fn new(place: &Place, is_large: bool) -> Self {
+        if is_large {
+            let beside = place.indented(logo::WIDTH + 4 - HANG);
+            Self { height: logo::HEIGHT, beside, name: 2, folder: 4 }
+        } else {
+            Self { height: 2, beside: *place, name: 0, folder: 1 }
+        }
+    }
+
+    fn is_large(&self) -> bool {
+        self.height == logo::HEIGHT
+    }
+
+    /// The empty rows between it and what comes next on a page that asks something.
+    pub fn below(&self) -> usize {
+        if self.is_large() { 2 } else { 1 }
+    }
+
+    pub fn draw(&self, screen: &mut Screen, place: &Place, top: usize, start: &Start<'_>) {
+        self.draw_sign(screen, place, top);
+        put_row(screen, &self.beside, top + self.name, &start.name().line);
+        put_row(screen, &self.beside, top + self.folder, &start.folder(self.beside.width).line);
+    }
+
+    fn draw_sign(&self, screen: &mut Screen, place: &Place, top: usize) {
+        if !self.is_large() {
+            return put_sign(screen, place, top, signs::OURS);
+        }
+        for (at, line) in logo::rows().iter().enumerate() {
+            screen.put_line(place.mark, top + at, place.right, line);
+        }
+    }
 }
 
 /// A row, with what a click on its parts does.
@@ -62,21 +109,19 @@ impl Start<'_> {
     /// The parts in a window of `rows` rows, in its middle, with one blank row between them.
     pub fn arrange(&self, place: &Place, is_large: bool, rows: usize) -> Arranged {
         let known = self.known(place.width);
-        // Beside the large sign there is air. The small one is as high as the two rows beside it.
-        let (head, beside, first, folder) = if is_large {
-            (logo::HEIGHT, place.indented(logo::WIDTH + 4 - HANG), 2, 4)
-        } else {
-            (2, *place, 0, 1)
-        };
-        let needs = head + 1 + FIELD + 1 + 1 + if known.is_empty() { 0 } else { known.len() + 1 };
+        let head = Head::new(place, is_large);
+        let needs = head.height + 1 + FIELD + 1 + 1 + if known.is_empty() { 0 } else { known.len() + 1 };
         let top = rows.saturating_sub(needs) / 2;
-        let field_end = top + head + 1 + FIELD;
-        let mut out =
-            vec![(top + first, beside, self.name()), (top + folder, beside, self.folder(beside.width))];
+        let field_end = top + head.height + 1 + FIELD;
+        let beside = head.beside;
+        let mut out = vec![
+            (top + head.name, beside, self.name()),
+            (top + head.folder, beside, self.folder(beside.width)),
+        ];
         out.push((field_end + 1, *place, keys(place.width)));
         let known = known.into_iter().enumerate();
         out.extend(known.map(|(at, line)| (field_end + 3 + at, *place, line)));
-        Arranged { rows: out, field_end, top, is_large }
+        Arranged { rows: out, field_end, head, top }
     }
 
     /// Is there room for the large sign?
@@ -95,7 +140,7 @@ impl Start<'_> {
         Drawn::new(line)
     }
 
-    /// `~/code/orders  on main   #12 passed`
+    /// `~/code/orders   on main   #12 passed`
     fn folder(&self, width: usize) -> Drawn {
         let mut row = Drawn::new(folder(self.folder, self.branch, width, TEXT.bold()));
         if let Some(pull) = self.pull_request {
@@ -164,22 +209,17 @@ impl Arranged {
             };
             screen.areas.extend(areas.iter().map(moved));
         }
-        if !self.is_large {
-            return put_sign(screen, place, self.top, signs::OURS);
-        }
-        for (at, line) in logo::rows().iter().enumerate() {
-            screen.put_line(place.mark, self.top + at, place.right, line);
-        }
+        self.head.draw_sign(screen, place, self.top);
     }
 }
 
-/// `~/code/orders  on main`: what one calls it stands out, in this style.
+/// `~/code/orders   on main`: what one calls it stands out, in this style.
 pub fn folder(path: &str, branch: Option<&str>, width: usize, style: Style) -> Line {
     let path = text::exact(path);
     let branch = branch.map(|branch| text::exact(branch).into_owned()).unwrap_or_default();
     let whole = text::width(&path) + text::width(&branch);
     // The path of a deep folder is cut before anything else, and a branch keeps half of the room.
-    let gap = if whole + 5 <= width { "  on " } else { " on " };
+    let gap = if whole + 6 <= width { "   on " } else { " on " };
     let room = match text::width(&branch) {
         0 => width,
         branch => width.saturating_sub((branch + gap.len()).min(width / 2)),

@@ -79,7 +79,7 @@ impl App {
                 && !matches!(panel.what, What::Takeover(_, Some(_)));
         }
         let floor = self.draw_own_lines(screen, &place);
-        if !self.draw_start(screen, floor) {
+        if !self.draw_models(screen, &place, floor) && !self.draw_start(screen, floor) {
             self.draw_session(screen, &place, floor);
         }
         self.places.areas.clone_from(&screen.areas);
@@ -121,7 +121,15 @@ impl App {
                 let rows = goals::rows(list, *selected, armed, self.now, (place.width, height));
                 frame::card(screen, place, bottom, rows, (*selected, count))
             }
-            _ if self.agent_list.is_some() => self.draw_agent_filter(screen, place, bottom),
+            _ if self.agent_list.is_some() => {
+                let first = if self.is_inline || screen.rows() < HIGH { 0 } else { 4 };
+                if self.draw_side(screen, place, first, bottom) {
+                    self.draw_header(screen, place);
+                    self.places.spots.clear();
+                    return self.places.transcript = (first, 0);
+                }
+                self.draw_agent_filter(screen, place, bottom)
+            }
             _ if self.reading.is_some() => self.draw_reading(screen, place, bottom),
             _ => self.draw_prompt(screen, place, bottom, false),
         };
@@ -225,7 +233,7 @@ impl App {
     }
 
     /// Whose window this is and where it works, when there is room. Gives the first row after it.
-    fn draw_header(&mut self, screen: &mut Screen, place: &Place) -> usize {
+    pub(super) fn draw_header(&mut self, screen: &mut Screen, place: &Place) -> usize {
         if self.is_inline || screen.rows() < HIGH {
             self.transcript.set_head(false);
             return 0;
@@ -236,7 +244,8 @@ impl App {
         let changed = changed.unwrap_or_default();
         let room = place.width.saturating_sub(changed.width() + 3);
         let (folder, branch) = (&self.options.folder, self.options.branch.as_deref());
-        let mut line = Line::new("Blink Code    ", TEXT);
+        let mut line = Line::new("Blink Code", TEXT);
+        line.push(GAP, TEXT);
         line.push_line(&start::folder(folder, branch, usize::MAX, TEXT));
         if line.width() > room {
             // Which program this is, one knows sooner than where it works.
@@ -271,7 +280,7 @@ impl App {
         top + 1
     }
 
-    fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+    pub(super) fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         // A blank row at the edge of the window, where there is room for one.
         let air = usize::from(screen.rows() >= HIGH);
         let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
@@ -286,13 +295,14 @@ impl App {
         Foot {
             // Better nothing than a mode that turns out to be another.
             mode: self.mode_is_known.then_some(self.mode),
-            model: model.rsplit('/').next().unwrap_or(model),
+            model: self.model_title(model),
             effort: self.effort.filter(|_| agent.is_none()),
             // Without any question a command may leave it, so nothing is promised.
             sandbox: self.sandbox.filter(|holds| !holds || self.mode != PermissionMode::Bypass),
             agents: self.agents.running(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
             meter,
+            has_cost: self.look.cost,
             can_change: agent.is_none(),
         }
     }
@@ -618,9 +628,6 @@ impl App {
         line.push_line(&command);
         if let Some(since) = since {
             line.push(&format!("    {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
-            if self.tokens_this_turn > 0 && agent.is_none() && own.is_none() {
-                line.push(&format!("    {} tokens written", format::count(self.tokens_this_turn)), SOFT);
-            }
         }
         let mut end = screen.put_line(place.left, row, place.right, &line);
         let back = Key { ctrl: true, ..Key::new(Code::Char('b')) };

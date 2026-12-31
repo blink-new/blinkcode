@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use crate::{
+    app::Look,
     own_theme::OwnTheme,
     style::{Ink, Paper, Style},
 };
@@ -153,6 +154,12 @@ pub const THEMES: &[(&str, &str)] = &[
 impl Wish {
     pub fn own(theme: Arc<OwnTheme>) -> Self {
         Self { own: Some(theme), ..Self::default() }
+    }
+
+    /// What the settings say. The colors of the terminal in place of a theme that can't be read.
+    pub fn of(look: &Look) -> Self {
+        let own = || OwnTheme::read(look.theme_file.as_ref()?).ok().map(|theme| Self::own(Arc::new(theme)));
+        Self::named(&look.theme).or_else(own).unwrap_or_default()
     }
 
     /// `auto`, or words of the list joined, such as `dark-colorblind`. Names of other agents'
@@ -386,6 +393,8 @@ impl Theme {
 
     fn write_mixed(&self, style: Style, out: &mut Vec<u8>) {
         let (own_text, own_paper) = self.paints;
+        // Some terminals have a color of its own for bold words, and it may not fit the ground.
+        let own_text = own_text.or(self.ground.filter(|_| style.bold).map(|ground| ground.text));
         if let Ink::Ansi(index) = style.ink {
             write_number(b";38;5;", index, out);
         } else if let Some(color) = self.palette.ink(style.ink, style.paper).or(own_text) {

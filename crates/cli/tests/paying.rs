@@ -203,7 +203,7 @@ async fn the_free_plan_is_said_at_the_start_and_a_new_plan_ends_it() {
     terminal.wait_for("the Free plan has no models yet").unwrap();
     let screen = terminal.wait_for("enter").unwrap();
     assert!(screen.contains("/pricing") && !screen.contains("/ai/balance"), "{screen}");
-    assert!(screen.contains("Use my own key") && screen.contains("on this computer"), "{screen}");
+    assert!(screen.contains("Use my own API key") && screen.contains("on this computer"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Waiting for what you do on the page").unwrap();
     account(&stage, 5.0, "wsp_1");

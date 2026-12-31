@@ -241,9 +241,8 @@ impl Plain {
                     TurnOutcome::TurnLimit => "Stopped at the turn limit",
                     TurnOutcome::BudgetLimit => "Stopped at the budget",
                 };
-                let (took, spent) = (format::took(*duration_ms), self.spent.text());
                 let whose = if self.goals.is_round() { "" } else { " Your turn." };
-                self.say(format!("{how} after {took}. {spent} so far.{whose}"));
+                self.say(format!("{how} after {}.{whose}", format::took(*duration_ms)));
             }
             _ => {}
         }

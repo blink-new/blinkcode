@@ -7,10 +7,10 @@ use std::{
 };
 
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
-use blinkcode_protocol::ErrorKind;
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
+use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Help, Host, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
+use blinkcode_tui::{Choice, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
 use ignore::WalkBuilder;
 
 use super::{changes, look, paying::Paying, trust::Waiting};
@@ -29,19 +29,15 @@ impl Folder {
     pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
         Self { path, waiting, paying }
     }
+}
 
-    /// `~/code/orders`
-    pub fn name(&self) -> String {
-        let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
-        match home.and_then(|home| Some(self.path.strip_prefix(home).ok()?.to_path_buf())) {
-            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-            Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-            None => self.path.display().to_string(),
-        }
-    }
-
-    pub fn branch(&self) -> Option<String> {
-        branch(&self.path)
+/// `~/code/orders`
+pub fn name(path: &Path) -> String {
+    let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
+    match home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
     }
 }
 
@@ -209,9 +205,8 @@ fn choices(catalog: &Catalog) -> Vec<Choice> {
     // The newest are what people look for.
     models.sort_by_key(|model| std::cmp::Reverse(model.released));
     let short = short_names().map(|(short, full)| {
-        let Choice { detail, .. } = choice(&catalog.get(full));
-        let detail = format!("{full}   {detail}");
-        Choice { value: short.to_owned(), label: None, detail, is_blind: false }
+        let known = choice(&catalog.get(full));
+        Choice { value: short.to_owned(), detail: format!("{full}   {}", known.detail), ..known }
     });
     short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
 }
@@ -230,7 +225,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
         None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
         None => {}
     }
-    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }
+    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, ..Choice::default() }
 }
 
 fn ago(ms: u64) -> String {
@@ -257,6 +252,39 @@ fn choice(model: &ModelInfo) -> Choice {
         label: None,
         detail: detail.join("   "),
         is_blind: model.images == Some(false),
+        model: Some(facts(model, &Endpoint::blink())),
+    }
+}
+
+/// What the page to choose a model on says about it.
+fn facts(model: &ModelInfo, endpoint: &Endpoint) -> Model {
+    let word = |word: &String| match word.as_str() {
+        "none" => Some(Effort::Off),
+        word => serde_json::from_value(word.into()).ok(),
+    };
+    let mut efforts: Vec<Effort> = model.efforts.iter().flatten().filter_map(word).collect();
+    efforts.sort_unstable();
+    let price = model.prices.as_ref().map(|Prices { base, .. }| Price {
+        read: base.input,
+        cached: base.cache_read.unwrap_or(base.input),
+        written: base.output,
+    });
+    let about = match (model.images, model.pdfs) {
+        (Some(true), Some(true)) => "sees pictures and PDFs",
+        (Some(true), _) => "sees pictures",
+        (Some(false), _) => "sees no pictures",
+        (None, _) => "",
+    };
+    let host = endpoint.base_url.split("://").last().and_then(|rest| rest.split('/').next());
+    Model {
+        name: if model.name.is_empty() { model.id.clone() } else { model.name.clone() },
+        id: model.id.clone(),
+        window: model.context_window,
+        price,
+        efforts,
+        about: about.into(),
+        host: host.unwrap_or_default().into(),
+        unavailable: model.unavailable.clone(),
     }
 }
 

@@ -197,7 +197,7 @@ async fn the_cursor_is_where_somebody_writes() {
     ])
     .await;
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     let writes = |place: &str, words: &str| {
         terminal.type_text(words).unwrap();
         let end: String = words.chars().skip(words.chars().count().saturating_sub(4)).collect();
@@ -237,7 +237,7 @@ async fn a_change_can_be_read_without_colors() {
     let edit = json!({"file_path": path, "old_string": "two", "new_string": "three"});
     stage.model.push(Reply::tool_calls(&[("e", "Edit", edit)]));
     let terminal = open(&stage, ASKS, &[("NO_COLOR", "1")]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     say(&terminal, "go");
     let screen = terminal.wait_for("Yes, this once").unwrap();
     let row = |words: &str| {

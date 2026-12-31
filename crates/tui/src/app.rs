@@ -13,6 +13,7 @@ mod agent_keys;
 mod clicking;
 mod draw;
 mod keys;
+mod models;
 mod own_keys;
 mod paying;
 mod reading;
@@ -112,6 +113,8 @@ pub struct Look {
     pub text_width: Option<usize>,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
+    /// What each answer and the session cost stands on the screen all the time.
+    pub cost: bool,
     pub view: View,
 }
 
@@ -199,6 +202,8 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// How long the next model is to think, while one is chosen.
+    level: Option<Effort>,
     /// What the project would run, and may not yet.
     held: HeldBack,
     /// Unknown until somebody has looked.
@@ -243,7 +248,6 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
-    tokens_this_turn: u64,
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
@@ -380,6 +384,10 @@ struct Places {
     spots: Vec<Point>,
     /// What can be clicked in the last frame.
     areas: Vec<Area>,
+    /// The page to choose a model on.
+    has_models: bool,
+    /// Agents stand side by side.
+    has_columns: bool,
     left: usize,
     width: usize,
 }
@@ -471,6 +479,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: false,
+            level: None,
             held: HeldBack::default(),
             sandbox: None,
             look: Look::default(),
@@ -497,7 +506,6 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
-            tokens_this_turn: 0,
             receipt: None,
             redo: None,
             panel: None,
@@ -569,7 +577,6 @@ impl App {
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
                 self.meter.add(name.as_deref(), &model, usage, cost);
-                self.tokens_this_turn += usage.output;
                 if is_main {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
@@ -723,7 +730,6 @@ impl App {
                 }
                 self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
-                self.tokens_this_turn = 0;
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
@@ -791,6 +797,11 @@ impl App {
             EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
+                if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {
+                    self.say(
+                        "Full access: edits and commands go ahead without asking, also outside the sandbox",
+                    );
+                }
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
             }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
@@ -840,7 +851,8 @@ impl App {
         if let Some(receipt) = self.receipt.take() {
             {
                 let now = self.now;
-                self.transcript_of(None).receipt(receipt, ms, now)
+                let cost = receipt.cost.filter(|_| self.look.cost);
+                self.transcript_of(None).receipt(Receipt { cost, ..receipt }, ms, now)
             };
         }
         self.transcript_of(None).fold_changes();
@@ -990,8 +1002,8 @@ impl App {
 
     /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also
     /// with a `!` in front.
-    pub fn begin_with(&mut self, text: &str) {
-        self.draft.put(&Words::brought(text));
+    pub fn begin_with(&mut self, words: &Words) {
+        self.draft.put(words);
     }
 
     /// What the dropped files turned out to be. `None` when they don't exist, so it was text.
@@ -1040,6 +1052,7 @@ impl App {
             self.say(&why);
         }
         self.options.still |= look.still;
+        self.agents.has_cost = look.cost;
         self.look = look;
         self.transcript.set_view(self.look.view);
     }

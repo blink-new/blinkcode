@@ -132,7 +132,7 @@ fn a_trouble_at_the_start_keeps_what_is_written() {
     assert_eq!((app.take_effects().len(), app.take_commands().len()), (0, 0));
     app.trouble(help("The sign-in no longer works.", Answer::SignIn));
     let screen = ready(&mut app, 3_000);
-    assert!(screen.contains("Use my own key") && screen.contains("on this computer"), "{screen}");
+    assert!(screen.contains("Use my own API key") && screen.contains("on this computer"), "{screen}");
     press(&mut app, Code::Enter);
     assert_eq!(app.take_effects(), [Effect::SignIn]);
     app.signed_in(Ok(Some(SignedIn::Same)));

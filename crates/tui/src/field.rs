@@ -120,9 +120,9 @@ impl Field {
         if self.is_hidden {
             let count = self.text.trim().graphemes(true).count();
             let mut line =
-                Line::new(&signs::HIDDEN.repeat(count.min(DOTS).min(width.saturating_sub(16))), TEXT);
+                Line::new(&signs::HIDDEN.repeat(count.min(DOTS).min(width.saturating_sub(27))), TEXT);
             let cursor = line.width();
-            line.push(&format!("  {}", format::plural(count, "character", "characters")), SOFT);
+            line.push(&format!("  {}, not shown", format::plural(count, "character", "characters")), SOFT);
             return (line, cursor.min(width.saturating_sub(1)));
         }
         let lines = self.text.lines().count();
@@ -167,7 +167,7 @@ mod tests {
         typed(&mut field, "sk-live-4eC39HqLyjWDarjtT1zdp7dc");
         assert!(field.paste(" \n"));
         let (line, _) = field.row(60, "Paste your key");
-        assert_eq!(line.text, format!("{}  32 characters", "•".repeat(24)));
+        assert_eq!(line.text, format!("{}  32 characters, not shown", "•".repeat(24)));
         assert_eq!(field.text(), "");
         assert!(!format!("{field:?}").contains("4eC39"));
         assert_eq!(field.take().expose(), "sk-live-4eC39HqLyjWDarjtT1zdp7dc");

@@ -54,7 +54,8 @@ fn start(program: &str, answers: Answers, stage: &Stage, args: &[&str], more: &[
 
 pub fn say(terminal: &Terminal, text: &str) {
     terminal.type_text(text).unwrap();
-    terminal.wait_for_marked(text).unwrap();
+    // The page to choose a model on shows what follows the command.
+    terminal.wait_for_marked(text.strip_prefix("/model ").unwrap_or(text)).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
 

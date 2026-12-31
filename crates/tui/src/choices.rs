@@ -40,11 +40,16 @@ pub fn rows(choices: &[Choice], selected: usize, armed: bool, width: usize) -> V
 /// `↑↓ move    enter choose    esc no`: how to answer, as soon as an answer counts. Parts that don't fit
 /// are left out from the front, for the way out matters most.
 pub fn keys(enter: &str, esc: &str, armed: bool, width: usize) -> Line {
-    let mut line = Line::default();
-    if !armed {
-        return line;
+    if armed {
+        keys_of(&[("↑↓", "move"), ("enter", enter), ("esc", esc)], width)
+    } else {
+        Line::default()
     }
-    let parts = [("↑↓", "move"), ("enter", enter), ("esc", esc)];
+}
+
+/// Keys with what they do.
+pub fn keys_of(parts: &[(&str, &str)], width: usize) -> Line {
+    let mut line = Line::default();
     let wide = |(key, does): &(&str, &str)| text::width(key) + 1 + text::width(does) + 4;
     let first = (0..parts.len()).find(|at| parts[*at..].iter().map(wide).sum::<usize>() <= width + 4);
     for (key, does) in &parts[first.unwrap_or(parts.len())..] {

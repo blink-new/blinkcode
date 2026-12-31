@@ -215,7 +215,7 @@ fn a_message_to_an_agent_is_marked_whole() {
 #[test]
 fn what_came_through_a_pipe_is_marked() {
     let mut person = Person::new();
-    person.app.begin_with("yes");
+    person.app.begin_with(&Words::brought("yes"));
     person.types(" what is that?");
     person.press(Code::Enter);
     assert_eq!(sent(&mut person), [("yes".into(), true), (" what is that?".into(), false)]);

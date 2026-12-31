@@ -400,7 +400,7 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     let computer = Computer::new("pro").await;
     let ssh = [("SSH_CONNECTION", "1 2 3 4"), ("TERM", "xterm-256color")];
     let mut first = computer.terminal_of(&[], &ssh, 110);
-    first.wait_for("Where should the models come from?").unwrap();
+    first.wait_for("How do you want to connect?").unwrap();
     first.wait_for("paste a key").unwrap();
     first.paste(KEY).unwrap();
     // A Windows console puts no marks around what is pasted, so somebody has to say where it ends.

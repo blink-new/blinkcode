@@ -16,9 +16,10 @@ mod choices;
 mod code;
 mod commands;
 mod composer;
+mod connect;
 mod diff;
 mod drafts;
-#[allow(dead_code, reason = "the views for providers and secrets are its first users")]
+#[allow(dead_code, reason = "the view for providers uses the rest of it")]
 mod field;
 mod foreign_keys;
 pub mod format;
@@ -59,7 +60,8 @@ mod words;
 
 pub use app::{App, Effect, Look, Options, PullRequest, Sight};
 pub use changes::Since;
-pub use commands::{Choice, CustomCommand};
+pub use commands::{Choice, CustomCommand, Model, Price};
+pub use connect::{Connect, KeyHere, Page, Picked, Way};
 pub use format::{count, dollars, elapsed};
 pub use history::{Earlier, count as count_prompts, forget as forget_prompts};
 pub use input::{Code, Input, Key, Mouse, MouseKind};
@@ -68,7 +70,7 @@ pub use payer::{Answer, Help, SignedIn};
 pub use plain::run_plain;
 pub use screen::{Abilities, Screen};
 pub use servers::{Server, ServerOrder, ServerState, ServerTool};
-pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};
+pub use terminal::{Door, Ended, Entrance, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use transcript::View;
 pub use trust::{Held, HeldBack, HeldFile, Trusted};

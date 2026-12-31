@@ -3,7 +3,7 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"plan\", 60, 24)"
 ---
 
-    B   Blink Code    ~/code/orders  on main
+    B   Blink Code   ~/code/orders   on main
         Orders that time out are charged …  ↑ 1 more  pgup
 
         Search      idempotencyKey                 1 match
@@ -24,4 +24,4 @@ expression: "screen(\"plan\", 60, 24)"
 
 
 
-        deepseek-v4.1-flash    Plans only   $0.00 of $2.00
+        deepseek-v4.1-flash  Plans only     $0.00 of $2.00

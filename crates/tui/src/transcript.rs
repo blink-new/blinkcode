@@ -712,6 +712,15 @@ impl Transcript {
         self.collect(first, item, height)
     }
 
+    /// The newest rows, wherever somebody reads meanwhile.
+    pub fn tail(&mut self, width: usize, height: usize) -> Vec<Row<'_>> {
+        let size = std::mem::replace(&mut self.size, (width, height));
+        self.fold();
+        let first = self.newest(height);
+        self.size = size;
+        self.collect(first, self.items.len(), height)
+    }
+
     /// Where a view of the newest rows begins: not in what the scrollback has already.
     fn newest(&mut self, height: usize) -> Anchor {
         let from = self.back_from_end(height);
@@ -856,6 +865,46 @@ impl Transcript {
             Body::Answer(document) => document.source().trim().lines().next_back().map(str::to_owned),
             _ => None,
         })
+    }
+
+    /// The last prompt, and what was said to it so far.
+    pub fn last_exchange(&self) -> Option<(String, String)> {
+        let at = self.items.iter().rposition(|item| item.body.is_prompt())?;
+        let Body::Prompt { text, .. } = &self.items[at].body else { return None };
+        let said = self.items[at..].iter().rev().find_map(|item| match &item.body {
+            Body::Answer(document) => Some(document.source().trim()).filter(|said| !said.is_empty()),
+            _ => None,
+        });
+        Some((text.clone(), said.unwrap_or_default().to_owned()))
+    }
+
+    /// What the tool that runs now does: `Reading`.
+    pub fn at_work(&self) -> Option<&'static str> {
+        self.items.iter().rev().take(256).find_map(|item| match &item.body {
+            Body::Tool(tool) if tool.is_running() && !tool.is_own => Some(match tool.verb.as_str() {
+                "Read" => "Reading",
+                "Edit" | "Write" => "Editing",
+                "Find" | "Search" | "Web" | "Fetch" => "Searching",
+                "Run" => "Running a command",
+                _ => "Working",
+            }),
+            _ => None,
+        })
+    }
+
+    /// The files that were read or changed last, the newest first and each once.
+    pub fn files_in_hand(&self, most: usize) -> Vec<String> {
+        let mut files: Vec<String> = Vec::new();
+        for item in self.items.iter().rev() {
+            if let Body::Tool(tool) = &item.body
+                && matches!(tool.verb.as_str(), "Read" | "Edit" | "Write")
+                && files.len() < most
+                && !files.contains(&tool.object)
+            {
+                files.push(tool.object.clone());
+            }
+        }
+        files
     }
 
     pub fn len(&self) -> usize {
