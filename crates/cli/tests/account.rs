@@ -46,6 +46,7 @@ impl Computer {
             ("BLINK_APP_URL", url),
             ("BLINK_APIS_URL", url),
             ("BLINKCODE_CONSOLE_URL", url),
+            ("BLINKCODE_TEST_KEYCHAIN", "none"),
         ];
         all.extend_from_slice(more);
         let mut all: Vec<(String, String)> = all.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
@@ -383,7 +384,6 @@ async fn the_key_of_another_provider_is_kept_where_the_person_says() {
 }
 
 /// MODEL-295
-#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_keychain_the_other_ways_are_named() {
     let computer = Computer::new("pro").await;

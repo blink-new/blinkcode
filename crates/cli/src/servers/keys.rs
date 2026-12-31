@@ -11,6 +11,11 @@ pub fn keys(config: &Config) -> Keys {
     Keys::new(SecretPlace::of_this_computer(&config.paths().data))
 }
 
+/// For a person whose keychain can't be used, such as on a Mac they came to over SSH.
+pub fn in_files(config: &Config) -> Keys {
+    Keys::new(SecretPlace::in_files(&config.paths().data))
+}
+
 /// One line about where a key went.
 pub fn place(kept: &Kept) -> String {
     match kept {
