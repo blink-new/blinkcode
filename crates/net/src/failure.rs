@@ -72,6 +72,16 @@ fn causes(error: &reqwest::Error) -> Vec<&(dyn Error + 'static)> {
     causes
 }
 
+/// The server says that it did nothing with this request: it was about to go away, or refused it unread.
+pub(crate) fn was_never_looked_at(error: &reqwest::Error) -> bool {
+    causes(error).iter().filter_map(|cause| cause.downcast_ref::<h2::Error>()).any(|error| {
+        let (goodbye, refused) = (Some(h2::Reason::NO_ERROR), Some(h2::Reason::REFUSED_STREAM));
+        error.is_remote()
+            && ((error.is_go_away() && error.reason() == goodbye)
+                || (error.is_reset() && error.reason() == refused))
+    })
+}
+
 pub(crate) fn innermost(error: &reqwest::Error) -> String {
     causes(error).last().map(ToString::to_string).unwrap_or_default()
 }

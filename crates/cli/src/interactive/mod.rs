@@ -442,6 +442,7 @@ async fn relay(
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     loop {
         tokio::select! {
+            () = crate::presence::TERMINAL.came() => now.started.effort.open_early(),
             _ = look_again.tick(), if now.started.effort.may_change() => {
                 if let Some(event) = now.started.effort.look_again() {
                     if now.started.facts.event(&event) {

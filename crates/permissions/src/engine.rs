@@ -375,6 +375,32 @@ impl PermissionEngine {
         sums::of(line, cwd, &self.places)
     }
 
+    /// Whether a line only reads, as far as the table of commands knows, and it knows every word of it. What
+    /// can't be read may do anything.
+    pub fn only_reads(&self, line: &str, cwd: &Path) -> bool {
+        let is_harmless = |part: &Judged| {
+            part.effect == Effect::Harmless
+                && part.destroys.is_none()
+                && !part.files.iter().any(|file| file.writes)
+        };
+        self.judged(line, cwd).is_ok_and(|judged| !judged.is_empty() && judged.iter().all(is_harmless))
+    }
+
+    /// Whether a part of the line can destroy a lot, such as `rm -rf`.
+    pub fn destroys(&self, line: &str, cwd: &Path) -> bool {
+        self.judged(line, cwd).is_ok_and(|judged| judged.iter().any(|part| part.destroys.is_some()))
+    }
+
+    fn judged(&self, line: &str, cwd: &Path) -> Result<Vec<Judged>, Unreadable> {
+        match self.shell {
+            Shell::Posix => ShellParser
+                .parse(line, &paths::real(cwd), &self.places)
+                .map(|facts| judge(&facts, &self.places)),
+            Shell::PowerShell => windows::powershell(line, cwd, &self.places),
+            Shell::Cmd => windows::cmd(line, cwd, &self.places),
+        }
+    }
+
     /// Permissions that don't count in the mode `auto`, because they let anything run.
     pub fn too_broad_for_auto(&self) -> Vec<&Rule> {
         self.rules.iter().filter(|ready| ready.broad).map(|ready| &ready.rule).collect()
@@ -1111,14 +1137,7 @@ impl<'e> View<'e> {
         if let Some(finding) = for_tool.as_ref().filter(|finding| finding.level == Answer::Deny) {
             return evaluation(finding.clone(), None, None);
         }
-        let judged = match self.engine.shell {
-            Shell::Posix => ShellParser
-                .parse(line, &paths::real(cwd), &self.engine.places)
-                .map(|facts| judge(&facts, &self.engine.places)),
-            Shell::PowerShell => windows::powershell(line, cwd, &self.engine.places),
-            Shell::Cmd => windows::cmd(line, cwd, &self.engine.places),
-        };
-        let judged = match judged {
+        let judged = match self.engine.judged(line, cwd) {
             Ok(judged) => judged,
             Err(why) => return self.unreadable(call, line, leaves, &why),
         };

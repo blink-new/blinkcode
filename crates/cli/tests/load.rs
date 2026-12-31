@@ -577,3 +577,63 @@ async fn fifty_thousand_files_come_back_in_seconds() {
     let seconds = seconds.or_else(|| time.strip_suffix('s')?.parse().ok());
     assert!(seconds.is_some_and(|seconds| seconds < 6.0), "{last}");
 }
+
+/// Work that begins in a home folder with 300,000 files. Nobody waits for undo there, before a command,
+/// after it or at the end of a turn; and in a project of that size, no longer than its patience.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn nobody_waits_for_undo_in_a_huge_folder() {
+    let stage = Stage::new([]).await;
+    let folder = stage.project.path().to_owned();
+    for part in 0..3_000 {
+        let path = folder.join(format!("part{}/{part}", part % 60));
+        std::fs::create_dir_all(&path).unwrap();
+        for file in 0..100 {
+            std::fs::write(path.join(format!("{file}.txt")), "x").unwrap();
+        }
+    }
+    std::fs::write(folder.join("list.txt"), "one\n").unwrap();
+    let bash = |command: &str| Reply::tool_calls(&[("c", "Bash", json!({"command": command}))]);
+    let read = json!({"file_path": folder.join("list.txt")});
+    let edit = json!({"file_path": folder.join("list.txt"), "old_string": "one", "new_string": "two"});
+    for (place, is_home) in [("home", true), ("project", false)] {
+        std::fs::write(folder.join("list.txt"), "one\n").unwrap();
+        let replies = [
+            bash("pwd"),
+            bash("ls | head -3"),
+            bash("touch made"),
+            Reply::tool_calls(&[("r", "Read", read.clone())]),
+            Reply::tool_calls(&[("e", "Edit", edit.clone())]),
+            bash("touch made again"),
+            Reply::text("Done."),
+        ];
+        replies.into_iter().for_each(|reply| stage.model.push(reply));
+        let mut command =
+            stage.command(&["-p", "go", "--permission-mode", "bypass", "--output-format", "stream-json"]);
+        if is_home {
+            command.env("HOME", &folder);
+        }
+        let ended = ended(command.spawn().unwrap()).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let lines = ended.lines();
+        let at = |line: &serde_json::Value| line["at"].as_u64().unwrap();
+        let mut slowest = 0;
+        for start in lines.iter().filter(|line| line["type"] == "tool_started") {
+            let id = &start["call"]["id"];
+            let is_end = |line: &&serde_json::Value| {
+                line["type"] == "tool_finished" && line["result"]["call_id"] == *id
+            };
+            let end = lines.iter().filter(is_end).find(|line| at(line) >= at(start)).unwrap();
+            let took = at(end) - at(start);
+            println!("{place}: {} took {took} ms", start["title"]);
+            slowest = slowest.max(took);
+        }
+        let of = |kind: &str| at(lines.iter().rfind(|line| line["type"] == kind).unwrap());
+        let ending = of("turn_receipt") - of("message_added");
+        println!("{place}: the end of the turn took {ending} ms");
+        // Twice its patience, and the command itself.
+        let most = if is_home { 150 } else { 600 };
+        assert!(slowest < most && ending < most, "{place}: {slowest} ms, {ending} ms at the end");
+    }
+}

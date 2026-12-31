@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io::Write as _,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -10,13 +11,14 @@ use std::{
 
 use blinkcode_api::{ModelClient, ModelError, ModelStream};
 use blinkcode_net::{
-    Net,
+    Net, NetError, Sent,
     reqwest::{
         RequestBuilder, Response,
         header::{HeaderName, HeaderValue},
     },
 };
 use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
+use flate2::{Compression, write::GzEncoder};
 use serde_json::{Map, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -39,6 +41,8 @@ use crate::{
 const MOST_CORRECTIONS: usize = 5;
 /// The slowest upload we wait for, in bytes a second.
 const SLOWEST_UPLOAD: u64 = 10_000;
+/// Less than this fits into one packet anyway.
+const SMALLEST_PACKED: usize = 1_400;
 /// The largest page of an error we read.
 const LARGEST_REFUSAL: usize = 1024 * 1024;
 const LARGEST_BODY: usize = crate::sse::MAX_EVENT_BYTES;
@@ -137,6 +141,29 @@ struct Learned {
     reasoning_from: HashMap<String, usize>,
     /// What each conversation was told already. Some notices would come with every call.
     told: HashSet<(Option<String>, String)>,
+    /// A packed request was refused, so all go as they are.
+    sends_unpacked: bool,
+}
+
+/// Whether a server may have refused a request because it came packed.
+fn is_unreadable(status: u16, said: &[u8]) -> bool {
+    let said = String::from_utf8_lossy(said).to_lowercase();
+    let is_about_reading =
+        ["gzip", "encoding", "compress", "decode", "parse", "json"].iter().any(|word| said.contains(word));
+    status == 415 || (matches!(status, 400 | 422) && is_about_reading)
+}
+
+/// When a request began, and when its answer did.
+#[derive(Clone, Copy)]
+struct Begun {
+    at: Instant,
+    first_byte: Duration,
+}
+
+fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut packed = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::default());
+    packed.write_all(body)?;
+    packed.finish()
 }
 
 /// One request, ready to send.
@@ -343,6 +370,14 @@ impl Client {
         }
     }
 
+    /// Opens the connection in the background, so that the next request finds it ready. For when a
+    /// person comes, and needs a running Tokio runtime. No key is sent.
+    pub fn open_early(&self) {
+        let Ok(url) = self.resolve(&self.0.endpoint.base_url, "") else { return };
+        let net = self.0.net.clone();
+        tokio::spawn(async move { net.open_early(&url).await });
+    }
+
     /// Refreshes the model list in the background when it is older than this. Needs a running
     /// Tokio runtime. If it fails, the old list stays.
     pub fn keep_models_fresh(&self, older_than: Duration) {
@@ -387,7 +422,7 @@ impl Client {
         let http = self.0.net.client(&url).await.map_err(|error| place.unreachable(error))?;
         let request = self.with_headers(http.get(&url), key.as_ref(), Format::Chat)?;
         let request = request.timeout(Duration::from_secs(20));
-        let response = request.send().await.map_err(|e| place.unreachable(self.0.net.explain(&url, &e)))?;
+        let response = self.ask(request, &url).await.map_err(|error| place.unreachable(error))?;
         if let Some(error) = self.0.net.redirected(&response) {
             return Err(place.unreachable(error));
         }
@@ -408,7 +443,7 @@ impl Client {
         let http = self.0.net.client(&url).await.map_err(|error| place.unreachable(error))?;
         let request = http.post(&url).header("content-type", "application/json").body(body.to_string());
         let request = self.with_headers(request, key.as_ref(), Format::Chat)?;
-        let response = request.send().await.map_err(|e| place.unreachable(self.0.net.explain(&url, &e)))?;
+        let response = self.ask(request, &url).await.map_err(|error| place.unreachable(error))?;
         if let Some(error) = self.0.net.redirected(&response) {
             return Err(place.unreachable(error));
         }
@@ -419,6 +454,12 @@ impl Client {
             Ok(value) if ok => Ok(value),
             _ => Err(place.refused(&refusal)),
         }
+    }
+
+    /// All requests here share the connection that was quicker to open.
+    async fn ask(&self, request: RequestBuilder, url: &str) -> Result<Response, NetError> {
+        let request = request.build().map_err(|error| self.0.net.explain(url, &error))?;
+        self.0.net.send(request).await
     }
 
     fn resolve(&self, url: &str, model: &str) -> Result<String, ModelError> {
@@ -656,19 +697,30 @@ impl Client {
             message: format!("The request can't be written: {error}."),
         })?;
         let bytes = body.len();
+        // On a slow line the upload is a good part of the wait, and text gets to less than half.
+        let is_packed =
+            endpoint.dialect.gzip_up_to.is_some_and(|most| (SMALLEST_PACKED..=most).contains(&bytes))
+                && !self.learned().sends_unpacked;
+        if is_packed {
+            body = gzip(&body).map_err(|error| ModelError::BadRequest {
+                message: format!("The request can't be packed: {error}."),
+            })?;
+        }
         let patience = Duration::from_secs(endpoint.first_byte_seconds + body.len() as u64 / SLOWEST_UPLOAD);
         let request = http
             .post(&prepared.url)
             .header("content-type", "application/json")
-            .header("accept", "text/event-stream")
-            .body(body);
+            .header("accept", "text/event-stream");
+        let request = if is_packed { request.header("content-encoding", "gzip") } else { request };
+        let sent = body.len();
+        let request = request.body(body);
         let request = self.with_headers(request, key, prepared.format)?;
-        tracing::debug!(target: "model", url = place.url, model = place.model, bytes, "asking");
-        let response = match tokio::time::timeout(patience, request.send()).await {
+        tracing::debug!(target: "model", url = place.url, model = place.model, bytes, sent, "asking");
+        let mut response = match tokio::time::timeout(patience, self.ask(request, &prepared.url)).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
                 self.0.net.renew().await;
-                let error = place.unreachable(self.0.net.explain(&prepared.url, &error));
+                let error = place.unreachable(error);
                 tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
                 return Err(error.into());
             }
@@ -695,6 +747,7 @@ impl Client {
         }
         let is_page = header(&response, "content-type").is_some_and(|kind| kind.contains("text/html"));
         if response.status().is_success() && !is_page {
+            response.extensions_mut().insert(Begun { at: started, first_byte: started.elapsed() });
             return Ok(response);
         }
         let mut refusal = refusal(&response);
@@ -709,6 +762,7 @@ impl Client {
             no_such_model: is_no_model(&refusal),
             unreadable_call: unreadable_call(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
+            was_unreadable: is_packed && is_unreadable(status, &refusal.body),
         })
     }
 
@@ -796,6 +850,10 @@ impl Client {
                         key = self.key(true).await?;
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);
+                    } else if refused.was_unreadable
+                        && !std::mem::replace(&mut self.learned().sends_unpacked, true)
+                    {
+                        tracing::debug!(target: "model", "once more, unpacked");
                     } else {
                         return Err(refused);
                     }
@@ -834,8 +892,9 @@ impl Client {
         notices.iter().for_each(|notice| to.notice(notice));
         let is_json = header(&response, "content-type").is_some_and(|kind| kind.contains("json"));
         let packed = header(&response, "content-encoding").filter(|how| how != "identity");
-        // Only servers people run themselves cut a prompt without a word.
-        let local = self.0.endpoint.is_local();
+        // Only servers people run themselves cut a prompt without a word. Of all others the log tells.
+        let may_cut = self.0.endpoint.is_started_here();
+        let is_counted = may_cut || tracing::enabled!(target: "model", tracing::Level::DEBUG);
         let mut reading = Reading::new(format, &profile, to, place.clone());
         reading.ends_without_reason = self.0.endpoint.dialect.ends_without_reason;
         let live = Live {
@@ -846,7 +905,8 @@ impl Client {
             silent: Duration::ZERO,
             whole: is_json.then(Vec::new),
             packed,
-            estimate: if local { estimate_request(request) } else { 0 },
+            estimate: if is_counted { estimate_request(request) } else { 0 },
+            may_cut,
             model: request.model.clone(),
             conversation: request.conversation.clone(),
             client: self.clone(),
@@ -885,11 +945,19 @@ pub(crate) struct Refused {
     unreadable_call: Option<String>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
+    /// It went packed, and the server may not have been able to read that.
+    was_unreadable: bool,
 }
 
 impl From<ModelError> for Refused {
     fn from(error: ModelError) -> Self {
-        Self { error, no_such_model: false, unreadable_call: None, body: String::new() }
+        Self {
+            error,
+            no_such_model: false,
+            unreadable_call: None,
+            body: String::new(),
+            was_unreadable: false,
+        }
     }
 }
 
@@ -1062,6 +1130,8 @@ struct Live {
     packed: Option<String>,
     /// How many tokens we think we sent, or 0 when it doesn't matter.
     estimate: u64,
+    /// See [`Endpoint::is_started_here`].
+    may_cut: bool,
     model: String,
     conversation: Option<String>,
     client: Client,
@@ -1070,10 +1140,39 @@ struct Live {
 }
 
 impl Live {
+    /// One line for `--debug` when the first word comes, thinking and calls included. Everything counts
+    /// from the beginning of the request.
+    fn tell_times(&mut self, item: &Result<ModelEvent, ModelError>) {
+        let is_word = matches!(
+            item,
+            Ok(ModelEvent::TextDelta { .. }
+                | ModelEvent::ReasoningDelta { .. }
+                | ModelEvent::ToolCallStart { .. })
+        );
+        if !is_word {
+            return;
+        }
+        let id = header(&self.response, "x-generation-id").unwrap_or_default();
+        let sent = self.response.extensions().get::<Sent>().copied().unwrap_or_default();
+        let Some(begun) = self.response.extensions_mut().remove::<Begun>() else { return };
+        let ms = |time: Duration| time.as_millis() as u64;
+        tracing::debug!(
+            target: "model",
+            model = self.model,
+            connected_ms = ms(sent.connected),
+            sent_ms = ms(sent.whole),
+            first_byte_ms = ms(begun.first_byte),
+            first_word_ms = ms(begun.at.elapsed()),
+            id,
+            "times"
+        );
+    }
+
     async fn next(&mut self) -> Option<Result<ModelEvent, ModelError>> {
         loop {
             if let Some(item) = self.reading.ready.pop_front() {
                 let item = self.look_at(item);
+                self.tell_times(&item);
                 if self.was_told(&item) {
                     continue;
                 }
@@ -1118,6 +1217,9 @@ impl Live {
                 if *name != self.model && name == self.client.name_there(&self.model) =>
             {
                 return Ok(ModelEvent::Start { model: Some(self.model.clone()), id: id.clone() });
+            }
+            Ok(ModelEvent::Usage { usage, .. }) if !self.may_cut && was_cut(self.estimate, usage) => {
+                tracing::debug!(target: "model", counted = usage.input, estimate = self.estimate, "fewer tokens than expected");
             }
             Ok(ModelEvent::Usage { usage, .. }) if was_cut(self.estimate, usage) => {
                 let text = format!(
