@@ -15,7 +15,7 @@ use std::{
 };
 
 use blinkcode_protocol::{EventBody, Role, Usage};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::{
     ProjectId, Result, SessionId, StoreError, database, fsio, meta, project,
@@ -371,18 +371,32 @@ impl Index {
         // Not being known, or not having an index yet, comes to the same.
         let known = self.known(paths.id()).ok().flatten();
         if let Some(read) = read_session(paths, known.as_ref()) {
-            self.with(|db| {
-                let transaction = db.transaction()?;
-                put(&transaction, &read)?;
-                transaction.commit()
-            })?;
+            self.put_all(&[read])?;
         }
         Ok(())
     }
 
+    /// Reading takes time, and nobody is kept out of a session for it. So what was read counts only when
+    /// the session is still there with the same names, and that is asked while nobody else can write here.
+    /// Whoever removes a session or changes its names does that to the files first and comes here after it:
+    /// either it is seen here already, or they come later and put it right.
+    fn put_all(&self, reads: &[Read]) -> Result<()> {
+        self.with(|db| {
+            let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for read in reads {
+                let project = self.dir.join(read.summary.project.as_str());
+                let paths = Paths::new(project, read.summary.id.clone());
+                if paths.log().exists() && names_of(&paths) == read.meta {
+                    put(&transaction, read)?;
+                }
+            }
+            transaction.commit()
+        })
+    }
+
     pub fn remove(&self, id: &SessionId) -> Result<()> {
         self.with(|db| {
-            let transaction = db.transaction()?;
+            let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             drop_session(&transaction, id.as_str())?;
             transaction.commit()
         })
@@ -426,7 +440,7 @@ impl Index {
         self.total.store(0, Relaxed);
         result?;
         self.with(|db| {
-            let transaction = db.transaction()?;
+            let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for id in &gone {
                 drop_session(&transaction, id)?;
             }
@@ -458,11 +472,7 @@ impl Index {
                     batch.push(read);
                 }
                 if batch.len() == 500 || i + 1 == all.len() {
-                    self.with(|db| {
-                        let transaction = db.transaction()?;
-                        batch.iter().try_for_each(|read| put(&transaction, read))?;
-                        transaction.commit()
-                    })?;
+                    self.put_all(&batch)?;
                     batch.clear();
                 }
                 self.done.fetch_add(1, Relaxed);
@@ -1050,6 +1060,44 @@ fn snippet(text: &str, words: &[String]) -> (String, Vec<Range<usize>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{NewSession, Store};
+
+    /// Somebody reads a session for the list, and it is erased, deleted or renamed before what they read is
+    /// stored. The old state never comes back.
+    #[test]
+    fn what_was_read_before_a_change_is_not_stored_after_it() {
+        let place = tempfile::tempdir().unwrap();
+        let store = Store::open(place.path().join("data")).unwrap();
+        store.refresh_index().unwrap();
+        let index = Index::new(place.path().join("data/sessions"));
+        let titles = |query: &ListQuery| {
+            let page = store.list(query).unwrap().sessions;
+            page.into_iter().map(|session| session.title).collect::<Vec<_>>()
+        };
+        let (all, deleted) = (ListQuery::default(), ListQuery { deleted: true, ..ListQuery::default() });
+        type Case<'a> = (&'a dyn Fn(&SessionId), &'a [&'a str], &'a [&'a str]);
+        let changes: [Case<'_>; 3] = [
+            (&|id| store.erase(id).unwrap(), &[], &[]),
+            (&|id| store.delete(id).unwrap(), &[], &["one"]),
+            (&|id| store.rename(id, "two").unwrap(), &["two"], &["one"]),
+        ];
+        for (change, listed, gone) in changes {
+            let new = NewSession { cwd: place.path().into(), title: Some("one".into()), id: None };
+            let session = store.create(new).unwrap();
+            let _ = session.append(None, EventBody::Notice { text: "x".into() }).unwrap();
+            session.sync().unwrap();
+            let (id, paths) = (session.id().clone(), session.paths().clone());
+            drop(session);
+            let read = read_session(&paths, None).unwrap();
+            change(&id);
+            index.put_all(&[read]).unwrap();
+            assert_eq!((titles(&all), titles(&deleted)), (owned(listed), owned(gone)));
+        }
+    }
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
 
     /// STATE-052, STATE-053: whatever is typed is text.
     #[test]

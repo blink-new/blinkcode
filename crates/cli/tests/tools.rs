@@ -48,7 +48,7 @@ async fn a_long_file_is_read_page_by_page() {
         for (name, value) in program.as_std().get_envs() {
             command.env(name, value.unwrap());
         }
-        // Without it the C library sets 64 MB of addresses aside for many a thread, used or not.
+        // Each thread sets aside 64 MB of addresses, so on many cores the limit is reached by threads alone.
         command.env("MALLOC_ARENA_MAX", "2");
         command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         let ended = stage.end(command, None).await;

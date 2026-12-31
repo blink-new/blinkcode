@@ -1,6 +1,10 @@
 //! `blinkcode login openai`: the key of a provider other than Blink.
 
-use std::io::{self, IsTerminal, Read};
+use std::{
+    collections::BTreeMap,
+    io::{self, IsTerminal, Read},
+    sync::{Mutex, PoisonError},
+};
 
 use blinkcode_account::{Environment, ProviderKeyError, ProviderKeys, usual_variable};
 use blinkcode_config::Paths;
@@ -13,7 +17,7 @@ use crate::{
     secret_field::{Input, SecretField},
 };
 
-const NOT_A_KEY: &str = "A key is one word without spaces. Copy it again.";
+pub const NOT_A_KEY: &str = "A key is one word without spaces. Copy it again.";
 
 /// The name of the file for people without a keychain.
 pub const FILE: &str = "provider-keys.json";
@@ -24,6 +28,21 @@ pub fn saved(environment: &Environment, paths: &Paths) -> (ProviderKeys, Option<
     let keys = ProviderKeys::new(environment.clone(), paths.data.join(FILE));
     let trouble = keys.take_over(&paths.config.join(FILE)).err();
     (keys, trouble.map(|error| format!("Saved keys could not be moved to {}: {error}", paths.data.display())))
+}
+
+/// Keys that were pasted where no keychain keeps them. They are gone with the program.
+static IN_THIS_RUN: Mutex<BTreeMap<String, Secret>> = Mutex::new(BTreeMap::new());
+
+pub fn use_in_this_run(provider: &str, key: Secret) {
+    IN_THIS_RUN.lock().unwrap_or_else(PoisonError::into_inner).insert(provider.into(), key);
+}
+
+pub fn of_this_run(provider: &str) -> Option<Secret> {
+    IN_THIS_RUN.lock().unwrap_or_else(PoisonError::into_inner).get(provider).cloned()
+}
+
+pub async fn keep(here: &Here, provider: &str, key: &Secret) -> Result<(), ProviderKeyError> {
+    keys(here).save_in_keychain(provider, key).await
 }
 
 fn keys(here: &Here) -> ProviderKeys {
@@ -96,7 +115,7 @@ async fn typed(provider: &str) -> Result<Option<Secret>, Failure> {
     }
 }
 
-fn one_word(text: &str) -> Option<Secret> {
+pub fn one_word(text: &str) -> Option<Secret> {
     let text = text.trim();
     let plain = !text.is_empty() && !text.contains(|c: char| c.is_whitespace() || c.is_control());
     plain.then(|| Secret::new(text))
