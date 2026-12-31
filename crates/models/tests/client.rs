@@ -492,6 +492,14 @@ async fn a_packed_request_nobody_can_read_goes_out_unpacked() {
     let packed: Vec<bool> =
         server.requests().iter().map(|request| request.header("content-encoding").is_some()).collect();
     assert_eq!(packed, [true, false, false, false]);
+
+    // A refusal for any other reason has nothing to do with it.
+    let too_much = Reply::error(400, json!({"error": {"message": "You asked for too much."}}));
+    let server = FakeModel::start([too_much]).await.unwrap();
+    let client = self::client(preset("blink", server.url()));
+    let (_, error) = collect(&client, long()).await;
+    assert!(error.is_some_and(|error| error.to_string().contains("too much")));
+    assert_eq!(server.requests().len(), 1);
 }
 
 /// MODEL-146

@@ -145,6 +145,14 @@ struct Learned {
     sends_unpacked: bool,
 }
 
+/// Whether a server may have refused a request because it came packed.
+fn is_unreadable(status: u16, said: &[u8]) -> bool {
+    let said = String::from_utf8_lossy(said).to_lowercase();
+    let is_about_reading =
+        ["gzip", "encoding", "compress", "decode", "parse", "json"].iter().any(|word| said.contains(word));
+    status == 415 || (matches!(status, 400 | 422) && is_about_reading)
+}
+
 /// When a request began, and when its answer did.
 #[derive(Clone, Copy)]
 struct Begun {
@@ -754,7 +762,7 @@ impl Client {
             no_such_model: is_no_model(&refusal),
             unreadable_call: unreadable_call(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
-            was_unreadable: is_packed && matches!(status, 400 | 413 | 415 | 422 | 500),
+            was_unreadable: is_packed && is_unreadable(status, &refusal.body),
         })
     }
 
@@ -935,7 +943,7 @@ pub(crate) struct Refused {
     unreadable_call: Option<String>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
-    /// It went packed, and somebody on the way may not have been able to read that.
+    /// It went packed, and the server may not have been able to read that.
     was_unreadable: bool,
 }
 
