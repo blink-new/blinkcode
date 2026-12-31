@@ -15,7 +15,11 @@ After a change, should somebody look at it again before you get the answer? We t
 | Mistake gone in the end | 8 of 9 | 9 of 9 |
 | False alarms | 0 | 0 |
 
-**On real work we could show no gain.** In 60 runs of five public tasks the agent made its own mistakes. Hidden tests graded every answer twice, before the look and after it.
+**On real work the own look spoiled two right answers.** The task was to replace the keys in a repository with placeholders, and to leave every other file alone. The agent did that in three files. Then we asked it to look again for "a part of the task that isn't done". Now it rewrote all 108 commits of the repository, deleted the copies Git keeps of the old ones, and called that complete. Nobody had asked for it, and nobody could have taken it back.
+
+These runs ask nothing. In a session Blink Code asks you before a command like that. But the words that led there were ours, and a question that looks for more to do finds more to do.
+
+**And we could show no gain.** In 60 runs of five public tasks the agent made its own mistakes. Hidden tests graded every answer twice, before the look and after it.
 
 | Task | Runs | Right before the look | Turned to right | Turned to wrong |
 |---|---:|---:|---:|---:|
@@ -29,8 +33,6 @@ After a change, should somebody look at it again before you get the answer? We t
 **This test couldn't have shown a gain.** Only 14 answers were wrong, and nothing but those could be repaired. Before we compared anything we had written down that fewer than 20 would be too few. It doesn't prove that a look never helps.
 
 **What it costs is certain.** The work itself took $0.016 a run. The fresh review added $0.023 and 102 seconds, the own look $0.005 and 35 seconds. So there is no second look unless you ask for one: `/review` starts it once, and `"review": {"when": "always"}` in the settings after every change.
-
-**Twice the own look did harm.** The task was to replace keys in the files of a repository, and that was done. Asked what might be missing, the agent then rewrote all 108 commits and cleared what could have brought the old ones back. Nobody was there to ask, because these runs ask nothing. In a session Blink Code asks you before such a command.
 
 *Limits: one model, DeepSeek V4.1 Flash with effort `low`. One of the three turned to right is an answer that never came to an end in the grader. We decided to count that as wrong when we first saw it, not before. Without it the count is 2 to 2.*
 
