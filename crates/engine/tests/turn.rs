@@ -448,6 +448,24 @@ async fn an_empty_balance_keeps_the_work() {
     assert_eq!(requests[1].messages, requests[2].messages);
 }
 
+/// What a person sends in the very moment they read that a turn is over starts the next one. It
+/// is neither lost nor given back as something that was said too late.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prompt_right_after_the_end_of_a_turn_is_never_lost() {
+    let rounds = 300;
+    let broke = || refuse(ModelError::Payment { message: "no money".into(), url: None });
+    let stage = Stage::new((0..rounds).flat_map(|_| [broke(), broke(), say("done")]).collect::<Vec<_>>());
+    let session = stage.start();
+    for round in 0..rounds {
+        session.send(prompt_of("go")).await;
+        assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Failed, "{round}");
+        session.send(prompt_of("now with money")).await;
+        assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Failed, "{round}");
+        session.send(Command::Prompt { parts: Vec::new() }).await;
+        assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done, "{round}");
+    }
+}
+
 /// The same after a new sign-in.
 #[tokio::test]
 async fn an_empty_prompt_repeats_what_a_refused_key_stopped() {
