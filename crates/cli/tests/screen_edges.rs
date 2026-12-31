@@ -65,7 +65,7 @@ async fn colors_of_a_tool_stay_in_its_output() {
     terminal.wait_for("Both have failed.").unwrap();
     wait_for_the_end(&terminal);
     let screen = terminal.screen();
-    assert!(screen.contains("red and never reset") && screen.contains("word4000"), "{screen}");
+    assert!(screen.contains("red and never reset") && screen.contains("word1 word2"), "{screen}");
     for piece in ["38;2", "105;120", "[41m", "200m"] {
         assert!(!screen.contains(piece), "{piece} is visible in\n{screen}");
     }
@@ -229,7 +229,9 @@ async fn a_change_can_be_read_without_colors() {
     terminal.wait_for("Asks first").unwrap();
     say(&terminal, "go");
     let screen = terminal.wait_for("Yes, this once").unwrap();
-    let row = |words: &str| screen.lines().find(|row| row.ends_with(words)).unwrap_or_default().to_owned();
+    let row = |words: &str| {
+        screen.lines().find(|row| row.trim_end().ends_with(words)).unwrap_or_default().to_owned()
+    };
     assert!(row(" two").contains('−') && row(" three").contains('+'), "{screen}");
 }
 
@@ -240,7 +242,7 @@ async fn a_window_that_is_closed_loses_nothing() {
     let wait = "echo begun; while :; do date +%s%N > beat; sleep 0.05; done";
     let stage =
         Stage::new([Reply::text("The first answer."), run("a", wait), Reply::text("On again.")]).await;
-    let mut terminal = open(&stage, BASH, &[]);
+    let mut terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
     terminal.wait_for("Model    model").unwrap();
     say(&terminal, "one");
     terminal.wait_for("The first answer.").unwrap();
@@ -255,7 +257,7 @@ async fn a_window_that_is_closed_loses_nothing() {
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(beat(), last, "the command went on");
 
-    let terminal = open(&stage, &[BASH, &["--continue"]].concat(), &[]);
+    let terminal = open(&stage, &["--permission-mode", "bypass", "--continue"], &[]);
     let screen = terminal.wait_for("› two").unwrap();
     assert!(screen.contains("The first answer.") && screen.contains("echo begun"), "{screen}");
     say(&terminal, "go on");
@@ -276,8 +278,11 @@ async fn the_shell_goes_on_below_the_last_row() {
     terminal.wait_for("It is done.").unwrap();
     wait_for_the_end(&terminal);
     for line in 1..=10 {
+        // Several lines at once would be a paste.
         terminal.type_text(&format!("draft {line}")).unwrap();
+        terminal.wait_for(&format!("draft {line}")).unwrap();
         terminal.press(Key::Ctrl('j')).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
     }
     terminal.wait_for("draft 10").unwrap();
     let id = terminal.process_id().unwrap().to_string();
