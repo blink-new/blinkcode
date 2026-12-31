@@ -443,7 +443,9 @@ impl Desk {
         match command {
             Command::Prompt { parts } if parts.is_empty() => self.start(),
             // Words in place of a yes are no yes.
-            Command::Prompt { parts } if shared.object_to_plan(&parts) => {}
+            // After an interrupt nobody waits for that yes, though the plan may still be there.
+            Command::Prompt { parts }
+                if !lock(&self.host.turn).is_cancelled() && shared.object_to_plan(&parts) => {}
             Command::Prompt { parts } => {
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
