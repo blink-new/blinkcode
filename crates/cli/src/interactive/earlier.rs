@@ -115,7 +115,7 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
             EventBody::AgentFinished { id, .. } => agents.retain(|open| open != id),
             EventBody::OwnStarted { id, .. } => own.push((id.clone(), event.at)),
             EventBody::OwnFinished { id, .. } => own.retain(|(open, _)| open != id),
-            EventBody::Goal { goal: open } => goal = Some(open.clone()),
+            EventBody::Goal { goal: open, .. } => goal = Some(open.clone()),
             EventBody::GoalEnded { .. } => goal = None,
             EventBody::Scheduled { schedule } if schedule.when.is_loop() && !loops.contains(&schedule.id) => {
                 loops.push(schedule.id.clone());

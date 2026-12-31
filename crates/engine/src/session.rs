@@ -652,6 +652,11 @@ impl Desk {
                     EventBody::Rewound { files, .. } => files.clone(),
                     _ => Vec::new(),
                 };
+                // Before a goal was set there was none, or another one. That rests, as after a new start.
+                let text = |goal: &Option<Pursuit>| goal.as_ref().map(|goal| goal.goal.text.clone());
+                if conversation && text(&self.goal) != now.goal.as_ref().map(|goal| goal.text.clone()) {
+                    (self.goal, self.goal_rests) = (now.goal.clone().map(Pursuit::new), true);
+                }
                 shared.outbox.pass_on(event);
                 if !changed.is_empty() {
                     shared.evidence.changed();
@@ -807,7 +812,7 @@ impl Desk {
             ("" | "stop" | "go on", None) => self.say("There is no goal. Set one: /goal all tests pass"),
             ("", Some(goal)) => {
                 let goal = goal.goal.clone();
-                self.host.emit(EventBody::Goal { goal });
+                self.host.emit(EventBody::Goal { goal, begins: false });
             }
             ("stop", Some(_)) if is_running => {
                 let prompts = self.host.interrupt();
@@ -818,7 +823,7 @@ impl Desk {
             ("go on", Some(goal)) => {
                 goal.go_on(self.host.shared.evidence.now());
                 self.goal_rests = false;
-                self.begin_round();
+                self.begin_round(false);
             }
             (_, Some(_)) if !self.goal_rests => {
                 self.say("There is a goal already. End it first: /goal stop");
@@ -827,16 +832,16 @@ impl Desk {
                 Err(problem) => self.say(&problem),
                 Ok(goal) => {
                     (self.goal, self.goal_rests) = (Some(goal), false);
-                    self.begin_round();
+                    self.begin_round(true);
                 }
             },
         }
     }
 
     /// Shows the goal with its limits, and starts a round unless another turn runs.
-    fn begin_round(&mut self) {
+    fn begin_round(&mut self, begins: bool) {
         let Some(goal) = &self.goal else { return };
-        self.host.emit(EventBody::Goal { goal: goal.goal.clone() });
+        self.host.emit(EventBody::Goal { goal: goal.goal.clone(), begins });
         if self.running.is_none() {
             let words = goal.round("");
             self.start_round(words);
@@ -879,7 +884,7 @@ impl Desk {
         match after {
             After::Round(words) => {
                 let goal = goal.goal.clone();
-                self.host.emit(EventBody::Goal { goal });
+                self.host.emit(EventBody::Goal { goal, begins: false });
                 Some(words)
             }
             After::End { end, reason, proved } => {

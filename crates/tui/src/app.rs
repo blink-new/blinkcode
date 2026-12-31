@@ -1026,7 +1026,9 @@ impl App {
         self.rewound = Some((seq, is_redo));
         self.take_back_what_was_given();
         if conversation {
-            if let Some(prompt) = self.transcript_of(None).rewind(seq, to_event)
+            let set_a_goal = self.goals.rewound(seq, to_event).map(Words::from);
+            let prompt = self.transcript_of(None).rewind(seq, to_event);
+            if let Some(prompt) = set_a_goal.or(prompt)
                 && self.draft.is_empty()
             {
                 // The words that led there can be changed and sent again.

@@ -951,6 +951,42 @@ fn discarding_races_with_nobody() {
     assert!(place.store.list(&ListQuery::default()).unwrap().sessions.is_empty());
 }
 
+/// One point for a goal: where it was set. Its rounds, its state and its end are none.
+#[test]
+fn a_goal_is_one_point_to_go_back_to() {
+    use blinkcode_protocol::{Goal, GoalEnd};
+    let place = Place::new();
+    let session = place.start();
+    let goal = |text: &str, rounds: u32| Goal {
+        text: text.into(),
+        rounds,
+        spent_usd: 0.0,
+        budget_usd: 3.0,
+        own_budget: text == "second",
+        until: 1,
+    };
+    let at = |goal: Goal, begins: bool| add(&session, EventBody::Goal { goal, begins });
+    at(goal("first", 0), true);
+    at(goal("first", 0), false);
+    at(goal("first", 1), false);
+    add(
+        &session,
+        EventBody::GoalEnded {
+            goal: goal("first", 1),
+            end: GoalEnd::Stopped,
+            reason: "x".into(),
+            proved: false,
+        },
+    );
+    add(&session, user("hello"));
+    at(goal("second", 0), true);
+
+    let reader = session.reader().unwrap();
+    let points: Vec<String> = reader.prompts().unwrap().into_iter().map(|point| point.text).collect();
+    assert_eq!(points, ["/goal first", "hello", "/goal max $3 second"]);
+    assert_eq!(reader.replay(None).unwrap().goal, Some(goal("second", 0)), "the state has it as before");
+}
+
 /// The last swarm comes back with its long texts and what it has cost, applying its result is a
 /// point to go back to, and a fork doesn't take the copies of the first session as its own.
 #[test]

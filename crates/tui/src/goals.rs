@@ -30,9 +30,20 @@ const NAME: usize = 60;
 pub struct Goals {
     goal: Option<Current>,
     planned: Vec<Schedule>,
+    set: Vec<Set>,
+    /// What the last step back took away, for a return: the number of its event, the goal, and `set`.
+    undone: Option<(u64, Option<Current>, Vec<Set>)>,
 }
 
-#[derive(Debug)]
+/// Where a goal was set.
+#[derive(Debug, Clone)]
+struct Set {
+    event: u64,
+    words: String,
+    before: Option<Current>,
+}
+
+#[derive(Debug, Clone)]
 struct Current {
     goal: Goal,
     /// When the work on it began, or was taken up again.
@@ -55,7 +66,13 @@ impl Goals {
     /// Takes in what happened, and gives the line for it if it has one.
     pub fn hear(&mut self, event: &Event) -> Option<Said> {
         match &event.body {
-            EventBody::Goal { goal } => self.goes_on(goal, event.at),
+            EventBody::Goal { goal, begins } => {
+                if *begins {
+                    let (words, before) = (goal.as_command(), self.goal.clone());
+                    self.set.push(Set { event: event.seq, words, before });
+                }
+                self.goes_on(goal, event.at)
+            }
             EventBody::GoalEnded { goal, end, reason, proved } => {
                 let is_over = matches!(end, GoalEnd::Reached | GoalEnd::Impossible);
                 self.goal = (!is_over).then(|| Current::new(goal, event.at, Some(reason.clone())));
@@ -82,6 +99,19 @@ impl Goals {
             }
             _ => None,
         }
+    }
+
+    /// The conversation went back to an event, or returned. Gives the words that had set the goal there.
+    pub fn rewound(&mut self, seq: u64, to_event: u64) -> Option<String> {
+        if let Some((_, goal, set)) = self.undone.take().filter(|(step, ..)| *step == to_event) {
+            (self.goal, self.set) = (goal, set);
+            return None;
+        }
+        let at = self.set.iter().position(|set| set.event >= to_event)?;
+        self.undone = Some((seq, self.goal.clone(), self.set.clone()));
+        let first = self.set.split_off(at).swap_remove(0);
+        self.goal = first.before;
+        (first.event == to_event).then_some(first.words)
     }
 
     fn goes_on(&mut self, goal: &Goal, at: u64) -> Option<Said> {
