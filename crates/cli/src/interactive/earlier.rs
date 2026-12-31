@@ -23,6 +23,8 @@ pub fn events(session_id: &str) -> Vec<Event> {
         let records = reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default();
         out.extend(records.into_iter().filter_map(to_event));
     }
+    // The page of `/context` was asked for then. Now it would lie over the conversation.
+    out.retain(|event| !matches!(event.body, EventBody::Context { .. }));
     leave_open_requests_out(&mut out);
     end_what_was_cut_off(&mut out);
     out

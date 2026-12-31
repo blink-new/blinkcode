@@ -8,7 +8,7 @@ mod support;
 
 use std::{fs, path::Path};
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{Key, Reply, Terminal, look::is_idle};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -156,11 +156,10 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     assert!(!screen.contains("inputs") && !screen.contains(home), "{screen}");
     drop(terminals);
 
-    // Whoever goes on with a conversation has read it.
+    // Whoever goes on with a conversation has read it, and sees the conversation and no page of that time.
     let terminal = open(stage, &[ASKS, &["--continue"]].concat(), &[]);
     terminal.wait_for("Good morning.").unwrap();
-    stage.model.push(good_morning());
-    let screen = ask(&terminal);
+    let screen = terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert!(!screen.contains("about your set-up"), "{screen}");
     say(&terminal, "/doctor");
     terminal.wait_for("modle").unwrap();
