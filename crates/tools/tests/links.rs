@@ -1,0 +1,132 @@
+//! A command in the background can put a link where a tool was allowed to read. The tool runs outside its walls,
+//! so it must not follow it.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
+mod support;
+
+use std::{
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use serde_json::{Value, json};
+use support::{Bench, text};
+
+const SECRET: &str = "nobody may see this";
+
+/// Puts a link in the place of something in the project and takes it back, over and over.
+struct Swapping {
+    /// Held for each turn. Whoever has it sees the project as it should be.
+    turn: Arc<Mutex<()>>,
+    over: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Swapping {
+    fn start(place: PathBuf, target: PathBuf) -> Self {
+        let (turn, over) = (Arc::new(Mutex::new(())), Arc::new(AtomicBool::new(false)));
+        let aside = place.with_extension("aside");
+        let thread = std::thread::spawn({
+            let (turn, over) = (Arc::clone(&turn), Arc::clone(&over));
+            move || {
+                while !over.load(Ordering::Relaxed) {
+                    let _turn = turn.lock().unwrap();
+                    std::fs::rename(&place, &aside).unwrap();
+                    symlink(&target, &place).unwrap();
+                    std::thread::yield_now();
+                    std::fs::remove_file(&place).unwrap();
+                    std::fs::rename(&aside, &place).unwrap();
+                }
+            }
+        });
+        Self { turn, over, thread: Some(thread) }
+    }
+}
+
+impl Drop for Swapping {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+/// Everything a tool says in many calls that were allowed while the project was as it should be.
+async fn said(bench: &Bench, swapping: &Swapping, times: usize, name: &str, input: &Value) -> Vec<String> {
+    let tool = bench.tool(name);
+    let mut said = Vec::new();
+    for _ in 0..times {
+        let context = bench.context();
+        let input = tool.prepare(input.clone()).unwrap();
+        {
+            let _turn = swapping.turn.lock().unwrap();
+            tool.access(&input, &context).unwrap();
+        }
+        said.push(match tool.run(input, context).await {
+            Ok(output) => text(&output),
+            Err(error) => error.to_string(),
+        });
+    }
+    said
+}
+
+fn private() -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    for name in ["notes.txt", "private-key"] {
+        std::fs::write(folder.path().join(name), format!("{SECRET}\n")).unwrap();
+    }
+    folder
+}
+
+async fn assert_kept(place: &str, target: &Path, name: &str, input: Value) {
+    let bench = Bench::new();
+    bench.write("deep/notes.txt", "a note\n");
+    for index in 0..50 {
+        bench.write(&format!("deep/more/{index}.txt"), "a note\n");
+    }
+    let swapping = Swapping::start(bench.root().join(place), target.to_owned());
+    let said = said(&bench, &swapping, 600, name, &input).await;
+    drop(swapping);
+    let kept = |text: &String| !text.contains(SECRET) && !text.contains("private-key");
+    let bad = said.iter().filter(|text| !kept(text)).count();
+    assert_eq!(bad, 0, "{name} {input}: {:?}", said.iter().find(|text| !kept(text)));
+    assert!(said.iter().any(|text| text.contains("note")), "{name} {input} never worked: {:?}", said[0]);
+}
+
+#[tokio::test]
+async fn reading_never_follows_a_link_that_came_later() {
+    let private = private();
+    let file = private.path().join("notes.txt");
+    assert_kept("deep/notes.txt", &file, "Read", json!({"file_path": "deep/notes.txt"})).await;
+    assert_kept("deep", private.path(), "Read", json!({"file_path": "deep/notes.txt"})).await;
+    assert_kept("deep", private.path(), "Read", json!({"file_path": "deep"})).await;
+}
+
+#[tokio::test]
+async fn searching_never_follows_a_link_that_came_later() {
+    let private = private();
+    let search = |path: &str| json!({"pattern": "note|nobody", "path": path, "output_mode": "content"});
+    assert_kept("deep/notes.txt", &private.path().join("notes.txt"), "Grep", search("deep/notes.txt")).await;
+    assert_kept("deep", private.path(), "Grep", search(".")).await;
+    assert_kept("deep", private.path(), "Grep", search("deep")).await;
+}
+
+#[tokio::test]
+async fn listing_never_follows_a_link_that_came_later() {
+    let private = private();
+    assert_kept("deep", private.path(), "Glob", json!({"pattern": "**/*note*"})).await;
+    assert_kept("deep", private.path(), "Glob", json!({"pattern": "**/*", "path": "deep"})).await;
+}
+
+/// What an edit says about a file it can't change must not show another one.
+#[tokio::test]
+async fn an_edit_never_shows_what_a_link_leads_to() {
+    let private = private();
+    let edit = json!({"file_path": "deep/notes.txt", "old_string": "nobody may see it", "new_string": "x"});
+    assert_kept("deep/notes.txt", &private.path().join("notes.txt"), "Edit", edit).await;
+}
