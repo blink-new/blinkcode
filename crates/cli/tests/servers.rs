@@ -435,7 +435,13 @@ async fn another_program_uses_our_tools_inside_our_rules() {
     let (_, results) = client(&stage, &[], &[("Read", json!({"file_path": kept})), ("Grep", search)]).await;
     assert!(results[0]["isError"] == true && said(&results[0]).contains("Read(kept/**)"), "{}", results[0]);
     let found = said(&results[1]);
-    assert!(found.contains("a.txt") && !found.contains("what a rule keeps"), "{found}");
+    assert!(!found.contains("what a rule keeps"), "{found}");
+    if cfg!(windows) {
+        // Without a sandbox such a search is asked about, and nobody is here to say yes.
+        assert!(results[1]["isError"] == true && found.contains("Read(kept/**)"), "{found}");
+    } else {
+        assert!(found.contains("a.txt"), "{found}");
+    }
 }
 
 /// F-0357: what the person's hooks refuse in a session, no program gets here.
