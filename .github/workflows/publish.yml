@@ -72,7 +72,7 @@ jobs:
       TARGETS: ${{ matrix.targets }}
       MACOSX_DEPLOYMENT_TARGET: '11.0'
       # Windows has the libraries of C++ only when somebody installed them.
-      RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+      RUSTFLAGS: ${{ startsWith(matrix.os, 'windows') && '-C target-feature=+crt-static' || '' }}
     steps:
       # No cache: what is published is made from the source alone.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
