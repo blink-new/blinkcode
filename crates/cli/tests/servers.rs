@@ -753,8 +753,7 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
     terminal.wait_for(line).unwrap();
     assert_eq!(leave(terminal), 0);
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_for("% context").unwrap();
     assert!(!terminal.screen().contains("Found 2 MCP servers"), "{}", terminal.screen());
     assert_eq!(leave(terminal), 0);
     assert!(servers(&stage).await.is_empty(), "nothing comes over by itself");
