@@ -400,10 +400,12 @@ fn settings(stage: &Stage, settings: &Value) {
 /// F-0357
 #[tokio::test]
 async fn another_program_uses_our_tools_inside_our_rules() {
-    let stage = Stage::new([]).await;
+    // Anybody may read what lies in the folder for temporary files.
+    let stage = Stage::apart().await;
     // For sessions the person watches. It doesn't count here.
-    settings(&stage, &json!({"permissions": {"defaultMode": "acceptEdits"}}));
+    settings(&stage, &json!({"permissions": {"defaultMode": "acceptEdits", "deny": ["Read(kept/**)"]}}));
     let inside = stage.write("a.txt", "hello from the project");
+    let kept = stage.write("kept/b.txt", "hello from what a rule keeps");
     let outside = stage.home.path().join("secret.txt");
     std::fs::write(&outside, "nobody may read this").unwrap();
     let write = ("Write", json!({"file_path": stage.project.path().join("new.txt"), "content": "new"}));
@@ -427,13 +429,20 @@ async fn another_program_uses_our_tools_inside_our_rules() {
     assert_ne!(results[2]["isError"], true, "{}", results[2]);
     assert_eq!(stage.read("new.txt"), "new");
     assert!(!stage.home.path().join("blinkcode/data/sessions").exists(), "no session that nobody had");
+
+    // A rule for some files counts, and a search leaves them out.
+    let search = json!({"pattern": "hello from", "output_mode": "content"});
+    let (_, results) = client(&stage, &[], &[("Read", json!({"file_path": kept})), ("Grep", search)]).await;
+    assert!(results[0]["isError"] == true && said(&results[0]).contains("Read(kept/**)"), "{}", results[0]);
+    let found = said(&results[1]);
+    assert!(found.contains("a.txt") && !found.contains("what a rule keeps"), "{found}");
 }
 
 /// F-0357: what the person's hooks refuse in a session, no program gets here.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_hook_holds_for_another_program_too() {
-    let stage = Stage::new([]).await;
+    let stage = Stage::apart().await;
     // Refuses `*.env`, sends a read of `moved.txt` to `real.txt`, and one of `away.txt` out of the project.
     let outside = stage.home.path().join("secret.txt");
     std::fs::write(&outside, "nobody may read this").unwrap();
