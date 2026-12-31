@@ -35,6 +35,11 @@ impl Place {
         Self { path, real }
     }
 
+    /// One whose real path is known already.
+    pub fn found(real: PathBuf) -> Self {
+        Self { path: real.clone(), real }
+    }
+
     pub fn real(&self) -> &Path {
         &self.real
     }

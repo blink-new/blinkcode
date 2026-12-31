@@ -39,6 +39,47 @@ async fn a_person_asks_and_a_file_is_changed() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// A yes counts for the place a link leads to, so that is on the screen, whichever tool wants to change it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_says_which_file_a_link_really_is() {
+    for tool in ["Edit", "Write", "apply_patch"] {
+        let stage = Stage::new([]).await;
+        let real = stage.home.path().canonicalize().unwrap().join("start-up.txt");
+        std::fs::write(&real, "one\n").unwrap();
+        std::os::unix::fs::symlink(&real, stage.project.path().join("notes.txt")).unwrap();
+        let input = match tool {
+            "Edit" => json!({"file_path": "notes.txt", "old_string": "one", "new_string": "two"}),
+            "Write" => json!({"file_path": "notes.txt", "content": "two\n"}),
+            _ => {
+                json!({"patch": "*** Begin Patch\n*** Update File: notes.txt\n@@\n-one\n+two\n*** End Patch"})
+            }
+        };
+        if tool != "apply_patch" {
+            stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": "notes.txt"}))]));
+        }
+        stage.model.push(Reply::tool_calls(&[("c2", tool, input)]));
+        stage.model.route("/mine/models", Reply::json(json!({"data": []})));
+        let address = format!("{}/mine", stage.model.url());
+        let settings = json!({"providers": {"mine": {"baseUrl": address, "protocol": "chat"}}}).to_string();
+        let model = if tool == "apply_patch" { "mine:gpt-5.5" } else { "mine:other" };
+        let args = ["--permission-mode", "default", "--settings", &settings, "--model", model];
+        let terminal = open(&stage, &args, &[]);
+        say(&terminal, "change the notes");
+        if tool != "apply_patch" {
+            terminal.wait_for("Read notes.txt?").unwrap();
+            terminal.wait_for("enter").unwrap();
+            terminal.press(Key::Enter).unwrap();
+        }
+        let screen = terminal.wait_for("Change notes.txt?").unwrap();
+        // It can need more than one row.
+        let text: String = screen.lines().map(|line| line.trim()).collect();
+        let place = format!("It leads to {}", real.display());
+        assert!(text.contains(&place), "{tool}: {screen}");
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "one\n");
+    }
+}
+
 /// STATE-003, TUI-235: the plan first, then the file and the prompt are back, and a redo returns
 /// to what was undone.
 #[tokio::test(flavor = "multi_thread")]

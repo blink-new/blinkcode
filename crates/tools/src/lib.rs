@@ -33,6 +33,11 @@ pub use options::{
 pub use shell::{Background, LeftRunning};
 pub use web::{BlinkSearch, searches_of_this_person};
 
+/// Opens the place that a question is about, by its real path. A link that came there since is not followed.
+pub fn open_in_place(real_path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    place::Place::found(real_path.to_owned()).open()
+}
+
 /// Every built-in tool, for one session.
 pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
     let shared = Arc::new(Shared::new(options));
