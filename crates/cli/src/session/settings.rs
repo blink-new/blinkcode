@@ -7,7 +7,10 @@ use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Path
 use serde_json::{Value, json};
 
 use super::{Failure, Notes, company, live, own_models, rules, usage};
-use crate::headless::args::{Extra, RunArgs, split_rules};
+use crate::{
+    headless::args::{Extra, RunArgs, split_rules},
+    import,
+};
 
 /// The text of an option that takes JSON or the name of a file with it.
 fn file_or_json(option: &str, given: &str) -> Result<(String, String), Failure> {
@@ -76,6 +79,11 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     company::may_start(&config).map_err(usage)?;
     company::not_applied(&config).into_iter().for_each(|text| notes.speak_up(text));
     own_models::check(cli, &config, notes);
+    if !cli.bare
+        && let Some(text) = import::found_new(&config, !cli.no_session_persistence)
+    {
+        notes.set_up(text);
+    }
     Ok(config)
 }
 

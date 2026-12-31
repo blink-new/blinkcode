@@ -21,7 +21,7 @@ use serde_json::json;
 use crate::{
     auth,
     exit::Exit,
-    out,
+    import, out,
     session::{self, company},
 };
 
@@ -246,6 +246,9 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     }
     if !config.spending_limits().is_empty() {
         found.add("spending", State::Good, session::spent_in_words(&config));
+    }
+    if let Some(says) = import::found(&config) {
+        found.add("settings", State::Note, says);
     }
     if !config.held_back().is_empty() {
         let names: Vec<_> =

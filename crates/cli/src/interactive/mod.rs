@@ -8,7 +8,7 @@ mod commands;
 mod earlier;
 mod effort;
 mod folder;
-mod look;
+pub mod look;
 mod own_line;
 mod paying;
 mod preview;

@@ -74,13 +74,19 @@ pub fn find_foreign(places: &Places) -> Vec<Found> {
     look("Gemini CLI", home.join(".gemini/settings.json"), Scope::User, Form::Keyed("mcpServers"));
     look("Antigravity", home.join(".gemini/config/mcp_config.json"), Scope::User, Form::Keyed("mcpServers"));
     look("Windsurf", home.join(".codeium/windsurf/mcp_config.json"), Scope::User, Form::Keyed("mcpServers"));
-    look("OpenCode", home.join(".config/opencode/opencode.json"), Scope::User, Form::OpenCode);
+    for name in ["opencode.json", "opencode.jsonc"] {
+        look("OpenCode", home.join(".config/opencode").join(name), Scope::User, Form::OpenCode);
+    }
     look("VS Code", app_settings.join("Code/User/mcp.json"), Scope::User, Form::Keyed("servers"));
     if let Some(project) = project {
         look("Codex", project.join(".codex/config.toml"), Scope::Local, Form::Codex);
         look("Cursor", project.join(".cursor/mcp.json"), Scope::Local, Form::Keyed("mcpServers"));
         look("Gemini CLI", project.join(".gemini/settings.json"), Scope::Local, Form::Keyed("mcpServers"));
-        look("OpenCode", project.join("opencode.json"), Scope::Local, Form::OpenCode);
+        for folder in [project.clone(), project.join(".opencode")] {
+            for name in ["opencode.json", "opencode.jsonc"] {
+                look("OpenCode", folder.join(name), Scope::Local, Form::OpenCode);
+            }
+        }
         look("VS Code", project.join(".vscode/mcp.json"), Scope::Local, Form::Keyed("servers"));
     }
     found
