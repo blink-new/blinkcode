@@ -250,6 +250,47 @@ async fn a_killed_program_leaves_nothing_running() {
     }
 }
 
+/// The sandbox is built in a few milliseconds. Whether somebody gives up in one of them or we are killed,
+/// nothing half-built may stay. It would wait for ever.
+#[tokio::test]
+async fn a_start_that_is_not_finished_leaves_nothing() {
+    let step = std::env::var("BLINKCODE_TEST_STEP").ok();
+    let start = async |ground: &Ground, name: &str| {
+        let runner = blinkcode_sandbox::SandboxRunner::new();
+        drop(runner.start(ground.request(&format!(": {name}"), ground.sandbox())).await);
+    };
+    if let Some((name, after)) = step.as_deref().and_then(|step| step.split_once(' ')) {
+        let ground = Ground::new();
+        let after = Duration::from_micros(after.parse().unwrap());
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            // SAFETY: ends this process at once.
+            unsafe { libc::raise(libc::SIGKILL) };
+        });
+        return start(&ground, name).await;
+    }
+    let ground = Ground::new();
+    // Nobody else has this in its arguments.
+    let name = |way: &str| format!("half-built-{way}-{}", std::process::id());
+    let is_gone = |way: &str| {
+        let found = std::process::Command::new("pgrep").args(["-f", &name(way)]).output().unwrap();
+        found.status.code() == Some(1)
+    };
+    for step in 0..60 {
+        let _ =
+            tokio::time::timeout(Duration::from_micros(250 * step), start(&ground, &name("dropped"))).await;
+    }
+    eventually("all that nobody waited for to end", || is_gone("dropped")).await;
+    for step in 0..60 {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_start_that_is_not_finished_leaves_nothing"])
+            .env("BLINKCODE_TEST_STEP", format!("{} {}", name("killed"), 400 * step))
+            .output()
+            .unwrap();
+    }
+    eventually("all of those that were killed to end", || is_gone("killed")).await;
+}
+
 /// Starts all kinds of commands, and ends without any clean-up.
 async fn be_killed(step: &str) {
     let cwd = std::env::current_dir().unwrap();

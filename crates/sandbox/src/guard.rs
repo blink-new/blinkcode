@@ -2,7 +2,8 @@
 //!
 //! A small shell waits at a pipe that only we hold open. It has one for the whole program, and does
 //! nothing until we are gone, however that happened. What runs then stands in our notes: a line with
-//! `+` before a command begins, and one with `-` when it has ended or was let go on purpose.
+//! `+` before a command begins, and one with `-` when it has ended or was let go on purpose. A second
+//! `+` with the same number takes the place of the first.
 //!
 //! Whoever kills us may kill that shell too. So the notes are locked as long as we live, and the next
 //! program that finds some without a lock ends what they name.
@@ -32,15 +33,12 @@ while read -r _; do :; done
 left=
 while read -r what group; do
   one=${what#?}
-  case $what in
-    +*) left="$left $one:$group" ;;
-    -*)
-      case $left in *" $one:"*)
-        rest=${left#*" $one:"}
-        left=${left%%" $one:"*}
-        case $rest in *' '*) left="$left ${rest#* }" ;; esac
-      esac
+  case $left in *" $one:"*)
+    rest=${left#*" $one:"}
+    left=${left%%" $one:"*}
+    case $rest in *' '*) left="$left ${rest#* }" ;; esac
   esac
+  case $what in +*) left="$left $one:$group" ;; esac
 done < "$1"
 alive() {
   still=
@@ -130,7 +128,8 @@ impl Ticket {
         Some(Self { guard, number: COUNT.fetch_add(1, Ordering::Relaxed) })
     }
 
-    /// Of the sandbox, whose first process we didn't start ourselves.
+    /// Of the sandbox, whose first process we didn't start ourselves. Until then the one that builds
+    /// it stands in the notes.
     #[cfg(target_os = "linux")]
     pub fn note(&self, group: i32) {
         self.guard.write(&format!("+{} {group}\n", self.number));
@@ -143,6 +142,34 @@ impl Ticket {
         let start = format!("+{} ", self.number);
         line[..start.len()].copy_from_slice(start.as_bytes());
         InChild { notes: self.guard.notes.as_raw_fd(), line, start: start.len() }
+    }
+}
+
+/// A process group that isn't ready yet. When nobody waits for it any more, it ends: bubblewrap
+/// can't tell us about its child then, dies of that, and the child would wait for it for ever.
+pub struct Unready(Option<i32>);
+
+impl Unready {
+    pub fn new(child: &tokio::process::Child) -> Self {
+        Self(child.id().and_then(|id| i32::try_from(id).ok()))
+    }
+
+    pub fn group(&self) -> Option<i32> {
+        self.0
+    }
+
+    /// From here on it has somebody else to end it.
+    pub fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unready {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            // SAFETY: a signal to a group we made, whose leader is not cleared away yet.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
     }
 }
 
@@ -339,7 +366,9 @@ mod tests {
         let folder = folder.path();
         let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| start(folder, name));
         let notes = folder.join("notes");
-        let text = format!("+0 {}\n+1 {}\n+10 {}\n-1\n+2 {}\n-10\n", a.id(), b.id(), c.id(), d.id());
+        let [first, second, third, fourth] = [&a, &b, &c, &d].map(Child::id);
+        // The first note with the number 0 is about one that only built the sandbox.
+        let text = format!("+0 {second}\n+0 {first}\n+1 {second}\n+10 {third}\n-1\n+2 {fourth}\n-10\n");
         std::fs::write(&notes, &text).unwrap();
         assert_eq!(still_noted(&text), [(0, a.id() as i32), (2, d.id() as i32)].into());
         let mut shell = start_shell(&notes, Stdio::piped()).unwrap();

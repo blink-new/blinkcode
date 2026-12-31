@@ -137,7 +137,7 @@ mod unix {
     use crate::{
         environment::{environment, shell, without_retries},
         folders::{self, Temporary},
-        guard::Ticket,
+        guard::{Ticket, Unready},
         plan::{self, real},
         private,
         proxy::Policy,
@@ -400,21 +400,22 @@ mod unix {
         let (said, said_theirs) = spawn::pipe().map_err(system)?;
         let numbers = STATUS..;
         launch.keep.extend(std::iter::once(ready_theirs).chain(theirs).zip(numbers));
-        if cfg!(target_os = "macos") {
-            launch.noted = ticket.map(Ticket::in_child);
-        }
+        launch.noted = ticket.map(Ticket::in_child);
         let nothing = File::options().read(true).write(true).open("/dev/null").map_err(system)?;
         let stdio = [nothing.try_clone().map_err(system)?.into(), nothing.into(), said_theirs];
         let mut ready = pipe::Receiver::from_owned_fd(ready).map_err(system)?;
         let mut said = pipe::Receiver::from_owned_fd(said).map_err(system)?;
 
         let child = launch.start(stdio).map_err(system)?;
-        let first = child.id().and_then(|id| i32::try_from(id).ok());
+        let unready = Unready::new(&child);
         let slow = |_| Err(std::io::Error::other("it was not ready in time"));
-        let entered = timeout(LONGEST_SETUP, setup.enter(first, ticket)).await.unwrap_or_else(slow);
+        let entered = timeout(LONGEST_SETUP, setup.enter(unready.group(), ticket)).await.unwrap_or_else(slow);
         let failure = match entered {
             Ok(Some(walls)) => match timeout(LONGEST_SETUP, ready.read_u8()).await {
-                Ok(Ok(_)) => return Ok((child, walls)),
+                Ok(Ok(_)) => {
+                    unready.done();
+                    return Ok((child, walls));
+                }
                 _ => {
                     walls.kill();
                     None
@@ -423,10 +424,7 @@ mod unix {
             Ok(None) => None,
             Err(error) => Some(error.to_string()),
         };
-        if let Some(first) = first {
-            // SAFETY: a signal to a group we made, whose leader is not cleared away yet.
-            unsafe { libc::kill(-first, libc::SIGKILL) };
-        }
+        drop(unready);
         // Not earlier: this lets go of a command that waits behind walls we don't watch.
         drop(setup);
         let mut words = Vec::new();
