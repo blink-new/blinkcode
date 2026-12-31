@@ -132,6 +132,7 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         "session_started"
         | "turn_started"
         | "agent_started"
+        | "agent_finished"
         | "model_changed"
         | "effort_changed"
         | "permission_mode_changed"
@@ -162,6 +163,7 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         EventBody::SessionStarted { .. }
         | EventBody::TurnStarted { .. }
         | EventBody::AgentStarted { .. }
+        | EventBody::AgentFinished { .. }
         | EventBody::ModelChanged { .. }
         | EventBody::EffortChanged { .. }
         | EventBody::PermissionModeChanged { .. }

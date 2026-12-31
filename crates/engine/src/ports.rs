@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, Event, EventBody, Message, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -313,6 +313,12 @@ pub enum Verdict {
 pub trait SessionLog: Send + Sync {
     /// Gives the event its number and its time, and saves it.
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event;
+
+    /// What an agent of this session had read and said, also in an earlier program. `None` when
+    /// nothing was kept.
+    fn conversation_of(&self, _agent_id: &str) -> Option<Vec<Message>> {
+        None
+    }
 
     /// Why some events are only in memory at the moment, after trying once more to save them.
     /// No paid call is made while there is a reason.

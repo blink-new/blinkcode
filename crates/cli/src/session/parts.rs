@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::Client;
-use blinkcode_protocol::{Event, EventBody};
+use blinkcode_protocol::{Event, EventBody, Message};
 use blinkcode_store::SessionWriter;
 
 use crate::debug_log;
@@ -57,6 +57,13 @@ impl SessionLog for Log {
         };
         debug_log::event(&event);
         event
+    }
+
+    fn conversation_of(&self, agent_id: &str) -> Option<Vec<Message>> {
+        let replay = self.0.reader().and_then(|reader| reader.replay(Some(agent_id))).ok()?;
+        let summary = replay.summary.map(Message::user);
+        let messages: Vec<Message> = summary.into_iter().chain(replay.messages).collect();
+        (!messages.is_empty()).then_some(messages)
     }
 
     fn unsaved(&self) -> Option<String> {

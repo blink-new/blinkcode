@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
     asides::RunLimits,
-    crew::{Crew, held_to},
+    crew::{Crew, Touched, held_to},
     hooks::HookSet,
     lock,
     meter::{Meter, Purses},
@@ -352,6 +352,8 @@ pub(crate) struct AgentHost {
     pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
+    /// What became of its changes to files, since its last report.
+    pub touched: Mutex<Touched>,
     me: Weak<AgentHost>,
 }
 
@@ -393,6 +395,7 @@ impl AgentHost {
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
+                touched: Mutex::default(),
                 me: me.clone(),
             };
             set(&mut host);

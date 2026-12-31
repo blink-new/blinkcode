@@ -267,6 +267,9 @@ pub enum EventBody {
         name: String,
         model: String,
         task: String,
+        /// The name of its definition, to make the same one again after a restart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
     },
     AgentFinished {
         id: String,

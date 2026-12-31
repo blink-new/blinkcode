@@ -5,7 +5,7 @@
 //! and questions, and none ever has more rights than the one that started it.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -15,13 +15,13 @@ use std::{
 
 use blinkcode_api::{AgentRequest, Isolation, Tool, ToolError, ToolOutput};
 use blinkcode_models::estimate_tokens;
-use blinkcode_protocol::{Effort, EventBody, Part, PermissionMode, TurnOutcome};
+use blinkcode_protocol::{Effort, EventBody, Message, Part, PermissionMode, TurnOutcome};
 use serde_json::json;
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Limits, SystemPrompt,
+    EarlierAgent, Limits, SystemPrompt,
     agent::{Agent, from_program},
     hooks::Moment,
     host::{AgentHost, Input, Wanted},
@@ -31,8 +31,12 @@ use crate::{
     toolbox::Toolbox,
 };
 
+mod again;
 mod many;
 mod orders;
+mod touched;
+
+pub(crate) use touched::Touched;
 
 const NOTE: &str = include_str!("agent-note.md");
 const COPY_NOTE: &str = "From here on you are an agent with a copy of this conversation, started for one piece of side work. The other one goes on with the main work and reads only your last message. Do what follows and nothing else, don't go on with what was going on above, and report what you did or found in your last message.";
@@ -147,6 +151,8 @@ pub(crate) struct Crew {
     /// The number in the name of the last one.
     last: AtomicU64,
     started: AtomicU64,
+    /// Those of the program before this one.
+    left: Vec<EarlierAgent>,
     /// Told each time one comes to rest.
     rested: Notify,
     members: Mutex<BTreeMap<String, Member>>,
@@ -231,7 +237,7 @@ impl Report {
 
 impl Crew {
     /// `earlier` agents were started before the session was resumed.
-    pub fn new(own: Vec<AgentDefinition>, limits: CrewLimits, earlier: u64) -> Self {
+    pub fn new(own: Vec<AgentDefinition>, limits: CrewLimits, earlier: u64, left: Vec<EarlierAgent>) -> Self {
         let mut definitions = own;
         for built_in in AgentDefinition::built_in() {
             if !definitions.iter().any(|own| own.name == built_in.name) {
@@ -243,6 +249,7 @@ impl Crew {
             limits,
             places: Semaphore::new(limits.parallel.max(1)),
             last: AtomicU64::new(earlier),
+            left,
             started: AtomicU64::new(0),
             rested: Notify::new(),
             members: Mutex::default(),
@@ -525,6 +532,15 @@ impl AgentHost {
 
     /// Makes an agent. It does nothing until it is run.
     fn enlist(self: &Arc<Self>, order: Order) -> Result<String, String> {
+        self.enlist_as(order, None)
+    }
+
+    /// The same for one of an earlier program, with its name and what it remembers.
+    fn enlist_as(
+        self: &Arc<Self>,
+        order: Order,
+        again: Option<(String, Vec<Message>)>,
+    ) -> Result<String, String> {
         let crew = &self.shared.crew;
         let task = order.task();
         let Order { kind, prompt: words, title, model, place, opening, tools, heard, counted, stop } = order;
@@ -551,7 +567,10 @@ impl AgentHost {
                 crew.limits.total
             ));
         }
-        let id = format!("a{}", crew.last.fetch_add(1, Ordering::Relaxed) + 1);
+        let (id, remembers) = match again {
+            Some((id, messages)) => (id, Some(messages)),
+            None => (format!("a{}", crew.last.fetch_add(1, Ordering::Relaxed) + 1), None),
+        };
         let effort = kind.effort.or(using.effort);
         let mut place = place.unwrap_or_else(|| self.place_for(&id));
         if place.cwd == self.shared.cwd {
@@ -593,6 +612,8 @@ impl AgentHost {
                 .collect();
             (!all.is_empty()).then(|| all.join("\n\n"))
         });
+        // What it remembers begins with that already.
+        let opening = opening.filter(|_| remembers.is_none());
         let limits = Limits { turns: kind.max_turns, ..Limits::default() };
         let mut parts = vec![Part::Text { text: words.clone() }];
         let mut agent = match copy {
@@ -618,6 +639,9 @@ impl AgentHost {
             }
         };
         agent.compaction = self.shared.compaction.clone();
+        if let Some(messages) = remembers {
+            agent.resume(messages, 0);
+        }
         host.deliver(Input::Prompt(parts));
         let member = Member {
             host,
@@ -630,11 +654,13 @@ impl AgentHost {
             behind: CancellationToken::new(),
         };
         lock(&crew.members).insert(id.clone(), member);
-        let name = if title.is_empty() { kind.name } else { title };
+        let kind = kind.name;
+        let name = if title.is_empty() { kind.clone() } else { title };
         self.emit(EventBody::AgentStarted {
             id: id.clone(),
             name,
             model,
+            kind: Some(kind),
             task: self.shared.masker.mask(&words).into_owned(),
         });
         Ok(id)
@@ -710,8 +736,21 @@ impl AgentHost {
     ) -> Result<String, String> {
         let mut members = lock(&self.shared.crew.members);
         let Some(member) = members.get_mut(id) else {
-            let known: Vec<&str> = members.keys().map(String::as_str).collect();
-            let known = if known.is_empty() { "none".into() } else { known.join(", ") };
+            let earlier = &self.shared.crew.left;
+            if let Some(earlier) = earlier.iter().find(|earlier| earlier.id == id) {
+                drop(members);
+                return self.revive(earlier, words, stop);
+            }
+            let known: BTreeSet<&str> = members
+                .keys()
+                .map(String::as_str)
+                .chain(earlier.iter().map(|earlier| &*earlier.id))
+                .collect();
+            let known = if known.is_empty() {
+                "none".into()
+            } else {
+                known.into_iter().collect::<Vec<_>>().join(", ")
+            };
             return Err(format!(
                 "There is no agent {id} to go on with. There are: {known}. Start a new one and tell it what it needs."
             ));
@@ -725,6 +764,7 @@ impl AgentHost {
             name: format!("{id}, continued"),
             model: lock(&member.host.wanted).model.clone(),
             task: words.to_owned(),
+            kind: None,
         });
         Ok(id.to_owned())
     }
@@ -847,7 +887,8 @@ impl AgentHost {
             1 => "It made 1 tool call.".to_owned(),
             calls => format!("It made {calls} tool calls."),
         };
-        let mut text = format!("Agent {id} {state}. {used}");
+        let changes = std::mem::take(&mut *lock(&agent.host.touched)).in_words(&agent.host.place.cwd);
+        let mut text = format!("Agent {id} {state}. {used}{changes}");
         if let Some(error) = agent.last_error.as_ref().filter(|_| outcome == TurnOutcome::Failed) {
             text.push_str(&format!(" The reason: {error}"));
         }
@@ -909,6 +950,7 @@ impl AgentHost {
                     name: format!("{id}, continued"),
                     model: lock(&host.wanted).model.clone(),
                     task: words,
+                    kind: None,
                 });
                 lock(&parent.background).insert(id.clone(), format!("agent {id}"));
                 tokio::spawn(async move {
@@ -975,7 +1017,7 @@ mod tests {
     fn kinds_of_the_person_win_and_names_of_other_tools_work() {
         let own =
             AgentDefinition { name: "explore".into(), description: "Mine.".into(), ..Default::default() };
-        let crew = Crew::new(vec![own], CrewLimits::default(), 0);
+        let crew = Crew::new(vec![own], CrewLimits::default(), 0, Vec::new());
         assert_eq!(crew.definition(Some("Explore")).unwrap().description, "Mine.");
         assert_eq!(crew.definition(Some("general-purpose")).unwrap().name, "general");
         assert_eq!(crew.definition(None).unwrap().name, "general");
