@@ -82,6 +82,10 @@ async fn rules_from_the_companys_server_hold_for_a_time_without_it() {
     let fine = office.run(&["-p", "hi"]).await;
     assert_eq!((fine.code, fine.stderr.contains("company")), (Some(0), false), "{}", fine.stderr);
     assert_eq!(office.asked(), 1, "fresh rules aren't fetched again");
+    let doctor = office.run(&["doctor"]).await;
+    for said in [format!("more rules from {}", office.url), "none of these models: a/old".into()] {
+        assert!(doctor.stdout.contains(&said), "{said} in {}", doctor.stdout);
+    }
 
     // After an hour they are, and a new rule counts at once.
     office.hours_pass(2);

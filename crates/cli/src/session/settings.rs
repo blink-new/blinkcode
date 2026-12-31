@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
 use serde_json::{Value, json};
 
-use super::{Failure, Notes, usage};
+use super::{Failure, Notes, company, usage};
 use crate::headless::args::{Extra, RunArgs, split_rules};
 
 /// The text of an option that takes JSON or the name of a file with it.
@@ -72,6 +72,8 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         notes.add(format!("{}: {}", problem.origin, problem.message));
     }
+    company::may_start(&config).map_err(usage)?;
+    company::not_applied(&config).into_iter().for_each(|text| notes.add(text));
     Ok(config)
 }
 

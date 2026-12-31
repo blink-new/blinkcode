@@ -12,7 +12,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
-use super::{Failure, Notes, usage};
+use super::{Failure, Notes, company, usage};
 use crate::{exit::Exit, headless::args::RunArgs};
 
 pub struct Provider {
@@ -44,6 +44,7 @@ pub async fn connect(
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
+        company::keeps_nothing(config, &endpoint, model).map_err(usage)?;
         let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
@@ -52,6 +53,7 @@ pub async fn connect(
         let (name, model) = (name.into(), model.into());
         return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
     }
+    company::keeps_nothing(config, &Endpoint::blink(), named).map_err(usage)?;
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
     let profiles = Profiles::of_this_person().map_err(usage)?;
     let active = ActiveProfile::at(config.paths().data.join("profile")).get().map_err(usage)?;
