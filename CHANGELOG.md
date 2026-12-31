@@ -24,6 +24,7 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 - Enter during a countdown to the next try makes that try at once, also when something was typed and deleted.
 - A prompt and a setting are kept also when you leave right after them.
 - When the program is ended from outside, it says how to come back to the session.
+- `--inline`: over a slow line rows no longer come twice after the window got another size, and after Ctrl+Z the prompt stands below what the shell has printed.
 
 ## [0.1.0] - 2026-12-31
 
