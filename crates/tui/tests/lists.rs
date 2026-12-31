@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_tui::{Code, CustomCommand};
+use blinkcode_tui::{Choice, Code, CustomCommand, Model};
 use support::*;
 
 fn skill(name: &str) -> CustomCommand {
@@ -42,4 +42,66 @@ fn our_own_commands_stand_first() {
     person.types("/mod");
     let screen = person.press(Code::Tab);
     assert!(screen.contains("/mod ") && !screen.contains("/mode"), "its whole name was typed: {screen}");
+}
+
+fn models() -> Vec<Choice> {
+    let model = |id: &str, name: &str| Choice {
+        value: id.into(),
+        model: Some(Model { id: id.into(), name: name.into(), ..Model::default() }),
+        ..Choice::default()
+    };
+    vec![model("c/plum", "Plum Two"), model("d/pear", "Pear Two")]
+}
+
+/// 2K1: the keys that cut words cut those that are looked for, and those that move the cursor move it there.
+/// The list stays, and all is in it again.
+#[test]
+fn keys_of_an_editor_change_the_words_of_a_search() {
+    for cut in ['u', 'w'] {
+        let mut person = Person::new();
+        person.size = (100, 30);
+        person.app.set_models(models(), false);
+        person.types("/model pear");
+        assert!(!person.screen().contains("Plum Two"), "{}", person.screen());
+        let screen = person.ctrl(cut);
+        assert!(screen.contains("Plum Two") && screen.contains("Pear Two"), "ctrl+{cut}: {screen}");
+        assert!(person.types("plum").contains("Plum Two"), "{}", person.screen());
+        person.ctrl('a');
+        let screen = person.types("the ");
+        assert!(!screen.contains("Pear Two") && !screen.contains("/themodel"), "ctrl+a: {screen}");
+
+        let mut person = Person::new();
+        for said in ["count the plums", "bake the bread"] {
+            person.types(said);
+            person.press(Code::Enter);
+        }
+        person.turn_ends();
+        person.ctrl('r');
+        let screen = person.types("plums");
+        assert!(screen.contains("count the plums") && !screen.contains("bake"), "{screen}");
+        person.ctrl('a');
+        let screen = person.ctrl('e');
+        assert!(
+            screen.contains("count the plums") && !screen.contains("bake"),
+            "a cursor key closes nothing: {screen}"
+        );
+        let screen = person.ctrl(cut);
+        assert!(
+            screen.contains("count the plums") && screen.contains("bake the bread"),
+            "ctrl+{cut}: {screen}"
+        );
+        assert!(screen.contains("Type to search"), "{screen}");
+        person.press(Code::Escape);
+        assert!(!person.screen().contains("Type to search"), "{}", person.screen());
+
+        let mut person = Person::new();
+        person.types("/theme li");
+        let screen = person.ctrl(cut);
+        assert!(screen.contains("light") && screen.contains("dark"), "ctrl+{cut}: {screen}");
+        let screen = person.ctrl(cut);
+        assert!(
+            !screen.contains("dark") && !screen.contains("/theme"),
+            "nothing was left but that: {screen}"
+        );
+    }
 }

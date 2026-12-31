@@ -446,8 +446,10 @@ impl App {
             self.draft.take();
         }
         let was_empty = self.draft.is_empty();
-        let is_model = self.is_choosing_model();
-        self.draft.key(key);
+        // In a search an editor's keys are for the words that are looked for, and not for the command before them.
+        // Only when none are left does the next one take that away.
+        let search = self.menu.as_ref().filter(|menu| menu.is_search()).map(|menu| (menu.kind, menu.from));
+        self.draft.key_behind(key, search.map_or(0, |(_, from)| from));
         match key.code {
             Code::Char(letter) if !key.ctrl => {
                 if was_empty {
@@ -456,10 +458,11 @@ impl App {
                 self.complete(key);
             }
             Code::Backspace | Code::Delete => self.complete(key),
-            _ if is_model => self.search_model(),
+            _ if search.is_some() => self.search_again(),
             _ => self.menu = None,
         }
-        if self.draft.is_empty() {
+        // A search for nothing yet is still one.
+        if self.draft.is_empty() && self.menu.is_none() {
             self.uncover_draft();
         }
     }
@@ -1012,8 +1015,8 @@ impl App {
                 self.effects.push(Effect::FindThemes);
             }
         }
-        // The cursor may stand anywhere in the name of a model.
-        let until = if self.is_choosing_model() { self.draft.text().len() } else { before.len() };
+        // The cursor may stand anywhere in what is looked for.
+        let until = if kind == Kind::Argument { self.draft.text().len() } else { before.len() };
         self.search(self.draft.text()[from..until].to_owned());
         // It may as well be a path. Then nothing stands in the way.
         if kind == Kind::Skill && self.menu.as_ref().is_some_and(|menu| menu.count() == 0) {
@@ -1022,7 +1025,7 @@ impl App {
     }
 
     /// Where the argument of a command begins, when we know what may stand there.
-    fn argument_start(&self, before: &str) -> Option<usize> {
+    pub(super) fn argument_start(&self, before: &str) -> Option<usize> {
         let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
         let is_one_word = !rest.contains(char::is_whitespace);
         let is_known = !commands::choices(name).is_empty() || is("keys", name) || is("model", name);
