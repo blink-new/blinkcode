@@ -24,6 +24,7 @@ mod policy;
 mod project;
 mod rules;
 mod scripts;
+mod sums;
 mod syntax;
 mod table;
 mod windows;

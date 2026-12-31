@@ -12,7 +12,7 @@ use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{
     Places, RuleSet, ShellParser,
-    deeds::{self, Deed, Facts, host},
+    deeds::{self, Deed, Facts, Script, host},
     facts::Word,
     folders::{Folders, Most, Wanted},
     glob::Pattern,
@@ -21,6 +21,7 @@ use crate::{
     },
     paths::{self, Device, Guard, Spot},
     rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
+    sums,
     syntax::Unreadable,
     table::table,
     windows,
@@ -328,6 +329,12 @@ impl PermissionEngine {
         }
         self.rules.extend(set.rules.into_iter().map(|rule| Ready::given_here(rule, &self.places)));
         Ok(())
+    }
+
+    /// The files with code that a command runs, with a sum of what is in each, and those that they
+    /// start in turn as far as that can be followed. `Err`: nobody can tell which ones it runs.
+    pub fn scripts(&self, line: &str, cwd: &Path) -> Result<Vec<Script>, String> {
+        sums::of(line, cwd, &self.places)
     }
 
     /// Permissions that don't count in the mode `auto`, because they let anything run.
