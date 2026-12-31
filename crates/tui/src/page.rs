@@ -39,6 +39,8 @@ pub enum About {
     Status(Status),
     /// The keys, in as many columns as there is room for.
     Keys,
+    /// All calls of the conversation, to go to one of them.
+    Calls,
     /// All of one call of the conversation.
     Call(Box<Call>),
     /// The skills of the person, and what is typed to find one.
@@ -53,6 +55,9 @@ pub enum About {
 #[derive(Debug, Default)]
 pub struct Sheet {
     pub rows: Vec<Line>,
+    /// How many rows a list has that can be very long. Then `rows` is empty, and only what is in sight is laid, by
+    /// `App::rows_in_sight`.
+    pub long: Option<usize>,
     /// At the right end of the title.
     pub aside: String,
     /// The first row of each thing that can be chosen. The arrows go from one to the next, and without any they
@@ -127,7 +132,7 @@ impl Page {
     /// The content is made for `room` rows now. Nothing below its end is shown, and of the chosen one always
     /// something.
     pub fn fit(&mut self, sheet: &Sheet, room: usize) {
-        (self.room, self.height) = (room, sheet.rows.len());
+        (self.room, self.height) = (room, sheet.long.unwrap_or(sheet.rows.len()));
         (self.choices, self.moves) = (sheet.choices.len(), sheet.moves);
         self.letters = sheet.keys.iter().map(|(letter, _)| *letter).collect();
         self.has_beside = !sheet.beside.is_empty();

@@ -3,7 +3,7 @@
 mod support;
 
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::Code;
+use blinkcode_tui::{Choice, Code, Effect, Model};
 use serde_json::json;
 use support::*;
 
@@ -96,4 +96,120 @@ fn the_kinds_of_agents_are_on_a_page() {
     let place = |words: &str| page.find(words).unwrap_or_else(|| panic!("{words} is missing: {page}"));
     assert!(place("Yours") < place("What critic is for.") && place("critic") < place("Built-in"), "{page}");
     assert!(page.contains("general") && !page.contains("have worked"), "{page}");
+}
+
+/// An agent of this kind begins, for a call that is about `name`.
+fn begins(person: &mut Person, id: &str, name: &str, kind: &str) {
+    let arguments = json!({"description": name, "subagent_type": kind}).to_string();
+    let call = json!({"id": format!("call-{id}"), "name": "Task", "arguments": arguments});
+    person.sees(None, json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": ""}));
+    person.sees(
+        None,
+        json!({"type": "agent_started", "id": id, "name": name, "model": "deep/flash-4", "task": name, "kind": kind}),
+    );
+}
+
+fn row_with(screen: &str, words: &str) -> String {
+    let row = screen.lines().find(|row| row.contains(words));
+    row.unwrap_or_else(|| panic!("{words:?} is not on\n{screen}")).trim_end().to_owned()
+}
+
+/// 2C10: the row of a call and the list say which agent it is, and which model did the work.
+#[test]
+fn everybody_sees_which_agent_and_which_model_worked() {
+    let mut person = Person::with_agents(0);
+    person.size = (110, 36);
+    begins(&mut person, "a1", "read the parser", "critic");
+    begins(&mut person, "a2", "read the parser", "explore");
+    let screen = person.screen();
+    let rows: Vec<&str> = screen.lines().filter(|row| row.contains("read the parser")).collect();
+    assert!(rows[0].contains("critic · flash-4  ") && rows[1].contains("explore · flash-4  "), "{screen}");
+    let columns = person.ctrl('t');
+    assert!(columns.contains("critic · flash-4") && columns.contains("explore · flash-4"), "{columns}");
+
+    // A model gets its name as soon as somebody knows it. In a narrow window the kind matters more.
+    person.press(Code::Escape);
+    let model = Model { id: "deep/flash-4".into(), name: "Flash 4 Turbo".into(), ..Model::default() };
+    person.app.set_models(vec![Choice { model: Some(model), ..Choice::default() }], false);
+    assert!(row_with(&person.screen(), "critic").contains("critic · Flash 4 Turbo"));
+    person.size = (56, 30);
+    let narrow = person.screen();
+    assert!(row_with(&narrow, "critic").contains("read the parser") && !narrow.contains("Turbo"), "{narrow}");
+
+    // Many are a list, and nobody reads the name of the kind twice.
+    person.size = (110, 36);
+    (3..6).for_each(|n| begins(&mut person, &format!("a{n}"), "explore", "explore"));
+    let list = person.ctrl('t');
+    assert!(row_with(&list, "critic").contains("critic · Flash 4 Turbo"), "{list}");
+    assert!(!list.contains("explore · Flash 4 Turbo  explore") && list.contains("explore 3"), "{list}");
+}
+
+/// The same in the conversation of an agent that starts another one, and when the models get their names later.
+#[test]
+fn an_agent_says_who_works_for_it() {
+    let mut person = Person::with_agents(0);
+    person.size = (110, 36);
+    begins(&mut person, "a1", "read the parser", "critic");
+    let arguments = json!({"description": "find the tests"}).to_string();
+    let call = json!({"id": "deep", "name": "Task", "arguments": arguments});
+    let access = json!({"kind": "none"});
+    person.sees(Some("a1"), json!({"type": "tool_started", "call": call, "access": access, "title": ""}));
+    person.sees(
+        Some("a1"),
+        json!({"type": "agent_started", "id": "a2", "name": "find the tests", "model": "deep/flash-4",
+            "task": "Find them.", "kind": "explore"}),
+    );
+    assert!(!person.screen().contains("explore"), "it is the business of the other one");
+    person.ctrl('t');
+    person.press(Code::Enter);
+    let inside = person.screen();
+    assert!(row_with(&inside, "find the tests").contains("explore · flash-4"), "{inside}");
+    let model = Model { id: "deep/flash-4".into(), name: "Flash 4 Turbo".into(), ..Model::default() };
+    person.app.set_models(vec![Choice { model: Some(model), ..Choice::default() }], false);
+    let inside = person.screen();
+    assert!(row_with(&inside, "find the tests").contains("explore · Flash 4 Turbo"), "{inside}");
+    person.press(Code::Escape);
+    let main = person.screen();
+    assert!(row_with(&main, "critic").contains("critic · Flash 4 Turbo"), "{main}");
+}
+
+/// 2C10: `@` offers the person's own agents before the files, and ours to whoever types their name.
+#[test]
+fn an_agent_is_named_like_a_file() {
+    let mut person = Person::with_agents(0);
+    let kind = |name: &str, about: &str| (name.to_owned(), about.to_owned());
+    let own = ["reviewer", "designer", "planner", "tester", "ui-critic", "docs"]
+        .map(|name| kind(name, "Does it well. Use it often.\nWith care."));
+    person.app.set_kinds([own.to_vec(), vec![kind("explore", "Finds things.")]]);
+    let offers = |person: &mut Person, words: &str, files: &[&str]| {
+        person.app.take_effects();
+        person.types(words);
+        let asked = person.app.take_effects().into_iter().rev().find_map(|effect| match effect {
+            Effect::FindFiles { asked, .. } => Some(asked),
+            _ => None,
+        });
+        person.app.found(asked.unwrap_or_default(), files.iter().map(ToString::to_string).collect(), true);
+        person.screen()
+    };
+    let list = offers(&mut person, "@", &["src/main.rs", "README.md"]);
+    let at = |list: &str, words: &str| list.lines().position(|row| row.contains(words));
+    assert!(at(&list, "reviewer") < at(&list, "src/main.rs") && at(&list, "reviewer").is_some(), "{list}");
+    assert!(list.contains("agent   Does it well") && !list.contains("Use it often"), "{list}");
+    assert!(!list.contains("tester") && !list.contains("explore"), "a few are enough: {list}");
+
+    let list = offers(&mut person, "te", &["src/test.rs"]);
+    assert!(list.contains("tester") && !list.contains("designer"), "{list}");
+    person.press(Code::Tab);
+    assert!(person.screen().contains("@tester") && !person.screen().contains("Does it well"));
+    assert!(offers(&mut person, "@exp", &["src/export.rs"]).contains("Finds things"));
+    // `@` mostly means a file, so only a name that begins like that stands before them.
+    person.press(Code::Escape);
+    let list = offers(&mut person, " @cri", &["src/critical.rs"]);
+    assert!(at(&list, "src/critical.rs") < at(&list, "ui-critic") && list.contains("ui-critic"), "{list}");
+    // What a name means that a file or a folder has, too, is not the agent.
+    for (name, file) in [("reviewer", "reviewer"), ("docs", "docs/")] {
+        person.press(Code::Escape);
+        let list = offers(&mut person, &format!(" @{name}"), &[file]);
+        assert!(list.contains(file) && !list.contains("Does it well"), "{list}");
+    }
 }

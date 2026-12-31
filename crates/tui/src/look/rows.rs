@@ -1,12 +1,15 @@
 //! What stands in the conversation: a prompt, a thought, a call with what it printed, steps, notes.
 
+use std::borrow::Cow;
+
 use blinkcode_protocol::event::{Todo, TodoStatus};
 
 use super::{
     frame::{self, ledger},
-    signs::{self, VERBS, WIDE_OUTPUT},
+    signs::{self, GAP, VERBS, WIDE_OUTPUT},
 };
 use crate::{
+    agents::Worker,
     all_output::AllOutput,
     app::Rest,
     format,
@@ -17,6 +20,8 @@ use crate::{
     transcript::{Body, Calls, Detail, Fold, State, Tool},
 };
 
+/// Of what a call is about so much stays, whoever works on it.
+const LEAST_ABOUT: usize = 24;
 /// Rows of a change that are shown before it has to be opened.
 pub const DIFF_PREVIEW: usize = 24;
 /// Rows of a failed command that are shown without opening it.
@@ -114,6 +119,25 @@ impl Tool {
         }
     }
 
+    /// Who works on it stands before what came of it, as far as what it is about keeps some room.
+    fn with_worker(&self, width: usize) -> Cow<'_, Line> {
+        let result = if self.result.is_empty() { 0 } else { GAP.len() + self.result.width() };
+        let room = width.saturating_sub(VERBS + result);
+        // Two blank ones stand between them.
+        let about = text::width(&self.object).min(LEAST_ABOUT) + 2;
+        let fits = |worker: &String| !worker.is_empty() && about + text::width(worker) <= room;
+        let in_words = |worker: &Worker| [worker.in_words(), text::exact(&worker.kind).into_owned()];
+        let Some(worker) = self.worker.as_ref().and_then(|who| in_words(who).into_iter().find(fits)) else {
+            return Cow::Borrowed(&self.result);
+        };
+        let mut line = Line::new(&worker, SOFT);
+        if result > 0 {
+            line.push(GAP, TEXT);
+            line.push_line(&self.result);
+        }
+        Cow::Owned(line)
+    }
+
     /// Before what it printed. Under the person's own command it stands on the same edge, and in a narrow
     /// window under the agent's too.
     pub fn margin(&self, width: usize) -> Line {
@@ -156,14 +180,27 @@ impl Tool {
         }
     }
 
-    pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
+    /// The time stands at the right edge, and is drawn later because it changes.
+    fn free(&self, width: usize) -> usize {
+        width.saturating_sub(if self.clock().is_some() { CLOCK } else { 0 })
+    }
+
+    /// What was done, to what, and what came of it.
+    pub fn row(&self, width: usize, all: bool) -> Line {
         let verb_style = match self.state {
             State::Running { .. } => ACCENT.bold(),
             State::Failed => BAD,
             State::Waiting | State::Done => SOFT,
         };
-        // The time stands at the right edge, and is drawn later because it changes.
-        let row = width.saturating_sub(if self.clock().is_some() { CLOCK } else { 0 });
+        let mut result = self.with_worker(self.free(width)).into_owned();
+        if self.fold == Fold::ToARow && !self.is_open(all) {
+            result.push_line(&to_diff());
+        }
+        ledger(&self.verb, verb_style, &self.object, TEXT, &result, self.free(width))
+    }
+
+    pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
+        let row = self.free(width);
         if self.is_own {
             // The person's own words, as a prompt is.
             let room = row.saturating_sub(self.result.width() + 2);
@@ -172,12 +209,8 @@ impl Tool {
             line.push_line(&self.result);
             out.push(line.with_fill(BAND).with_sign(signs::OWN_COMMAND));
         } else {
-            let mut result = self.result.clone();
-            if self.fold == Fold::ToARow && !self.is_open(all) {
-                result.push_line(&to_diff());
-            }
-            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &result, row));
-            let is_cut = VERBS + text::width(&self.object) + self.result.width() + 2 > row;
+            out.push(self.row(width, all));
+            let is_cut = VERBS + text::width(&self.object) + self.with_worker(row).width() + 2 > row;
             if is_cut && (all || self.open == Some(true)) {
                 let whole = Line::new(&text::exact(&self.object), SOFT);
                 wrap(&whole, width, &frame::indent(), &frame::indent(), out);
