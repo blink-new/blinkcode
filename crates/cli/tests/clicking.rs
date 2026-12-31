@@ -28,7 +28,7 @@ async fn every_screen_can_be_clicked_through() {
         Reply::tool_calls(&[(id, "Edit", json!({"file_path": path, "old_string": old, "new_string": new}))])
     };
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_for("Asks first").unwrap();
 
     // The words of the last row open their lists, and a click takes a row of a list.
     click(&terminal, "Asks first");

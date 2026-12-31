@@ -513,14 +513,19 @@ impl Transcript {
         self.forget_old_output();
     }
 
-    /// A command or an agent that the turn waits for, and that can go on without it.
-    pub fn can_go_on(&self) -> Option<String> {
-        self.items.iter().rev().take(256).find_map(|item| match &item.body {
-            Body::Tool(tool) if tool.is_running() && matches!(&*tool.verb, "Run" | "Agent") => {
-                Some(tool.call_id.clone())
-            }
-            _ => None,
-        })
+    /// A command or an agent that the turn waits for, and that can go on without it. With `false` when
+    /// it is on the screen and hasn't started.
+    pub fn can_go_on(&self) -> Option<(String, bool)> {
+        let find = |wanted: fn(&Tool) -> bool| {
+            self.items.iter().rev().take(256).find_map(|item| match &item.body {
+                Body::Tool(tool) if wanted(tool) && matches!(&*tool.verb, "Run" | "Agent") => {
+                    Some(tool.call_id.clone())
+                }
+                _ => None,
+            })
+        };
+        let running = find(Tool::is_running).map(|id| (id, true));
+        running.or_else(|| find(|tool| tool.state == State::Waiting).map(|id| (id, false)))
     }
 
     pub fn tool_finished(&mut self, call_id: &str, result: &ToolResult, ms: u64, display: Option<&Value>) {

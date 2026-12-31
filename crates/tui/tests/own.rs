@@ -240,6 +240,22 @@ fn ctrl_b_leaves_the_newest_thing_to_itself_and_is_a_cursor_key_otherwise() {
     assert!(person.screen().contains("in the background"));
 }
 
+/// The row of a command is there as soon as the model has written it, and it may start a while later.
+#[test]
+fn ctrl_b_before_a_command_has_started_is_not_lost() {
+    let mut person = Person::with_agents(0);
+    let call = json!({"id": "c1", "name": "Bash", "arguments": "{\"command\":\"sleep 5\"}"});
+    let part = json!({"type": "tool_call", "id": "c1", "name": "Bash", "arguments": call["arguments"]});
+    person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": [part]}}));
+    assert!(person.screen().contains("sleep 5"));
+    person.press(ctrl('b'));
+    assert!(person.app.take_commands().is_empty());
+    assert!(person.screen().contains("as soon as it has started"), "{}", person.screen());
+    let access = json!({"kind": "execute", "command": "sleep 5", "cwd": "/"});
+    person.sees(None, json!({"type": "tool_started", "title": "sleep 5", "access": access, "call": call}));
+    assert!(matches!(&person.app.take_commands()[..], [Command::ToBackground { id }] if id == "c1"));
+}
+
 /// Tab asks for files, shows what was run before first, and never runs anything.
 #[test]
 fn tab_shows_what_fits_and_enter_only_takes_it() {

@@ -219,6 +219,8 @@ pub struct App {
     own: Vec<own_keys::Running>,
     own_count: u64,
     completing: Option<own_keys::Completing>,
+    /// A call that goes to the background as soon as it has started.
+    goes_behind: Option<String>,
     /// The folder of the session, and where its commands run now, once one of them went elsewhere.
     folder: String,
     command_folder: Option<PathBuf>,
@@ -411,6 +413,7 @@ impl App {
             own: Vec::new(),
             own_count: 0,
             completing: None,
+            goes_behind: None,
             folder: String::new(),
             command_folder: None,
         }
@@ -632,6 +635,7 @@ impl App {
             }
             EventBody::ToolStarted { call, access, title } => {
                 self.transcript_of(None).tool_started(&call, &access, &title, now);
+                self.has_started(&call.id);
             }
             EventBody::ToolOutputDelta { call_id, text } => {
                 if let Some(own) = self.own.iter_mut().find(|own| own.id == call_id) {
@@ -702,7 +706,7 @@ impl App {
 
     fn end_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         self.notify_about_turn(outcome, ms);
-        self.turn = None;
+        (self.turn, self.goes_behind) = (None, None);
         let now = self.now;
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);

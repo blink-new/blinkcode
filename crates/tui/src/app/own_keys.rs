@@ -125,11 +125,24 @@ impl App {
 
     /// What somebody waits for goes on by itself. False when there is nothing like that.
     pub(super) fn let_go_on(&mut self) -> bool {
-        let own = self.own.iter().rev().find(|own| !own.is_stopping).map(|own| own.id.clone());
-        let id = own.or_else(|| self.transcript_of(None).can_go_on());
-        let Some(id) = id else { return false };
-        self.commands.push(Command::ToBackground { id });
+        let own = self.own.iter().rev().find(|own| !own.is_stopping).map(|own| (own.id.clone(), true));
+        let works = self.turn.is_some();
+        let found = own.or_else(|| self.transcript_of(None).can_go_on().filter(|(_, runs)| *runs || works));
+        let Some((id, has_started)) = found else { return false };
+        if has_started {
+            self.commands.push(Command::ToBackground { id });
+        } else {
+            self.say("It goes to the background as soon as it has started");
+            self.goes_behind = Some(id);
+        }
         true
+    }
+
+    /// Somebody may have wanted it out of the way before it began.
+    pub(super) fn has_started(&mut self, id: &str) {
+        if let Some(id) = self.goes_behind.take_if(|wanted| wanted == id) {
+            self.commands.push(Command::ToBackground { id });
+        }
     }
 
     // ---- Completing one with Tab ----
