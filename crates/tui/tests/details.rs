@@ -57,9 +57,9 @@ fn a_question_names_the_file_with_its_folder() {
     for (path, shown) in [
         ("/work/shop/src/http/mod.rs", "Change src/http/mod.rs?"),
         ("/work/shop/a.txt", "Change a.txt?"),
-        ("/home/robin/.zshrc", "Change /home/robin/.zshrc?"),
+        ("/home/tester/.zshrc", "Change /home/tester/.zshrc?"),
         (
-            "/home/robin/a-folder-with-a-long-name/one-more-with-a-long-name/of-them/notes.txt",
+            "/home/tester/a-folder-with-a-long-name/one-more-with-a-long-name/of-them/notes.txt",
             "Change notes.txt?",
         ),
     ] {
