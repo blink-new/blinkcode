@@ -95,7 +95,7 @@ impl Start<'_> {
         Drawn::new(line)
     }
 
-    /// `~/code/orders  /  main   #12 passed`
+    /// `~/code/orders  on main   #12 passed`
     fn folder(&self, width: usize) -> Drawn {
         let mut row = Drawn::new(folder(self.folder, self.branch, width, TEXT.bold()));
         if let Some(pull) = self.pull_request {
@@ -173,13 +173,13 @@ impl Arranged {
     }
 }
 
-/// `~/code/orders  /  main`: what one calls it stands out, in this style.
+/// `~/code/orders  on main`: what one calls it stands out, in this style.
 pub fn folder(path: &str, branch: Option<&str>, width: usize, style: Style) -> Line {
     let path = text::exact(path);
     let branch = branch.map(|branch| text::exact(branch).into_owned()).unwrap_or_default();
     let whole = text::width(&path) + text::width(&branch);
     // The path of a deep folder is cut before anything else, and a branch keeps half of the room.
-    let gap = if whole + 5 <= width { "  /  " } else { " / " };
+    let gap = if whole + 5 <= width { "  on " } else { " on " };
     let room = match text::width(&branch) {
         0 => width,
         branch => width.saturating_sub((branch + gap.len()).min(width / 2)),
@@ -190,7 +190,7 @@ pub fn folder(path: &str, branch: Option<&str>, width: usize, style: Style) -> L
     line.push(&path[name..], style);
     if !branch.is_empty() {
         line.push(gap, SOFT);
-        line.push(&text::shorten(&branch, width.saturating_sub(line.width())), TEXT);
+        line.push(&text::shorten(&branch, width.saturating_sub(line.width())), SOFT);
     }
     line
 }

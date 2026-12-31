@@ -150,6 +150,8 @@ impl Agents {
 
     pub fn rows(&self, list: &AgentList, waiting: &[String], width: usize, height: usize, now: u64) -> Rows {
         let listed = self.listed(list, waiting, now);
+        let longest = listed.iter().map(|(_, agent)| text::width(&agent.name)).max().unwrap_or(0);
+        let names = longest.clamp(10, (width / 3).saturating_sub(2).max(10));
         let count =
             |group: Group| self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
         let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
@@ -174,7 +176,7 @@ impl Agents {
                 body.push((Line::new(group.name(), SOFT), None, None));
                 last = Some(*group);
             }
-            body.push((agent.line(waiting, width, now), Some(agent), Some(group.mark())));
+            body.push((agent.line(waiting, names, width, now), Some(agent), Some(group.mark())));
         }
         if listed.is_empty() {
             body.push((Line::new("No agent fits", SOFT), None, None));
@@ -238,22 +240,22 @@ impl Agent {
     }
 
     /// Name, what it does or did, how long, what it cost.
-    fn line(&self, waiting: &[String], width: usize, now: u64) -> Line {
-        const NAME: usize = 18;
+    /// `names` is as wide as the longest name on the list, as far as there is room.
+    fn line(&self, waiting: &[String], names: usize, width: usize, now: u64) -> Line {
         let took = self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started);
         let right = if width < 40 {
             format!(" {}", format::elapsed(took))
         } else {
             format!("{:>7}  {:>7}", format::elapsed(took), self.meter.spent.text())
         };
-        let name = if width < 40 { width.saturating_sub(right.len()) } else { NAME - 2 };
+        let name = if width < 40 { width.saturating_sub(right.len()) } else { names };
         let mut line = Line::new(&text::shorten(&text::exact(&self.name).replace('\n', " "), name), TEXT);
         if width < 40 {
             line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
             line.push(&right, SOFT);
             return line;
         }
-        line.push(&" ".repeat(NAME.min(width / 3).saturating_sub(line.width()).max(1)), TEXT);
+        line.push(&" ".repeat((names + 2).saturating_sub(line.width()).max(1)), TEXT);
         let silence = self.silence(waiting, now);
         let style = if silence.is_some() { WARN } else { SOFT };
         let what = match (&self.ended, silence) {
