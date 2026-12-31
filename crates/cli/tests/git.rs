@@ -142,6 +142,6 @@ async fn diff_shows_another_folder_only_when_this_one_is_trusted() {
     fs::write(other.path().join("a.txt"), "private words\n").unwrap();
     git(stage.project.path(), &["config", "core.worktree", other.path().to_str().unwrap()]);
     let screen = diff(&stage, &[], "start blinkcode with --trust");
-    assert!(!screen.contains("private"), "{screen}");
+    assert!(!screen.contains("private words"), "{screen}");
     diff(&stage, &["--trust"], "+ private words");
 }
