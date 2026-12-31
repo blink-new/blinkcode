@@ -193,6 +193,8 @@ pub struct Tool {
     pub refused: Option<String>,
     /// The person said no to it. Nothing went wrong then.
     pub is_declined: bool,
+    /// It shows something to the person and waits. This is what came of that until now.
+    pub answer: Option<&'static str>,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
     /// A large change of a turn that is over is one row.
@@ -481,6 +483,37 @@ impl Transcript {
         }
     }
 
+    /// The newest call with this verb shows something to the person, and `answer` is what came of it until now.
+    pub fn waits_for_the_person(&mut self, verb: &str, answer: &'static str) -> Option<usize> {
+        let waits =
+            |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.verb == verb && tool.is_running());
+        let at = self.items.iter().rposition(waits)?;
+        if let Item { body: Body::Tool(tool), rows, .. } = &mut self.items[at] {
+            (tool.answer, *rows) = (Some(answer), None);
+        }
+        Some(at)
+    }
+
+    /// The person said something to a plan, or nothing. The whole of it stays, above the call that showed it, also
+    /// where only prompts and results are shown.
+    pub fn plan_answered(&mut self, plan: &str, approved: bool) {
+        let answer = if approved { "approved" } else { "not approved" };
+        let call = self.waits_for_the_person("Plan", answer);
+        let at = call.unwrap_or(self.live_from).clamp(self.printed.min(self.items.len()), self.items.len());
+        let seq = call.map_or(self.seq, |at| self.items[at].seq);
+        if let Some(Item { body: Body::Tool(tool), .. }) = call.map(|at| &mut self.items[at]) {
+            // Nothing more comes when the program ended here.
+            (tool.state, tool.result) = (State::Done, Line::new(answer, SOFT));
+        }
+        let mut item = Item::new(seq, Body::Answer(Document::new(plan)));
+        item.is_asked_for = true;
+        self.items.insert(at, item);
+        self.live_from += usize::from(at <= self.live_from);
+        if let Some(anchor) = self.anchor.as_mut().filter(|anchor| anchor.item >= at) {
+            anchor.item += 1;
+        }
+    }
+
     pub fn reasoning_delta(&mut self, text: &str, now: u64) {
         if let Some(Item { body: Body::Thinking { text: thought, .. }, rows, .. }) = self.live().last_mut() {
             thought.push_str(text);
@@ -660,6 +693,7 @@ impl Transcript {
             detail: Detail::None,
             refused: None,
             is_declined: false,
+            answer: None,
             open: None,
             is_folded: false,
             is_own: true,
@@ -1596,10 +1630,7 @@ impl Item {
 
     fn running_since(&self) -> Option<u64> {
         match &self.body {
-            Body::Tool(tool) => match tool.state {
-                State::Running { since } => Some(since),
-                _ => None,
-            },
+            Body::Tool(tool) => tool.clock(),
             _ => None,
         }
     }
@@ -1696,9 +1727,18 @@ impl Tool {
             detail: Detail::None,
             refused: None,
             is_declined: false,
+            answer: None,
             open: None,
             is_folded: false,
             is_own: false,
+        }
+    }
+
+    /// Since when it has been working. While it waits for the person it isn't.
+    pub fn clock(&self) -> Option<u64> {
+        match self.state {
+            State::Running { since } if self.answer.is_none() => Some(since),
+            _ => None,
         }
     }
 
@@ -1769,12 +1809,15 @@ impl Tool {
         } else if !output.trim().is_empty() {
             self.detail = Detail::output(&output, display);
         }
-        if self.is_declined && result.is_error {
+        let answer = self.answer.or((self.is_declined && result.is_error).then_some("declined"));
+        if let Some(answer) = answer {
+            (self.state, self.result) = (State::Done, Line::new(answer, SOFT));
             // What the model is told isn't for the person. Their own words are.
-            let words = output.split_once("They said: ").map(|(_, words)| words);
-            (self.state, self.result) = (State::Done, Line::new("declined", SOFT));
-            self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
-            self.open = words.map(|_| true);
+            let words = output.split_once("They said: ").filter(|_| result.is_error).map(|(_, words)| words);
+            if answer != "answered" {
+                self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
+                self.open = words.map(|_| true);
+            }
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
             self.detail = Detail::output(reason, None);
@@ -1854,6 +1897,7 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         detail: if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff) },
         refused: None,
         is_declined: false,
+        answer: None,
         open: Some(is_open),
         is_folded: false,
         is_own: false,

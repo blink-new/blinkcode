@@ -8,7 +8,7 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
@@ -21,6 +21,7 @@ use serde_json::Value;
 use tokio::{
     sync::{Notify, oneshot},
     task::spawn_blocking,
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -373,6 +374,8 @@ pub(crate) struct AgentHost {
     pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
+    /// How long the call that runs now has waited for the person. That is no time of its own.
+    pub waited: Mutex<Duration>,
     /// What became of its changes to files, since its last report.
     pub touched: Mutex<Touched>,
     me: Weak<AgentHost>,
@@ -417,6 +420,7 @@ impl AgentHost {
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
+                waited: Mutex::default(),
                 touched: Mutex::default(),
                 me: me.clone(),
             };
@@ -606,14 +610,18 @@ impl SessionHost for AgentHost {
         let (answer, answered) = oneshot::channel();
         let id = self.shared.open_request(OpenRequest::Question { answer });
         self.emit(EventBody::QuestionAsked { request_id: id.to_string(), questions });
+        let asked = Instant::now();
         let answers = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
             answers = answered => answers.ok(),
         };
+        *lock(&self.waited) += asked.elapsed();
         lock(&self.shared.open).remove(&id);
-        let answers =
-            answers.ok_or_else(|| ToolError::Interrupted("the question was not answered".into()))?;
+        let answers = answers.ok_or_else(|| {
+            // Only shown, so it can't have partly run.
+            ToolError::Failed("The turn was ended before the person answered. Nothing was run.".into())
+        })?;
         self.emit(EventBody::QuestionAnswered { request_id: id.to_string(), answers: answers.clone() });
         Ok(answers)
     }
@@ -642,11 +650,13 @@ impl SessionHost for AgentHost {
         let (answer, answered) = oneshot::channel();
         let request_id = self.shared.open_request(OpenRequest::Plan { answer });
         self.emit(EventBody::PlanProposed { request_id: request_id.to_string(), plan: plan.clone() });
+        let asked = Instant::now();
         let answer = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
             answer = answered => answer.ok(),
         };
+        *lock(&self.waited) += asked.elapsed();
         lock(&self.shared.open).remove(&request_id);
         let approved = matches!(answer, Some(PlanAnswer::Approve { .. }));
         let changed = match &answer {
@@ -661,7 +671,9 @@ impl SessionHost for AgentHost {
             plan: changed.clone(),
         });
         match answer {
-            None => Err(ToolError::Interrupted("the plan was not answered".into())),
+            None => failed(
+                "The person ended the turn and did not approve the plan. It was only shown, so nothing was changed.",
+            ),
             Some(PlanAnswer::Approve { mode, .. }) => {
                 let said = match &changed {
                     Some(text) => format!(
@@ -681,7 +693,7 @@ impl SessionHost for AgentHost {
             Some(PlanAnswer::Revise { feedback }) => {
                 let said = feedback.filter(|text| !text.trim().is_empty());
                 let said = said.map(|text| format!(" They said: {text}")).unwrap_or_default();
-                failed(&format!("The person did not approve the plan.{said} Change it and show it again."))
+                failed(&format!("The person did not approve the plan. Change it and show it again.{said}"))
             }
         }
     }

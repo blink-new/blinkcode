@@ -11,7 +11,7 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolResult,
+    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolCall, ToolResult,
 };
 use blinkcode_store::{EventKind, ForkPoint, ListQuery, NewSession, RecordBody, SessionId, StoreError};
 use common::*;
@@ -123,6 +123,25 @@ fn every_call_has_a_result_after_a_crash() {
     let state = session.reader().unwrap().replay(None).unwrap();
     assert_eq!(said(&state.messages)[2..], ["Tool: result a: 1, result b: 2, result c: 3"]);
     assert!(state.interrupted.is_empty());
+}
+
+/// A plan or a question that waited for the person when the program stopped ran nothing, so there is nothing to look
+/// after.
+#[test]
+fn what_waited_for_the_person_ran_nothing() {
+    for name in ["ExitPlanMode", "AskUserQuestion"] {
+        let place = Place::new();
+        let session = place.start();
+        let asked = ToolCall { name: name.into(), ..call("a", "") };
+        add(&session, user("go"));
+        add(&session, calls(std::slice::from_ref(&asked)));
+        add(&session, tool_started(&asked));
+        let state = session.reader().unwrap().replay(None).unwrap();
+        let Part::ToolResult(told) = &state.messages[2].parts[0] else { panic!() };
+        let told = text_of(told);
+        assert!(told.contains("before the person answered") && told.contains("Nothing was run"), "{told}");
+        assert!(!told.contains("partly") && state.interrupted.is_empty(), "{told}");
+    }
 }
 
 /// Some models count the ids of their calls from the start in every answer. A call that was cut off never gets the
