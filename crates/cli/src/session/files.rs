@@ -186,10 +186,12 @@ impl Files for ProjectFiles {
         let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
         let to_event = to_event.ok_or("Nothing to undo")?;
+        let is_only = prompts.len() < 2;
         // Redo goes to an event that is no prompt.
         let prompt = prompts.into_iter().find(|prompt| prompt.seq == to_event);
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
-        Ok(self.journal.describe(&plan, prompt.map(|prompt| prompt.text).unwrap_or_default(), SHOWN))
+        let prompt = prompt.map(|prompt| prompt.text).unwrap_or_default();
+        Ok(report::RewindPlan { is_only, ..self.journal.describe(&plan, prompt, SHOWN) })
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {

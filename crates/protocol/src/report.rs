@@ -71,6 +71,12 @@ pub struct RewindPlan {
     pub maybe_yours: Vec<String>,
     /// What can't come back, and why.
     pub uncovered: Vec<Uncovered>,
+    /// What else undo doesn't cover, in a sentence each. No file is known to be lost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// There is no other prompt to go back to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

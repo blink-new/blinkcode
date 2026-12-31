@@ -727,6 +727,12 @@ fn undo_goes_with_a_folder_that_moves() {
         (plan.files.len(), plan.uncovered.iter().map(|one| one.reason).collect::<Vec<_>>())
     };
     assert_eq!(plan(&root), (0, vec![UncoveredReason::Replaced]));
+    let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+    let there = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let shown = journal.describe(&there, String::new(), 9);
+    let place_now = plain(&root).display().to_string();
+    assert!(shown.uncovered.is_empty() && shown.notes[0].contains(&place_now), "{shown:?}");
+    drop(journal);
     assert_eq!(plan(&moved), (1, vec![]));
     assert_eq!(plan(&root), (0, vec![UncoveredReason::Elsewhere]), "now it is known where that one is");
 }
