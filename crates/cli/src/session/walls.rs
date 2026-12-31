@@ -219,7 +219,14 @@ impl Walls {
             writable.extend_from_slice(also_writable);
         }
         let unreadable = [&*self.hidden, refused_files].concat();
-        Ok(Confinement::Sandbox { writable, unreadable, network: false })
+        Ok(Confinement::Sandbox {
+            writable,
+            unreadable,
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
+            network: false,
+        })
     }
 }
 
@@ -294,6 +301,9 @@ pub mod tests {
             let confined = Ok(Confinement::Sandbox {
                 writable: places.iter().map(PathBuf::from).collect(),
                 unreadable: vec!["/data".into(), "/project/.env".into()],
+                read_only: vec![],
+                readable: vec![],
+                unix_sockets: vec![],
                 network: false,
             });
             let is_never = |answer| matches!(answer, Err(Refused::Never(_)));
