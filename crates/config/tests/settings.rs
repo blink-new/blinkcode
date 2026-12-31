@@ -153,6 +153,38 @@ fn a_misspelled_refusal_still_refuses() {
     assert!(messages(&config).contains("`dny`"));
 }
 
+/// Whoever has these in the file of Claude Code did nothing wrong. In our own file each is worth a word.
+#[test]
+fn what_only_another_program_knows_is_no_mistake_in_its_own_file() {
+    let theirs = json!({
+        "plansDirectory": "plans", "spinnerTipsEnabled": false, "spinnerVerbs": {"verbs": ["Baking"]},
+        "syntaxHighlightingDisabled": true, "autoScrollEnabled": false, "showTurnDuration": true,
+        "promptSuggestionEnabled": false, "apiKeyHelper": "/bin/key", "cleanupPeriodDays": 20,
+        "companyAnnouncements": ["Hello"], "editorMode": "vim", "viewMode": "focus",
+        "worktree": {"symlinkDirectories": ["node_modules"], "sparsePaths": ["src"]},
+    });
+    let ours = json!({
+        "plansDirectory": "plans", "announcements": ["Hello"], "worktree": {"link": ["node_modules"]},
+        "screen": {"syntaxColors": false, "autoScroll": false, "tips": false, "workingWords": ["Baking"],
+            "turnTime": true, "suggestions": false, "timeFormat": "24h", "reasoning": true},
+    });
+    let world = World::new();
+    world.trusted();
+    for file in ["home/.claude/settings.json", "project/.claude/settings.json"] {
+        world.write(file, &theirs.to_string());
+    }
+    let config = world.load();
+    assert_eq!(messages(&config), "");
+    assert!(config.idle_settings().is_empty());
+    assert_eq!(config.settings().worktree.link, ["node_modules"], "it still counts once it does something");
+
+    world.user(&ours.to_string());
+    let config = world.load();
+    assert_eq!(messages(&config).matches("isn't a setting").count(), 9, "{}", messages(&config));
+    let idle: Vec<_> = config.idle_settings().iter().map(|idle| idle.path).collect();
+    assert_eq!(idle, ["announcements", "worktree.link"]);
+}
+
 /// A trailing comma and comments are allowed, so they are no mistake at all.
 #[test]
 fn comments_and_trailing_commas_are_no_mistake() {

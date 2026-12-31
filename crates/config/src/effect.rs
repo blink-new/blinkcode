@@ -67,7 +67,9 @@ impl Idle {
 impl Config {
     /// What somebody set although it does nothing.
     pub fn idle_settings(&self) -> Vec<&'static Idle> {
-        idle_in(self.settings())
+        let ours = self.set_for_us();
+        let is_ours = |idle: &&Idle| ours.iter().any(|settings| idle.is_set(settings));
+        idle_in(self.settings()).into_iter().filter(is_ours).collect()
     }
 }
 
