@@ -352,6 +352,16 @@ async fn the_sign_in_stays_on_the_page() {
         screen.contains("or paste a Blink key (blnk_ak_") && screen.contains("/auth/cli?port="),
         "{screen}"
     );
+    // 2N3: a computer with a clipboard of its own must not lose what is in it to a test.
+    if cfg!(target_os = "linux") {
+        terminal.type_text("c").unwrap();
+        terminal.wait_for("the address to the terminal's clipboard").unwrap();
+        let address = copied(&terminal);
+        assert!(address.starts_with(&format!("{}/auth/cli?port=", stage.model.url())), "{address}");
+        assert!(address.contains("&code_challenge=") && !address.contains(char::is_whitespace), "{address}");
+        let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+        assert!(raw.contains(&format!(";{address}\x1b\\")), "one link over all its rows");
+    }
     // One can go back and begin again.
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("How do you want to connect?").unwrap();

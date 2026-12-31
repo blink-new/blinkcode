@@ -1229,14 +1229,7 @@ impl App {
 
     /// What became of a copy. Claims only what is known.
     pub fn copied(&mut self, what: &str, how: &Copied) {
-        match how {
-            Copied::Yes => self.say(&format!("Copied {what}")),
-            Copied::Sent => self.say(&format!("Sent {what} to the terminal's clipboard")),
-            Copied::File(path) => {
-                self.say(&format!("Too long for the terminal's clipboard. It is in {path}"))
-            }
-            Copied::No(why) => self.say(&format!("Not copied: {why}")),
-        }
+        self.say(&how.words(what));
     }
 
     /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also

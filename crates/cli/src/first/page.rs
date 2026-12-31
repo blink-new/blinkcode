@@ -30,6 +30,12 @@ impl Page {
         self
     }
 
+    /// To open in a browser.
+    pub fn with(mut self, address: &str) -> Self {
+        self.shown.address = Some(address.into());
+        self
+    }
+
     /// What is chosen here can't be taken back, so no Enter from before may choose it.
     fn that_starts_unmarked(mut self) -> Self {
         self.shown.starts_unmarked = true;
@@ -130,7 +136,8 @@ pub fn ways(found: &Found) -> Page {
 pub fn sign_in(address: &str) -> Page {
     let mut page = Page::new("Finish signing in in your browser", []);
     page = page.takes_a_key(None, "or paste a Blink key (blnk_ak_…)");
-    page.after_another(["No page in your browser? Open this address:".into(), address.into()])
+    page.after_another(["No page in your browser? Open this address, or press c to copy it:".into()])
+        .with(address)
 }
 
 /// Some keys are there already, or none is.

@@ -305,7 +305,8 @@ impl<'a> Asking<'a> {
         let opened = is_here && open_browser(&address, &self.here.environment);
         let words =
             if opened { "Choose a plan on the page that opened." } else { "Choose a plan on this page:" };
-        let page = page::waiting(format!("{words} This goes on by itself after that."), &[address.as_str()]);
+        let page =
+            page::waiting(format!("{words} This goes on by itself after that."), &[]).with(address.as_str());
         let account = &self.here.account;
         let bought = account.wait_for(key, WaitFor::Plan, Duration::from_secs(3), PATIENCE);
         let window = Self::opened(&mut self.window, self.entrance)?;

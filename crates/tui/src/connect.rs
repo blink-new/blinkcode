@@ -17,6 +17,7 @@ use crate::{
     },
     screen::Screen,
     style::{Paper, SOFT, TEXT},
+    terminal::Copied,
     text::{self, Line, wrap},
 };
 
@@ -33,6 +34,8 @@ pub struct Page {
     /// A key can be pasted here.
     pub key: Option<KeyHere>,
     pub hints: Vec<String>,
+    /// A page for the browser. It is one link over all of its rows, and the key `c` copies it.
+    pub address: Option<String>,
     /// Nothing is marked until the person marks it, so an Enter that was meant for something else takes
     /// nothing. For an answer that can't be taken back.
     pub starts_unmarked: bool,
@@ -73,6 +76,8 @@ const TENTH: usize = 9;
 const LEAST_ABOUT: usize = 24;
 /// A number alone is a choice. With a letter right behind it, it begins a key.
 const TOGETHER_MS: u64 = 20;
+/// It copies the address of a page, where one stands.
+const COPIES: char = 'c';
 /// Somebody who presses Enter once more right after the one that took a key doesn't mean the next page.
 const ENTER_OF_KEY_MS: u64 = 1_000;
 
@@ -87,6 +92,10 @@ pub struct Connect {
     number: Option<(char, u64)>,
     /// When Enter took a key.
     taken_at: Option<u64>,
+    /// The address, until somebody has taken it to the clipboard.
+    to_copy: Option<String>,
+    /// What came of that.
+    copied: Option<String>,
 }
 
 /// How much air there is.
@@ -127,6 +136,20 @@ impl Connect {
     pub fn set(&mut self, page: Page) {
         self.marked = (!page.starts_unmarked).then_some(0);
         (self.page, self.key, self.number) = (page, None, None);
+        (self.to_copy, self.copied) = (None, None);
+    }
+
+    /// What was asked to be copied since the last time.
+    pub fn take_copy(&mut self) -> Option<String> {
+        self.to_copy.take()
+    }
+
+    pub fn said_of_copy(&self) -> Option<&str> {
+        self.copied.as_deref()
+    }
+
+    pub fn copied(&mut self, how: &Copied) {
+        self.copied = Some(how.words("the address"));
     }
 
     // ---- What the person does ----
@@ -206,6 +229,9 @@ impl Connect {
                 }
                 self.number = Some((number, now + TOGETHER_MS));
             }
+            Code::Char(COPIES) if self.may_copy() && is_letter && !key.burst => {
+                self.to_copy.clone_from(&self.page.address);
+            }
             _ if self.page.key.is_some() => {
                 let field = self.key.get_or_insert_with(Field::hidden);
                 if let Some(number) = number {
@@ -216,6 +242,11 @@ impl Connect {
             _ => {}
         }
         None
+    }
+
+    /// No key that is pasted beside an address begins with that letter.
+    fn may_copy(&self) -> bool {
+        self.page.address.is_some() && !self.has_key()
     }
 
     // ---- How it looks ----
@@ -342,6 +373,16 @@ impl Connect {
             rows.push(Row::new(Line::default()));
             rows.extend(wrapped(&Line::new(&text::prose(hint), SOFT), width).into_iter().map(Row::new));
         }
+        if let Some(address) = &page.address {
+            let mut line = Line::default();
+            line.push_link(&text::exact(address), SOFT, Some(address.as_str().into()));
+            rows.push(Row::new(Line::default()));
+            rows.extend(wrapped(&line, width).into_iter().map(Row::new));
+            if let Some(words) = &self.copied {
+                rows.push(Row::new(Line::default()));
+                rows.extend(wrapped(&Line::new(&text::exact(words), TEXT), width).into_iter().map(Row::new));
+            }
+        }
         rows
     }
 
@@ -394,6 +435,8 @@ impl Connect {
         let leave = if self.page.has_a_page_before { "back" } else { "quit" };
         let mut line = if self.has_key() {
             choices::keys_of(&[("enter", "use this key"), ("esc", "drop it")], width)
+        } else if self.may_copy() {
+            choices::keys_of(&[("c", "copy the address"), ("esc", leave)], width)
         } else if self.page.ways.is_empty() {
             choices::keys_of(&[("esc", leave)], width)
         } else if self.marked.is_none() {
@@ -430,6 +473,9 @@ impl Connect {
         }
         out.extend(page.key.iter().map(|key| key.hint.clone()));
         out.extend(page.hints.iter().map(|hint| text::prose(hint).into_owned()));
+        if let Some(address) = &page.address {
+            out.extend([address.clone(), "C copies the address.".into()]);
+        }
         let leaves = if page.has_a_page_before { "Esc goes back." } else { "Esc leaves." };
         out.push(match page.ways.len() {
             0 => leaves.to_owned(),
@@ -457,6 +503,7 @@ fn wrapped(line: &Line, width: usize) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Abilities, Depth, Theme};
 
     fn page() -> Page {
         serde_json::from_str(include_str!("../tests/sessions/connect.json")).unwrap()
@@ -590,6 +637,45 @@ mod tests {
         assert_eq!(press(&mut one, Code::Enter, 5_002), Some(Picked::Way(0)));
         one.set(whose());
         assert_eq!(press(&mut one, Code::Char('2'), 5_003), Some(Picked::Way(1)));
+    }
+
+    /// 2N3: an address over two rows was two halves for a terminal, and nobody could click or copy it.
+    #[test]
+    fn an_address_is_one_link_and_can_be_copied() {
+        let address = format!("https://example.com/auth/cli?state={}", "x1y2z3".repeat(20));
+        let hint = "or paste a Blink key".to_owned();
+        let waits = Page {
+            ways: Vec::new(),
+            key: Some(KeyHere { hint, ..KeyHere::default() }),
+            address: Some(address.clone()),
+            ..page()
+        };
+        let mut one = connect(waits);
+        let mut screen = Screen::new(80, 24);
+        one.draw(&mut screen);
+        let mut out = Vec::new();
+        screen.flush(
+            &Theme::new(Depth::True, None),
+            Abilities { whole_frames: false, links: true },
+            &mut out,
+        );
+        let out = String::from_utf8(out).unwrap();
+        let links: Vec<_> = out.split("\x1b]8;").skip(1).filter(|link| !link.starts_with(';')).collect();
+        assert!(!links.is_empty(), "{out:?}");
+        // The same id on each row tells the terminal that it is one.
+        assert!(links.iter().all(|link| link.starts_with(&format!("id=b1;{address}\x1b\\"))), "{out:?}");
+        assert!(drawn(&one, 80, 24)[22].contains("c copy the address"));
+
+        typed(&mut one, "c");
+        assert_eq!((one.has_key(), one.take_copy()), (false, Some(address)));
+        assert_eq!(one.take_copy(), None, "once for each time");
+        one.copied(&Copied::Yes);
+        assert!(drawn(&one, 80, 24).iter().any(|row| row.contains("Copied the address")));
+        // A paste that begins with it is a paste, and behind the first letter of a key it is one more letter.
+        one.input(Input::Paste("cabc".into()), 0);
+        typed(&mut one, "c");
+        assert!(drawn(&one, 80, 24).iter().any(|row| row.contains("5 characters")));
+        assert_eq!(one.take_copy(), None);
     }
 
     #[test]
