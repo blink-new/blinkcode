@@ -34,7 +34,7 @@ pub trait Vault: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
     /// This computer has no keychain. Then, and only then, secrets go to a private file.
-    #[error("there is no keychain")]
+    #[error("no keychain available")]
     Missing,
     /// There is one, and it is locked, broken, or the person said no.
     #[error("the keychain refused: {0}")]
@@ -106,7 +106,7 @@ impl Vault for SystemVault {
 /// Why nothing was kept.
 #[derive(Debug, thiserror::Error)]
 pub enum NotKept {
-    #[error("the private file for it could not be written: {0}")]
+    #[error("couldn't write the private file: {0}")]
     File(String),
     #[error("{0}")]
     Vault(VaultError),

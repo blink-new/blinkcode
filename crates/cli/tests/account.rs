@@ -168,11 +168,11 @@ async fn several_sign_ins_can_be_switched() {
     assert!(out(&computer.run(&["auth", "status"], &[], "")).contains("the saved sign-in \"default\""));
     let unknown = computer.run(&["auth", "switch", "nobody"], &[], "");
     assert_eq!(unknown.status.code(), Some(1));
-    assert!(err(&unknown).contains("There is: default, work."), "{}", err(&unknown));
+    assert!(err(&unknown).contains("Saved sign-ins: default, work."), "{}", err(&unknown));
 
     let variable = out(&computer.run(&["auth", "status"], &[("BLINK_API_KEY", OTHER)], ""));
     assert!(
-        variable.contains("BLINK_API_KEY variable. It wins over the saved sign-in \"default\""),
+        variable.contains("BLINK_API_KEY. It overrides the different key from the saved sign-in \"default\""),
         "{variable}"
     );
 }
@@ -226,7 +226,7 @@ async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     terminal.paste("not a key").unwrap();
     terminal.wait_for("Pasted, 9 characters").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("That is not a Blink key").unwrap();
+    terminal.wait_for("That isn't a Blink key").unwrap();
     // A console of Windows turns a paste into keys, so there the line end would already send it.
     let end = if cfg!(windows) { "" } else { "\n" };
     let back = format!("http://localhost:{}/callback?code=c0de&state={}{end}", value("port"), value("state"));
