@@ -51,6 +51,19 @@ pub enum PermissionMode {
     Bypass,
 }
 
+/// The least that a yes to a question needs. Each one covers those before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnsweredBy {
+    /// A model that judges for the person, in the mode `auto`.
+    #[default]
+    Judge,
+    /// A hook. It is the person's own program.
+    Hook,
+    /// The person, now.
+    Person,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum Decision {

@@ -33,6 +33,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Search a million files for a text | 1.5 times as long as it takes to read them all ([load.rs](../crates/tools/tests/load.rs)); 1.6 s on 4 cores |
 | Find a file among a million by name | Twice as long as walking the folders (same); 0.3 s on 4 cores |
 | Decide about a command, with 200 rules | 200 µs for 95 of 100 everyday commands ([load.rs](../crates/permissions/tests/load.rs)) |
+| Look up the files that rules refuse, before each command, in a project with 100,000 files | 10 ms (same) |
 | 1 GB of output from a command | Three times as long as copying it line by line, and 200 MB (same); 4.5 s and 9 MB on 4 cores |
 | What the sandbox adds to a command | 15 ms on Linux, where GitHub's machines take 6 to 9 ms with an Intel processor and 11 to 14 ms with one of AMD, and in proportion more on one that needs over 1.7 ms for the command alone; on macOS 50 ms on GitHub's virtual machine, where a real Mac takes about 12 ms ([load.rs](../crates/sandbox/tests/load.rs)) |
 

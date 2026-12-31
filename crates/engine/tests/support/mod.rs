@@ -25,9 +25,9 @@ use blinkcode_engine::{
     SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
-    Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
-    PermissionMode, RuleScope, Secret, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
-    report::FileCount,
+    Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent,
+    ModelRequest, Part, PermissionMode, RuleScope, Secret, ToolContent, ToolResult, ToolSpec, TurnOutcome,
+    Usage, report::FileCount,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -383,6 +383,8 @@ impl Tool for FakeTool {
 pub struct Rules {
     pub asks: Mutex<Vec<String>>,
     pub denies: Vec<String>,
+    /// What a yes opens at this moment.
+    pub opens: Mutex<Option<std::path::PathBuf>>,
     /// The mode of each check, in order.
     pub modes: Mutex<Vec<PermissionMode>>,
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
@@ -399,8 +401,20 @@ impl Permissions for Rules {
             return Verdict::Ask {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
+                answered_by: if tool == "Delete" { AnsweredBy::Person } else { AnsweredBy::Judge },
+                facts: Value::Null,
                 suggested_rule: Some(tool),
-                confinement: Confinement::None,
+                confinement: match &*self.opens.lock().unwrap() {
+                    Some(place) => Confinement::Sandbox {
+                        writable: vec![place.clone()],
+                        unreadable: Vec::new(),
+                        read_only: Vec::new(),
+                        readable: Vec::new(),
+                        unix_sockets: Vec::new(),
+                        network: false,
+                    },
+                    None => Confinement::None,
+                },
             };
         }
         Verdict::Allow { by: "test".into(), confinement: Confinement::None }

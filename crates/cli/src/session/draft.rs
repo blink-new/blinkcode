@@ -1,7 +1,7 @@
 //! A session while it is put together. It starts as one that has nothing and may do nothing, and
 //! every part of the program adds its own from a file of its own.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use blinkcode_engine::{
     Compaction, Limits, Parts, PermissionCheck, Permissions, ReviewOptions, SessionOptions, Verdict,
@@ -18,6 +18,8 @@ use super::{
     prompt, rules, servers, stand_ins, start, tools,
 };
 
+pub type Refuses = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
 /// What the parts add to.
 pub struct Draft {
     pub parts: Parts,
@@ -26,6 +28,8 @@ pub struct Draft {
     pub tools: ToolOptions,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
+    /// Whether the rules keep a file from being read, for instructions.
+    pub refuses: Refuses,
     pub handles: Handles,
 }
 
@@ -42,7 +46,7 @@ pub struct Handles {
 pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     stand_ins::add(ground, draft).await;
     servers::add(ground, draft);
-    rules::add(ground, draft);
+    rules::add(ground, draft)?;
     tools::add(ground, draft);
     facts::add(ground, draft);
     extensions::add(ground, draft)?;
@@ -94,6 +98,7 @@ impl Draft {
             options,
             tools: ToolOptions::new(&ground.outputs),
             start: json!({}),
+            refuses: Arc::new(|_| true),
             handles: Handles::default(),
         })
     }

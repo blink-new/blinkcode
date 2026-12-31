@@ -630,7 +630,7 @@ impl PathRule {
     pub(crate) fn ready(&self, behavior: Behavior, origin: &Origin, places: &Places) -> ReadyPath {
         let wanted = PathPattern::read(&self.path);
         let bases: Vec<PathBuf> = if origin.level.is_project() && origin.base().is_absolute() {
-            vec![paths::real(origin.base())]
+            vec![places.led(origin.base())]
         } else {
             places.roots.clone()
         };

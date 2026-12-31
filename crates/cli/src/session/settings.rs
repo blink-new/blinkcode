@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths};
 use serde_json::{Value, json};
 
-use super::{Failure, Notes, live, usage};
+use super::{Failure, Notes, live, rules, usage};
 use crate::headless::args::{Extra, RunArgs, split_rules};
 
 /// The text of an option that takes JSON or the name of a file with it.
@@ -88,15 +88,17 @@ pub fn load(config: Config, cli: &RunArgs, notes: &Notes) -> Result<Loaded, Fail
     }
     let read = |config: Config| {
         let found = config.find_extensions(&[]);
-        // Until rules can be asked, no file is refused here; imports of keys and logins are
-        // refused by the reader itself.
-        let instructions = Instructions::load(&config, &|_| false);
+        let instructions = Instructions::load(&config, &rules::refuses(&config));
         Loaded { config, found, instructions }
     };
     let loaded = read(config);
     let more = [loaded.found.held_back(), loaded.instructions.held_back()].concat();
     if cli.trust {
-        return Ok(read(loaded.config.trust_project_with(&more, false).map_err(usage)?));
+        let trusted = loaded.config.trust_project_with(&more, false).map_err(usage)?;
+        // What counts only now can have mistakes too.
+        let known: Vec<String> = live::said(&loaded.config).collect();
+        live::said(&trusted).filter(|text| !known.contains(text)).for_each(|text| notes.add(text));
+        return Ok(read(trusted));
     }
     // With a person there, the screen asks.
     let waiting: Vec<&HeldBack> = loaded.config.held_back().iter().chain(&more).collect();
