@@ -6,6 +6,7 @@
 //! put events into an [`Inbox`], and get the person's commands back.
 
 mod agents;
+mod all_output;
 mod ansi;
 mod app;
 mod areas;
@@ -68,6 +69,7 @@ pub mod usage;
 mod whole;
 mod words;
 
+pub use all_output::AllOutput;
 pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sight};
 pub use changes::{Since, count as count_changes};
 pub use commands::{Choice, CustomCommand, Model, Price, REVIEW, SessionReply, SessionWish};

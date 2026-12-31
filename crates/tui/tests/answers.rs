@@ -10,14 +10,18 @@ use serde_json::{Value, json};
 use support::*;
 
 fn wants(person: &mut Person, rule: Option<&str>) {
-    let call = json!({"id": "c1", "name": "Bash", "arguments": "{\"command\":\"make test\"}"});
+    wants_to_run(person, rule, "make test");
+}
+
+fn wants_to_run(person: &mut Person, rule: Option<&str>, command: &str) {
+    let call = json!({"id": "c1", "name": "Bash", "arguments": json!({"command": command}).to_string()});
     let part = json!({"type": "tool_call", "id": "c1", "name": "Bash", "arguments": call["arguments"]});
     person.sees(None, json!({"type": "turn_started", "turn": 1}));
     person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": [part]}}));
     person.sees(
         None,
         json!({"type": "permission_requested", "request_id": "r1", "reason": "no rule", "call": call,
-            "access": {"kind": "execute", "command": "make test", "cwd": "/work/shop"}, "suggested_rule": rule}),
+            "access": {"kind": "execute", "command": command, "cwd": "/work/shop"}, "suggested_rule": rule}),
     );
 }
 
@@ -45,6 +49,14 @@ fn a_no_is_quiet() {
     let screen = ends(&mut person, "person", &format!("{TOLD} They said: use pnpm for that"));
     assert!(screen.contains("declined") && screen.contains("use pnpm for that"), "{screen}");
     assert!(!screen.contains("said"), "{screen}");
+
+    // A long command stands there once, also with words under it.
+    let mut person = Person::new();
+    let command = format!("npm install {}", "a-package-with-a-name ".repeat(9));
+    wants_to_run(&mut person, None, &command);
+    let screen = ends(&mut person, "person", &format!("{TOLD} They said: use pnpm for that"));
+    assert!(screen.contains("use pnpm for that"), "{screen}");
+    assert_eq!(screen.matches("npm install").count(), 1, "{screen}");
 
     // Whatever else ends it stays as it was.
     let mut person = Person::new();

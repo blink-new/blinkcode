@@ -427,6 +427,13 @@ impl Index {
         })
     }
 
+    pub fn summary(&self, paths: &Paths) -> Option<SessionSummary> {
+        let known = self.known(paths.id()).ok().flatten();
+        // Only what was added since the index was written is read.
+        let now = read_session(paths, known.as_ref()).map(|read| read.summary);
+        now.or(known.map(|known| known.summary))
+    }
+
     fn known(&self, id: &SessionId) -> Result<Option<Known>> {
         self.ask(|db| {
             db.query_row(&format!("SELECT {COLUMNS} FROM sessions WHERE id = ?1"), [id.as_str()], known_of)

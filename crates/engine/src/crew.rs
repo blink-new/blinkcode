@@ -237,7 +237,7 @@ fn goes_on(text: String) -> ToolOutput {
 fn finished(report: Report) -> ToolOutput {
     let mut display = json!({"words": report.shown});
     if report.outcome == TurnOutcome::Interrupted {
-        display["summary"] = "stopped".into();
+        display["stopped"] = true.into();
     }
     let is_error = !report.ok();
     ToolOutput { is_error, display: Some(display), ..ToolOutput::text(report.text) }

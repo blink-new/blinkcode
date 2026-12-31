@@ -135,8 +135,14 @@ impl App {
             // The last line of the screen says the same as the page.
             (self.meter.context, self.meter.window) = (report.used, report.window);
         }
-        if let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) {
-            context.report = Some(report);
+        let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) else { return };
+        let starting = |report: &ContextReport| report.starting.clone();
+        let waited_for = context.report.as_ref().map(starting).unwrap_or_default();
+        let is_news = report.starting != waited_for;
+        context.report = Some(report);
+        // One of them can have started on the way of this report. The same names twice are no reason to ask on.
+        if is_news {
+            self.look_again_at_context();
         }
     }
 

@@ -360,7 +360,7 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     let terminal = open(&stage, &["--session-id", id], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "/fork");
-    terminal.wait_for("No answer to copy yet").unwrap();
+    terminal.wait_for("Nothing to fork yet").unwrap();
     let ask = |prompt: &str, answer: &str| {
         say(&terminal, prompt);
         terminal.wait_for(answer).unwrap();
@@ -372,6 +372,10 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     say(&terminal, "/fork");
     let is_copy = |screen: &str| screen.contains("Apples are red.") && !screen.contains("/fork");
     terminal.wait_until("the copy to be there", is_copy).unwrap();
+    wait_for_words(
+        &terminal,
+        "This is a copy, called “all the fruit (fork)”. The original session stays as it is",
+    );
     ask("about pears", "Pears are green.");
 
     // The first one has only what was said in it.
@@ -383,6 +387,67 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     let (copy, first) = (asked[1].to_string(), asked[2].to_string());
     assert!(copy.contains("Apples are red.") && copy.contains("about pears"), "{copy}");
     assert!(first.contains("Apples are red.") && !first.contains("about pears"), "{first}");
+}
+
+/// What a hook stopped comes back into the line. Whoever deletes it there and sends something else has seen the
+/// last of it, in the session itself and in every copy.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_was_stopped_comes_back_once() {
+    let stage = Stage::new([Reply::text("Hello."), Reply::text("Pears are green.")]).await;
+    let stops = "grep -q APPLES && { echo no apples >&2; exit 2; }; exit 0";
+    let settings =
+        json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": stops}]}]}});
+    let settings = settings.to_string();
+    let args = ["--settings", &settings];
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "about APPLES");
+    terminal.wait_for("no apples").unwrap();
+    terminal.wait_for_marked("about APPLES").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty line", |screen| !screen.marks("about APPLES")).unwrap();
+    // Nothing was sent after it, and still the copy has the line as it is now.
+    say(&terminal, "/fork");
+    terminal.wait_for("This is a copy").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    assert!(!terminal.screen().marks("about APPLES"), "{}", terminal.screen());
+    say(&terminal, "about pears");
+    terminal.wait_for("Pears are green.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = open(&stage, &[&["--continue"], &args[..]].concat(), &[]);
+    terminal.wait_for("Pears are green.").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    assert!(!terminal.screen().marks("about APPLES"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+}
+
+/// `--resume` alone opens the list, and Enter takes the first one. Where nobody can choose it says what to type.
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_alone_opens_the_list() {
+    let stage = Stage::new([Reply::text("Apples are red.")]).await;
+    let mut terminal = open(&stage, &["--resume"], &[]);
+    assert_eq!(terminal.wait_for_exit().unwrap(), 2);
+    wait_for_words(&terminal, "No session to resume in this folder.");
+    assert_eq!(stage.run(&["-p", "about apples"]).await.code, Some(0));
+
+    for option in ["--resume", "-r"] {
+        let terminal = open(&stage, &[option], &[]);
+        terminal.wait_for("just now   1 prompt").unwrap();
+        terminal.wait_for_marked("about apples").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for("Apples are red.").unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
+    for args in [&["-p", "go on", "--resume"][..], &["-r"]] {
+        let ended = stage.run(args).await;
+        assert_eq!(ended.code, Some(2));
+        assert!(ended.stderr.contains("--resume <ID or name>"), "{}", ended.stderr);
+    }
 }
 
 /// Whatever there is to say about the set-up stays out of a conversation that goes on.
