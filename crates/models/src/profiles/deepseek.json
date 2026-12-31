@@ -5,7 +5,7 @@
     "https://api-docs.deepseek.com/guides/thinking_mode (2026-12-30): efforts and what missing ones mean; reasoning_content must go back on every assistant message when the request has tools, else 400",
     "https://api-docs.deepseek.com/guides/tool_calls (2026-12-30): parallel calls",
     "https://api-docs.deepseek.com/news/news261214 (2026-12-14)",
-    "https://huggingface.co/spaces/harness-hub/harness-leaderboard (2026-12-29): V4.1 Flash of September with low effort solved 62.1% and with high 63.3%, which is within chance, for 26% less money and 22% less time; 70 tasks in 29 programs, about 12,000 trials. Nobody has measured the version of 14 December yet"
+    "https://huggingface.co/spaces/harness-hub/harness-leaderboard (2026-12-29): V4.1 Flash of September with low effort solved 62.1% and with high 63.3%, which is within chance, for 26% less money and 22% less time; 70 tasks in 29 programs, about 12,000 trials. Of these, the 1,278 trials from 14 December on, in seven programs, have low at 66.7% and high at 65.3% (+1.4 points, 95% range -3.0 to +5.5). Blink Code is not among these programs"
   ],
   "formats": ["chat", "messages", "responses"],
   "effort": {
