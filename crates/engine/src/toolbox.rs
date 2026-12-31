@@ -1,79 +1,63 @@
-//! The tools of one agent. Some are sent with every request; the others are only named, and
-//! come in when the model looks for them or simply calls them. A list of tools that nobody
-//! uses would be paid for with every call.
+//! The tools of one agent. The list of them stands before the conversation in every request, so it is
+//! the same from the first request to the last. What servers bring later, or in large numbers, is
+//! told in the conversation and runs through `CallTool`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use blinkcode_api::Tool;
 use blinkcode_protocol::ToolSpec;
 
-use crate::{ToolSource, lock};
+use crate::{ToolSource, crew::SEARCH, envelope::CALL_TOOL};
 
-/// How many tools one search brings in.
-const FOUND: usize = 5;
+/// The way to tools of servers that are not in the list.
+const WAY: [&str; 2] = [SEARCH, CALL_TOOL];
+/// How many names are proposed for one that doesn't exist.
+const NEAR: usize = 3;
 
 #[derive(Default)]
 pub(crate) struct Toolbox {
-    shelves: Mutex<Shelves>,
+    own: Vec<Arc<dyn Tool>>,
     servers: Option<Arc<dyn ToolSource>>,
     /// What this agent may have of the servers. `None` is everything.
     may_use: Option<MayUse>,
 }
 
-type MayUse = Box<dyn Fn(&str) -> bool + Send + Sync>;
-
-#[derive(Default, Clone)]
-struct Shelves {
-    ready: Vec<Arc<dyn Tool>>,
-    later: Vec<Arc<dyn Tool>>,
-    /// The names in the order they were sent first. New ones go to the end, so what a provider
-    /// has cached stays the same as far as possible.
-    order: Vec<String>,
-}
+type MayUse = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl Toolbox {
-    pub fn new(ready: Vec<Arc<dyn Tool>>, later: Vec<Arc<dyn Tool>>) -> Self {
-        Self { shelves: Mutex::new(Shelves { ready, later, order: Vec::new() }), ..Self::default() }
+    pub fn new(own: Vec<Arc<dyn Tool>>) -> Self {
+        Self { own, ..Self::default() }
     }
 
     pub fn with_servers(self, servers: Option<Arc<dyn ToolSource>>) -> Self {
         Self { servers, ..self }
     }
 
-    /// The tools of an agent that gets those `may_use` lets through. Tools `at_once` names are
-    /// ready from the start.
+    /// The tools of an agent that gets those `may_use` lets through.
     pub fn part(
         &self,
         servers: Option<Arc<dyn ToolSource>>,
         may_use: impl Fn(&str) -> bool + Send + Sync + 'static,
-        at_once: impl Fn(&str) -> bool,
     ) -> Self {
-        let Shelves { ready, later, .. } = lock(&self.shelves).clone();
-        let fits = |tool: &Arc<dyn Tool>| may_use(&tool.spec().name);
-        let (now, later): (Vec<_>, Vec<_>) =
-            later.into_iter().filter(fits).partition(|tool| at_once(&tool.spec().name));
-        let own = Self::new(ready.into_iter().filter(fits).chain(now).collect(), later);
-        Self { may_use: Some(Box::new(may_use)), ..own.with_servers(servers) }
+        let own = self.own.iter().filter(|tool| may_use(&tool.spec().name)).cloned().collect();
+        // Who has no way to them hears nothing of them.
+        let servers = servers.filter(|_| may_use(CALL_TOOL));
+        Self { own, servers, may_use: Some(Arc::new(may_use)) }
     }
 
     /// The same tools in the same order, for one who goes on from a copy of the conversation.
     pub fn copy(&self) -> Self {
-        Self {
-            shelves: Mutex::new(lock(&self.shelves).clone()),
-            servers: self.servers.clone(),
-            may_use: None,
-        }
+        Self { own: self.own.clone(), servers: self.servers.clone(), may_use: self.may_use.clone() }
     }
 
     /// These too, after the others.
-    pub fn with(self, more: Vec<Arc<dyn Tool>>) -> Self {
-        lock(&self.shelves).ready.extend(more);
+    pub fn with(mut self, more: Vec<Arc<dyn Tool>>) -> Self {
+        self.own.extend(more);
         self
     }
 
     pub fn has(&self, name: &str) -> bool {
-        let shelves = lock(&self.shelves);
-        shelves.ready.iter().chain(&shelves.later).any(|tool| tool.spec().name == name)
+        self.own.iter().any(|tool| tool.spec().name == name)
     }
 
     /// Takes in what changed on the servers. Between turns only: a call that runs keeps the
@@ -82,157 +66,106 @@ impl Toolbox {
         self.servers.as_ref().and_then(|servers| servers.update())
     }
 
-    fn of_servers(&self) -> Vec<Arc<dyn Tool>> {
-        let mut tools = self.servers.as_ref().map(|servers| servers.tools()).unwrap_or_default();
-        if let Some(may_use) = &self.may_use {
-            tools.retain(|tool| may_use(&tool.spec().name));
+    /// Gives servers that are still starting their time. The text is for the model.
+    pub async fn arrive(&self) -> Option<String> {
+        let servers = self.servers.as_ref()?;
+        if servers.arrive().await { servers.update() } else { None }
+    }
+
+    pub fn is_starting(&self) -> bool {
+        self.servers.as_ref().is_some_and(|servers| servers.is_starting())
+    }
+
+    /// The model no longer knows what it was told.
+    pub fn forgotten(&self) {
+        if let Some(servers) = &self.servers {
+            servers.forgotten();
         }
-        tools
+    }
+
+    fn may_use(&self, name: &str) -> bool {
+        self.may_use.as_ref().is_none_or(|may_use| may_use(name))
+    }
+
+    /// Our own, without the way to servers as long as there is none: it would only be a cost.
+    fn offered(&self) -> impl Iterator<Item = &Arc<dyn Tool>> + Clone {
+        let has_servers = self.servers.as_ref().is_some_and(|servers| servers.has_any());
+        self.own.iter().filter(move |tool| has_servers || !WAY.contains(&tool.spec().name.as_str()))
     }
 
     /// What is sent with a request.
     pub fn specs(&self) -> Vec<ToolSpec> {
-        let of_servers = self.of_servers();
-        let mut shelves = lock(&self.shelves);
-        let Shelves { ready, order, .. } = &mut *shelves;
-        let find = |name: &str| ready.iter().chain(&of_servers).find(|tool| tool.spec().name == name);
-        order.retain(|name| find(name).is_some());
-        for tool in ready.iter().chain(&of_servers) {
-            if !order.contains(&tool.spec().name) {
-                order.push(tool.spec().name.clone());
-            }
-        }
-        order.iter().filter_map(|name| Some(find(name)?.spec().clone())).collect()
+        let own = self.offered().map(|tool| tool.spec().clone());
+        let of_servers = self.servers.as_ref().map(|servers| servers.tools()).unwrap_or_default();
+        let of_servers = of_servers.into_iter().map(|tool| tool.spec().clone());
+        own.chain(of_servers.filter(|spec| self.may_use(&spec.name))).collect()
     }
 
-    /// The tool of a call. One that was only named is brought in: its own check of the
-    /// arguments says what a call without its description got wrong.
+    /// The tool of a call, listed or not. Its own check of the arguments says what a call without
+    /// its description got wrong.
     pub fn take(&self, name: &str) -> Result<Arc<dyn Tool>, String> {
         // Some models put wrappers around a name.
         let bare = name.split("<|").next().unwrap_or(name).trim();
         let bare = bare.strip_prefix("functions.").unwrap_or(bare);
-        for wanted in [name, bare] {
-            if let Some(tool) = self.take_exactly(wanted) {
-                return Ok(tool);
-            }
+        if let Some(tool) = [name, bare].iter().find_map(|name| self.take_exactly(name)) {
+            return Ok(tool);
         }
         // One that could mean two tools means none.
-        let mut names: Vec<String> = {
-            let shelves = lock(&self.shelves);
-            shelves.ready.iter().chain(&shelves.later).map(|tool| tool.spec().name.clone()).collect()
-        };
-        names.extend(self.of_servers().iter().map(|tool| tool.spec().name.clone()));
+        let near = self.near(bare);
+        let own = self.offered().map(|tool| tool.spec().name.clone());
+        let names: Vec<String> = own.clone().chain(near.iter().cloned()).collect();
         let mut matching = names.iter().filter(|name| name.eq_ignore_ascii_case(bare));
         if let (Some(only), None) = (matching.next(), matching.next())
             && let Some(tool) = self.take_exactly(only)
         {
             return Ok(tool);
         }
-        let shelves = lock(&self.shelves);
-        let names: Vec<&str> = shelves.ready.iter().map(|tool| tool.spec().name.as_str()).collect();
         let what = if bare.is_empty() {
             "The call has no tool name.".into()
         } else {
             format!("There is no tool named {bare}.")
         };
-        let has_more = !shelves.later.is_empty() || self.servers.is_some();
-        let more = if has_more { " ToolSearch finds more." } else { "" };
-        Err(format!("{what} The tools are: {}.{more}", names.join(", ")))
+        if !near.is_empty() {
+            return Err(format!(
+                "{what} Close to it: {}. ToolSearch gives their arguments.",
+                near.join(", ")
+            ));
+        }
+        let more = match &self.servers {
+            Some(servers) if servers.is_starting() => {
+                " A server is still starting. ToolSearch waits for it and finds its tools."
+            }
+            Some(servers) if servers.has_any() => " ToolSearch finds more.",
+            _ => "",
+        };
+        Err(format!("{what} The tools are: {}.{more}", own.collect::<Vec<_>>().join(", ")))
     }
 
     fn take_exactly(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        {
-            let mut shelves = lock(&self.shelves);
-            if let Some(tool) = shelves.ready.iter().find(|tool| tool.spec().name == name) {
-                return Some(Arc::clone(tool));
-            }
-            if let Some(at) = shelves.later.iter().position(|tool| tool.spec().name == name) {
-                return Some(shelves.bring(at));
-            }
-        }
-        let servers = self.servers.as_ref()?;
-        let there = || self.of_servers().into_iter().find(|tool| tool.spec().name == name);
-        there().or_else(|| {
-            servers.find(&format!("select:{name}"));
-            there()
-        })
+        let own = self.own.iter().find(|tool| tool.spec().name == name).cloned();
+        own.or_else(|| self.servers.as_ref()?.take(name).filter(|_| self.may_use(name)))
     }
 
-    /// Brings in what fits `query`: words, or `select:Name,Name`. Tools that are ready already
-    /// are named too, so that nobody looks for them again.
+    /// Tools of servers with a name like this one.
+    fn near(&self, name: &str) -> Vec<String> {
+        let words = name.trim_start_matches("mcp__").replace("__", " ").replace(['_', '-'], " ");
+        self.find(&words).into_iter().take(NEAR).map(|spec| spec.name).collect()
+    }
+
+    /// Tools of servers that fit `query`: words, or `select:name,name`.
     pub fn find(&self, query: &str) -> Vec<ToolSpec> {
-        let mut found = self.find_own(query);
-        if let Some(servers) = &self.servers {
-            let allowed = |spec: &ToolSpec| self.may_use.as_ref().is_none_or(|may_use| may_use(&spec.name));
-            found.extend(servers.find(query).into_iter().filter(allowed));
-        }
-        found
+        let found = self.servers.as_ref().map(|servers| servers.find(query)).unwrap_or_default();
+        found.into_iter().filter(|spec| self.may_use(&spec.name)).collect()
     }
-
-    fn find_own(&self, query: &str) -> Vec<ToolSpec> {
-        let mut shelves = lock(&self.shelves);
-        let wanted: Vec<String> = match query.trim().strip_prefix("select:") {
-            Some(names) => names.split(',').map(|name| name.trim().to_lowercase()).collect(),
-            None => {
-                let words: Vec<String> = words_of(query);
-                let mut fitting: Vec<(usize, String)> = shelves
-                    .later
-                    .iter()
-                    .chain(&shelves.ready)
-                    .map(|tool| (score(tool.spec(), &words), tool.spec().name.to_lowercase()))
-                    .filter(|(score, _)| *score > 0)
-                    .collect();
-                fitting.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-                fitting.into_iter().take(FOUND).map(|(_, name)| name).collect()
-            }
-        };
-        let mut found = Vec::new();
-        for name in wanted {
-            let is_it = |tool: &Arc<dyn Tool>| tool.spec().name.to_lowercase() == name;
-            if let Some(tool) = shelves.ready.iter().find(|tool| is_it(tool)) {
-                found.push(tool.spec().clone());
-            } else if let Some(at) = shelves.later.iter().position(is_it) {
-                found.push(shelves.bring(at).spec().clone());
-            }
-        }
-        found
-    }
-
-    /// Our own tools that are only named, for the model. Servers name theirs in
-    /// [`update`](Self::update).
-    pub fn describe_later(&self) -> Option<String> {
-        let shelves = lock(&self.shelves);
-        let names: Vec<&str> = shelves.later.iter().map(|tool| tool.spec().name.as_str()).collect();
-        let list = names.join(", ");
-        (!names.is_empty()).then(|| format!("More tools, loaded by ToolSearch or by calling them: {list}"))
-    }
-}
-
-impl Shelves {
-    fn bring(&mut self, at: usize) -> Arc<dyn Tool> {
-        let tool = self.later.remove(at);
-        self.ready.push(Arc::clone(&tool));
-        tool
-    }
-}
-
-fn words_of(text: &str) -> Vec<String> {
-    let lower = text.to_lowercase();
-    lower.split(|c: char| !c.is_alphanumeric()).filter(|word| word.len() > 1).map(str::to_owned).collect()
-}
-
-/// A word in the name says more than one in the description.
-fn score(spec: &ToolSpec, words: &[String]) -> usize {
-    let (name, about) = (spec.name.to_lowercase(), spec.description.to_lowercase());
-    words.iter().map(|word| 4 * usize::from(name.contains(word)) + usize::from(about.contains(word))).sum()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use blinkcode_api::{ToolContext, ToolError, ToolOutput};
     use blinkcode_protocol::Access;
     use serde_json::{Value, json};
+
+    use super::*;
 
     struct Named(ToolSpec);
 
@@ -248,97 +181,115 @@ mod tests {
             String::new()
         }
         async fn run(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
-            Ok(ToolOutput::default())
+            Ok(ToolOutput::text(""))
         }
     }
 
-    fn tool(name: &str, description: &str) -> Arc<dyn Tool> {
-        Arc::new(Named(ToolSpec {
-            name: name.into(),
-            description: description.into(),
-            input_schema: json!({}),
-        }))
+    fn tool(name: &str) -> Arc<dyn Tool> {
+        Arc::new(Named(ToolSpec { name: name.into(), description: String::new(), input_schema: json!({}) }))
     }
 
-    fn toolbox() -> Toolbox {
-        Toolbox::new(
-            vec![tool("Read", "Reads a file."), tool("ToolSearch", "Finds tools.")],
-            vec![tool("WebFetch", "Reads a web page."), tool("NotebookEdit", "Changes a Jupyter notebook.")],
-        )
-    }
+    /// One tool of it is in the list, and all can be called.
+    struct Server;
 
-    /// A server with one tool that is loaded and one that is only named.
-    struct Server(Mutex<Vec<&'static str>>);
+    const ALL: [&str; 3] = ["mcp__git__blame", "mcp__git__log", "mcp__git__push"];
 
     impl ToolSource for Server {
         fn update(&self) -> Option<String> {
             None
         }
         fn tools(&self) -> Vec<Arc<dyn Tool>> {
-            lock(&self.0).iter().map(|name| tool(name, "Of a server.")).collect()
+            vec![tool(ALL[1])]
+        }
+        fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
+            ALL.contains(&name).then(|| tool(name))
         }
         fn find(&self, query: &str) -> Vec<ToolSpec> {
-            if !query.contains("mcp__git__blame") {
-                return Vec::new();
-            }
-            lock(&self.0).push("mcp__git__blame");
-            vec![tool("mcp__git__blame", "Of a server.").spec().clone()]
+            let query = query.to_lowercase();
+            let fits = |name: &&&str| query.split(' ').any(|word| name.ends_with(word));
+            ALL.iter().filter(fits).map(|name| tool(name).spec().clone()).collect()
         }
     }
 
-    fn server() -> Arc<Server> {
-        Arc::new(Server(Mutex::new(vec!["mcp__git__log"])))
+    fn toolbox() -> Toolbox {
+        Toolbox::new(vec![tool("Read"), tool("CallTool")]).with_servers(Some(Arc::new(Server)))
     }
 
     fn names(specs: &[ToolSpec]) -> Vec<&str> {
         specs.iter().map(|spec| spec.name.as_str()).collect()
     }
 
-    #[test]
-    fn a_search_brings_tools_in_and_they_stay_at_the_end() {
-        let tools = toolbox();
-        assert_eq!(names(&tools.specs()), ["Read", "ToolSearch"]);
-        assert_eq!(names(&tools.find("jupyter notebook")), ["NotebookEdit"]);
-        assert_eq!(names(&tools.find("select:webfetch, Read, Nothing")), ["WebFetch", "Read"]);
-        assert_eq!(names(&tools.specs()), ["Read", "ToolSearch", "NotebookEdit", "WebFetch"]);
-        assert!(tools.find("quantum").is_empty() && tools.describe_later().is_none());
-    }
-
     /// MODEL-134, MODEL-137
     #[test]
-    fn a_call_finds_its_tool_also_when_it_was_only_named() {
-        let tools = toolbox().with_servers(Some(server()));
-        assert_eq!(tools.take("WebFetch").unwrap().spec().name, "WebFetch");
-        assert_eq!(tools.take("functions.notebookedit<|x|>").unwrap().spec().name, "NotebookEdit");
-        assert_eq!(tools.take("mcp__git__blame").unwrap().spec().name, "mcp__git__blame");
-        assert_eq!(tools.take("MCP__git__log").unwrap().spec().name, "mcp__git__log");
-        assert_eq!(tools.specs().len(), 6);
-        let error = tools.take("Teleport").err().unwrap();
-        assert!(
-            error.contains("no tool named Teleport")
-                && error.contains("Read")
-                && error.contains("ToolSearch finds")
-        );
+    fn every_tool_can_be_called_and_the_list_stays() {
+        let tools = toolbox();
+        let list = tools.specs();
+        assert_eq!(names(&list), ["Read", "CallTool", "mcp__git__log"]);
+        for (called, found) in [
+            ("Read", "Read"),
+            ("functions.read<|x|>", "Read"),
+            ("mcp__git__blame", "mcp__git__blame"),
+            ("MCP__git__Log", "mcp__git__log"),
+        ] {
+            assert_eq!(tools.take(called).unwrap().spec().name, found);
+        }
+        assert_eq!(tools.specs(), list);
     }
 
-    /// What was sent once keeps its place, whatever comes and goes behind it.
     #[test]
-    fn tools_of_servers_never_move_ours() {
-        let server = server();
-        let tools = toolbox().with_servers(Some(Arc::clone(&server) as Arc<dyn ToolSource>));
-        assert_eq!(names(&tools.specs()), ["Read", "ToolSearch", "mcp__git__log"]);
-        tools.find("select:WebFetch");
-        assert_eq!(names(&tools.specs()), ["Read", "ToolSearch", "mcp__git__log", "WebFetch"]);
-        lock(&server.0).clear();
-        assert_eq!(names(&tools.specs()), ["Read", "ToolSearch", "WebFetch"]);
+    fn a_wrong_name_gets_help() {
+        let tools = toolbox();
+        let error = tools.take("mcp__github__push").err().unwrap();
+        assert!(
+            error.contains("no tool named mcp__github__push")
+                && error.contains("Close to it: mcp__git__push"),
+            "{error}"
+        );
+        let error = tools.take("Teleport").err().unwrap();
+        assert!(error.contains("The tools are: Read, CallTool. ToolSearch finds more"), "{error}");
+        assert!(!Toolbox::new(vec![tool("Read")]).take("x").err().unwrap().contains("ToolSearch"));
+    }
+
+    /// Nobody has had a server yet.
+    struct Nothing;
+
+    impl ToolSource for Nothing {
+        fn update(&self) -> Option<String> {
+            None
+        }
+        fn has_any(&self) -> bool {
+            false
+        }
+        fn tools(&self) -> Vec<Arc<dyn Tool>> {
+            Vec::new()
+        }
+        fn take(&self, _: &str) -> Option<Arc<dyn Tool>> {
+            None
+        }
+        fn find(&self, _: &str) -> Vec<ToolSpec> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn without_a_server_the_way_to_them_costs_nothing() {
+        let own = || vec![tool("Read"), tool("ToolSearch"), tool("CallTool")];
+        let tools = Toolbox::new(own()).with_servers(Some(Arc::new(Nothing)));
+        assert_eq!(names(&tools.specs()), ["Read"]);
+        assert!(!tools.take("x").err().unwrap().contains("ToolSearch"));
+        let tools = Toolbox::new(own()).with_servers(Some(Arc::new(Server)));
+        assert_eq!(names(&tools.specs()), ["Read", "ToolSearch", "CallTool", "mcp__git__log"]);
     }
 
     #[test]
     fn an_agent_gets_a_part() {
-        let may_use = |name: &str| name != "Read" && name != "mcp__git__log";
-        let part = toolbox().part(Some(server()), may_use, |name| name == "WebFetch");
-        assert_eq!(names(&part.specs()), ["ToolSearch", "WebFetch"]);
-        assert!(part.has("NotebookEdit") && !part.has("Read"));
-        assert!(part.take("mcp__git__log").is_err() && part.take("mcp__git__blame").is_ok());
+        let part = toolbox().part(Some(Arc::new(Server)), |name| name != "Read" && name != "mcp__git__log");
+        assert_eq!(names(&part.specs()), ["CallTool"]);
+        assert!(part.take("Read").is_err() && part.take("mcp__git__log").is_err());
+        assert!(part.take("mcp__git__blame").is_ok() && part.find("log").is_empty());
+        let copy = part.copy();
+        assert!(copy.take("mcp__git__log").is_err(), "a copy may use no more than the one it is of");
+        let without = toolbox().part(Some(Arc::new(Server)), |name| name == "Read");
+        assert!(without.take("mcp__git__blame").is_err() && without.find("blame").is_empty());
     }
 }

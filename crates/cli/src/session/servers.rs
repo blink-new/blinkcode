@@ -24,8 +24,12 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     }
 }
 
-/// How long the first request waits for them. One that is slower comes in at a later prompt.
+/// How long the first request waits for them. The model is told which are slower, and waits for one
+/// when it looks for its tools.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// How long the model waits then, before it is told that it can go on waiting. `npx` and `uvx` may
+/// download first.
+const ASKED_FOR: Duration = Duration::from_secs(60);
 /// Ending them takes two seconds at most. This is for when even that hangs.
 const GOODBYE: Duration = Duration::from_secs(3);
 
@@ -97,13 +101,34 @@ impl blinkcode_engine::Servers for SessionServers {
 
 struct OfAgent(Toolset);
 
+#[async_trait::async_trait]
 impl ToolSource for OfAgent {
     fn update(&self) -> Option<String> {
         self.0.update()
     }
 
+    async fn arrive(&self) -> bool {
+        self.0.arrive(ASKED_FOR).await
+    }
+
+    fn is_starting(&self) -> bool {
+        self.0.is_starting()
+    }
+
+    fn has_any(&self) -> bool {
+        self.0.has_any()
+    }
+
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
         self.0.tools()
+    }
+
+    fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.0.take(name)
+    }
+
+    fn forgotten(&self) {
+        self.0.forgotten();
     }
 
     fn find(&self, query: &str) -> Vec<ToolSpec> {

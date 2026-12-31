@@ -1,12 +1,15 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    time::Duration,
 };
 
 use blinkcode_api::Tool;
 use blinkcode_protocol::ToolSpec;
+use serde_json::json;
 
 use crate::{
+    Mcp,
     manager::Inner,
     offer::ToolDef,
     tool::{ListResources, McpTool, ReadResource},
@@ -14,15 +17,17 @@ use crate::{
 
 /// Providers take about 128 tools in one request, and ours need room among them.
 const MAX_IN_FULL: usize = 90;
+/// What the descriptions of all servers may take in every request, however large the window is.
+const TOKENS_IN_FULL: u64 = 8_000;
 /// Characters of names in one note. More servers than that are searched, not listed.
 const NAMES_IN_NOTE: usize = 12_000;
 const FOUND_AT_ONCE: usize = 5;
 
-/// When only the names of tools are given, and the model loads the ones it needs.
+/// When only the names of tools are given, and the model asks for the descriptions it needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolSearch {
-    /// When the descriptions together pass this share of the context window, in percent, or
-    /// there are more tools than providers take.
+    /// When the descriptions together pass this share of the context window, in percent, or 8,000
+    /// tokens, or there are more tools than providers take.
     Auto(u8),
     Always,
     Never,
@@ -34,10 +39,11 @@ impl Default for ToolSearch {
     }
 }
 
-/// The MCP tools one session or agent gives its model.
-///
-/// The list only grows at its end while nothing is switched off, so the part of a request a
-/// provider has cached stays the same. A tool is found by its full name, `mcp__server__tool`.
+/// The tools of servers for one session or agent. [`tools`](Self::tools) is chosen at the first
+/// [`update`](Self::update) with a server and stays the same after that, because it stands before the
+/// conversation: a change in it, and the provider reads everything again. What comes, goes or
+/// changes later is told in the conversation. A tool is found by its full name,
+/// `mcp__server__tool`, listed or not.
 #[derive(Clone)]
 pub struct Toolset {
     mcp: Weak<Inner>,
@@ -48,14 +54,24 @@ pub struct Toolset {
 
 #[derive(Default)]
 struct Shown {
-    /// Given to the model in full, in the order in which it got them.
-    loaded: Vec<Arc<ToolDef>>,
-    /// Known to the model by name only.
-    hidden: BTreeMap<String, Arc<ToolDef>>,
-    /// Once on it stays on: going back would change the start of every request.
-    searching: bool,
+    /// In the list of every request, as they were at the start. `None` as long as there is no server.
+    listed: Option<Vec<Arc<ToolDef>>>,
+    /// Whether the two tools for resources are in the list.
+    lists_resources: bool,
+    /// All tools the model knows of, as it knows them.
+    known: BTreeMap<String, Arc<ToolDef>>,
     resources: bool,
+    /// Servers the model knows to be on their way.
+    starting: BTreeSet<String>,
+    /// Those it knows to be missing, with the reason it was told.
+    missing: BTreeMap<String, String>,
     instructed: BTreeMap<String, String>,
+}
+
+impl Shown {
+    fn is_listed(&self, name: &str) -> bool {
+        self.listed.iter().flatten().any(|tool| tool.full_name() == name)
+    }
 }
 
 impl Toolset {
@@ -67,68 +83,85 @@ impl Toolset {
         self.shown.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Take in what changed on the servers. Call it between turns, never inside one: calls that
-    /// run keep the tool they started with. The text, when there is one, tells the model what
-    /// changed and belongs in the next message.
+    /// Wait for servers that are still starting, at most this long. True when there were any.
+    pub async fn arrive(&self, limit: Duration) -> bool {
+        let Some(mcp) = self.mcp.upgrade().map(|inner| Mcp { inner }) else { return false };
+        let is_starting = mcp.is_starting();
+        if is_starting {
+            mcp.settled(limit).await;
+        }
+        is_starting
+    }
+
+    /// Whether a server still starts.
+    pub fn is_starting(&self) -> bool {
+        self.mcp.upgrade().is_some_and(|inner| Mcp { inner }.is_starting())
+    }
+
+    /// Take in what changed on the servers. Call it between turns, or after
+    /// [`arrive`](Self::arrive): calls that run keep the tool they started with. The text, when
+    /// there is one, tells the model what changed and belongs in the next message.
     pub fn update(&self) -> Option<String> {
         let mcp = self.mcp.upgrade()?;
         let now: BTreeMap<String, Arc<ToolDef>> =
             mcp.tools().into_iter().map(|tool| (tool.full_name(), tool)).collect();
+        let servers = mcp.allowed();
         let mut shown = self.shown();
-        let mut notes = Vec::new();
-
-        let mut gone = Vec::new();
-        shown.loaded.retain_mut(|tool| match now.get(&tool.full_name()) {
-            Some(tool_now) => {
-                *tool = Arc::clone(tool_now);
-                true
-            }
-            None => {
-                gone.push(tool.full_name());
-                false
-            }
-        });
-        gone.extend(shown.hidden.keys().filter(|name| !now.contains_key(*name)).cloned());
-
-        let loaded: Vec<String> = shown.loaded.iter().map(|tool| tool.full_name()).collect();
-        let waiting: Vec<(&String, &Arc<ToolDef>)> =
-            now.iter().filter(|(name, _)| !loaded.contains(name)).collect();
-        shown.searching |= match self.search {
-            ToolSearch::Never => false,
-            ToolSearch::Always => !now.is_empty(),
-            ToolSearch::Auto(percent) => {
-                let tokens: u64 = now.values().map(|tool| tool.tokens()).sum();
-                now.len() > MAX_IN_FULL || tokens > self.context_window * u64::from(percent) / 100
-            }
-        };
-        let searching = shown.searching;
-        let mut hidden = BTreeMap::new();
-        let mut new_names = Vec::new();
-        for (name, tool) in waiting {
-            if !searching || tool.always_load {
-                shown.loaded.push(Arc::clone(tool));
-            } else {
-                if !shown.hidden.contains_key(name) {
-                    new_names.push(name.clone());
-                }
-                hidden.insert(name.clone(), Arc::clone(tool));
-            }
+        let has_resources = servers.iter().any(|server| !server.offer().resources.is_empty());
+        if shown.listed.is_none() && !servers.is_empty() {
+            shown.listed = Some(self.choose(&now));
+            shown.lists_resources = has_resources;
         }
-        shown.hidden = hidden;
 
-        if !new_names.is_empty() {
+        let mut notes = Vec::new();
+        let is_new = |name: &&String| !shown.known.contains_key(*name) && !shown.is_listed(name);
+        let new: Vec<String> = now.keys().filter(is_new).cloned().collect();
+        if !new.is_empty() {
             notes.push(format!(
-                "These tools of MCP servers are there but not loaded. Load the ones you need with ToolSearch \
-                 before you call them:\n{}",
-                listed(&new_names)
+                "These tools of MCP servers are not in your list of tools. ToolSearch gives their descriptions, and \
+                 CallTool runs them:\n{}",
+                listed(&new)
             ));
         }
+        if has_resources && !shown.resources && !shown.lists_resources {
+            notes.push(
+                "MCP servers offer documents and data. Run ListMcpResources and ReadMcpResource with CallTool.".into(),
+            );
+        }
+        shown.resources |= has_resources;
+        let gone: Vec<String> = shown.known.keys().filter(|name| !now.contains_key(*name)).cloned().collect();
         if !gone.is_empty() {
             notes.push(format!("These MCP tools are no longer there:\n{}", listed(&gone)));
         }
-        for server in mcp.allowed() {
+        let changed = now
+            .iter()
+            .filter(|(name, tool)| shown.known.get(*name).is_some_and(|known| known.hash != tool.hash));
+        let changed: Vec<String> = changed.map(|(_, tool)| described(tool)).collect();
+        if !changed.is_empty() {
+            notes.push(format!("These MCP tools have changed. What counts now:\n{}", changed.join("\n")));
+        }
+        shown.known = now;
+
+        let starting: BTreeSet<String> =
+            servers.iter().filter(|server| server.is_starting()).map(|server| server.part.clone()).collect();
+        if !starting.is_subset(&shown.starting) {
+            let names: Vec<String> = starting.iter().cloned().collect();
+            notes.push(format!(
+                "These MCP servers are still starting: {}. If you need one, ToolSearch waits for it and finds its tools.",
+                names.join(", ")
+            ));
+        }
+        shown.starting = starting;
+        let missing: BTreeMap<String, String> =
+            servers.iter().filter_map(|server| Some((server.part.clone(), server.trouble()?))).collect();
+        let new = missing.iter().filter(|(server, why)| shown.missing.get(*server) != Some(*why));
+        let new: Vec<String> = new.map(|(server, why)| format!("{server}: {why}")).collect();
+        if !new.is_empty() {
+            notes.push(format!("These MCP servers can't be used right now:\n{}", new.join("\n")));
+        }
+        shown.missing = missing;
+        for server in servers {
             let offer = server.offer();
-            shown.resources |= !offer.resources.is_empty();
             if !offer.instructions.is_empty()
                 && shown.instructed.get(&server.part) != Some(&offer.instructions)
             {
@@ -143,44 +176,95 @@ impl Toolset {
         (!notes.is_empty()).then(|| notes.join("\n\n"))
     }
 
-    /// For the next request, in a fixed order. Includes `ListMcpResources` and `ReadMcpResource`
-    /// when a server has resources.
+    /// Which tools stand in the list in full: all, when they are few and short enough, else those
+    /// whose entry says `alwaysLoad`.
+    fn choose(&self, now: &BTreeMap<String, Arc<ToolDef>>) -> Vec<Arc<ToolDef>> {
+        let tokens: u64 = now.values().map(|tool| tool.tokens()).sum();
+        let fits = match self.search {
+            ToolSearch::Never => true,
+            ToolSearch::Always => false,
+            ToolSearch::Auto(percent) => {
+                let most = (self.context_window * u64::from(percent) / 100).min(TOKENS_IN_FULL);
+                now.len() <= MAX_IN_FULL && tokens <= most
+            }
+        };
+        now.values().filter(|tool| fits || tool.always_load).cloned().collect()
+    }
+
+    /// The conversation begins anew: the next [`update`](Self::update) tells everything again
+    /// that is not in the list.
+    pub fn forgotten(&self) {
+        let mut shown = self.shown();
+        let listed = shown.listed.clone().unwrap_or_default();
+        shown.known = listed.into_iter().map(|tool| (tool.full_name(), tool)).collect();
+        shown.resources = false;
+        shown.starting.clear();
+        shown.missing.clear();
+        shown.instructed.clear();
+    }
+
+    /// Whether an [`update`](Self::update) has seen a server that may be used.
+    pub fn has_any(&self) -> bool {
+        self.shown().listed.is_some()
+    }
+
+    /// For the list of every request, always the same.
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         let shown = self.shown();
-        let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
-        if shown.resources {
-            tools.push(Arc::new(ListResources::new(self.mcp.clone())));
-            tools.push(Arc::new(ReadResource::new(self.mcp.clone())));
-        }
-        for tool in &shown.loaded {
-            tools.push(Arc::new(McpTool::new(Arc::clone(tool), self.mcp.clone())));
-        }
+        let mut tools = if shown.lists_resources { self.for_resources() } else { Vec::new() };
+        tools.extend(shown.listed.iter().flatten().map(|tool| self.tool(tool)));
         tools
     }
 
-    /// Whether some tools are known to the model by name only, so that it needs `ToolSearch`.
-    pub fn is_searching(&self) -> bool {
-        self.shown().searching
+    /// Any tool there is now, by its full name.
+    pub fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        let shown = self.shown();
+        let known = shown.known.get(name).map(|tool| self.tool(tool));
+        known.or_else(|| {
+            self.for_resources().into_iter().find(|tool| shown.resources && tool.spec().name == name)
+        })
     }
 
-    /// Load the tools that match, for `ToolSearch`. They are in [`tools`](Self::tools) from the
-    /// next request on. `select:name,name` loads exactly these; other text searches names and
-    /// descriptions, and a word with a `+` must be there.
+    fn tool(&self, def: &Arc<ToolDef>) -> Arc<dyn Tool> {
+        Arc::new(McpTool::new(Arc::clone(def), self.mcp.clone(), Told(Arc::downgrade(&self.shown))))
+    }
+
+    fn for_resources(&self) -> Vec<Arc<dyn Tool>> {
+        vec![Arc::new(ListResources::new(self.mcp.clone())), Arc::new(ReadResource::new(self.mcp.clone()))]
+    }
+
+    /// The names of all tools the model knows, listed or not.
+    pub fn names(&self) -> Vec<String> {
+        self.shown().known.keys().cloned().collect()
+    }
+
+    /// The tools that match, for `ToolSearch`. `select:name,name` gives exactly these; other text
+    /// searches names and descriptions, and a word with a `+` must be there.
     pub fn find(&self, query: &str) -> Vec<ToolSpec> {
-        let mut shown = self.shown();
+        let shown = self.shown();
         let names = match query.trim().strip_prefix("select:") {
             Some(names) => names.split(',').map(|name| name.trim().to_owned()).collect(),
-            None => best(query, shown.hidden.values(), FOUND_AT_ONCE),
+            None => best(query, shown.known.values(), FOUND_AT_ONCE),
         };
-        let mut found = Vec::new();
-        for name in names {
-            if let Some(tool) = shown.hidden.remove(&name) {
-                shown.loaded.push(tool);
-            }
-            found.extend(shown.loaded.iter().find(|tool| tool.full_name() == name).map(|tool| tool.spec()));
-        }
-        found
+        names.iter().filter_map(|name| Some(shown.known.get(name)?.spec())).collect()
     }
+}
+
+/// What the model knows of the tools of servers, for a tool that has to tell it something new.
+pub(crate) struct Told(Weak<Mutex<Shown>>);
+
+impl Told {
+    /// It was just told what this tool is now.
+    pub(crate) fn tell(&self, tool: Arc<ToolDef>) {
+        if let Some(shown) = self.0.upgrade() {
+            shown.lock().unwrap_or_else(PoisonError::into_inner).known.insert(tool.full_name(), tool);
+        }
+    }
+}
+
+fn described(tool: &ToolDef) -> String {
+    let ToolSpec { name, description, input_schema } = tool.spec();
+    json!({"name": name, "description": description, "arguments": input_schema}).to_string()
 }
 
 fn listed(names: &[String]) -> String {

@@ -2,9 +2,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use blinkcode_models::estimate::{estimate_picture, estimate_tokens};
+use blinkcode_models::{
+    estimate::{estimate_picture, estimate_tokens},
+    estimate_tool,
+};
 use blinkcode_protocol::{
-    EventBody, Part, Role, ToolCall, ToolContent, ToolSpec,
+    EventBody, Part, Role, ToolCall, ToolContent,
     message::PROGRAM_MARKS,
     report::{ContextKind, ContextPart, ContextReport},
 };
@@ -36,12 +39,6 @@ const SUMMED_UP: [ContextKind; 5] = [
 const WORTH_A_LINE: u64 = 1_000;
 /// A part below this share of the window is not worth advice.
 const LARGE_PERCENT: u64 = 3;
-
-pub(crate) fn estimate_spec(spec: &ToolSpec) -> u64 {
-    estimate_tokens(&spec.name)
-        + estimate_tokens(&spec.description)
-        + estimate_tokens(&spec.input_schema.to_string())
-}
 
 #[derive(Default)]
 struct Filling(BTreeMap<(ContextKind, String), u64>);
@@ -127,7 +124,7 @@ impl Agent {
         let mut filling = Filling::default();
         filling.add(ContextKind::Program, "", estimate_tokens(&self.system));
         for spec in fit_specs(self.host.tools.specs(), self.info().context_window) {
-            let tokens = estimate_spec(&spec);
+            let tokens = estimate_tool(&spec);
             match server_of(&spec.name) {
                 Some(server) => filling.add(ContextKind::Server, server, tokens),
                 None => filling.add(ContextKind::Tool, spec.name, tokens),

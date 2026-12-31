@@ -707,6 +707,13 @@ impl SessionHost for AgentHost {
         host.start_agent(request).await
     }
 
+    async fn wait_for_tools(&self) -> bool {
+        if let Some(text) = self.tools.arrive().await {
+            self.deliver(Input::Aside(text));
+        }
+        self.tools.is_starting()
+    }
+
     fn find_tools(&self, query: &str) -> Vec<ToolSpec> {
         self.tools.find(query)
     }

@@ -686,7 +686,6 @@ pub struct Stage {
     pub person: Option<PersonShell>,
     pub commands: Arc<dyn CommandRunner>,
     pub more_tools: Vec<Arc<dyn Tool>>,
-    pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
     /// The same for windows that are smaller.
@@ -737,7 +736,6 @@ impl Stage {
             person: None,
             commands: Arc::new(NoCommands),
             more_tools: Vec::new(),
-            later_tools: Vec::new(),
             prices: Default::default(),
             windows: std::collections::BTreeMap::new(),
             swarm: None,
@@ -773,7 +771,6 @@ impl Stage {
                 .map(|tool| Arc::clone(tool) as Arc<dyn Tool>)
                 .chain(self.more_tools.iter().cloned())
                 .collect(),
-            later_tools: self.later_tools.clone(),
             commands: Arc::clone(&self.commands),
             person: self.person.clone(),
             files: self.files.clone(),
@@ -982,8 +979,30 @@ impl ToolSource for FakeSource {
         vec![Arc::new(FakeTool::new("mcp__git__log", |_, _| Ok(ToolOutput::text("commit 1"))))]
     }
 
-    fn find(&self, _: &str) -> Vec<ToolSpec> {
-        Vec::new()
+    /// Two more than the list has.
+    fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        if name == "mcp__git__log" {
+            return self.tools().pop();
+        }
+        let known = ["mcp__git__blame", "mcp__git__delete"].contains(&name);
+        known.then(|| Arc::new(FakeTool::echo(name).writes()) as Arc<dyn Tool>)
+    }
+
+    fn find(&self, query: &str) -> Vec<ToolSpec> {
+        let names = ["mcp__git__blame", "mcp__git__delete"].into_iter();
+        let fits = names.filter(|name| query.split(' ').any(|word| name.ends_with(word)));
+        fits.map(|name| FakeTool::echo(name).spec().clone()).collect()
+    }
+}
+
+/// Every request has all of the one before at its beginning, so a provider that keeps what it has
+/// read reads nothing twice.
+pub fn keeps_all(requests: &[ModelRequest]) {
+    for pair in requests.windows(2) {
+        assert_eq!(pair[0].system, pair[1].system);
+        assert_eq!(pair[0].tools, pair[1].tools, "the list stands before everything else");
+        let before = pair[0].messages.len();
+        assert_eq!(pair[0].messages[..], pair[1].messages[..before]);
     }
 }
 

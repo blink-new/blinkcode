@@ -8,7 +8,7 @@ use super::{Draft, Ground};
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (provider, options) = (&ground.provider, &draft.options);
-    let tools = draft.parts.tools.iter().chain(&draft.parts.later_tools);
+    let tools = draft.parts.tools.iter();
     let facts = json!({
         "type": "init",
         "session_id": options.session_id,

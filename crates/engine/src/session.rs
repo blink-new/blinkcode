@@ -216,12 +216,9 @@ impl Session {
         let earlier = options.resume.as_ref().map_or(0, |resume| resume.agents);
         let left = options.resume.as_ref().map(|resume| resume.crew.clone()).unwrap_or_default();
         let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier, left);
-        let tools = Toolbox::new(parts.tools.clone(), parts.later_tools.clone());
+        let tools = Toolbox::new(parts.tools.clone());
         // The model learns these here, and the list of tools stays the same.
-        let lists: Vec<String> = [tools.has(TASK).then(|| crew.describe()), tools.describe_later()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let lists: Vec<String> = tools.has(TASK).then(|| crew.describe()).into_iter().collect();
         let for_agents = options.opening.clone();
         let all: Vec<String> = options.opening.into_iter().chain(lists.iter().cloned()).collect();
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));

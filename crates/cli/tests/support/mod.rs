@@ -264,6 +264,17 @@ impl Talk {
         };
         tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("no {kind} came"))
     }
+
+    /// The same, however long it takes and whatever is said meanwhile.
+    pub async fn until_any(&mut self, kind: &str) -> Value {
+        while let Some(line) = self.lines.next_line().await.unwrap() {
+            let event: Value = serde_json::from_str(&line).unwrap();
+            if event["type"] == kind {
+                return event;
+            }
+        }
+        panic!("the program ended before {kind}");
+    }
 }
 
 /// A line for `--input-format stream-json`, as scripts for Claude Code write it.
