@@ -119,7 +119,8 @@ impl Page<'_> {
         let below = self.rows.len().saturating_sub(first + room);
         let mut foot = Vec::new();
         foot.extend(
-            self.rows.is_empty().then(|| "Nothing known fits. Enter takes it as it is typed".to_owned()),
+            (self.rows.is_empty() && !self.more_come)
+                .then(|| "Nothing known fits. Enter takes it as it is typed".to_owned()),
         );
         foot.extend((first > 0).then(|| format!("{first} more ↑")));
         foot.extend((below > 0).then(|| format!("{below} more ↓")));

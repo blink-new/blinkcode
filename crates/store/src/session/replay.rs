@@ -48,6 +48,8 @@ pub struct Replay {
     pub agents: u64,
     /// The same agents one by one, also those of rewound turns, in the order they began.
     pub crew: Vec<AgentLeft>,
+    /// Background commands that were running when the program ended, and nobody has heard of that yet.
+    pub commands: Vec<CommandLeft>,
     /// Everything that was spent in this session, rewound turns and subagents included, by
     /// model. A budget goes on counting from here. What a fork copied was paid for in the
     /// session it comes from, and is not in it.
@@ -71,6 +73,16 @@ pub struct AgentLeft {
     pub model: String,
     /// False for one that was at work when the session or the program ended.
     pub is_done: bool,
+}
+
+/// A background command that no program of this session watches any more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLeft {
+    pub id: String,
+    pub title: String,
+    /// It may still run: it was left running on purpose, or belongs to the session this one is a copy of.
+    /// Any other ended with the program.
+    pub goes_on: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -139,6 +151,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             }
             if let Some(body) = record.known().filter(|body| ours && stands(body)) {
                 standing.push((at, body.clone()));
+            }
+            if let Some(body) = record.known().filter(|_| ours) {
+                state.follow_commands(body, is_own);
             }
             if is_own {
                 state.follow_swarm(reader, record);
@@ -348,6 +363,21 @@ impl Replay {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn follow_commands(&mut self, body: &EventBody, is_own: bool) {
+        match body {
+            EventBody::BackgroundStarted { id, title, .. } => {
+                self.commands.retain(|known| known.id != *id);
+                self.commands.push(CommandLeft { id: id.clone(), title: title.clone(), goes_on: !is_own });
+            }
+            EventBody::BackgroundFinished { id, .. } => self.commands.retain(|known| known.id != *id),
+            EventBody::BackgroundLeft { id } => {
+                let of_it = self.commands.iter_mut().filter(|known| known.id == *id);
+                of_it.for_each(|known| known.goes_on = true);
+            }
+            _ => {}
         }
     }
 

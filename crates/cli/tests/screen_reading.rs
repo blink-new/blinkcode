@@ -664,8 +664,12 @@ async fn a_notice_only_while_somebody_looks_elsewhere() {
         terminal.wait_until("the mark", |screen| is_chosen(screen, "1 Yes")).unwrap();
         let notices = || raw(&terminal).matches("\x1b]9;").count();
         assert_eq!(notices(), usize::from(is_away), "the question");
+        // Whoever comes back needs a moment to read, so the question takes no key before it says so again.
+        terminal.wait_for("enter").unwrap();
+        let is_ready = || raw(&terminal).matches("enter").count();
+        let before = is_ready();
         terminal.send(b"\x1b[I").unwrap();
-        std::thread::sleep(Duration::from_millis(700));
+        terminal.wait_until("the question to take keys again", |_| is_ready() > before).unwrap();
         terminal.press(Key::Enter).unwrap();
         elsewhere();
         terminal.wait_for("Done.").unwrap();
