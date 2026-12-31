@@ -96,7 +96,7 @@ pub struct LeftRunning {
     pub command: String,
     /// The number of its process group, as long as it is in one of ours.
     pub group: Option<u32>,
-    /// Where its output goes.
+    /// Where its output goes. Without one it is lost from here on.
     pub file: Option<PathBuf>,
 }
 
@@ -116,6 +116,8 @@ struct Facts {
     /// The model sent it to the background itself.
     wanted: bool,
     left: Option<LeftRunning>,
+    /// The files with the outputs go with the session.
+    files_go: bool,
 }
 
 pub struct Start {
@@ -532,12 +534,15 @@ impl Driver {
         let own_log = self.log_path.take();
         lock(&self.running.output).save();
         self.settle();
+        let files_go = lock(&self.running.facts).files_go;
+        let kept = lock(&self.running.output).hand_on().filter(|_| !files_go);
+        let is_kept = kept.is_some();
         // Without a reader it would get a broken pipe with its next word, so what can't be kept is thrown away.
-        let nowhere = || File::options().write(true).open("/dev/null").ok();
-        let end = lock(&self.running.output).hand_on().or_else(nowhere);
-        let _ = end.map(print_to);
-        let file = own_log.or_else(|| self.running.file());
+        let end = kept.or_else(|| File::options().write(true).open("/dev/null").ok());
+        let is_read = end.is_some_and(|end| print_to(end).is_ok());
+        let file = own_log.or_else(|| self.running.file().filter(|_| is_kept && is_read));
         let running = &self.running;
+        let file = file.filter(|_| !files_go);
         Some(LeftRunning { id: running.id.clone(), command: running.command.clone(), group, file })
     }
 
@@ -788,9 +793,12 @@ impl Shells {
     }
 
     /// The session is over: lets go of what stays, and says what that is. The rest ends with it.
-    pub async fn leave(&self, wanted: bool) -> Vec<LeftRunning> {
+    async fn leave(&self, wanted: bool, files_go: bool) -> Vec<LeftRunning> {
         let staying: Vec<_> = self.alive().into_iter().filter(|running| running.stays(wanted)).collect();
-        staying.iter().for_each(|running| running.leave.cancel());
+        for running in &staying {
+            lock(&running.facts).files_go = files_go;
+            running.leave.cancel();
+        }
         let mut left = Vec::new();
         for running in staying {
             running.all_ended().await;
@@ -827,10 +835,11 @@ impl Background {
     }
 
     /// Lets go of what a shell would leave running: whatever a finished command left behind. With `wanted`
-    /// also of what the model sent to the background. Everything else ends with the session.
-    pub async fn leave(&self, wanted: bool) -> Vec<LeftRunning> {
+    /// also of what the model sent to the background. Everything else ends with the session. `files_go` says
+    /// that the files with the outputs do so too: nothing is written on into one that nobody can open.
+    pub async fn leave(&self, wanted: bool, files_go: bool) -> Vec<LeftRunning> {
         match self.0.get().and_then(Weak::upgrade) {
-            Some(shells) => shells.leave(wanted).await,
+            Some(shells) => shells.leave(wanted, files_go).await,
             None => Vec::new(),
         }
     }
