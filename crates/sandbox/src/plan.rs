@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
 };
@@ -24,26 +24,28 @@ pub enum Rule {
 /// Read by programs that then run what it says, or by us to learn what may run.
 const PROTECTED: &[&str] = &[".blinkcode", ".claude", ".agents", ".vscode", ".mcp.json"];
 
-/// The same in the home folder, for a session that may write there.
-const PROTECTED_AT_HOME: &[&str] = &[
-    ".bash_login",
-    ".bash_logout",
-    ".bash_profile",
-    ".bashrc",
-    ".profile",
-    ".zlogin",
-    ".zlogout",
-    ".zprofile",
-    ".zshenv",
-    ".zshrc",
-    ".gitconfig",
-    ".config/autostart",
-    ".config/fish",
-    ".config/git",
-    ".config/systemd",
-    ".local/share/blinkcode",
+/// The same in the home folder, for a session that may write there, and what stands in for each that isn't
+/// there. Git reads nothing any more, in no folder of the person, when `.gitconfig` is a folder. Of the first
+/// three Bash only reads the first one it finds, so each leads on to the next.
+const PROTECTED_AT_HOME: &[(&str, Filler)] = &[
+    (".bash_profile", Filler::File(". ~/.bash_login\n")),
+    (".bash_login", Filler::File(". ~/.profile\n")),
+    (".profile", Filler::File("")),
+    (".bash_logout", Filler::File("")),
+    (".bashrc", Filler::File("")),
+    (".zlogin", Filler::File("")),
+    (".zlogout", Filler::File("")),
+    (".zprofile", Filler::File("")),
+    (".zshenv", Filler::File("")),
+    (".zshrc", Filler::File("")),
+    (".gitconfig", Filler::File("")),
+    (".config/autostart", Filler::Folder),
+    (".config/fish", Filler::Folder),
+    (".config/git", Filler::Folder),
+    (".config/systemd", Filler::Folder),
+    (".local/share/blinkcode", Filler::Folder),
     #[cfg(target_os = "macos")]
-    "Library/LaunchAgents",
+    ("Library/LaunchAgents", Filler::Folder),
 ];
 
 /// What of these isn't in this project. Without a repository that includes the one there could be.
@@ -54,19 +56,26 @@ pub fn missing_in(project: &Path) -> Vec<&'static str> {
     all.copied().filter(|place| is_missing(&project.join(place))).collect()
 }
 
+/// The folder, the place in it, and what stands in for that.
+pub type AtHome = (PathBuf, &'static str, Filler);
+
 /// Each of those with the folder it lies in, also where a variable has moved some of them.
-pub fn at_home() -> Vec<(PathBuf, &'static str)> {
+pub fn at_home() -> Vec<AtHome> {
     let homes = private::homes();
-    let mut all: Vec<_> =
-        homes.iter().flat_map(|home| PROTECTED_AT_HOME.iter().map(|place| (home.clone(), *place))).collect();
+    let mut all: Vec<_> = homes
+        .iter()
+        .flat_map(|home| PROTECTED_AT_HOME.iter().map(|(place, filler)| (home.clone(), *place, *filler)))
+        .collect();
     // Zsh looks for its own files in another folder than the home folder when it is told to.
     for (variable, usual, name) in
         [("XDG_CONFIG_HOME", ".config/", ""), ("XDG_DATA_HOME", ".local/share/", ""), ("ZDOTDIR", "", ".z")]
     {
         if let Some(folder) = private::folder(variable) {
-            let places = PROTECTED_AT_HOME.iter().filter_map(|place| place.strip_prefix(usual));
-            let places = places.filter(|place| place.starts_with(name));
-            all.extend(places.map(|place| (folder.clone(), place)));
+            let places = PROTECTED_AT_HOME
+                .iter()
+                .filter_map(|(place, filler)| Some((place.strip_prefix(usual)?, filler)));
+            let places = places.filter(|(place, _)| place.starts_with(name));
+            all.extend(places.map(|(place, filler)| (folder.clone(), place, *filler)));
         }
     }
     all
@@ -86,7 +95,8 @@ impl Filler {
     /// Whether this is all that one of these files says.
     #[cfg(target_os = "linux")]
     pub fn is_text(text: &[u8]) -> bool {
-        let files = GIT.iter().chain(SETTINGS).map(|(_, filler, _)| *filler).chain([Self::File("")]);
+        let files = GIT.iter().chain(SETTINGS).map(|(_, filler, _)| *filler);
+        let files = files.chain(PROTECTED_AT_HOME.iter().map(|(_, filler)| *filler));
         files.into_iter().any(|filler| matches!(filler, Self::File(ours) if ours.as_bytes() == text))
     }
 }
@@ -178,7 +188,7 @@ pub struct Wanted<'a> {
     /// Writable, and nobody's project.
     pub ours: &'a [PathBuf],
     /// What [`at_home`] gives.
-    pub at_home: &'a [(PathBuf, &'static str)],
+    pub at_home: &'a [AtHome],
     pub kept: &'a [Kept],
     /// Whether something is only ours, put there to keep a missing place from being made.
     pub is_placeholder: &'a dyn Fn(&Path) -> bool,
@@ -367,13 +377,16 @@ impl Guard<'_> {
     fn homes(&mut self, roots: &[PathBuf], cwd: &Path) -> Result<(), String> {
         let lookup = self.wanted.lookup;
         // By its name, and where that leads.
-        let named = self.wanted.at_home.iter().map(|(folder, place)| folder.join(place));
-        let led = self.wanted.at_home.iter().map(|(folder, place)| lookup.real(folder).join(place));
-        let mut places: BTreeSet<_> = named.chain(led).collect();
-        places.extend(places.clone().iter().map(|place| lookup.real(place)));
-        for place in places {
+        let mut places = BTreeMap::new();
+        for (folder, place, filler) in self.wanted.at_home {
+            for place in [folder.join(place), lookup.real(folder).join(place)] {
+                places.insert(lookup.real(&place), *filler);
+                places.insert(place, *filler);
+            }
+        }
+        for (place, filler) in places {
             // A folder that is itself such a place was opened on purpose.
-            self.inside(roots, &place, Filler::Folder, Yes::Opens)?;
+            self.inside(roots, &place, filler, Yes::Opens)?;
         }
         for Kept { folder, whole, parts, .. } in self.wanted.kept {
             let folder = lookup.real(folder);
@@ -758,7 +771,7 @@ mod tests {
             hidden: &[],
             shown: &[],
             ours: &[],
-            at_home: &[(root.join("home"), ".zshrc")],
+            at_home: &[(root.join("home"), ".zshrc", Filler::File(""))],
             kept: &[],
             is_placeholder: &|_| false,
             lookup: &Lookup::default(),

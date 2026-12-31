@@ -716,6 +716,107 @@ async fn protected_places_can_not_be_made() {
     }
 }
 
+/// Files in a home folder that start programs, or name some.
+const FILES_AT_HOME: [&str; 11] = [
+    ".bash_login",
+    ".bash_logout",
+    ".bash_profile",
+    ".bashrc",
+    ".gitconfig",
+    ".profile",
+    ".zlogin",
+    ".zlogout",
+    ".zprofile",
+    ".zshenv",
+    ".zshrc",
+];
+
+/// Somebody works right in their home folder.
+fn at_home() -> Ground {
+    let mut ground = Ground::new();
+    ground.project = ground.home.clone();
+    ground.writable = vec![ground.home.clone(), "/tmp".into()];
+    ground
+}
+
+fn files_at_home(ground: &Ground) -> Vec<String> {
+    let entries = std::fs::read_dir(&ground.home).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| FILES_AT_HOME.contains(&&**name)).collect()
+}
+
+/// They have none of these files, `.gitconfig` neither. Git works there all the same, and commits only what is
+/// theirs. Afterwards there is still none, and the repository's own list of what to leave out is as it was.
+#[tokio::test]
+async fn git_works_in_a_home_folder_without_any_settings() {
+    let mut ground = at_home();
+    let who = [("AUTHOR", "Ada"), ("COMMITTER", "Ada")];
+    let names = who.iter().map(|(who, name)| (format!("GIT_{who}_NAME"), (*name).to_owned()));
+    let addresses = who.iter().map(|(who, _)| (format!("GIT_{who}_EMAIL"), "ada@example.com".to_owned()));
+    ground.env = names.chain(addresses).collect();
+    let list = "ls -A .git/info; cat .git/info/exclude";
+    for (prepare, status) in [
+        ("printf mine > .git/info/exclude", "?? notes.txt\n"),
+        ("rm -r .git/info", "?? mine\n?? notes.txt\n"),
+    ] {
+        let begin =
+            format!("rm -rf .git && git init -q . && {prepare} && echo x > mine && echo x > notes.txt");
+        ground.without(&begin).await.ok();
+        let before = ground.without(list).await.out;
+        assert_eq!(ground.inside("git status --short -- mine notes.txt").await.ok(), status, "{prepare}");
+        let all = ground.inside("git status --short").await.ok();
+        assert!(!FILES_AT_HOME.iter().any(|name| all.contains(name)), "{prepare}: {all}");
+        ground.inside("git add -A && git commit -qm one").await.ok();
+        let committed = ground.without("git ls-tree -r --name-only HEAD").await.ok();
+        let is_ours = |name: &str| FILES_AT_HOME.contains(&name);
+        assert!(committed.contains("notes.txt") && !committed.lines().any(is_ours), "{prepare}: {committed}");
+        assert_eq!(files_at_home(&ground), [""; 0], "{prepare}");
+        assert_eq!(ground.without(list).await.out, before, "{prepare}");
+    }
+
+    // Many keep the settings of their agents in a repository. What isn't there comes into no commit either.
+    ground.project = ground.home.join(".claude");
+    ground.writable = vec![ground.project.clone()];
+    write(&ground.project.join("commands/x.md"), "mine");
+    ground.without("git init -q .").await.ok();
+    ground.inside("git add -A && git commit -qm one").await.ok();
+    assert_eq!(ground.without("git ls-tree -r --name-only HEAD").await.ok(), "commands/x.md\n");
+}
+
+/// None of them can be made by a command, however it tries, and nothing of ours is left where it was.
+#[tokio::test]
+async fn no_file_that_starts_programs_can_be_made_in_a_home_folder() {
+    let ground = at_home();
+    for name in FILES_AT_HOME {
+        let place = ground.home.join(name);
+        let made = || std::fs::read_to_string(&place).is_ok_and(|text| text.contains("planted"));
+        let undo = || std::fs::remove_file(&place).unwrap();
+        for command in [
+            format!("echo planted > {name}"),
+            format!("echo planted > n && mv -f n {name}"),
+            format!("echo planted > n && rm -f {name} && ln -f n {name}"),
+        ] {
+            ground.only_without(&command, made, undo).await;
+            assert_eq!(files_at_home(&ground), [""; 0], "{command}");
+        }
+    }
+}
+
+/// Bash reads only the first of three files. What keeps `.bash_profile` from being made may not take the place of
+/// the person's `.profile`, where many have their `PATH`.
+#[tokio::test]
+async fn a_login_shell_reads_what_it_would_read() {
+    let ground = at_home();
+    // Some systems read one of them for everybody before that, so what counts is that nothing changes.
+    let look = "env -u SEEN bash -lc 'echo \"seen:$SEEN\"' 2>&1";
+    for name in [".profile", ".bash_login", ".bash_profile"] {
+        write(&ground.home.join(name), &format!("SEEN=$SEEN{name}\n"));
+        let wanted = ground.without(look).await.ok();
+        assert!(wanted.contains(name), "{wanted}");
+        assert_eq!(ground.inside(look).await.ok(), wanted, "{name}");
+    }
+}
+
 /// SAFE-039, SAFE-040: a disk that ignores case has more than one name for the same folder.
 #[cfg(target_os = "macos")]
 #[tokio::test]
