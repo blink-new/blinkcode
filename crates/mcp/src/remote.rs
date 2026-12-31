@@ -195,7 +195,7 @@ impl Site {
                 format!("No MCP server at this address (HTTP {}). Check the server URL.", status.as_u16())
             }
             300..=399 => format!("{host} redirected the request. Update the address in the server settings."),
-            429 => format!("{host} is rate-limiting you right now"),
+            429 => format!("{host} is rate-limiting requests right now"),
             500.. => format!("{host} returned a server error (HTTP {})", status.as_u16()),
             code => format!("{host} rejected the request (HTTP {code})"),
         };

@@ -136,7 +136,7 @@ async fn import_one(settings: &dyn Settings, keys: &Keys, found: &Found) -> Impo
         return if same(&there, &found.definition, &found.name) {
             Imported::AlreadyThere
         } else {
-            Imported::Skipped { reason: "another server with this name is there already".into() }
+            Imported::Skipped { reason: "Another server already uses this name".into() }
         };
     }
     match add_json(settings, keys, found.scope, &found.name, &found.definition).await {
@@ -207,10 +207,10 @@ fn servers_in(text: &str, form: &Form) -> Result<Map<String, Value>, String> {
 
 /// The entry in the form of `.mcp.json`.
 fn common_form(entry: &Value, form: &Form) -> Result<Value, String> {
-    let entry = entry.as_object().ok_or("its entry is not an object")?;
+    let entry = entry.as_object().ok_or("The server entry must be an object")?;
     let off = |key: &str, off: bool| entry.get(key) == Some(&Value::Bool(off));
     if off("disabled", true) || off("enabled", false) {
-        return Err("it is switched off there".into());
+        return Err("Disabled in the source app".into());
     }
     let mut out = Map::new();
     let mut take = |from: &str, to: &str| {
@@ -239,7 +239,7 @@ fn common_form(entry: &Value, form: &Form) -> Result<Value, String> {
     match entry.get("command") {
         // OpenCode has the command and its arguments in one list.
         Some(Value::Array(words)) => {
-            let (command, args) = words.split_first().ok_or("its command is empty")?;
+            let (command, args) = words.split_first().ok_or("The server command is empty")?;
             out.insert("command".into(), command.clone());
             out.insert("args".into(), json!(args));
         }
@@ -306,7 +306,8 @@ fn with_our_variables(value: Value, problem: &mut Option<String>) -> Value {
             if let Some(at) = text.find("${input:").or_else(|| text.find("{file:")) {
                 let end = text[at..].find('}').map_or(text.len(), |end| at + end + 1);
                 let asked = one_line(&text[at..end], 80);
-                *problem = Some(format!("it asks for a value when it starts ({asked}). Add it by hand"));
+                *problem =
+                    Some(format!("This server needs a value for {asked} at startup. Add it manually."));
             }
             Value::String(text)
         }
