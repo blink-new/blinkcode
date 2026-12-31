@@ -198,7 +198,7 @@ impl Secrets {
         lock(&self.held).entry(name.to_owned()).or_insert(Held {
             value,
             keep: Keep::Project,
-            once: None,
+            card: None,
             allowed,
         });
         Ok(true)

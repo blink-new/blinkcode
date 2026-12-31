@@ -53,7 +53,7 @@ struct Open<'a> {
     secret: Option<SecretUse>,
 }
 
-enum Plan {
+pub(crate) enum Plan {
     Run(Ready),
     /// The same writing call as an earlier one of this answer.
     SameAs(usize),

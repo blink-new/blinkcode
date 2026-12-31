@@ -379,7 +379,7 @@ mod tests {
         fn check(&self, tool: &str, access: &Access) -> Verdict {
             let (input, cwd) = (json!({}), self.folder.path().join("project"));
             let mode = PermissionMode::Default;
-            self.rules.check(&PermissionCheck { tool, input: &input, access, mode, cwd: &cwd })
+            self.rules.check(&PermissionCheck { tool, input: &input, access, mode, cwd: &cwd, secrets: &[] })
         }
 
         fn command(&self, command: &str) -> Verdict {
@@ -448,7 +448,14 @@ mod tests {
         let access = Access::Execute { command: "make".into(), cwd: cwd.clone(), unconfined_reason: None };
         let runs = || {
             let (input, mode) = (json!({}), PermissionMode::Bypass);
-            let check = PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd: &cwd };
+            let check = PermissionCheck {
+                tool: "Bash",
+                input: &input,
+                access: &access,
+                mode,
+                cwd: &cwd,
+                secrets: &[],
+            };
             is_allowed(&desk.rules.check(&check))
         };
         assert!(runs());
@@ -508,7 +515,14 @@ mod tests {
             Access::Execute { command: "sh go.sh".into(), cwd: cwd.clone(), unconfined_reason: None };
         let facts = |mode| {
             let input = json!({});
-            let check = PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd: &cwd };
+            let check = PermissionCheck {
+                tool: "Bash",
+                input: &input,
+                access: &access,
+                mode,
+                cwd: &cwd,
+                secrets: &[],
+            };
             let Verdict::Ask { facts, .. } = desk.rules.check(&check) else { panic!() };
             facts
         };
@@ -539,7 +553,7 @@ mod tests {
         ] {
             let input = json!({});
             let mode = PermissionMode::Plan;
-            let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd };
+            let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd, secrets: &[] };
             assert_eq!(desk.rules.rule_fits(rule, &check), fits, "{rule}");
         }
     }

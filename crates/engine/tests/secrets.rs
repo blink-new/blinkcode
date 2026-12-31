@@ -158,8 +158,11 @@ fn scene(calls: &[(&str, Value)], safe: Option<Arc<Drawer>>, set: impl FnOnce(&m
     let mut stage = Stage::new(scripts.chain([say("done"), say("done again")]));
     let shell = Arc::new(Shell { spec: spec("Bash"), got: Mutex::default(), pair: None });
     stage.more_tools = vec![shell.clone(), Arc::new(Asks { spec: spec("RequestSecret") })];
-    stage.secrets =
-        SecretOptions { can_ask: true, given: Vec::new(), safe: safe.map(|safe| safe as Arc<dyn Safe>) };
+    stage.secrets = SecretOptions {
+        can_ask: true,
+        safe: safe.map(|safe| safe as Arc<dyn Safe>),
+        ..SecretOptions::default()
+    };
     set(&mut stage);
     let session = stage.start();
     Scene { stage, shell, session, events: Vec::new() }

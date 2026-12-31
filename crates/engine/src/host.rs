@@ -13,7 +13,7 @@ use std::{
 use blinkcode_api::{AgentRequest, SecretWish, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, ModelRequest, Part, PermissionMode, PlanAnswer, Question,
-    RuleScope, Secret, SecretUse, Todo, ToolCall, ToolSpec,
+    RuleScope, SecretUse, Todo, ToolCall, ToolSpec,
     report::{ContextKind, UsageReport},
 };
 use serde_json::Value;
