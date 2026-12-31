@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use crate::{composer::Chip, format, terminal::base64};
+use crate::{composer::Chip, format, small::Small, terminal::base64};
 
 /// Providers refuse larger images, and then every later message with them too.
 const MAX_IMAGE: u64 = 3_700_000;
@@ -14,7 +14,8 @@ const MAX_IMAGE: u64 = 3_700_000;
 /// What became of a dropped file.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dropped {
-    Image(Chip),
+    /// With the small picture, where the terminal can draw one.
+    Image(Chip, Option<Small>),
     /// Not an image: named in the prompt, and read by the agent when it needs it.
     File(String),
     Refused(String),
@@ -98,17 +99,19 @@ fn from_address(word: &str) -> String {
 }
 
 /// Read dropped files. `None` when one of them doesn't exist: then it was text after all.
-pub fn read(paths: &[String]) -> Option<Vec<Dropped>> {
+pub fn read(paths: &[String], draws: bool) -> Option<Vec<Dropped>> {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
     let real = |path: &String| match path.strip_prefix('~') {
         Some(rest) if rest.starts_with(['/', '\\']) => format!("{home}{rest}"),
         _ => path.clone(),
     };
     let real: Vec<_> = paths.iter().map(real).collect();
-    real.iter().all(|path| Path::new(path).exists()).then(|| real.iter().map(|path| read_one(path)).collect())
+    real.iter()
+        .all(|path| Path::new(path).exists())
+        .then(|| real.iter().map(|path| read_one(path, draws)).collect())
 }
 
-fn read_one(path: &str) -> Dropped {
+fn read_one(path: &str, draws: bool) -> Dropped {
     let name =
         Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into());
     let is_file = fs::metadata(path).is_ok_and(|data| data.is_file());
@@ -130,21 +133,29 @@ fn read_one(path: &str) -> Dropped {
     }
     match fs::read(path) {
         Ok(bytes) if is_whole(media_type, &bytes) => {
-            Dropped::Image(Chip::image(&name, path, media_type, base64(&bytes)))
+            image(Chip::image(&name, path, media_type, base64(&bytes)), &bytes, draws)
         }
         Ok(_) => Dropped::Refused(format!("{name} is cut off or damaged, so it wasn't added")),
         Err(error) => Dropped::Refused(format!("{name}: {error}")),
     }
 }
 
+/// `draws` when the terminal can show it.
+fn image(chip: Chip, bytes: &[u8], draws: bool) -> Dropped {
+    let small = draws.then(|| Small::of(bytes)).flatten();
+    Dropped::Image(chip.with_picture(small.as_ref()), small)
+}
+
 /// A picture that was copied, and is in no file.
-pub fn picture(name: &str, bytes: &[u8]) -> Dropped {
+pub fn picture(name: &str, bytes: &[u8], draws: bool) -> Dropped {
     match kind(bytes) {
         Some(Kind::Supported(_)) if bytes.len() as u64 > MAX_IMAGE => Dropped::Refused(format!(
             "The picture is too large for a model: {}, and the limit is 3.7 MB",
             format::bytes(bytes.len() as u64)
         )),
-        Some(Kind::Supported(media_type)) => Dropped::Image(Chip::image(name, "", media_type, base64(bytes))),
+        Some(Kind::Supported(media_type)) => {
+            image(Chip::image(name, "", media_type, base64(bytes)), bytes, draws)
+        }
         _ => Dropped::Refused("The picture in the clipboard is of a kind that models can't read".to_owned()),
     }
 }
@@ -215,16 +226,16 @@ mod tests {
         let file = |name: &str, bytes: &[u8]| {
             let path = folder.path().join(name);
             fs::write(&path, bytes).unwrap();
-            read(&[path.display().to_string()]).unwrap().remove(0)
+            read(&[path.display().to_string()], false).unwrap().remove(0)
         };
         let png = b"\x89PNG\r\n\x1a\n....IEND\xaeB`\x82";
-        assert!(matches!(file("good.png", png), Dropped::Image(_)));
+        assert!(matches!(file("good.png", png), Dropped::Image(..)));
         assert!(matches!(file("cut.png", &png[..10]), Dropped::Refused(why) if why.contains("cut off")));
         assert!(matches!(file("text.png", b"hello"), Dropped::File(_)));
         assert!(matches!(file("old.png", b"II\x2a\x00rest"), Dropped::Refused(why) if why.contains("TIFF")));
         assert!(matches!(file("notes.pdf", b"%PDF-1.7"), Dropped::File(_)));
         let huge = [png.as_slice(), &vec![0; 4_000_000]].concat();
         assert!(matches!(file("huge.png", &huge), Dropped::Refused(why) if why.contains("too large")));
-        assert_eq!(read(&["/no/such/file.png".to_owned()]), None);
+        assert_eq!(read(&["/no/such/file.png".to_owned()], false), None);
     }
 }

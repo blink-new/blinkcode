@@ -18,7 +18,7 @@ use crate::{
     StoreError, export, fsio,
     index::Index,
     meta, project,
-    session::{Builder, Header, Imported, Lock, Origin, Paths},
+    session::{self, Builder, Header, Imported, Lock, Origin, Paths},
 };
 
 /// All sessions of this person. Cheap to clone.
@@ -338,23 +338,7 @@ impl Store {
     pub fn erase(&self, id: &SessionId) -> Result<()> {
         let paths = self.locate(id)?;
         let _ours = Lock::take(&paths.lock())?;
-        // The session itself first: what a crash leaves behind then is no session any more.
-        let gone = |path: PathBuf, result: io::Result<()>| match result {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(StoreError::io(path)(e)),
-            _ => Ok(()),
-        };
-        for path in [paths.log(), paths.meta(), paths.pack(), paths.offsets()] {
-            gone(path.clone(), fs::remove_file(&path))?;
-        }
-        // A fork may still name the files in there. They go when the last fork is gone.
-        if !self.index.has_forks(id) {
-            gone(paths.outputs(), fs::remove_dir_all(paths.outputs()))?;
-        }
-        if let Err(e) = self.index.remove(id)
-            && self.index.state() != IndexState::Unavailable
-        {
-            return Err(e);
-        }
+        session::remove(&paths, Some(&self.index))?;
         // An open file can't be removed on Windows; `clean` takes the empty lock later.
         let _ = fs::remove_file(paths.lock());
         Ok(())

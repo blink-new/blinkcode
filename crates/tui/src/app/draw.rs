@@ -5,7 +5,7 @@ use crate::{
     areas::Hit,
     quiet::QUIET_MS,
     search,
-    style::{GOOD, OWN, Paper},
+    style::{GOOD, Ink, OWN, Paper},
     transcript::{MOMENT_MS, Moment, Row, counted, ledger, one_line},
 };
 
@@ -68,6 +68,15 @@ impl App {
             Some(Panel { what: What::Trust(question), selected, .. }) => {
                 let height = bottom.saturating_sub(5);
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
+                draw_rows(screen, &place, bottom, rows, (*selected, count))
+            }
+            Some(Panel { what: What::Payer(question), selected, .. }) => {
+                let rows = question.rows(*selected, self.panel_is_armed(), place.width);
+                draw_rows(screen, &place, bottom, rows, (*selected, count))
+            }
+            Some(Panel { what: What::Server(server, scroll), selected, .. }) => {
+                let height = bottom.saturating_sub(5);
+                let rows = server.rows(*selected, *scroll, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows, (*selected, count))
             }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
@@ -252,8 +261,37 @@ impl App {
         screen.put(place.mark, top, place.left, sign, if has_keyboard { style } else { FAINT });
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
+        let above = self.draw_pictures(screen, place, top);
         screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
-        top
+        above
+    }
+
+    /// The attached pictures, side by side above the words. Gives the first row that is used.
+    fn draw_pictures(&self, screen: &mut Screen, place: &Place, top: usize) -> usize {
+        let pictures = self.draft.pictures();
+        let rows = pictures.iter().map(|(_, _, rows)| *rows).max().unwrap_or(0);
+        // The conversation keeps most of the window.
+        if rows == 0 || top < rows + 12 {
+            return top;
+        }
+        let first = top - rows - 1;
+        let mut left = place.left;
+        for (id, cols, rows) in pictures {
+            if left + cols > place.right {
+                break;
+            }
+            for (row, col) in (0..rows).flat_map(|row| (0..cols).map(move |col| (row, col))) {
+                screen.put(
+                    left + col,
+                    first + row,
+                    place.right,
+                    &small::piece(row, col),
+                    Style::ink(Ink::Ansi(id)),
+                );
+            }
+            left += cols + 2;
+        }
+        first
     }
 
     /// The list stands over the conversation, above the line, so the prompt never moves.
@@ -312,6 +350,7 @@ impl App {
 
     fn draw_rule(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
+        let row = self.draw_waiting(screen, place, row);
         let width = place.right - place.mark;
         let agent = self.agent_in_view();
         let meter = agent.map_or(&self.meter, |agent| &agent.meter);
@@ -358,7 +397,9 @@ impl App {
         let alive = asks || self.options.still || self.now.saturating_sub(heard) < BEAT_MS;
         screen.put(place.mark, row, place.left, "▍", if alive { ACCENT } else { FAINT });
 
-        let mut line = Line::new(&text::shorten(&what, place.width), TEXT);
+        // How to go on matters more than the end of a long reason.
+        let keys = if self.waits_to_retry() && place.width > 60 { 34 } else { 0 };
+        let mut line = Line::new(&text::shorten(&what, place.width - keys), TEXT);
         if let Some(since) = since {
             line.push(&format!("  {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
             if self.tokens_this_turn > 0 && agent.is_none() && own.is_none() {
@@ -374,17 +415,37 @@ impl App {
         let hint_at = place.right.saturating_sub(hint.len());
         if !asks && hint_at > end + 2 {
             screen.put_hint(hint_at, row, place.right, hint, Code::Escape.into());
-            let other = "ctrl+b to the background   ";
-            if own.is_some() && hint_at > end + 2 + other.len() {
+            let other = if own.is_some() {
                 let key = Key { ctrl: true, ..Key::new(Code::Char('b')) };
+                Some(("ctrl+b to the background   ", key))
+            } else {
+                self.waits_to_retry().then(|| ("enter to try now   ", Code::Enter.into()))
+            };
+            if let Some((other, key)) = other.filter(|(other, _)| hint_at > end + 2 + other.len()) {
                 screen.put_hint(hint_at - other.len(), row, hint_at, other.trim_end(), key);
             }
         }
         row
     }
 
+    /// The address stays while money is waited for: over SSH a person has to copy it. Returns the
+    /// row above.
+    fn draw_waiting(&self, screen: &mut Screen, place: &Place, row: usize) -> usize {
+        let Some((left, page)) = self.waits_for_money().filter(|_| row > 2) else { return row };
+        screen.put(place.mark, row, place.left, "▍", ACCENT);
+        let end = screen.put_line(place.left, row, place.right, &payer::waiting(left));
+        let hint = "esc stops waiting";
+        let hint_at = place.right.saturating_sub(hint.len());
+        if hint_at > end + 2 {
+            screen.put(hint_at, row, place.right, hint, SOFT);
+        }
+        let page = Line::new(&text::shorten(page, place.width), TEXT.underline());
+        screen.put_line(place.left, row - 1, place.right, &page);
+        row - 2
+    }
+
     fn doing(&self, turn: &Turn) -> (String, Option<u64>) {
-        if let Some(retry) = &turn.retry {
+        if let Some(retry) = turn.retry.as_ref().filter(|retry| retry.at > self.now) {
             // Rounded up, as every countdown: at 0 it happens.
             let wait = format::elapsed((retry.at.saturating_sub(self.now) + 999).max(1_000));
             let reason = text::exact(&retry.reason);
@@ -393,7 +454,8 @@ impl App {
         if turn.is_stopping {
             return ("Stopping".to_owned(), Some(turn.since));
         }
-        self.state(turn.since, turn.heard)
+        // No event says that a try has begun. Once its time has come, the silence is its own.
+        self.state(turn.since, turn.retry.as_ref().map_or(turn.heard, |retry| retry.at))
     }
 
     /// The agent whose conversation is on screen.
