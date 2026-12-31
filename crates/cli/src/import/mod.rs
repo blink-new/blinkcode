@@ -294,6 +294,8 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
     // What a project's files loosen, until the person says that they trust it.
     let mut chosen_there: Vec<(&Source, Step)> = Vec::new();
     let mut has_broken = false;
+    let files = ServerFiles::new(config.clone());
+    let (mut server_lines, new_servers) = about_servers(&files, &servers(&config, arguments.from));
     for source in &found {
         out::line(&source.title());
         let root = match read(source) {
@@ -316,10 +318,15 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
                 writes.push((source.level, step));
             }
         }
+        for about in server_lines.extract_if(.., |about| about.file == source.file) {
+            out::line(&about.line);
+        }
     }
-    let files = ServerFiles::new(config.clone());
-    let servers = servers(&config, arguments.from);
-    let new_servers = show_servers(&files, &servers);
+    // Of files that hold nothing else for us.
+    while let Some(ServerLine { file, tool, .. }) = server_lines.first().cloned() {
+        out::line(&format!("{tool}, {}", clean(&file.display().to_string())));
+        server_lines.extract_if(.., |about| about.file == file).for_each(|about| out::line(&about.line));
+    }
     remember(&config, &found);
     let left_out = if arguments.yes { std::mem::take(&mut chosen_there).len() } else { 0 };
     if left_out > 0 {
@@ -448,36 +455,78 @@ fn servers(config: &Config, only: Option<Tool>) -> Vec<Found> {
     find_foreign(&places).into_iter().filter(|found| wanted(found.tool) && !found.name.is_empty()).collect()
 }
 
-/// Returns those that aren't here yet and can be.
-fn show_servers(files: &ServerFiles, found: &[Found]) -> Vec<Found> {
+/// What happens to a server, to be said below the name of its file.
+#[derive(Clone)]
+struct ServerLine {
+    file: PathBuf,
+    tool: &'static str,
+    line: String,
+}
+
+/// Each server once, whatever number of programs and files have it. Also gives those that aren't here yet
+/// and can be.
+fn about_servers(files: &ServerFiles, found: &[Found]) -> (Vec<ServerLine>, Vec<Found>) {
     use blinkcode_mcp::Settings;
     let known = files.servers();
     let mut new: Vec<Found> = Vec::new();
-    for server in found {
-        let from = format!("MCP server {} of {}", server.name, server.tool);
-        if let Some(problem) = &server.problem {
-            out::line(&clean(&format!("  - {from}: {problem}")));
-        } else if has_secret(&server.definition.to_string()) {
-            out::line(&format!(
-                "  - {from}: its entry holds a key, which isn't copied. Put the key in a variable there and write its name"
-            ));
-        } else if known.iter().any(|entry| entry.name == server.name)
-            || new.iter().any(|other| other.name == server.name)
-        {
-            out::line(&format!("  = {from}: a server with this name is there already"));
-        } else if server.scope != Scope::User {
-            // One yes to a whole list is no yes to a program that a stranger may have chosen.
-            out::line(&clean(&format!(
-                "  - {from}: a project can't bring a program or an address this way: {}. If you trust it: `blinkcode mcp import {}`",
-                hide_secrets(&server.target),
-                server.name
-            )));
-        } else {
-            out::line(&clean(&format!("  + {from}: {}", hide_secrets(&server.target))));
-            new.push(server.clone());
+    let mut lines: Vec<ServerLine> = Vec::new();
+    let mut said: Vec<&str> = Vec::new();
+    for Found { name, .. } in found {
+        if said.contains(&&**name) {
+            continue;
+        }
+        said.push(name);
+        let all: Vec<&Found> = found.iter().filter(|server| server.name == *name).collect();
+        let mut say = |mark: char, of: &[&Found], words: &str| {
+            let first = of[0];
+            let mut also: Vec<&str> = of.iter().map(|server| server.tool).collect();
+            also.retain(|tool| *tool != first.tool);
+            also.dedup();
+            let also =
+                if also.is_empty() { String::new() } else { format!(" (also in {})", also.join(" and ")) };
+            let line = clean(&format!("  {mark} MCP server {name}: {words}{also}"));
+            lines.push(ServerLine { file: first.file.clone(), tool: first.tool, line });
+        };
+        if known.iter().any(|entry| entry.name == *name) {
+            say('=', &all, "a server with this name is there already");
+            continue;
+        }
+        let (can, not): (Vec<&Found>, Vec<&Found>) =
+            all.into_iter().partition(|server| why_not(server).is_none());
+        let Some(first) = can.first() else {
+            say('-', &not[..1], &why_not(not[0]).unwrap_or_default());
+            continue;
+        };
+        let (same, others): (Vec<&Found>, Vec<&Found>) =
+            can.iter().partition(|server| server.target == first.target);
+        say('+', &same, &hide_secrets(&first.target));
+        new.push((*first).clone());
+        if !others.is_empty() {
+            say('-', &others, "another server, and only one can have this name");
         }
     }
-    new
+    (lines, new)
+}
+
+/// Why a server can't come over this way.
+fn why_not(server: &Found) -> Option<String> {
+    if let Some(problem) = &server.problem {
+        return Some(problem.clone());
+    }
+    if has_secret(&server.definition.to_string()) {
+        return Some(
+            "its entry holds a key, which isn't copied. Put the key in a variable there and write its name"
+                .into(),
+        );
+    }
+    // One yes to a whole list is no yes to a program that a stranger may have chosen.
+    (server.scope != Scope::User).then(|| {
+        format!(
+            "a project can't bring a program or an address this way: {}. If you trust it: `blinkcode mcp import {}`",
+            hide_secrets(&server.target),
+            server.name
+        )
+    })
 }
 
 /// Files that were named once aren't named again, until they change.

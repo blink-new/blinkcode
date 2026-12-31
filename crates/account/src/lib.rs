@@ -27,6 +27,7 @@ mod secret_place;
 mod security_tool;
 mod service;
 mod sign_in;
+mod stand_in;
 mod standing;
 
 pub use browser::open_browser;

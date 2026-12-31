@@ -51,7 +51,7 @@ Add a row when you add a crate. Dependencies point one way: front ends → engin
 
 **A feature is done when its own end-to-end test passes.**
 - Test the real binary: `FakeModel` answers, `Terminal` types and reads the screen. Unit tests come on top; they don't replace it.
-- No test calls a paid model, needs a login, or reads the real home folder. Give each its own temporary home.
+- No test calls a paid model, needs a login, or reads the real home folder or the keychain. Give each its own temporary home. A build for tests stops before the real keychain; `Stage` gives it none, or a stand-in.
 - A bug fix starts with a test that fails.
 - Never weaken, skip or delete a test to get to green. Never use a fixed sleep: wait for a condition.
 - Name what a test proves in the comment above it: `/// F-0112, AGENT-315`. [docs/parity.md](docs/parity.md) has the lists; which rows are proved is worked out from the tests.
