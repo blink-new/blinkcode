@@ -600,12 +600,21 @@ mod tests {
         assert!(!all.contains("sk-live") && !all.contains("4eC39"), "{all}");
     }
 
+    /// 80 columns are the usual window.
+    #[test]
+    fn what_it_is_stands_there_whole_in_80_columns() {
+        for rows in [24, 40] {
+            let shown = drawn(&connect(page()), 80, rows).join("\n");
+            assert!(shown.contains(start::WHAT_IT_IS), "{shown}");
+        }
+    }
+
     #[test]
     fn in_words_it_says_everything() {
         let words = connect(Page { trouble: Some("That key was refused.".into()), ..page() }).words();
         assert_eq!(
             words,
-            "That key was refused.\nAn AI agent that writes, runs and fixes code in this folder.\nHow do you want to connect?\n\
+            "That key was refused.\nAn AI agent that writes and runs code in this folder.\nHow do you want to connect?\n\
              1. Sign in with Blink: One balance for every model, on a paid plan\n\
              2. Use my own API key: OpenAI, Anthropic, OpenRouter and others\n\
              3. Run a model on this computer: Start one: ollama run qwen3.5\n\
