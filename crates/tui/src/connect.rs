@@ -184,7 +184,9 @@ impl Connect {
             }
             _ if self.page.key.is_some() => {
                 let field = self.key.get_or_insert_with(Field::hidden);
-                number.into_iter().for_each(|number| drop(field.key(Key::new(Code::Char(number)))));
+                if let Some(number) = number {
+                    field.key(Key::new(Code::Char(number)));
+                }
                 field.key(key);
             }
             _ => {}
