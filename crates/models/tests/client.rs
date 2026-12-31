@@ -961,6 +961,25 @@ async fn a_server_that_cuts_the_prompt_is_noticed() {
     assert!(!events.iter().any(|event| matches!(event, ModelEvent::Notice { .. })));
 }
 
+/// Nobody can start Blink with a larger window, and it says when something doesn't fit. The same numbers
+/// from a server of one's own are told.
+#[tokio::test]
+async fn only_a_server_of_ones_own_is_said_to_cut() {
+    let events = vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "a"}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 1}}),
+    ];
+    let server = FakeModel::start([Reply::chunks(events.clone()), Reply::chunks(events)]).await.unwrap();
+    let own = Endpoint::openai_compatible("mine", format!("{}/v1", server.url()));
+    for (endpoint, is_told) in [(preset("blink", server.url()), false), (own, true)] {
+        let long = request("m", vec![Message::user("some words of a long file ".repeat(5_000))]);
+        let (events, error) = collect(&client(endpoint), long).await;
+        assert_eq!(error, None);
+        let is_cut = |event: &ModelEvent| matches!(event, ModelEvent::Notice { text } if text.contains("read only 100 of"));
+        assert_eq!(events.iter().any(is_cut), is_told, "{events:?}");
+    }
+}
+
 /// MODEL-173, MODEL-226, MODEL-336
 #[tokio::test]
 async fn the_model_list_is_fetched_kept_and_not_needed() {
