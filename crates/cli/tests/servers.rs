@@ -802,8 +802,9 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
         })
         .unwrap();
     terminal.press(Key::Enter).unwrap();
-    let screen = terminal.wait_for("Added ").unwrap();
-    assert!(!screen.contains("Found in"), "{screen}");
+    // The list can come a moment after the words about it.
+    let is_over = |screen: &str| screen.contains("Added ") && !screen.contains("Found in");
+    terminal.wait_until("the servers to stand among one's own", is_over).unwrap();
     terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
     let mut names: Vec<_> =
