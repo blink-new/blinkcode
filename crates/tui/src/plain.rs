@@ -21,7 +21,7 @@ use crate::{
     commands::{self, Asked, BUILTINS},
     format,
     goals::{self, Goals},
-    look::usage::read_out,
+    look::{start::notes_in_words, usage::read_out},
     meter::Meter,
     own_folder::without_cd,
     pages, plan,
@@ -595,6 +595,7 @@ pub fn run_plain(
     let mut plain = Plain { forbidden_modes, ..Plain::default() };
     plain.say("Blink Code. Type what you want done and press enter. /help lists the commands.");
     let begun = Instant::now();
+    let mut knows_of_notes = false;
     let mut out = io::stdout();
     loop {
         let rows = match plain.wants.take() {
@@ -633,6 +634,10 @@ pub fn run_plain(
             match message {
                 Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
                 Arrived::Sandbox(false) => plain.say("There is no sandbox here."),
+                // More can be found a moment later. The number is said once.
+                Arrived::SetUp(notes) if !std::mem::replace(&mut knows_of_notes, true) => {
+                    plain.say(notes_in_words(notes));
+                }
                 _ => {}
             }
         }
