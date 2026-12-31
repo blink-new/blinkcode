@@ -384,6 +384,11 @@ impl Session {
         self.shared.outbox.next().await
     }
 
+    /// Takes the keys of this session out of text that didn't come through it, such as a saved output.
+    pub fn masker(&self) -> Masker {
+        self.shared.masker.clone()
+    }
+
     /// The settings changed: these hooks count from now on.
     pub fn set_hooks(&self, hooks: Vec<Hook>) {
         self.shared.hooks.replace(hooks);

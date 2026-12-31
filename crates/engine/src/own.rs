@@ -54,6 +54,7 @@ impl AgentHost {
                 let goes_on = output.exit_code.is_none();
                 (text_of(output.content), output.display, output.exit_code, goes_on)
             }
+            Err(ToolError::Stopped(output)) => (text_of(output.content), output.display, None, false),
             Err(ToolError::Failed(text) | ToolError::Interrupted(text)) => (text, None, None, false),
         };
         let display = display.map(|display| masked(display, &self.shared.masker));

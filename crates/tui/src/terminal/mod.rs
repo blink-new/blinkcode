@@ -446,6 +446,13 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::ReadOutput { call, file } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let read = host.output(&file);
+                            inbox.system(Message::Output { call, read });
+                        });
+                    }
                     Effect::Changes(since) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -782,6 +789,10 @@ impl Window<'_> {
                 }
                 Message::Status(more) => {
                     app.show_status(more);
+                    self.is_dirty = true;
+                }
+                Message::Output { call, read } => {
+                    app.output_is_read(&call, read);
                     self.is_dirty = true;
                 }
                 Message::Usage(news) => {

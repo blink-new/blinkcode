@@ -1,8 +1,12 @@
 //! What one reads: changes, thoughts, and all of what a call printed, on a page of its own.
 
+#![allow(clippy::unwrap_used, reason = "a test that can't write its file should fail")]
+
 mod support;
 
-use blinkcode_tui::{Code, Input, Mouse, MouseKind};
+use std::io::{Seek, Write};
+
+use blinkcode_tui::{AllOutput, Code, Effect, Input, Mouse, MouseKind};
 use serde_json::{Value, json};
 use support::*;
 
@@ -154,7 +158,7 @@ fn a_very_long_output_says_how_much_was_printed() {
     assert!(page.contains("19700 lines, 100 KB left out. The whole output is in /out/own1.txt"), "{page}");
     // A session of an earlier version doesn't tell the number, so nobody says one.
     let (screen, _) = shown(Value::Null);
-    assert!(screen.contains("More lines    ctrl+o to read them"), "{screen}");
+    assert!(screen.contains("More lines    ctrl+o to read a part of them"), "{screen}");
 }
 
 /// The search counts every place, not every block, and shows them one after the other.
@@ -328,4 +332,182 @@ fn a_paste_in_a_search_is_looked_for() {
     let screen = person.screen();
     assert!(screen.contains("the first one") && !screen.contains("the second one"), "{screen}");
     assert!(person.press(Code::Escape).contains("half a tho"), "{}", person.screen());
+}
+
+/// Of a command that printed 1 to 20,000 the first ten and the last twenty lines came, and the file has more.
+fn prints_twenty_thousand(person: &mut Person, stopped: bool, all: bool) {
+    let lines = |from: usize, to: usize| (from..=to).map(|n| format!("{n}\n")).collect::<String>();
+    let sign = "[… 19970 lines, 100 KB left out. The whole output is in /out/a.txt …]";
+    let printed = format!("{}\n{sign}\n\n{}", lines(1, 10), lines(19_981, 20_000));
+    let display = json!({"file": "/out/a.txt", "left_out": {"lines": 19_970, "after": 20}, "notes": 1,
+        "saved": {"bytes": 108_894, "all": all}, "words": stopped.then_some(&printed)});
+    let mut display = display;
+    if stopped {
+        display["notes"] = 0.into();
+    } else {
+        display.as_object_mut().into_iter().for_each(|display| drop(display.remove("words")));
+        display["left_out"]["after"] = 21.into();
+    }
+    let output = if stopped {
+        format!("stopped after 4 s. It had printed:\n{printed}")
+    } else {
+        printed + "[you are now in /tmp]\n"
+    };
+    person.size = (90, 40);
+    own_begins(person, "o", "seq 1 20000");
+    let how = if stopped { "stopped" } else { "ended" };
+    person.sees(
+        None,
+        json!({"type": "own_finished", "id": "o", "how": how, "exit_code": (!stopped).then_some(0), "output": output,
+            "duration_ms": 4_300, "display": display}),
+    );
+}
+
+fn file_of(lines: usize) -> AllOutput {
+    let mut file = tempfile::tempfile().unwrap();
+    (1..=lines).for_each(|n| writeln!(file, "{n}").unwrap());
+    file.rewind().unwrap();
+    AllOutput::read(file, &|text| text).unwrap()
+}
+
+/// What the page asks for, once.
+fn asked(person: &mut Person) -> Option<String> {
+    let mut files = person.app.take_effects().into_iter().filter_map(|effect| match effect {
+        Effect::ReadOutput { call, file } => Some((call, file)),
+        _ => None,
+    });
+    let (call, file) = files.next()?;
+    assert!(call == "o" && files.next().is_none());
+    Some(file)
+}
+
+fn looks_for(person: &mut Person, words: &str) -> String {
+    person.press(Code::Char('/'));
+    let screen = person.types(words);
+    person.press(Code::Escape);
+    screen
+}
+
+/// 2W2: every line that the row promises is on the page, read from the file, and nobody loses their place.
+#[test]
+fn the_page_has_all_that_was_printed() {
+    let mut person = Person::with_agents(0);
+    prints_twenty_thousand(&mut person, false, true);
+    let screen = person.screen();
+    assert!(screen.contains("more lines    ctrl+o to read them"), "{screen}");
+    let before = person.ctrl('o');
+    assert_eq!(asked(&mut person).as_deref(), Some("/out/a.txt"));
+    person.app.output_is_read("o", Ok(file_of(20_000)));
+    assert_eq!(person.screen().lines().nth(8), before.lines().nth(8), "the first rows stay");
+    assert!(looks_for(&mut person, "10000").contains("1 of 1"));
+    assert!(looks_for(&mut person, "left out").contains("not found"));
+    let end = person.press(Code::End);
+    assert!(end.contains("20000") && end.contains("[you are now in /tmp]"), "{end}");
+    person.app.take_effects();
+    person.press(Code::Char('c'));
+    let copied = person.app.take_effects();
+    assert!(
+        matches!(&copied[..], [Effect::Copy { text, .. }] if text.lines().count() == 20_000),
+        "all of it"
+    );
+    person.waits(60_000);
+    person.screen();
+    assert_eq!(asked(&mut person), None, "once is enough");
+}
+
+/// Whoever has gone to the end before the file was read stays there.
+#[test]
+fn a_slow_file_moves_nobody() {
+    let mut person = Person::with_agents(0);
+    prints_twenty_thousand(&mut person, false, true);
+    person.ctrl('o');
+    let end = person.press(Code::End);
+    person.app.output_is_read("o", Ok(file_of(20_000)));
+    let after = person.screen();
+    assert_eq!(
+        after.lines().rev().skip(4).take(9).collect::<Vec<_>>(),
+        end.lines().rev().skip(4).take(9).collect::<Vec<_>>()
+    );
+}
+
+/// What isn't there any more is said at its place, with how much it is, and the row promises less from then on.
+#[test]
+fn what_is_missing_is_said_at_its_place() {
+    let mut person = Person::with_agents(0);
+    prints_twenty_thousand(&mut person, true, true);
+    let screen = person.screen();
+    assert!(screen.contains("stopped after 4.3s") && !screen.contains("It had printed"), "{screen}");
+    person.ctrl('o');
+    assert!(asked(&mut person).is_some(), "of a stopped one, too");
+    person.app.output_is_read("o", Err("is gone".into()));
+    let gone = looks_for(&mut person, "missing");
+    assert!(gone.contains("19970 lines are missing here. They were in /out/a.txt, which is gone"), "{gone}");
+    assert!(!gone.contains("left out") && gone.contains("19981"), "{gone}");
+    let screen = person.press(Code::Escape);
+    assert!(screen.contains("more lines    ctrl+o to read a part of them"), "{screen}");
+
+    // The file took no more after 5,000 lines.
+    let mut person = Person::with_agents(0);
+    prints_twenty_thousand(&mut person, false, false);
+    assert!(person.screen().contains("ctrl+o to read a part of them"));
+    person.ctrl('o');
+    person.app.output_is_read("o", Ok(file_of(5_000)));
+    let screen = looks_for(&mut person, "missing");
+    let says = "14980 lines are missing here. Only the first ones were kept, in /out/a.txt";
+    assert!(screen.contains(says) && screen.contains("5000") && screen.contains("19981"), "{screen}");
+}
+
+/// The file is complete when the command has ended, and nobody who reads along has to press anything.
+#[test]
+fn a_page_that_is_open_gets_the_rest_at_the_end() {
+    let mut person = Person::with_agents(0);
+    own_begins(&mut person, "o", "seq 1 20000");
+    for from in (1..=60_000).step_by(1_000) {
+        let lines: String = (from..from + 1_000).map(|n| format!("{n}\n")).collect();
+        person.sees(None, json!({"type": "tool_output_delta", "call_id": "o", "text": lines}));
+    }
+    let page = person.ctrl('o');
+    assert!(page.contains("60000"), "{page}");
+    assert_eq!(asked(&mut person), None);
+    let top = person.press(Code::Home);
+    assert!(top.contains("lines before this come when it ends"), "{top}");
+    person.press(Code::Escape);
+    let output = "19981\n[… 19980 lines, 100 KB left out. The whole output is in /out/a.txt …]\n\n20000\n";
+    person.ctrl('o');
+    person.sees(
+        None,
+        json!({"type": "own_finished", "id": "o", "how": "ended", "exit_code": 0, "output": output, "duration_ms": 9,
+            "display": {"file": "/out/a.txt", "left_out": {"lines": 19_998, "after": 1}}}),
+    );
+    assert_eq!(asked(&mut person).as_deref(), Some("/out/a.txt"));
+}
+
+/// 2W4: what the person stopped is stopped in the same words, whoever had begun it, and nothing of it is red.
+#[test]
+fn what_was_stopped_did_not_fail() {
+    let stop = |display: Value| {
+        let mut person = Person::with_agents(0);
+        let call = json!({"id": "c", "name": "Bash", "arguments": "{\"command\":\"make\"}"});
+        person.sees(
+            None,
+            json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": ""}),
+        );
+        let text = "Interrupted by the user; it may have partly run: stopped after 4 s. It had printed:\none";
+        let result = json!({"call_id": "c", "content": [{"type": "text", "text": text}], "is_error": true});
+        person.sees(
+            None,
+            json!({"type": "tool_finished", "call_id": "c", "result": result, "duration_ms": 4_300, "display": display}),
+        );
+        person.screen()
+    };
+    for display in [
+        json!({"stopped": true, "words": "one"}),
+        json!({"stopped": true, "words": ""}),
+        json!({"stopped": true}),
+    ] {
+        let screen = stop(display);
+        assert!(screen.contains("stopped after 4.3s") && !screen.contains("failed"), "{screen}");
+        assert!(!screen.contains("Interrupted by"), "{screen}");
+    }
+    assert!(stop(json!({})).contains("failed"));
 }

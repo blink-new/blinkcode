@@ -95,6 +95,11 @@ pub(crate) fn open_ours(path: &Path, options: &OpenOptions) -> io::Result<File> 
     Ok(file)
 }
 
+/// Opens what a tool saved of its output. Commands may write beside it, so nothing but a regular file counts.
+pub fn open_output(path: &Path) -> io::Result<File> {
+    open_ours(path, private_file().read(true))
+}
+
 /// Replace a whole file: the old one or the new one is there, never a part.
 pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = temporary_beside(path)?;
