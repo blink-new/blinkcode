@@ -327,15 +327,9 @@ impl Verdict {
             Self::Ask { reason, destructive, answered_by, facts, confinement, .. } => {
                 let opens = match confinement {
                     Confinement::None => None,
-                    // By name, so that a new field has to be thought about here.
-                    Confinement::Sandbox {
-                        writable,
-                        read_only: _,
-                        unreadable: _,
-                        readable,
-                        unix_sockets,
-                        network,
-                    } => Some((writable.clone(), readable.clone(), unix_sockets.clone(), *network)),
+                    Confinement::Sandbox { writable, readable, unix_sockets, network, .. } => {
+                        Some((writable.clone(), readable.clone(), unix_sockets.clone(), *network))
+                    }
                 };
                 Some((reason.clone(), *destructive, *answered_by, facts.clone(), opens))
             }
