@@ -695,8 +695,12 @@ impl App {
 
     fn asker(&mut self, id: Option<String>) -> Option<Asker> {
         let id = id?;
-        let name = self.agents.get(&id).map_or(&id, |agent| &agent.name).clone();
-        Some(Asker { id, name })
+        let (now, waits_already) = (self.now, self.questions.agents().contains(&id));
+        let Some(agent) = self.agents.get(&id) else { return Some(Asker { name: id.clone(), id }) };
+        if !waits_already {
+            agent.asked = now;
+        }
+        Some(Asker { name: agent.name.clone(), id })
     }
 
     /// The conversation of the main agent, or of another one, wherever it is kept.

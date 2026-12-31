@@ -294,3 +294,66 @@ fn words_behind_an_enter_reach_the_agent_they_were_typed_for() {
     assert!(person.press(Code::Enter).contains("Tell agent 4 something"));
     assert!(person.press(Code::Escape).marks("my draft"));
 }
+
+/// The question of an agent stands on the screen at once with its name, whatever else is open there, and
+/// nothing beside it says that the model is silent.
+#[test]
+fn a_question_of_an_agent_stands_above_everything() {
+    type Open = fn(&mut Person);
+    let views: [(&str, Open); 8] = [
+        ("the conversation", |_| {}),
+        ("a draft", |person| drop(person.types("and then"))),
+        ("a list at the prompt", |person| drop(person.types("/theme "))),
+        ("the models", |person| drop(person.types("/model "))),
+        ("the page of the keys", |person| drop(person.types("?"))),
+        ("the list of agents", |person| drop(person.ctrl('t'))),
+        ("reading", |person| drop(person.ctrl('o'))),
+        ("another agent", |person| {
+            person.ctrl('t');
+            person.press(Code::Down);
+            person.press(Code::Enter);
+        }),
+    ];
+    for (view, open) in views {
+        let mut person = Person::with_agents(2);
+        open(&mut person);
+        person.asks(Some("a1"), "r1", "make deploy");
+        for _ in 0..2 {
+            let screen = person.screen();
+            assert!(screen.contains("agent 1: Run this command?"), "{view}: {screen}");
+            assert!(screen.contains("make deploy"), "{view}: {screen}");
+            assert!(!screen.contains("Nothing from the model"), "{view}: {screen}");
+            person.waits(60_000);
+        }
+    }
+}
+
+/// Under "Needs you" the time is how long it has waited, and not how long it has worked.
+#[test]
+fn an_agent_that_waits_says_how_long() {
+    let mut person = Person::with_agents(1);
+    person.size = (110, 40);
+    person.waits(50_000);
+    person.ctrl('t');
+    person.asks(Some("a1"), "r1", "make deploy");
+    person.waits(3_000);
+    let row = |screen: &str| {
+        let row = screen.lines().find(|line| line.contains("agent 1 ")).map(str::to_owned);
+        row.unwrap_or_else(|| panic!("{screen}"))
+    };
+    let waits = row(&person.screen());
+    assert!(waits.trim_end().ends_with(" 3s"), "{waits}");
+    // A second question of the same agent doesn't begin the time again.
+    person.asks(Some("a1"), "r2", "make again");
+    person.waits(2_000);
+    let waits = row(&person.screen());
+    assert!(waits.trim_end().ends_with(" 5s"), "{waits}");
+    for id in ["r1", "r2"] {
+        person.sees(
+            None,
+            json!({"type": "permission_resolved", "request_id": id, "allowed": true, "by": "person"}),
+        );
+    }
+    // It works again, for as long as it has in all.
+    assert!(person.screen().contains(" 55s"), "{}", person.screen());
+}

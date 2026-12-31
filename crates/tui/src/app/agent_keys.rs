@@ -205,7 +205,7 @@ fn column(agent: &Agent, transcript: &Transcript, waiting: &[String], now: u64) 
         id: agent.id.clone(),
         name: text::exact(&agent.name).replace('\n', " "),
         state,
-        took: format::elapsed(agent.took(now)),
+        took: format::elapsed(agent.time(waiting, now)),
         says: said.unwrap_or_else(|| agent.task.clone()),
         files: transcript.files_in_hand(2),
     }
