@@ -252,6 +252,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.wait_for("model low").unwrap();
     terminal.wait_for("› half a tho").unwrap();
 
+    // The models of the account, also in the first session, which has to fetch them.
     alt(&terminal, 'p');
     terminal.wait_for("200k context").unwrap();
     terminal.press(Key::Escape).unwrap();
