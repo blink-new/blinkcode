@@ -9,7 +9,7 @@ mod support;
 
 use std::{process::Command, thread, time::Duration};
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{Answers, Key, Reply, Terminal};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -34,6 +34,10 @@ impl Asks {
 
     /// It asks as soon as somebody says something.
     async fn start(self) -> (Stage, Terminal) {
+        self.start_in(Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), &[]).await
+    }
+
+    async fn start_in(self, answers: Answers, more: &[&str]) -> (Stage, Terminal) {
         let stage = Stage::new([]).await;
         let made = stage.project.path().join("made");
         let (mode, name, input) = match self {
@@ -46,7 +50,7 @@ impl Asks {
         };
         stage.model.push(Reply::tool_calls(&[("c1", name, input)]));
         stage.model.push(Reply::text("Went on."));
-        let terminal = open(&stage, &["--permission-mode", mode], &[]);
+        let terminal = open_in(answers, &stage, &[&["--permission-mode", mode], more].concat(), &[]);
         terminal.wait_for("Ask for anything").unwrap();
         (stage, terminal)
     }
@@ -150,4 +154,36 @@ async fn keys_that_come_in_time_still_answer() {
         assert!(asks.state(&stage, &terminal).0, "{asks:?} {key:?}: {}", terminal.screen());
         terminal.press(Key::Ctrl('c')).unwrap();
     }
+}
+
+/// Whatever the terminal says about itself, and however late, a question in it can be answered.
+#[test]
+fn a_question_can_be_answered_in_every_terminal() {
+    let modern = || Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15");
+    let terminals: [(&str, Answers, &[&str]); 6] = [
+        ("says nothing", Answers::none(), &[]),
+        ("says only where the cursor is", Answers::cursor(), &[]),
+        ("on a slow line", modern().after(Duration::from_millis(400)), &[]),
+        ("loses answers", modern().losing_places(), &[]),
+        ("keeps its own scrollback", modern(), &["--inline"]),
+        ("keeps it and says nothing", Answers::none(), &["--inline"]),
+    ];
+    let all = terminals.map(|(name, answers, more)| {
+        thread::spawn(move || {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let (stage, terminal) = Asks::Edit.start_in(answers, more).await;
+                say(&terminal, "go");
+                terminal.wait_for(Asks::Edit.words()).unwrap();
+                // While the terminal is being asked, so that it is asked again in the new size.
+                terminal.resize(30, 90).unwrap();
+                let is_marked =
+                    |screen: &str| screen.lines().any(|row| row.contains("› ") && row.contains("enter"));
+                terminal.wait_until(&format!("the terminal that {name} to be ready"), is_marked).unwrap();
+                terminal.press(Key::Enter).unwrap();
+                terminal.wait_for("Went on.").unwrap();
+                assert!(Asks::Edit.state(&stage, &terminal).0, "{name}: {}", terminal.screen());
+            });
+        })
+    });
+    all.into_iter().for_each(|one| one.join().unwrap());
 }
