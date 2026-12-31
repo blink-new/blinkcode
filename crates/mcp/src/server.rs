@@ -376,13 +376,13 @@ impl Server {
                     }
                 }
             };
-            let late = format!("it did not answer within {} s", limit.as_secs_f32());
+            let late = format!("No response after {} s", limit.as_secs_f32());
             tokio::time::timeout(limit, work).await.unwrap_or_else(|_| Err(clues.explained(late)))
         };
         let opened = tokio::select! {
             opened = open => opened,
             () = self.shared.closing.cancelled() => return Err("the program is ending".to_owned().into()),
-            () = halt.cancelled() => return Err("it was stopped while it started".to_owned().into()),
+            () = halt.cancelled() => return Err("Server startup was canceled".to_owned().into()),
         };
         match opened {
             Ok((connection, listing)) => {
@@ -489,12 +489,12 @@ impl Server {
         let failed = |reason: String| Error::SignIn { server: self.entry.name.clone(), reason };
         let config = self.config.as_ref().map_err(|reason| failed(reason.clone()))?;
         let (Transport::Http(remote) | Transport::Sse(remote)) = &config.transport else {
-            return Err(failed("it is a program on this machine, which has no sign-in".into()));
+            return Err(failed("This server runs on your computer and doesn't support sign-in".into()));
         };
         let context = &self.shared.context;
         let variables = context.variables_of(&self.entry, &config.transport).await.map_err(failed)?;
         let url = variables.fill(&remote.url).map_err(failed)?;
-        let url = url::Url::parse(&url).map_err(|_| failed("its address is not a web address".into()))?;
+        let url = url::Url::parse(&url).map_err(|_| failed("Invalid server URL".into()))?;
         let secret = remote.oauth.client_secret.as_deref();
         let secret = secret.map(|secret| variables.fill(secret)).transpose().map_err(failed)?;
         let tokens = context.tokens.tokens(&self.entry.name, &url);

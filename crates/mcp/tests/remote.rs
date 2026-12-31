@@ -144,7 +144,7 @@ async fn neither_transport_goes_to_another_server() {
         Some(json!({"type": "sse", "url": web.url("/moved"), "headers": headers})),
     );
     bench.mcp.start();
-    assert!(bench.failed("moved").await.0.contains("another address"));
+    assert!(bench.failed("moved").await.0.contains("redirected the request"));
     assert!(bench.failed("sse").await.0.contains("another server"));
     assert!(bench.failed("away").await.0.contains("nothing was sent there"));
     assert!(thief.seen().is_empty(), "{:?}", thief.seen());
@@ -275,7 +275,7 @@ async fn what_is_wrong_with_an_address_is_said_plainly() {
     let bench = Bench::idle(|options| options.startup_timeout = Duration::from_secs(1));
     bench.settings.set(Scope::User, "silent", Some(json!({"type": "http", "url": web.url("/silent")})));
     bench.mcp.start();
-    assert_eq!(bench.failed("silent").await.0, "it did not answer within 1 s");
+    assert_eq!(bench.failed("silent").await.0, "No response after 1 s");
 
     let bench = Bench::idle(|_| {});
     for name in ["page", "key", "html"] {
@@ -285,8 +285,8 @@ async fn what_is_wrong_with_an_address_is_said_plainly() {
     bench.settings.set(Scope::User, "bad", Some(json!({"type": "http", "url": "ftp://a.example"})));
     bench.mcp.start();
     for (name, reason) in [
-        ("page", "there is no MCP server at this address (HTTP 404)"),
-        ("key", "127.0.0.1 refuses us (HTTP 403). Check the key in its settings"),
+        ("page", "No MCP server at this address (HTTP 404). Check the server URL."),
+        ("key", "127.0.0.1 denied access (HTTP 403). Check the key in the server settings."),
         ("bad", "`ftp://a.example` must start with https:// or http://"),
     ] {
         assert_eq!(bench.failed(name).await.0, reason, "{name}");

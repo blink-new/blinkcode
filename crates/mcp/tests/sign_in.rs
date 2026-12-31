@@ -88,10 +88,10 @@ async fn over_ssh_the_address_is_pasted() {
     let bench = bench(office.entry()).await;
     let sign_in = bench.mcp.sign_in("web").await.unwrap();
     let back = office.visit(sign_in.url());
-    assert!(text(sign_in.paste("hello")).contains("not a web address"));
+    assert!(text(sign_in.paste("hello")).contains("Invalid URL"));
     assert!(
         text(sign_in.paste("https://evil.example/callback?code=x&state=y"))
-            .contains("begins with http://localhost")
+            .contains("starts with http://localhost")
     );
     let forged = back.as_str().replace("state=", "state=x");
     assert!(text(sign_in.paste(&forged)).contains("another sign-in"));
@@ -130,7 +130,7 @@ async fn an_answer_from_another_issuer_is_refused() {
         }
         sign_in.paste(back.as_str()).unwrap();
         let error = text(sign_in.finish().await);
-        assert!(error.contains("doesn't come from the sign-in server we asked"), "{error}");
+        assert!(error.contains("didn't come from the expected sign-in server"), "{error}");
     }
     let sign_in = bench.mcp.sign_in("web").await.unwrap();
     let mut back = office.visit(sign_in.url());
@@ -169,14 +169,14 @@ async fn a_sign_in_server_cannot_send_us_elsewhere() {
     let place = thief.url("/register");
     let jump = Web::new(move |_| Reply::Status(307, vec![("location", place.clone())], String::new())).await;
     for (metadata, reason) in [
-        (json!({"registration_endpoint": jump.url("/register")}), "which is another server"),
-        (json!({"registration_endpoint": "http://sign-in.example/register"}), "is not https"),
-        (json!({"registration_endpoint": "http://10.0.0.1/register"}), "is not https"),
+        (json!({"registration_endpoint": jump.url("/register")}), "redirect to another server"),
+        (json!({"registration_endpoint": "http://sign-in.example/register"}), "doesn't use HTTPS"),
+        (json!({"registration_endpoint": "http://10.0.0.1/register"}), "doesn't use HTTPS"),
         (json!({"registration_endpoint": "https://169.254.169.254/register"}), "inside a private network"),
-        (json!({"token_endpoint": "http://sign-in.example/token"}), "is not https"),
+        (json!({"token_endpoint": "http://sign-in.example/token"}), "doesn't use HTTPS"),
         (json!({"authorization_endpoint": "https://192.168.1.1/reboot"}), "inside a private network"),
-        (json!({"authorization_endpoint": "javascript:alert(1)"}), "not https"),
-        (json!({"authorization_endpoint": "http://sign-in.example/"}), "not https"),
+        (json!({"authorization_endpoint": "javascript:alert(1)"}), "doesn't use HTTPS"),
+        (json!({"authorization_endpoint": "http://sign-in.example/"}), "doesn't use HTTPS"),
         (json!({"issuer": "https://evil.example"}), ""),
         (json!({"code_challenge_methods_supported": ["plain"]}), "PKCE"),
     ] {
@@ -466,5 +466,5 @@ async fn more_scope_is_asked_for_together_with_the_old() {
 async fn a_program_has_no_sign_in() {
     let bench = Bench::new(&["good"]);
     let error = bench.mcp.sign_in("good").await.unwrap_err().to_string();
-    assert!(error.contains("a program on this machine"), "{error}");
+    assert!(error.contains("runs on your computer"), "{error}");
 }
