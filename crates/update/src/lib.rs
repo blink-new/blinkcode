@@ -52,34 +52,36 @@ const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum UpdateError {
-    #[error("Your company's policy does not allow updates here.")]
+    #[error("Your company's policy doesn't allow updates here")]
     Forbidden,
-    #[error("Version {version} is not allowed here: {rule}.")]
+    #[error("Version {version} isn't allowed here: {rule}")]
     NotAllowed { version: Version, rule: String },
-    #[error("This copy was installed with {name}. Update it with: {command}")]
+    #[error("Blink Code was installed with {name}. To update, run `{command}`.")]
     Managed { name: &'static str, command: String },
     #[error(transparent)]
     Network(#[from] NetError),
-    #[error("The update was sent to {0}, which is not where releases are kept. Nothing was changed.")]
+    #[error("The download redirected to {0}, which isn't an approved release host. Nothing changed.")]
     WrongHost(String),
-    #[error("There is no version {0} for this system ({TARGET}).")]
+    #[error("Version {0} isn't available for this system ({TARGET})")]
     NoSuchVersion(String),
-    #[error("The releases could not be read: {0}. Nothing was changed.")]
+    #[error("Couldn't read the release: {0}. Nothing changed.")]
     Unreadable(String),
-    #[error("The download is damaged or was changed on the way: its checksum is wrong. Nothing was changed.")]
+    #[error(
+        "The checksum doesn't match, so the download is damaged or was altered in transit. Nothing changed."
+    )]
     Checksum,
-    #[error("The new program does not run on this computer: {0}. Nothing was changed.")]
+    #[error("The new version won't run on this computer: {0}. Nothing changed.")]
     DoesNotRun(String),
     #[error(
-        "{} can't be written, so nothing was changed. Install again into your own folder with the install \
-         script, or run this as the person who installed it.", path.display()
+        "Can't write to {}, so nothing changed. Use the install script to reinstall in your own folder \
+         or run the update from the account that installed Blink Code.", path.display()
     )]
     ReadOnly { path: PathBuf },
-    #[error("Could not use {}: {reason}. Nothing was changed.", path.display())]
+    #[error("Couldn't use {}: {reason}. Nothing changed.", path.display())]
     File { path: PathBuf, reason: String },
-    #[error("Another update is running.")]
+    #[error("Another update is running. Wait for it to finish.")]
     Busy,
-    #[error("There is no earlier version to go back to.")]
+    #[error("No previous version is available to restore")]
     NothingBefore,
 }
 
