@@ -57,9 +57,20 @@ fn end(left: &Value) {
     assert!(Command::new("sh").args(["-c", command]).status().unwrap().success(), "{command}");
 }
 
+/// It says a word for each request. Python's own `http.server` asks for the name of the computer before it
+/// listens, and on some Macs that answer takes half a minute.
+const SERVER: &str = r#"
+import socketserver, sys
+class Answer(socketserver.StreamRequestHandler):
+    def handle(self):
+        print("asked for", self.rfile.readline().decode().strip(), flush=True)
+        self.wfile.write(b"here")
+socketserver.TCPServer(("127.0.0.1", int(sys.argv[1])), Answer).serve_forever()
+"#;
+
 fn ask(port: u16) -> Option<String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.write_all(b"GET /answer HTTP/1.0\r\n\r\n").ok()?;
+    stream.write_all(b"GET /answer\n").ok()?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer).ok()?;
     Some(answer)
@@ -81,9 +92,10 @@ async fn until(what: &str, is_so: impl Fn() -> bool) {
 async fn a_server_started_on_purpose_goes_on_when_the_run_is_over() {
     for (start, to_us) in [("nohup python3", false), ("python3", true)] {
         let stage = Stage::new([]).await;
+        stage.write("server.py", SERVER);
         let port = free_port();
         let log = if to_us { "" } else { "> server.log 2>&1" };
-        let serve = format!("{start} -u -m http.server {port} --bind 127.0.0.1 {log} &");
+        let serve = format!("{start} server.py {port} {log} &");
         // Without walls, as in a container that allows none. In the sandbox nobody outside could connect.
         let (result, said) = play(&stage, &[outside(&serve), outside(&until_up(port))]).await;
         let left = &result["left_running"][0];
@@ -97,7 +109,7 @@ async fn a_server_started_on_purpose_goes_on_when_the_run_is_over() {
         }
         end(left);
         assert!(
-            answers.iter().all(|answer| answer.as_ref().is_some_and(|text| text.contains("404"))),
+            answers.iter().all(|answer| answer.as_ref().is_some_and(|text| text == "here")),
             "{answers:?}"
         );
         assert_eq!((left["id"].as_str(), left["command"].as_str()), (Some("shell_1"), Some(&*serve)));
