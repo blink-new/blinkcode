@@ -178,6 +178,11 @@ fn alone() -> Option<std::fs::File> {
 fn words(error: keyring_core::Error) -> String {
     use keyring_core::Error as E;
     match error {
+        // What the service of Linux says there, such as "SS error", is for nobody.
+        E::PlatformFailure(_) if cfg!(target_os = "linux") => {
+            "one is installed, but it doesn't work in this session".into()
+        }
+        E::NoStorageAccess(_) if cfg!(target_os = "linux") => "it is locked".into(),
         E::PlatformFailure(cause) | E::NoStorageAccess(cause) => cause.to_string(),
         E::TooLong(_, most) => format!("it takes at most {most} characters"),
         E::BadEncoding(_) | E::BadDataFormat(..) | E::BadStoreFormat(_) => "the entry is damaged".into(),
