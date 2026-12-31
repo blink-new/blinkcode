@@ -64,16 +64,8 @@ async fn a_folded_result_opens_and_is_complete() {
     let screen = terminal.wait_for("I read it.").unwrap();
     assert!(!screen.contains("row 30 of the file"), "folded\n{screen}");
     terminal.press(Key::Ctrl('o')).unwrap();
-    terminal.wait_for("▸").unwrap();
     // The answer comes after it, and what the program says about the turn.
-    for _ in 0..5 {
-        if terminal.screen().contains("▸ Read") {
-            break;
-        }
-        terminal.press(Key::Up).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    terminal.wait_for("▸ Read").unwrap();
+    go_up_to(&terminal, "Read");
     terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("row 60 of the file").unwrap();
     assert!((1..=60).all(|line| screen.contains(&format!("row {line} of the file"))), "{screen}");
