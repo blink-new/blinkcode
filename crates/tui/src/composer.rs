@@ -10,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     format,
     input::{Code, Key},
+    small::Small,
     style::{ACCENT, TEXT},
     text::{self, Line},
     words::Words,
@@ -29,6 +30,8 @@ pub struct Chip {
     /// Made once: counting the lines of a long paste for every frame would be felt.
     label: String,
     content: Content,
+    /// Number, columns and rows of its picture, in a terminal that draws them.
+    picture: Option<(u8, usize, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,14 +48,19 @@ impl Chip {
         } else {
             format!("{} characters", format::count(text.chars().count() as u64))
         };
-        Self { label: format!("[pasted {size}]"), content: Content::Paste(text.to_owned()) }
+        Self { label: format!("[pasted {size}]"), content: Content::Paste(text.to_owned()), picture: None }
     }
 
     /// `data` is Base64.
     pub fn image(name: &str, path: &str, media_type: &str, data: String) -> Self {
         let name = text::shorten_middle(&text::exact(name), 40).replace('\n', " ");
         let content = Content::Image { path: path.to_owned(), media_type: media_type.to_owned(), data };
-        Self { label: format!("[image {name}]"), content }
+        Self { label: format!("[image {name}]"), content, picture: None }
+    }
+
+    /// The terminal has got this picture for it.
+    pub fn with_picture(self, small: Option<&Small>) -> Self {
+        Self { picture: small.map(|small| (small.id, small.cols, small.rows)), ..self }
     }
 }
 
@@ -205,6 +213,11 @@ impl Composer {
         }
         self.change(Last::Other);
         self.now = State { cursor: out.len(), words: Words::with(out, brought), is_own: self.now.is_own };
+    }
+
+    /// Number, columns and rows of each picture that stands in the text, in this order.
+    pub fn pictures(&self) -> Vec<(u8, usize, usize)> {
+        self.now.text().chars().filter_map(|letter| self.chip(letter)?.picture).collect()
     }
 
     pub fn has_pictures(&self) -> bool {

@@ -34,7 +34,7 @@ const END: Duration = Duration::from_secs(5);
 /// The offer, from looking for it to the answer.
 pub struct Takeover {
     args: RunArgs,
-    pub store: Option<Store>,
+    store: Option<Store>,
     looking: Option<JoinHandle<Option<Offered>>>,
     offered: Option<Offered>,
 }
@@ -97,10 +97,9 @@ impl Takeover {
             looking.abort();
         }
         let ready = self.offered.take().and_then(|offered| offered.ready);
-        let store = self.store.clone();
         async move {
             if let Some(ready) = ready {
-                end(ready.started, store.filter(|_| ready.is_new)).await;
+                end(ready.started, ready.is_new).await;
             }
         }
     }
@@ -166,6 +165,7 @@ impl Takeover {
         };
         if offered.ready.is_none() {
             let store = self.store.clone().ok_or("The session folder can't be opened.")?;
+            let again = store.clone();
             let from = offered.from.clone();
             let failed = |error: &dyn std::fmt::Display| {
                 format!("This session of {} can't be taken over: {error}", from.agent)
@@ -184,26 +184,34 @@ impl Takeover {
                 fork_session: false,
                 ..self.args.clone()
             };
-            let started = start(&args).await.map_err(|failure| failed(&failure.message))?;
+            let started = match start(&args).await {
+                Ok(started) => started,
+                Err(failure) => {
+                    // Else it would stay, and pass for one of the person's own the next time.
+                    if is_new {
+                        spawn_blocking(move || again.erase(&session)).await.ok();
+                    }
+                    return Err(failed(&failure.message));
+                }
+            };
             offered.ready = Some(Ready { started, is_new });
         }
         Ok(self.offered.as_ref())
     }
 }
 
-/// Lets a session that nobody needs any more end, and removes it when a store is given.
-pub async fn end(started: Started, erase_from: Option<Store>) {
-    let Started { session, session_id, background, .. } = started;
+/// Lets a session that nobody needs any more end. With `leaves_nothing` its files go at once, before
+/// anything here can be cut short. Others can hold it for longer than this lasts.
+pub async fn end(started: Started, leaves_nothing: bool) {
+    let Started { session, background, writer, .. } = started;
+    if leaves_nothing {
+        // It fails only when the disk refuses, and then the list shows the session and can delete it.
+        spawn_blocking(move || writer.discard()).await.ok();
+    }
     session.send(Command::Shutdown).await;
     let ended = async { while session.next_event().await.is_some() {} };
     tokio::time::timeout(END, ended).await.ok();
     background.over().await;
-    drop(session);
-    let id = session_id.parse::<SessionId>().ok();
-    if let Some((store, id)) = erase_from.zip(id) {
-        // What is left behind is an empty session, which no list shows.
-        spawn_blocking(move || store.erase(&id)).await.ok();
-    }
 }
 
 /// A session of ours from the other agent's file, and whether it is new.
