@@ -203,6 +203,6 @@ pub(crate) async fn ask<T: Send + 'static>(
     match tokio::time::timeout(patience, answer).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(_)) => Err("it stopped working".into()),
-        Err(_) => Err("it did not answer; it may be locked or waiting for a password".into()),
+        Err(_) => Err("no response, possibly locked or waiting for a password".into()),
     }
 }

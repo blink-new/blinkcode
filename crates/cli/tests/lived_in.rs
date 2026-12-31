@@ -159,7 +159,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     let screen = terminal.wait_for("no such notifier").unwrap();
     let text = in_one_line(&screen);
     for words in
-        ["`modle` isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
+        ["`modle` isn't a setting", "It overrides the different key", "MCP server gone", "~/blinkcode"]
     {
         assert!(text.contains(words), "{words}: {screen}");
     }

@@ -95,7 +95,7 @@ async fn a_key_is_tied_to_its_own_address() {
     assert_eq!(sent("https://evil.example/v1/chat"), None);
     assert_eq!(sent("http://api.openai.example/v1/chat"), None);
     let blink = keys.get("openai", &ProviderKeySource::Variable("WRONG".into()), &home()).await.unwrap_err();
-    assert_eq!(blink.to_string(), "That is a Blink key. It is never sent to api.openai.example.");
+    assert_eq!(blink.to_string(), "That's a Blink key. Blink Code never sends it to api.openai.example.");
 }
 
 #[tokio::test]
@@ -119,7 +119,7 @@ async fn a_keychain_that_never_answers_holds_nobody_up() {
     let key = keys.get("openai", &ProviderKeySource::Keychain, &home()).await.unwrap();
     assert!(start.elapsed() < Duration::from_secs(10));
     assert_eq!(key.source, "OPENAI_API_KEY");
-    assert!(key.note.unwrap().contains("did not answer"));
+    assert!(key.note.unwrap().contains("no response"));
     let error = keys.get("other", &ProviderKeySource::Keychain, &home()).await.unwrap_err();
     assert!(matches!(error, ProviderKeyError::Keychain(_)), "{error}");
 }
@@ -203,8 +203,8 @@ async fn a_command_that_fails_says_so_without_its_output() {
     let (_folder, keys) = keys(&[], Memory::default());
     for (run, reason) in [
         ("echo secret-output && exit 3", "it ended with code 3"),
-        ("exit 0", "it printed nothing"),
-        ("echo two words", "it printed more than a key"),
+        ("exit 0", "no output"),
+        ("echo two words", "the output includes more than a key"),
     ] {
         let error = keys.get("openai", &command(run), &home()).await.unwrap_err().to_string();
         assert!(error.contains(reason) && !error.contains("secret-output"), "{error}");
