@@ -80,7 +80,11 @@ pub enum Message {
     /// What came of an order about servers.
     ServersSaid(Result<String, String>),
     /// Text from the clipboard, as if the terminal had pasted it.
-    Pasted(String),
+    /// Text from the clipboard, and for whose conversation.
+    Pasted {
+        whose: Option<String>,
+        text: String,
+    },
     /// The person's own keys, and what to say about it.
     Shortcuts(String, Option<String>),
     Changes {
@@ -145,6 +149,7 @@ pub enum Message {
     },
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {
+        whose: Option<String>,
         text: String,
         files: Option<Vec<Dropped>>,
     },

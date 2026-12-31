@@ -424,7 +424,7 @@ impl Window<'_> {
                     Effect::Suspend => self.suspend(app)?,
                     Effect::Redraw => self.screen.forget(),
                     Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
-                    Effect::Drop { text, paths } => self.read_dropped(text, paths),
+                    Effect::Drop { whose, text, paths } => self.read_dropped(whose, text, paths),
                     Effect::FindPaths { asked, folder, word } => {
                         let inbox = self.inbox.clone();
                         thread::spawn(move || {
@@ -507,16 +507,16 @@ impl Window<'_> {
                         self.codes.extend(small.codes());
                         self.is_dirty = true;
                     }
-                    Effect::TakeClipboard => {
+                    Effect::TakeClipboard(whose) => {
                         let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
                         thread::spawn(move || {
                             inbox.system(match clipboard::take() {
                                 clipboard::Taken::Picture(bytes) => {
                                     let files =
                                         Some(vec![attach::picture("from the clipboard", &bytes, draws)]);
-                                    Message::Dropped { text: String::new(), files }
+                                    Message::Dropped { whose, text: String::new(), files }
                                 }
-                                clipboard::Taken::Text(text) => Message::Pasted(text),
+                                clipboard::Taken::Text(text) => Message::Pasted { whose, text },
                                 clipboard::Taken::Nothing(why) => Message::Said(why),
                             });
                         });
@@ -774,8 +774,8 @@ impl Window<'_> {
                         self.is_dirty = true;
                     }
                 }
-                Message::Pasted(text) => {
-                    app.input(Input::Paste(text));
+                Message::Pasted { whose, text } => {
+                    app.pasted(whose.as_deref(), text);
                     self.is_dirty = true;
                 }
                 Message::Commands(commands) => app.set_commands(commands),
@@ -867,8 +867,8 @@ impl Window<'_> {
                     app.say(&text);
                     self.is_dirty = true;
                 }
-                Message::Dropped { text, files } => {
-                    app.dropped(&text, files);
+                Message::Dropped { whose, text, files } => {
+                    app.dropped(whose.as_deref(), &text, files);
                     self.is_dirty = true;
                 }
                 Message::Copied { what, how } => {
@@ -1089,11 +1089,11 @@ impl Window<'_> {
         }
     }
 
-    fn read_dropped(&self, text: String, paths: Vec<String>) {
+    fn read_dropped(&self, whose: Option<String>, text: String, paths: Vec<String>) {
         let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
         thread::spawn(move || {
             let files = attach::read(&paths, draws);
-            inbox.system(Message::Dropped { text, files });
+            inbox.system(Message::Dropped { whose, text, files });
         });
     }
 

@@ -46,7 +46,7 @@ impl App {
                 self.focused_at = is_front.then_some(self.now);
                 self.is_in_front = Some(is_front);
             }
-            Input::PasteKey => self.effects.push(Effect::TakeClipboard),
+            Input::PasteKey => self.effects.push(Effect::TakeClipboard(self.shown_agent.clone())),
         }
     }
 
@@ -204,7 +204,7 @@ impl App {
         if paths.is_empty() {
             self.draft.paste(text);
         } else {
-            self.effects.push(Effect::Drop { text: text.to_owned(), paths });
+            self.effects.push(Effect::Drop { whose: self.shown_agent.clone(), text: text.to_owned(), paths });
         }
     }
 
@@ -398,7 +398,9 @@ impl App {
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
-            Code::Char('v') if key.ctrl => self.effects.push(Effect::TakeClipboard),
+            Code::Char('v') if key.ctrl => {
+                self.effects.push(Effect::TakeClipboard(self.shown_agent.clone()));
+            }
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
             Code::Char('t') if key.alt => self.type_command("/effort "),

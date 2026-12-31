@@ -374,11 +374,14 @@ pub enum Effect {
     Session(SessionWish),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].
     Drop {
+        /// The agent whose conversation is on the screen now.
+        whose: Option<String>,
         text: String,
         paths: Vec<String>,
     },
-    /// Take what is in the clipboard; answer with [`App::dropped`] or a paste.
-    TakeClipboard,
+    /// Take what is in the clipboard for the conversation of this agent; answer with [`App::dropped`] or
+    /// [`App::pasted`].
+    TakeClipboard(Option<String>),
     /// Find files that begin with this word, for a command line in that folder or the first
     /// one; answer with [`App::found_paths`].
     FindPaths {
@@ -1294,7 +1297,22 @@ impl App {
     }
 
     /// What the dropped files turned out to be. `None` when they don't exist, so it was text.
-    pub fn dropped(&mut self, text: &str, files: Option<Vec<Dropped>>) {
+    /// `whose` is the agent whose conversation they were dropped into, because somebody may have gone to another one
+    /// since.
+    pub fn dropped(&mut self, whose: Option<&str>, text: &str, files: Option<Vec<Dropped>>) {
+        self.in_prompt_of(whose, |app| app.take_dropped(text, files));
+    }
+
+    /// Text from the clipboard, which takes a moment to be read. It is a paste, and never of another conversation.
+    pub fn pasted(&mut self, whose: Option<&str>, text: String) {
+        if self.shown_agent.as_deref() == whose {
+            self.input(Input::Paste(text));
+        } else {
+            self.in_prompt_of(whose, |app| app.draft.paste(&text));
+        }
+    }
+
+    fn take_dropped(&mut self, text: &str, files: Option<Vec<Dropped>>) {
         let Some(files) = files else { return self.draft.paste(text) };
         for file in files {
             match file {

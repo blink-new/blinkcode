@@ -7,7 +7,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Part};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Choice, Code, Effect, SessionReply, SessionWish};
+use blinkcode_tui::{Choice, Code, Effect, Input, SessionReply, SessionWish};
 use serde_json::json;
 use support::*;
 
@@ -406,4 +406,40 @@ fn what_was_sent_to_an_agent_is_seen_until_it_is_read() {
     assert!(!person.screen().contains("and use tabs"), "{}", person.screen());
     let screen = goes_to_agent(&mut person);
     assert!(screen.marks("and use tabs") && !screen.contains("Sent  "), "{screen}");
+}
+
+/// S26: reading a file or the clipboard takes a moment. What comes of it belongs to the conversation in which it was
+/// pasted, wherever somebody went meanwhile.
+#[test]
+fn a_paste_stays_in_its_own_conversation() {
+    let asked = |person: &mut Person| {
+        let whose = |effect| match effect {
+            Effect::Drop { whose, .. } | Effect::TakeClipboard(whose) => Some(whose),
+            _ => None,
+        };
+        person.app.take_effects().into_iter().find_map(whose).unwrap()
+    };
+    let mut person = Person::with_agents(1);
+    person.types("look at ");
+    person.app.input(Input::Paste("/tmp/shop.txt".into()));
+    let whose = asked(&mut person);
+    goes_to_agent(&mut person);
+    person.types("be brief ");
+    // It is no file, so it was text.
+    person.app.dropped(whose.as_deref(), "/tmp/shop.txt", None);
+    assert!(
+        !person.screen().contains("shop.txt") && person.screen().marks("be brief"),
+        "{}",
+        person.screen()
+    );
+    person.ctrl('v');
+    let whose = asked(&mut person);
+    assert!(person.press(Code::Escape).marks("look at /tmp/shop.txt"), "{}", person.screen());
+    person.app.pasted(whose.as_deref(), "and use tabs".into());
+    assert!(!person.screen().contains("use tabs"), "{}", person.screen());
+    assert!(goes_to_agent(&mut person).marks("be brief and use tabs"), "{}", person.screen());
+    person.ctrl('v');
+    let whose = asked(&mut person);
+    person.app.pasted(whose.as_deref(), ", please".into());
+    assert!(person.screen().marks("be brief and use tabs, please"), "{}", person.screen());
 }
