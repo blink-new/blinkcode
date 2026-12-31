@@ -294,9 +294,9 @@ impl Start<'_> {
     }
 }
 
-/// `2 notes about your set-up · /doctor`
+/// `2 setup notes · /doctor`
 pub fn notes_in_words(count: usize) -> String {
-    format!("{} about your set-up · /doctor", format::plural(count, "note", "notes"))
+    format!("{} · /doctor", format::plural(count, "setup note", "setup notes"))
 }
 
 /// How to begin. In a narrow window the last line is missed the least.

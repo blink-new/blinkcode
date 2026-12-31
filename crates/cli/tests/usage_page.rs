@@ -35,7 +35,7 @@ fn ask(stage: &Stage, terminal: &Terminal) {
     stage.model.push(paid_in_credits("Hello."));
     say(terminal, "hi");
     terminal.wait_for("Hello.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
 /// F-0013, F-0642: how much is left, when it is new, how full the conversation is and what it cost, in what the person
@@ -120,8 +120,7 @@ async fn that_credits_pay_is_said_once_and_never_again() {
         let terminal = open(&stage, ASKS, &[]);
         say(&terminal, "hi");
         terminal.wait_for("Hello.").unwrap();
-        let screen =
-            terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
         assert_eq!(screen.contains("Paid from your plan credits · /usage"), is_first, "{screen}");
         assert_eq!(leave(terminal), 0);
     }
@@ -157,6 +156,6 @@ async fn a_session_that_goes_on_does_not_explain_prices() {
     terminal.wait_for("Hello.").unwrap();
     say(&terminal, "more");
     terminal.wait_for("Again.").unwrap();
-    let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     assert!(!screen.contains("lan credits") && !screen.contains("3.33"), "{screen}");
 }

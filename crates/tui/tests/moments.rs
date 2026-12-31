@@ -262,7 +262,7 @@ fn the_state_line_says_what_it_waits_for() {
     assert!(screen.contains("Trying again in 8s, 3 of 10    esc"), "{screen}");
     let words = |screen: &str| screen.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words(&screen).contains("(529). The fault is at the provider, not here"), "{screen}");
-    assert!(screen.contains("esc to stop    enter to try now"), "{screen}");
+    assert!(screen.contains("esc stop    enter retry now"), "{screen}");
     person.sent();
     let screen = person.press(Code::Enter);
     assert_eq!(person.sent(), [Command::RetryNow]);
@@ -302,7 +302,7 @@ fn the_state_line_names_what_isnt_the_model() {
         begins.into_iter().for_each(|event| person.sees(None, event));
         person.waits(43_000);
         let screen = person.screen();
-        assert!(screen.contains(&format!("{says}    43s    esc to stop")), "{says}: {screen}");
+        assert!(screen.contains(&format!("{says}    43s    esc stop")), "{says}: {screen}");
         assert!(!screen.contains("Nothing from the model"), "{says}: {screen}");
     }
 }
@@ -610,9 +610,9 @@ fn an_open_list_follows_what_it_lists() {
     let mut person = Person::new();
     person.app.set_servers(servers(json!("starting")));
     person.types("/mcp ");
-    assert!(person.press(Code::Down).marks("second   starts"), "{}", person.screen());
+    assert!(person.press(Code::Down).marks("second   starting"), "{}", person.screen());
     person.app.set_servers(servers(json!({"failed": "It ended"})));
-    assert!(person.screen().marks("second   doesn't work"), "{}", person.screen());
+    assert!(person.screen().marks("second   failed"), "{}", person.screen());
 
     let mut person = Person::new();
     person.types("/theme ");
@@ -631,11 +631,11 @@ fn models_that_come_late_show_without_another_key() {
     let model = |name: &str| blinkcode_tui::Choice { value: name.into(), ..blinkcode_tui::Choice::default() };
     let mut person = Person::new();
     let screen = person.types("/model dee");
-    assert!(screen.contains("Choose a model") && screen.contains("still coming"), "{screen}");
+    assert!(screen.contains("Choose a model") && screen.contains("Loading models"), "{screen}");
     assert!(!screen.contains("Nothing known fits"), "{screen}");
     person.app.set_models(vec![model("glm-5.4"), model("deepseek-v4.1")], false);
     let screen = person.screen();
-    assert!(screen.marks("deepseek-v4.1") && !screen.contains("still coming"), "{screen}");
+    assert!(screen.marks("deepseek-v4.1") && !screen.contains("Loading models"), "{screen}");
     person.press(Code::Escape);
     person.app.set_models(vec![model("deepseek-v4.1"), model("deepseek-v5")], false);
     assert!(!person.screen().contains("Choose a model"), "closed is closed: {}", person.screen());
@@ -648,14 +648,14 @@ fn an_answer_to_a_command_waits_for_whoever_asked() {
     person.turn_ends();
     person.types("/mcp nowhere");
     let answer = person.press(Code::Enter);
-    let said = "There are no servers here";
+    let said = "No servers configured";
     assert!(answer.contains(said), "{answer}");
     person.waits(600_000);
     assert!(person.screen().contains(said));
     assert!(!person.press(Code::Left).contains(said));
     // What nobody asked for goes by itself.
     person.press(Code::Char('x'));
-    assert!(person.press(Code::Escape).contains("esc again empties the prompt"));
+    assert!(person.press(Code::Escape).contains("esc again clear prompt"));
     person.waits(60_000);
     assert!(!person.screen().contains("esc again"));
 }

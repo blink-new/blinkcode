@@ -20,7 +20,7 @@ fn raw(terminal: &Terminal) -> String {
 }
 
 fn wait_for_the_end(terminal: &Terminal) {
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
 fn run(id: &str, command: &str) -> Reply {
@@ -181,7 +181,7 @@ async fn the_last_words_are_there_while_the_line_is_open() {
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
     let screen = terminal.wait_for("the very last words of it").unwrap();
-    assert!(screen.contains("esc to stop"), "it still waits\n{screen}");
+    assert!(screen.contains("esc stop"), "it still waits\n{screen}");
 }
 
 /// TUI-174, TUI-210: the terminal's own cursor stands where one writes, in every field. Magnifiers and

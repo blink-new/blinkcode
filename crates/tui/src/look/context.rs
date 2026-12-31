@@ -44,7 +44,7 @@ pub fn rows(context: &Context, meter: &Meter, folders: [&str; 2], is_busy: bool,
     let page = Page { folders, width, names: if width < 60 { NARROW_NAMES } else { NAMES } };
     let Some(report) = &context.report else {
         let mut out = page.how_full(meter.context, meter.window, None);
-        let words = if is_busy { "What fills it stands here after this step" } else { "…" };
+        let words = if is_busy { "Context appears after this step" } else { "…" };
         out.extend([Line::default(), Line::new(words, SOFT)]);
         return out;
     };
@@ -52,7 +52,7 @@ pub fn rows(context: &Context, meter: &Meter, folders: [&str; 2], is_busy: bool,
         return page.every_part(report);
     }
     let mut out = page.how_full(report.used, report.window, report.summary_at);
-    out.extend([Line::default(), Line::new("What fills it", TEXT.bold())]);
+    out.extend([Line::default(), Line::new("Context", TEXT.bold())]);
     out.extend(groups(report).iter().map(|group| page.group(group, report.used)));
     if !report.advice.is_empty() {
         out.push(Line::default());

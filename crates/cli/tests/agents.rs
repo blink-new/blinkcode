@@ -468,7 +468,7 @@ async fn agents_at_work_end_with_the_session_and_the_person_hears_it() {
     terminal.wait_for("They count.").unwrap();
     stage.until_asked(5).await;
     // While a turn runs, the same keys stop it.
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();

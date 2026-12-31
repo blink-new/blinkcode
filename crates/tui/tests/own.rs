@@ -113,7 +113,7 @@ fn nothing_in_a_command_is_hidden() {
     let mut person = Person::new();
     person.app.input(Input::Paste("!echo safe\u{200b}\u{202e}; rm x".into()));
     person.press(Code::Enter);
-    assert!(person.screen().contains("can't be seen"), "{}", person.screen());
+    assert!(person.screen().contains("Removed hidden characters"), "{}", person.screen());
     assert!(started(&mut person).is_empty());
     person.press(Code::Enter);
     assert_eq!(started(&mut person)[0].1, "echo safe; rm x");
@@ -132,7 +132,7 @@ fn a_prompt_that_comes_back_is_no_part_of_a_command() {
     let part = json!({"type": "text", "text": "delete the old tests"});
     person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]]}));
     let screen = person.screen();
-    assert!(screen.contains("!   git status") && screen.contains("is put aside"), "{screen}");
+    assert!(screen.contains("!   git status") && screen.contains("Saved the unsent message"), "{screen}");
     person.press(Code::Enter);
     assert_eq!(started(&mut person)[0].1, "git status");
     person.press(ctrl('s'));
@@ -172,7 +172,7 @@ fn its_output_stands_open_and_says_how_it_ended() {
     person.sees(None, json!({"type": "tool_output_delta", "call_id": "own1", "text": "one\ntwo\n"}));
     let screen = person.screen();
     assert!(screen.contains("Running     make test") && screen.contains("two"), "{screen}");
-    assert!(screen.contains("ctrl+b to background") && screen.contains("esc to stop"), "{screen}");
+    assert!(screen.contains("ctrl+b background") && screen.contains("esc stop"), "{screen}");
     ends(&mut person, "own1", "ended", Some(2), "one\ntwo\n[exit code 2]");
     let screen = person.screen();
     assert!(screen.contains("exit 2  1.2s") && screen.contains("two"), "{screen}");
@@ -307,7 +307,7 @@ fn in_the_view_of_an_agent_it_says_where_to_go() {
     person.press(ctrl('t'));
     person.press(Code::Enter);
     let screen = typed(&mut person, "!");
-    assert!(screen.contains("run in the main conversation"), "{screen}");
+    assert!(screen.contains("Run commands in the main conversation"), "{screen}");
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn a_program_for_a_whole_terminal_needs_a_second_enter() {
     let mut person = Person::new();
     typed(&mut person, "!less log");
     person.press(Code::Enter);
-    assert!(person.screen().contains("less needs a terminal to itself"));
+    assert!(person.screen().contains("less needs an interactive terminal"));
     assert!(started(&mut person).is_empty());
     person.press(Code::Enter);
     assert_eq!(started(&mut person).len(), 1);

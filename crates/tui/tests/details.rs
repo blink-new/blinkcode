@@ -83,15 +83,15 @@ fn a_question_names_the_file_with_its_folder() {
 fn the_clock_of_a_turn_rests_while_a_question_waits() {
     let mut person = Person::with_agents(0);
     person.waits(5_000);
-    assert!(line_with(&person.screen(), "esc to stop").contains(" 5s"));
+    assert!(line_with(&person.screen(), "esc stop").contains(" 5s"));
     person.asks(None, "p", "make");
     person.screen();
     person.waits(60_000);
     person.press(Code::Enter);
     let screen = person.screen();
-    assert!(line_with(&screen, "esc to stop").contains("Thinking    5s"), "{screen}");
+    assert!(line_with(&screen, "esc stop").contains("Thinking    5s"), "{screen}");
     person.waits(2_000);
-    assert!(line_with(&person.screen(), "esc to stop").contains(" 7s"));
+    assert!(line_with(&person.screen(), "esc stop").contains(" 7s"));
 }
 
 /// Code in what a reviewer says has its color, and no signs around it.
@@ -127,7 +127,7 @@ fn a_quiet_sign_leads_down_again() {
     person.sees(None, message("assistant", &long));
     // While it works, the row that says so says this too.
     let above = person.press(Code::PageUp);
-    assert!(above.contains("esc to the newest") && !above.contains("↓ end"), "{above}");
+    assert!(above.contains("esc jump to latest") && !above.contains("↓ end"), "{above}");
     person.press(Code::PageDown);
     person.sees(None, json!({"type": "turn_finished", "turn": 1, "outcome": "done", "duration_ms": 5}));
     let end = person.screen();
@@ -163,9 +163,7 @@ fn the_keys_fit_into_a_usual_window() {
         let page = person.types("?");
         assert_eq!(page.matches("Keys").count(), 1, "{page}");
         assert!(!page.contains("more ↓") && page.contains("more in /help"), "{page}");
-        for words in
-            ["enter        send", "read all of it", "change the mode", "alt+x twice  stop all agents"]
-        {
+        for words in ["enter        send", "show all", "change the mode", "alt+x twice  stop all agents"] {
             assert!(page.contains(words), "{words} at {size:?}: {page}");
         }
         let from = page.lines().position(|line| line.contains("enter        send"));

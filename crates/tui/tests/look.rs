@@ -116,7 +116,7 @@ fn trust_shows_what_would_run() {
         screen.text()
     };
     let shown = text(&mut app);
-    assert!(shown.marks("n") && shown.contains("/trust asks again"), "{shown}");
+    assert!(shown.marks("n") && shown.contains("Use /trust to review"), "{shown}");
     let (mut app, _) = open();
     app.input(key(Code::Up));
     app.set_time(10_100);
@@ -167,7 +167,7 @@ fn the_hooks_are_a_page() {
     let close = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let all = "Yours, ~/.claude/settings.json PreToolUse Edit|Write say a|b Stop say a|b not there The plugin x Stop say a|b";
     assert!(close.contains(all), "those of one file stand together: {text}");
-    assert!(!text.contains("What the model was told"), "{text}");
+    assert!(!text.contains("Additional context sent to the model"), "{text}");
 }
 
 /// After a turn that changed files too, no letter and no number does anything in an empty prompt but begin a word.
@@ -262,13 +262,13 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
     // What is known is shown at once, and that it isn't all.
     app.set_models(models(&["b/two", "c/three"]), true);
     let screen = shown(&mut app);
-    assert!(screen.marks("b/two") && screen.contains("are still coming"), "{screen}");
+    assert!(screen.marks("b/two") && screen.contains("Loading models"), "{screen}");
     // The mark stays on what somebody went to, wherever that is in the longer list.
     app.input(Input::Key(Key::new(Code::Down)));
     app.set_models(models(&["a/one", "c/three", "b/two", "d/four"]), false);
     let screen = shown(&mut app);
     assert!(screen.marks("c/three") && screen.contains("a/one"), "{screen}");
-    assert!(!screen.contains("are still coming"), "{screen}");
+    assert!(!screen.contains("Loading models"), "{screen}");
 }
 
 /// F-0593: Up right after the start, before the file with the earlier prompts was read.
@@ -372,10 +372,7 @@ mod several_agents {
         insta::assert_snapshot!(press(&mut app, Code::Char('t'), true));
         press(&mut app, Code::Down, false);
         let inside = press(&mut app, Code::Enter, false);
-        assert!(
-            inside.contains("I read invoices.rs") && inside.contains("Tell invoices something"),
-            "{inside}"
-        );
+        assert!(inside.contains("I read invoices.rs") && inside.contains("Message invoices"), "{inside}");
         for letter in "stop there".chars() {
             press(&mut app, Code::Char(letter), false);
         }
@@ -912,7 +909,7 @@ fn a_model_named_before_the_list_came_is_found() {
         let mut app = App::new(blinkcode_tui::Options::default());
         app.set_models(Vec::new(), true);
         typed(&mut app, "/model opus 5.6");
-        assert!(shown(&mut app, 120, 36).contains("are still coming"));
+        assert!(shown(&mut app, 120, 36).contains("Loading models"));
         then.iter().for_each(|code| press(&mut app, *code));
         assert_eq!(app.take_commands(), [], "nobody knows yet what is meant");
         app
@@ -1026,5 +1023,5 @@ fn agents_side_by_side() {
         app.draw(&mut Screen::new(120, 36));
         app.input(Input::Key(Key::new(Code::Char('3'))));
     };
-    assert!(screen_after("side", (120, 36), opened).contains("Tell Check the opening hours something"));
+    assert!(screen_after("side", (120, 36), opened).contains("Message Check the opening hours"));
 }

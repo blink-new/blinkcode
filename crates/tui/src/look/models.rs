@@ -156,7 +156,7 @@ impl Page<'_> {
         foot.extend((self.hidden > 0).then(|| {
             format!("Type to find {} other{}", self.hidden, if self.hidden == 1 { "" } else { "s" })
         }));
-        foot.extend(self.more_come.then(|| "The models of your account are still coming".to_owned()));
+        foot.extend(self.more_come.then(|| "Loading models for your account".to_owned()));
         put_row(screen, place, end, &Line::new(&text::shorten(&foot.join(GAP), place.width), SOFT));
     }
 

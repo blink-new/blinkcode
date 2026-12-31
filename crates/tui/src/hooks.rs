@@ -26,7 +26,7 @@ impl HookRow {
 /// All of them as Markdown, those of one file together.
 pub fn page(rows: &[HookRow]) -> String {
     if rows.is_empty() {
-        return "No hook runs in this session.\n".to_owned();
+        return "No hooks run in this session\n".to_owned();
     }
     let mut page = String::new();
     let mut files: Vec<&str> = Vec::new();

@@ -89,13 +89,13 @@ fn a_question_is_seen_from_everywhere() {
     let mut person = Person::with_agents(8);
     person.ctrl('t');
     person.types("agent 7");
-    assert!(person.press(Code::Enter).contains("Tell agent 7 something"));
+    assert!(person.press(Code::Enter).contains("Message agent 7"));
     person.asks(Some("a5"), "p", "make");
     assert!(person.screen().contains("agent 5: Run this command?"));
     person.waits(2_000);
     let screen = person.press(Code::Enter);
     assert_eq!(person.sent(), allowed("p"));
-    assert!(screen.contains("Tell agent 7 something"), "and back where one was:\n{screen}");
+    assert!(screen.contains("Message agent 7"), "and back where one was:\n{screen}");
 }
 
 /// AGENT-189: agents end all the time while somebody goes down the list.
@@ -112,7 +112,7 @@ fn the_marked_agent_stays_marked() {
         person.starts(&format!("new{n}"), &format!("late {n}"), "more");
     }
     let screen = person.press(Code::Enter);
-    assert!(screen.contains("Tell agent 11 something"), "{screen}");
+    assert!(screen.contains("Message agent 11"), "{screen}");
 }
 
 /// AGENT-190: each conversation keeps the place where it was read.
@@ -161,7 +161,7 @@ fn the_view_of_an_agent_shows_its_own_model_and_context() {
     assert!(agent.contains("small") && agent.contains("5% context"), "{agent}");
     assert!(!agent.contains("80%"), "{agent}");
     // Before its first word there is its task, and Esc has one meaning.
-    assert!(agent.contains("Task        part 1 of the work") && !agent.contains("esc to stop"), "{agent}");
+    assert!(agent.contains("Task        part 1 of the work") && !agent.contains("esc stop"), "{agent}");
 }
 
 /// AGENT-193
@@ -170,10 +170,10 @@ fn words_go_to_the_agent_on_screen_and_commands_of_the_main_one_do_not() {
     let mut person = Person::with_agents(7);
     person.ctrl('t');
     person.types("agent 7");
-    assert!(person.press(Code::Enter).contains("Tell agent 7 something"));
+    assert!(person.press(Code::Enter).contains("Message agent 7"));
     person.types("/compact");
     let screen = person.press(Code::Enter);
-    assert!(screen.contains("/compact is for the main conversation. esc goes there"), "{screen}");
+    assert!(screen.contains("Use /compact in the main conversation    esc back"), "{screen}");
     assert_eq!(person.sent(), []);
     person.ctrl('u');
     person.types("use tabs");
@@ -182,7 +182,7 @@ fn words_go_to_the_agent_on_screen_and_commands_of_the_main_one_do_not() {
     person.types("and spaces");
     person.sees(None, json!({"type": "agent_finished", "id": "a7", "ok": true, "summary": "x"}));
     let screen = person.press(Code::Enter);
-    assert!(screen.contains("This agent has ended") && screen.marks("and spaces"), "{screen}");
+    assert!(screen.contains("This agent has stopped") && screen.marks("and spaces"), "{screen}");
     assert_eq!(person.sent(), []);
 }
 
@@ -293,7 +293,7 @@ fn words_behind_an_enter_reach_the_agent_they_were_typed_for() {
     person.app.input(Input::Paste("agent 4\n".into()));
     let screen = person.screen();
     assert!(screen.contains("Filter  agent 4") && !screen.contains("agent 3 "), "{screen}");
-    assert!(person.press(Code::Enter).contains("Tell agent 4 something"));
+    assert!(person.press(Code::Enter).contains("Message agent 4"));
     assert!(person.press(Code::Escape).marks("my draft"));
 }
 

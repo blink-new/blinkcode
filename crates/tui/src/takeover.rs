@@ -46,7 +46,7 @@ pub fn rows(offer: &Takeover, selected: usize, armed: bool, now: u64, width: usi
     let price = offer.cost.map_or("price unknown".to_owned(), |cost| format::about(cost.usd));
     let mut reads = Line::new(&format!("{} tokens, {price}, to ", format::count(offer.tokens)), TEXT);
     reads.push(&text::exact(&offer.host), TEXT);
-    reads.push(" only after your yes", SOFT);
+    reads.push(" only after your approval", SOFT);
     fact("Reads", reads);
     if let Some(warning) = warning(offer) {
         fact("Careful", Line::new(&text::exact(&warning), WARN));
@@ -72,11 +72,11 @@ fn warning(offer: &Takeover) -> Option<String> {
     let agent = &offer.agent;
     match offer.still_open {
         Some(false) => None,
-        Some(true) => {
-            Some(format!("{agent} still has it open. Close it there first, or both change the same files"))
-        }
+        Some(true) => Some(format!(
+            "{agent} still has it open. Close it there first or both agents will edit the same files."
+        )),
         None => Some(format!(
-            "{agent} may still have it open, there is no telling. Close it there first, or both change the same files"
+            "{agent} may still have it open. Close it there first or both agents will edit the same files."
         )),
     }
 }
@@ -125,7 +125,7 @@ impl Shown {
             self.rows = (width, out);
         }
         let about = format!(
-            "What would be sent to {}, for {}: {} tokens. Nothing has been sent",
+            "What would be sent to {} for {} ({} tokens) · Nothing sent yet",
             self.text.host,
             self.text.model,
             format::count(self.text.tokens)
@@ -139,7 +139,7 @@ impl Shown {
         out.push(Line::default());
         let place = format!("{} to {} of {} lines", self.top + 1, last, self.rows.1.len());
         out.push(Line::new(
-            &text::shorten(&format!("{place}   ↑↓ page up, page down   esc goes back"), width),
+            &text::shorten(&format!("{place}   ↑↓ page up, page down   esc back"), width),
             SOFT,
         ));
         out

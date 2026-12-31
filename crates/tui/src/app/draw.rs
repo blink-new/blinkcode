@@ -464,7 +464,7 @@ impl App {
             screen.put(place.left + col + 1, top + row - skipped, place.right, &hint, SOFT.on(Paper::Field));
         }
         if self.has_covered_draft() && rows.len() == 1 {
-            const WAITS: &str = "Your draft waits, esc brings it back";
+            const WAITS: &str = "Draft saved    esc restore";
             let from = place.right.saturating_sub(2 + text::width(WAITS));
             let used = self.what_may_follow().map_or(0, |hint| text::width(&hint) + 1);
             if place.left + col + used + 3 < from {
@@ -520,9 +520,9 @@ impl App {
         let hint = if is_search {
             "Type to search"
         } else if self.draft.is_own() {
-            "A command of your own, outside the sandbox. esc goes back"
+            "Run a command outside the sandbox    esc back"
         } else if let Some(name) = &agent {
-            &format!("Tell {name} something, esc goes back")
+            &format!("Message {name}    esc back")
         } else if self.panel.is_some() {
             "Or ask for something else"
         } else if self.turn.is_some() {
@@ -536,9 +536,9 @@ impl App {
         let left = place.left + 1;
         let hint = text::shorten(hint, place.width.saturating_sub(1));
         let end = screen.put(left, row, place.right, &hint, SOFT.on(Paper::Field));
-        if let Some(at) = hint.find("esc goes back") {
+        if let Some(at) = hint.find("esc back") {
             let from = left + text::width(&hint[..at]);
-            let cols = from..from + "esc goes back".len();
+            let cols = from..from + "esc back".len();
             screen.areas.push(Area::new(row, cols, Hit::Key(Code::Escape.into())));
         }
         // On the first screen they have a row of their own.
@@ -672,7 +672,7 @@ impl App {
     }
 
     /// Somebody has scrolled up, so what is new comes below the window. While it works, the row that says so
-    /// has "esc to the newest".
+    /// has "esc jump to latest".
     fn draw_way_down(&self, screen: &mut Screen, place: &Place, bottom: usize) {
         const DOWN: &str = "↓ end";
         let is_said = self.turn.is_some() && self.shown_agent.is_none();
@@ -754,13 +754,13 @@ impl App {
         let mut end = screen.put_line(place.left, row, place.right, &line);
         let back = Key { ctrl: true, ..Key::new(Code::Char('b')) };
         let escape = match agent {
-            Some(_) => " goes back",
-            None if self.transcript.is_scrolled() => " to the newest",
-            None => " to stop",
+            Some(_) => " back",
+            None if self.transcript.is_scrolled() => " jump to latest",
+            None => " stop",
         };
         let more = match own {
-            Some(_) => Some(("ctrl+b", " to background", back)),
-            None => self.waits_to_retry().then(|| ("enter", " to try now", Code::Enter.into())),
+            Some(_) => Some(("ctrl+b", " background", back)),
+            None => self.waits_to_retry().then(|| ("enter", " retry now", Code::Enter.into())),
         };
         // Over the list of agents they do something else, and the last row says what.
         let keys = [("esc", escape, Code::Escape.into())].into_iter().chain(more);
