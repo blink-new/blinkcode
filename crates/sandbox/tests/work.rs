@@ -122,10 +122,17 @@ async fn gradle_builds_and_leaves_no_daemon() {
     // Java asks the system for the home folder, and not `HOME`.
     // SAFETY: nothing else runs in this process yet.
     unsafe { std::env::set_var("GRADLE_USER_HOME", &theirs) };
-    let done = ground.inside("gradle -q small && cat built && gradle --status").await.ok();
+    ground.inside("true").await.ok();
+    // Fetched since the session began.
+    let version = "gradle/wrapper/dists/gradle-8-bin/abc";
+    support::write(&ground.home.join(version).join("gradle-8-bin.zip.ok"), "");
+    let fetched = format!("ls $GRADLE_USER_HOME/{}", version.trim_start_matches("gradle/"));
+    let done =
+        ground.inside(&format!("{fetched} && gradle -q small && cat built && gradle --status")).await.ok();
+    assert!(done.contains("gradle-8-bin.zip.ok"), "{done}");
     assert!(done.contains("their settings") && done.contains("yes"), "{done}");
     assert!(done.contains("No Gradle daemons are running"), "{done}");
-    assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 2);
 }
 
 /// A server on localhost and a client that talks to it, as most tests of web programs do.

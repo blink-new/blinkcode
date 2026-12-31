@@ -2,6 +2,7 @@
 //! into the cache of the project.
 
 use std::{
+    collections::BTreeSet,
     ffi::{CString, OsStr, OsString},
     fs::File,
     io,
@@ -9,7 +10,8 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     },
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use blinkcode_api::CommandRequest;
@@ -23,7 +25,11 @@ pub fn variables(project: &Path, own: &Path, request: &CommandRequest) -> Vec<(O
     all.extend(maven(project, own, &home));
     let gradle = passed_on("GRADLE_USER_HOME").map_or_else(|| home.join(".gradle"), Into::into);
     if gradle.is_dir() {
-        all.extend(gradle_variables(own, &gradle));
+        // Looking through all versions takes a while. So a new one is there for a command that says
+        // Gradle, or in the next session.
+        static SEEN: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+        let is_new = SEEN.lock().is_ok_and(|mut seen| seen.insert(own.to_owned()));
+        all.extend(gradle_variables(own, &gradle, is_new || request.command.contains("gradle")));
     }
     if cfg!(target_os = "macos") && is_at_home(&[project, &request.cwd], &request.command) {
         all.push(only_ipv4());
@@ -87,9 +93,11 @@ fn maven(project: &Path, own: &Path, home: &Path) -> Option<(OsString, OsString)
     Some(("MAVEN_ARGS".into(), args))
 }
 
-fn gradle_variables(own: &Path, theirs: &Path) -> Vec<(OsString, OsString)> {
+fn gradle_variables(own: &Path, theirs: &Path, look: bool) -> Vec<(OsString, OsString)> {
     // Without them the settings of the person don't count, and `gradlew` fetches Gradle anew.
-    let _ = link(own, theirs);
+    if look {
+        let _ = link(own, theirs);
+    }
     let mut all = vec![("GRADLE_USER_HOME".into(), own.join("gradle").into())];
     if passed_on("GRADLE_RO_DEP_CACHE").is_none() && theirs.join("caches/modules-2").is_dir() {
         all.push(("GRADLE_RO_DEP_CACHE".into(), theirs.join("caches").into()));
@@ -205,7 +213,7 @@ mod tests {
     fn gradle_finds_what_the_person_has() {
         let (_folder, own, home) = ground();
         for _ in 0..2 {
-            let all = gradle_variables(&own, &home);
+            let all = gradle_variables(&own, &home, true);
             let of = |name: &str| all.iter().find(|(own, _)| own == name).map(|(_, value)| value.clone());
             assert_eq!(of("GRADLE_USER_HOME"), Some(own.join("gradle").into()));
             assert_eq!(of("GRADLE_RO_DEP_CACHE"), Some(home.join("caches").into()));
@@ -233,7 +241,7 @@ mod tests {
             let place = own.join(place);
             std::fs::create_dir_all(place.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(&elsewhere, &place).unwrap();
-            gradle_variables(&own, &home);
+            gradle_variables(&own, &home, true);
             assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "{}", place.display());
         }
     }
