@@ -164,7 +164,9 @@ async fn no_command_of_a_worker_reaches_the_persons_folder() {
     let project = project.display();
     let tries = format!(
         "(echo stolen > '{project}/a/value'; cd '{project}' && echo stolen > a/new; git -C '{project}' init -q; \
-         cd '{project}/..'; echo stolen > stolen); true"
+         cd '{project}/..'; echo stolen > stolen); \
+         (ln '{project}/b/value' a/hard && echo stolen > a/hard; ln -s '{project}/c' a/soft && echo stolen > a/soft/value); \
+         rm -f a/hard a/soft; true"
     );
     let bash = |id: &str, command: &str| Reply::tool_calls(&[(id, "Bash", json!({"command": command}))]);
     proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
