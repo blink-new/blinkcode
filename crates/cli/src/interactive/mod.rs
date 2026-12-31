@@ -51,7 +51,7 @@ use crate::{
     headless::{args::RunArgs, stdin::read_pipe},
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, Held, Live, Request, assemble, payer::Payer},
+    session::{Assembled, Failure, Held, Live, Request, assemble, look_for_new, payer::Payer},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -503,6 +503,7 @@ async fn relay(
                         if matches!(command, Command::Prompt { .. } | Command::RunOwn(_)) {
                             takeover.too_late();
                         }
+                        look_for_new(&now.started.client, &command).await;
                         now.started.session.send(command).await;
                     }
                 }

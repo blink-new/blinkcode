@@ -175,6 +175,7 @@ async fn an_interruption_has_its_own_exit_code() {
 #[tokio::test]
 async fn one_object_says_what_it_took() {
     let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 200_000), ("other/model", 200_000)]);
     let agent = json!({"poet": {"description": "Writes.", "prompt": "You write.", "model": "other/model"}});
     let task = json!({"description": "part", "prompt": "Write a line.", "subagent_type": "poet"});
     let write = json!({"file_path": stage.project.path().join("x"), "content": "x"});

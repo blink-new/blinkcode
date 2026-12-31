@@ -527,6 +527,15 @@ async fn effort_and_thinking_change_with_the_next_request() {
     };
     let stage = Stage::new([think("The first."), Reply::text("At once."), think("The third.")]).await;
     let glm = "zai/glm-5.4";
+    let row = |id: &str, levels: &[&str]| {
+        json!({"id": id, "type": "language", "context_window": 200_000, "supported_parameters": ["tools"],
+            "reasoning_options": [{"type": "effort", "values": levels}]})
+    };
+    let rows = [
+        row(glm, &["low", "high", "max"]),
+        row("deepseek/deepseek-v4.1-flash-1214", &["none", "low", "high", "max"]),
+    ];
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": rows})));
     let terminal = open(&stage, &["--model", glm], &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     // Text that follows Enter at once is a paste, so each command has to be gone first.

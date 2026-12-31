@@ -11,6 +11,7 @@ use std::{
 };
 
 use blinkcode_engine::Session;
+use blinkcode_models::Client;
 use blinkcode_protocol::{
     Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, Receipt, Role, Schedule, ToolCall,
     TurnOutcome, Usage, When,
@@ -136,6 +137,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         keep_running: false,
         background: handles.background,
         payer: handles.payer,
+        client: handles.client,
         session_id,
         start,
         live,
@@ -163,6 +165,7 @@ struct Run {
     background: Background,
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
+    client: Client,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
@@ -365,6 +368,7 @@ async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer)
         line["isReplay"] = json!(true);
         printer.line(line.to_string()).await;
     }
+    session::look_for_new(&run.client, &order.command).await;
     session.send(order.command).await;
 }
 

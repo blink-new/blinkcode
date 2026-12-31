@@ -56,6 +56,7 @@ pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 pub use live::{Live, said as problems};
 pub use own_providers::other_provider;
+pub use parts::look_for_new;
 use provider::connect;
 pub use rules::refuses;
 pub use walls::Held;
