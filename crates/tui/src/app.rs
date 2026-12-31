@@ -4,7 +4,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
+    Command, Decision, Effort, Event, EventBody, Keep, Part, PermissionMode, Receipt, RewindPlan, Takeover,
     event::TurnOutcome,
 };
 use serde::Deserialize;
@@ -41,6 +41,7 @@ use crate::{
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
+    secret::{Given, SecretCard},
     servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
@@ -179,6 +180,9 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    has_no_sandbox: bool,
+    /// The clipboard was asked for in the field of a secret. What it holds may go nowhere else.
+    is_secret_on_its_way: bool,
     look: Look,
     /// Themes from files, and what was read in each.
     themes: Vec<(ThemeFile, Result<Arc<OwnTheme>, String>)>,
@@ -314,6 +318,11 @@ pub enum Effect {
         name: String,
         order: ServerOrder,
     },
+    /// The answer to a request for a secret. `None` is a no. It goes to the session by a call.
+    GiveSecret {
+        request_id: String,
+        given: Option<(Given, Keep)>,
+    },
     /// Hand this picture to the terminal, for the characters that stand for it.
     ShowPicture(Small),
     /// Show these parts under the prompt from now on.
@@ -422,6 +431,8 @@ impl App {
             custom: Vec::new(),
             models: Vec::new(),
             held: HeldBack::default(),
+            has_no_sandbox: false,
+            is_secret_on_its_way: false,
             look: Look::default(),
             themes: Vec::new(),
             servers: Vec::new(),
@@ -504,6 +515,7 @@ impl App {
                 reason,
                 suggested_rule,
                 destructive,
+                secret,
             } => {
                 let agent = self.asker(event.agent_id);
                 self.notify("A permission is needed".to_owned());
@@ -517,6 +529,7 @@ impl App {
                     destructive,
                     may_free_edits: self.mode == PermissionMode::Default,
                     preview: None,
+                    secret,
                 });
             }
             // Whoever went on writing after `u` never meant undo.
@@ -538,6 +551,17 @@ impl App {
                 let agent = self.asker(event.agent_id);
                 self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
+            }
+            EventBody::SecretRequested { request_id, name, label, why, page, command, reach, keep } => {
+                let agent = self.asker(event.agent_id);
+                self.notify("A secret is needed".to_owned());
+                let card = SecretCard::new(request_id, agent, name, label, why, page, command, reach, keep);
+                self.questions.add(Pending::Secret(Box::new(card)));
+            }
+            EventBody::SecretAnswered { request_id, name, given } => {
+                self.questions.withdraw(&request_id);
+                let how = if given { "was given" } else { "was not given" };
+                self.transcript_of(event.agent_id.as_deref()).note(&format!("${name} {how}"), SOFT);
             }
             EventBody::PlanProposed { request_id, plan } => {
                 self.notify("A plan waits for your yes".to_owned());
@@ -871,6 +895,11 @@ impl App {
                 Dropped::Refused(why) => self.say(&why),
             }
         }
+    }
+
+    /// Commands run without walls. The status line says so for as long as the session lasts.
+    pub fn without_sandbox(&mut self) {
+        self.has_no_sandbox = true;
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.

@@ -42,7 +42,7 @@ use windows as system;
 
 use crate::{
     Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input, own,
-    shortcuts, small, theme::Wish,
+    secret::Given, shortcuts, small, theme::Wish,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -442,6 +442,12 @@ impl Window<'_> {
                     inbox.system(Message::Output { title, output });
                 });
             }
+            Effect::GiveSecret { request_id, given } => {
+                let given = given.map(|(Given(value), keep)| (value, keep));
+                if let Err(why) = session.host.give_secret(&request_id, given) {
+                    session.app.say(&why);
+                }
+            }
             Effect::ShowPicture(small) => {
                 self.has_pictures = true;
                 self.codes.extend(small.codes());
@@ -766,14 +772,13 @@ fn tell(session: &mut Session, message: Message) {
                 app.say(&said);
             }
         }
-        Message::Pasted(text) => {
-            app.input(Input::Paste(text));
-        }
+        Message::Pasted(text) => app.clipboard(text),
         Message::Commands(commands) => app.set_commands(commands),
         Message::StatusLine(text) => {
             app.set_status_line(&text);
         }
         Message::Servers(servers) => app.set_servers(servers),
+        Message::WithoutSandbox => app.without_sandbox(),
         Message::Session(reply) => app.session_replied(reply),
         Message::Status(more) => {
             app.show_status(&more);

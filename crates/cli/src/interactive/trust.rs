@@ -6,6 +6,8 @@ use std::{
 };
 
 use blinkcode_config::{Config, HeldBack, RunFile};
+use blinkcode_engine::{GivenSecret, Session};
+use blinkcode_protocol::{Keep, Secret};
 use blinkcode_tui::{self as tui, ServerOrder, Trusted};
 use serde_json::Value;
 use similar::TextDiff;
@@ -25,6 +27,7 @@ struct Held {
     servers: Option<Desk>,
     /// Rings when the settings were written from the screen.
     saved: Arc<Notify>,
+    session: Arc<Session>,
 }
 
 impl Waiting {
@@ -36,9 +39,10 @@ impl Waiting {
         start: Value,
         servers: Option<Desk>,
         saved: Arc<Notify>,
+        session: Arc<Session>,
     ) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        let held = Held { config, things, start, servers, saved };
+        let held = Held { config, things, start, servers, saved, session };
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
         shown
     }
@@ -56,6 +60,19 @@ impl Waiting {
         let desk = waiting.as_ref().and_then(|held| held.servers.clone());
         drop(waiting);
         desk.ok_or("There are no servers in this session")?.do_this(name, order)
+    }
+
+    /// Hands it to the session, which is the only one that ever has it.
+    pub fn give_secret(&self, request_id: &str, given: Option<(Secret, Keep)>) -> Result<(), String> {
+        let waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = &waiting.as_ref().ok_or("The session hasn't started yet")?.session;
+        let (given, wrong) = match given.map(|(value, keep)| GivenSecret::new(value, keep)) {
+            Some(Err(why)) => (None, Some(why)),
+            Some(Ok(given)) => (Some(given), None),
+            None => (None, None),
+        };
+        session.give_secret(request_id, given);
+        wrong.map_or(Ok(()), |why| Err(why.to_owned()))
     }
 
     /// The settings were written, and count at once.

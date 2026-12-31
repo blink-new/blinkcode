@@ -9,6 +9,7 @@ use std::{
 
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
+use blinkcode_protocol::{Keep, Secret};
 use blinkcode_store::{ListQuery, LiveList, LiveSession, SearchQuery, SessionState, SessionSummary, Store};
 use blinkcode_tui::{
     Beside, Choice, Group, Host, ServerOrder, SessionReply, SessionWish, Since, ThemeFile, Trusted, Who,
@@ -154,6 +155,10 @@ impl Host for Folder {
 
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
+    }
+
+    fn give_secret(&self, request_id: &str, given: Option<(Secret, Keep)>) -> Result<(), String> {
+        self.waiting.give_secret(request_id, given)
     }
 
     fn save_line(&self, parts: &[String]) -> Result<(), String> {

@@ -14,5 +14,5 @@ pub use command::{
 };
 pub use files::{FileChange, FileJournal};
 pub use model::{ModelClient, ModelError, ModelStream};
-pub use session::{AgentRequest, Isolation, SessionHost};
-pub use tool::{Tool, ToolContext, ToolError, ToolOutput};
+pub use session::{AgentRequest, Isolation, SecretWish, SessionHost};
+pub use tool::{SecretWant, Tool, ToolContext, ToolError, ToolOutput};

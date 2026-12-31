@@ -36,6 +36,7 @@ use crate::{
     record::{server_of, words_in},
     retry::{Failures, Next, random, wait},
     review::{self, Material, REVIEW, ReviewWhen},
+    secrets::hide_in,
     unseen,
 };
 
@@ -724,7 +725,11 @@ impl Agent {
         Some(request)
     }
 
-    pub fn add(&mut self, message: Message) {
+    pub fn add(&mut self, mut message: Message) {
+        // Files the person named, their own words and notes. Everything else was searched before.
+        if self.host.shared.masker.knows_of_commands() {
+            hide_in(&mut message, &self.host.shared.masker);
+        }
         let number = self.host.record(EventBody::MessageAdded { message: message.clone() });
         self.history.push(message, Some(number));
     }
@@ -946,6 +951,9 @@ impl Agent {
         }
         if let Some(text) = lock(&self.host.stopped).take() {
             return Step::Stop(Stop::Hook(text));
+        }
+        if let Some(message) = self.host.shared.secrets.why_it_ends() {
+            return Step::Stop(Stop::Failed { kind: ErrorKind::BadRequest, message, url: None });
         }
         tries.held = 0;
         tries.unreadable = if done.all_unreadable { tries.unreadable + 1 } else { 0 };

@@ -34,6 +34,8 @@ const END: Duration = Duration::from_secs(5);
 /// The offer, from looking for it to the answer.
 pub struct Takeover {
     args: RunArgs,
+    /// The front end has a field in which nobody sees what is typed.
+    can_hide: bool,
     pub store: Option<Store>,
     looking: Option<JoinHandle<Option<Offered>>>,
     offered: Option<Offered>,
@@ -55,7 +57,7 @@ struct Ready {
 
 impl Takeover {
     /// Starts looking, away from the screen. Somebody who came with a task isn't asked.
-    pub fn look_for(args: &RunArgs, has_task: bool, started: &Started) -> Self {
+    pub fn look_for(args: &RunArgs, has_task: bool, can_hide: bool, started: &Started) -> Self {
         let store = Store::open(&started.config.paths().data).ok();
         let looks = store.clone().filter(|_| !has_task && !args.no_session_persistence);
         let looking = looks.map(|store| {
@@ -68,7 +70,7 @@ impl Takeover {
                 Some(Offered { from, card, ready: None })
             })
         });
-        Self { args: args.clone(), store, looking, offered: None }
+        Self { args: args.clone(), can_hide, store, looking, offered: None }
     }
 
     /// The card, once. Never returns when there is nothing to offer. Can be dropped and called
@@ -118,14 +120,17 @@ impl Takeover {
 
     /// Shows the first request, word for word.
     pub async fn show(&mut self, id: &str, inbox: &Inbox) {
-        let request = match self.make_ready(id).await {
-            Ok(Some(offered)) => match &offered.ready {
-                Some(ready) => ready.started.session.would_send(words(&offered.from)).await,
-                None => None,
-            }
-            .map(|request| (request, offered.card.host.clone())),
+        let ready = match self.make_ready(id).await {
+            Ok(Some(offered)) => offered.ready.as_ref().map(|ready| {
+                let session = Arc::clone(&ready.started.session);
+                (session, words(&offered.from), offered.card.host.clone())
+            }),
             Ok(None) => return,
             Err(problem) => return say(inbox, problem),
+        };
+        let request = match ready {
+            Some((session, words, host)) => session.would_send(words).await.map(|request| (request, host)),
+            None => None,
         };
         let Some((request, host)) = request else {
             return say(inbox, "What would be sent can't be shown now, so nothing is sent.".into());
@@ -184,7 +189,7 @@ impl Takeover {
                 fork_session: false,
                 ..self.args.clone()
             };
-            let started = start(&args).await.map_err(|failure| failed(&failure.message))?;
+            let started = start(&args, self.can_hide).await.map_err(|failure| failed(&failure.message))?;
             offered.ready = Some(Ready { started, is_new });
         }
         Ok(self.offered.as_ref())

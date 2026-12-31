@@ -1,5 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
+use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::Receiver;
 
@@ -7,6 +8,20 @@ use tokio::sync::mpsc::Receiver;
 #[async_trait::async_trait]
 pub trait CommandRunner: Send + Sync {
     async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError>;
+
+    /// The same for a command that gets secrets of the person as variables. They are kept apart from
+    /// the request, so that whoever passes it on, prints it or saves it never has them. A runner
+    /// that doesn't know of them starts nothing.
+    async fn start_with_secrets(
+        &self,
+        request: CommandRequest,
+        secrets: Vec<(String, Secret)>,
+    ) -> Result<Box<dyn RunningCommand>, CommandError> {
+        if secrets.is_empty() {
+            return self.start(request).await;
+        }
+        Err(CommandError::Start("a command can't get a secret here".into()))
+    }
 
     /// Whether this machine can enforce a confinement. When it can't, a command that needs
     /// one is asked about, and never run without it in silence.
@@ -31,10 +46,25 @@ pub struct CommandRequest {
 pub enum Confinement {
     /// The person, or a rule they wrote, let this run freely.
     None,
+    ///
+    /// All paths are absolute, and none is a pattern. Of two that fit the more exact one counts,
+    /// except for `read_only`. For the same path hidden beats everything.
     Sandbox {
         writable: Vec<PathBuf>,
+        /// Beats `writable`, also where that names a place inside. What doesn't exist can't be
+        /// made either.
+        #[serde(default)]
+        read_only: Vec<PathBuf>,
         /// Hidden, also from reading: keys, other people's logins, our own sign-in.
         unreadable: Vec<PathBuf>,
+        /// Places that the sandbox hides by itself, or some in them, which may be read all the
+        /// same.
+        #[serde(default)]
+        readable: Vec<PathBuf>,
+        /// Sockets of programs outside that the command may talk to. Whoever listens there acts
+        /// without a sandbox.
+        #[serde(default)]
+        unix_sockets: Vec<PathBuf>,
         network: bool,
     },
 }

@@ -1,5 +1,6 @@
 //! Commands: running them, keeping them going in the background, and telling the model.
 
+mod beside;
 mod clean;
 mod output;
 mod running;
@@ -12,8 +13,8 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandRequest, Confinement, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_api::{CommandRequest, Confinement, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_protocol::{Access, Masker, ToolSpec};
 use output::Output;
 use regex::Regex;
 pub use running::Shells;
@@ -63,6 +64,8 @@ struct Args {
     #[serde(default)]
     tty: bool,
     unconfined_reason: Option<String>,
+    #[serde(default)]
+    secrets: Vec<String>,
 }
 
 impl Bash {
@@ -85,6 +88,8 @@ impl Bash {
                     "wake_on": {"type": "string"},
                     "tty": {"type": "boolean"},
                     "unconfined_reason": {"type": "string"},
+                    // `RequestSecret` tells about it.
+                    "secrets": quiet(json!({"type": "array", "items": {"type": "string"}})),
                     "wake_after": quiet(json!({"type": "number", "minimum": 0})),
                 }),
                 &["command"],
@@ -105,6 +110,9 @@ impl Bash {
         }
         if args.command.len() > LONGEST_COMMAND {
             return wrong("`command` is too long. Put it into a file with Write and run that");
+        }
+        if let Some(problem) = args.secrets.iter().find_map(|name| crate::secret::name_problem(name)) {
+            return wrong(&problem.replace("`name`", "A name in `secrets`"));
         }
         Ok(args)
     }
@@ -138,6 +146,14 @@ impl Tool for Bash {
             cwd: self.shared.folder(context),
             unconfined_reason: args.unconfined_reason.filter(|reason| !reason.trim().is_empty()),
         })
+    }
+
+    fn secrets(&self, input: &Value) -> Option<SecretWant> {
+        let names = input["secrets"].as_array()?.iter().filter_map(|name| name.as_str().map(str::to_owned));
+        let mut names: Vec<String> = names.collect();
+        names.sort();
+        names.dedup();
+        (!names.is_empty()).then_some(SecretWant { names, has_them: false })
     }
 
     fn title(&self, input: &Value) -> String {
@@ -225,8 +241,30 @@ impl Bash {
         // The sandbox opens only folders that are there.
         let _ = std::fs::create_dir_all(&options.output_folder);
         let file = options.output_folder.join(format!("{id}.txt"));
-        // A pipe to us breaks when we end. What must outlive us writes to a file.
-        let outlives = shells.keep_running && args.run_in_background && !args.tty;
+        let is_confined = context.confinement != Confinement::None;
+        let mut lost = Vec::new();
+        if !is_confined {
+            let of_project = options.variables.of_project.iter().map(|(name, _)| name.clone());
+            lost.extend(of_project.chain(context.session.lost_outside()));
+            lost.sort();
+            lost.dedup();
+        }
+        let has_secret = !args.secrets.is_empty();
+        let Some(place) = shells.beside.enter(has_secret, beside::can_look(is_confined)) else {
+            return Err(self.not_beside(has_secret));
+        };
+        let secrets = context.session.take_secrets(&context.call_id);
+        if let Some(name) = args.secrets.iter().find(|name| !secrets.iter().any(|(given, _)| given == *name))
+        {
+            return Err(ToolError::Failed(format!("The secret {name} isn't there, so nothing was run.")));
+        }
+        // What it gets is hidden whatever its length, and what the session knows as everywhere.
+        let own = (!secrets.is_empty()).then(|| Masker::of_command(secrets.iter().map(|(_, value)| value)));
+        let hidden = own.into_iter().chain([context.session.masker()]).collect();
+        // A pipe to us breaks when we end. What must outlive us writes to a file, by itself: with a
+        // secret it could write that, so such a command ends with us.
+        let keep_running = shells.keep_running && secrets.is_empty();
+        let outlives = keep_running && args.run_in_background && !args.tty;
         let log = if outlives { self.own_log(&id, &context.confinement)? } else { None };
         let mark = format!("7773;{:016x};", random());
         let request = CommandRequest {
@@ -237,27 +275,51 @@ impl Bash {
                 .iter()
                 .filter(|_| !args.tty)
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .chain(options.variables.own.iter().cloned())
+                .chain(is_confined.then_some(&options.variables.of_project).into_iter().flatten().cloned())
                 .collect(),
             confinement: context.confinement.clone(),
             terminal: args.tty.then_some((40, 120)),
         };
-        let command =
-            context.commands.start(request).await.map_err(|error| ToolError::Failed(error.to_string()))?;
+        let names = secrets.iter().map(|(name, _)| name.clone()).collect();
+        let command = context.commands.start_with_secrets(request, secrets).await;
+        let command = command.map_err(|error| ToolError::Failed(error.to_string()))?;
         let start = Start {
             id,
             command: args.command.clone(),
             terminal: args.tty,
-            output: Output::new(options.output_limit, file),
+            output: Output::new(options.output_limit, file, Arc::clone(&options.room)),
             live: Some(context.live.clone()),
             folder_mark: mark.into_bytes(),
             log: log.map(|(_, file)| file),
-            is_confined: context.confinement != Confinement::None,
+            is_confined,
+            lost,
             limit: options.background_limit,
-            keep_running: shells.keep_running,
+            keep_running,
+            secrets: names,
+            hidden,
+            place,
         };
         let running = Running::start(command, start, shells.token());
         shells.keep(Arc::clone(&running));
         Ok(running)
+    }
+
+    /// Why a command can't run beside those that run already.
+    fn not_beside(&self, has_secret: bool) -> ToolError {
+        let shells = &self.shared.shells;
+        let running = list(shells);
+        ToolError::Failed(if has_secret {
+            format!(
+                "Another command runs that could read the secret from this one. Nothing was run. {running} Wait \
+                 until it has ended, or stop it with KillShell."
+            )
+        } else {
+            format!(
+                "A command with a secret runs, and this one could read it there. Nothing was run. {running} Wait \
+                 until it has ended, or stop it with KillShell. Two that need each other can be one command."
+            )
+        })
     }
 
     /// A new file only the person can read, in the folder of the outputs. When the command may not
@@ -406,7 +468,12 @@ fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement
 }
 
 /// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
-fn output(text: String, code: Option<i32>, running: &Running) -> ToolOutput {
+fn output(mut text: String, code: Option<i32>, running: &Running) -> ToolOutput {
+    if !running.lost.is_empty() {
+        let names = running.lost.join(", ");
+        let note = format!("[not set outside the sandbox, because a file of the project sets it: {names}]");
+        text = join(&text, &note);
+    }
     let display = json!({
         "kind": "command",
         "shell_id": running.id,
@@ -559,6 +626,12 @@ impl Tool for BashOutput {
         })
     }
 
+    fn secrets(&self, input: &Value) -> Option<SecretWant> {
+        input["input"].as_str()?;
+        let names = self.shared.shells.get(input["shell_id"].as_str()?)?.secrets.clone();
+        (!names.is_empty()).then_some(SecretWant { names, has_them: true })
+    }
+
     fn title(&self, input: &Value) -> String {
         match input["input"].as_str() {
             Some(_) => format!("{} ← {}", shown(input, "shell_id"), shown(input, "input")),
@@ -598,7 +671,8 @@ impl Tool for BashOutput {
         let (fresh, cut) = running.take_fresh();
         let options = &self.shared.options;
         let part = format!("{}-{:08x}.txt", running.id, random() as u32);
-        let mut shown = Output::new(options.output_limit, options.output_folder.join(part));
+        let mut shown =
+            Output::new(options.output_limit, options.output_folder.join(part), Arc::clone(&options.room));
         for line in fresh.lines().filter(|line| filter.as_ref().is_none_or(|filter| filter.is_match(line))) {
             shown.line(line);
         }

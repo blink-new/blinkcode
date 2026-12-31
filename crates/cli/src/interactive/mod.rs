@@ -43,7 +43,7 @@ use crate::{
     headless::{args::RunArgs, stdin::read_pipe},
     out,
     servers::Servers,
-    session::{Assembled, Failure, Live, Request, assemble},
+    session::{Assembled, Failure, Held, Live, Request, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -111,6 +111,7 @@ pub fn run(args: RunArgs, screen: &ScreenArgs) -> Exit {
         runtime: runtime.handle().clone(),
         args,
         still: screen.no_motion,
+        is_plain,
         wanted,
         tasks: Vec::new(),
         open: Vec::new(),
@@ -159,6 +160,8 @@ struct Window {
     /// As the program was started.
     args: RunArgs,
     still: bool,
+    /// In plain lines nobody can type unseen.
+    is_plain: bool,
     wanted: Wanted,
     /// Every session that was opened, in this order.
     tasks: Vec<JoinHandle<Over>>,
@@ -204,7 +207,7 @@ impl Window {
         }
         // What another agent left behind is offered once, when the program starts with nothing to do.
         let has_task = !self.tasks.is_empty() || args.prompt.is_some();
-        self.tasks.push(self.runtime.spawn(relay(args, waiting, has_task, inbox, received)));
+        self.tasks.push(self.runtime.spawn(relay(args, waiting, has_task, !self.is_plain, inbox, received)));
         let send = move |command: Command| {
             // Full means that nothing has been taken for a long time, and the screen shows that.
             let _ = commands.try_send(command);
@@ -254,6 +257,8 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     commands: Vec<CustomCommand>,
     servers: Option<Servers>,
+    /// What keeps the commands of the model apart. Finding out takes a moment.
+    held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
     /// The first line of the session, with what it has at hand.
     start: Value,
     /// What the person's own status line is told, and the settings that name its command.
@@ -265,7 +270,7 @@ struct Started {
     _scratch: Option<TempDir>,
 }
 
-async fn start(args: &RunArgs) -> Result<Started, Failure> {
+async fn start(args: &RunArgs, can_hide: bool) -> Result<Started, Failure> {
     let Assembled {
         session,
         session_id,
@@ -280,7 +285,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         skills,
         handles,
         ..
-    } = assemble(Request { args, attended: true, has_screen: true }).await?;
+    } = assemble(Request { args, attended: true, has_screen: true, can_hide }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -309,6 +314,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         held,
         commands: commands::of(skills),
         servers: handles.servers,
+        held_by: handles.held_by,
         start,
         facts,
         config,
@@ -341,10 +347,11 @@ async fn relay(
     args: RunArgs,
     waiting: Waiting,
     has_task: bool,
+    can_hide: bool,
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let mut now = match start(&args).await {
+    let mut now = match start(&args, can_hide).await {
         Ok(started) => Current::show(started, &inbox, &waiting),
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
@@ -354,7 +361,7 @@ async fn relay(
             return Over { exit, again: None };
         }
     };
-    let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
+    let mut takeover = Takeover::look_for(&args, has_task || now.was_used, can_hide, &now.started);
     let mut is_leaving = false;
     loop {
         tokio::select! {
@@ -424,13 +431,29 @@ impl Current {
         }
         before.into_iter().for_each(|event| inbox.send(event));
         inbox.commands(std::mem::take(&mut started.commands));
+        if let Some(held_by) = started.held_by.take() {
+            let unheld = inbox.clone();
+            tokio::task::spawn_blocking(move || {
+                // Whatever the mode is now: another one is one key away.
+                if held_by() != Held::Sandbox {
+                    unheld.without_sandbox();
+                }
+            });
+        }
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();
         let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));
         let saved = Arc::new(Notify::new());
         let (tell, told) = watch::channel(started.facts.clone());
         tokio::spawn(own_line::keep(Arc::clone(&started.live), Arc::clone(&saved), told, inbox.clone()));
-        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone(), desk, saved));
+        inbox.hold(waiting.hold(
+            started.config.clone(),
+            held,
+            started.start.clone(),
+            desk,
+            saved,
+            Arc::clone(&started.session),
+        ));
         Self { started, was_used, tell }
     }
 }

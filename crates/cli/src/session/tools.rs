@@ -7,12 +7,19 @@ use blinkcode_config::Config;
 use blinkcode_engine::PersonShell;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
-use super::{Draft, Ground, Notes, notes};
-use crate::headless::args::RunArgs;
+use super::{Draft, Ground, extensions, notes, outputs, secrets};
 
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
-const LATER: [&str; 7] =
-    [notes::NAME, "NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
+const LATER: [&str; 8] = [
+    notes::NAME,
+    "NotebookEdit",
+    "BashOutput",
+    "KillShell",
+    "WebFetch",
+    "WebSearch",
+    "ExitPlanMode",
+    "RequestSecret",
+];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
 
@@ -24,6 +31,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
+    draft.tools.room = outputs::room(&config.paths().data);
+    draft.tools.variables = extensions::variables(config, &ground.notes);
     let mut options = draft.tools.clone();
     options.edit_form = match ground.profile().edit {
         blinkcode_models::EditForm::Replace => EditForm::Replace,
@@ -39,7 +48,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let has_skills = !ground.found.skill_list(0).0.is_empty();
     let has_servers = draft.parts.servers.is_some();
     (draft.parts.tools, draft.parts.later_tools) =
-        choose_tools(ground.cli, config, tools, ground.attended, has_skills, has_servers, &ground.notes);
+        choose_tools(ground, config, tools, has_skills, has_servers);
 }
 
 type Tools = Vec<Arc<dyn Tool>>;
@@ -54,19 +63,19 @@ fn person_shell(tools: &Tools, runner: impl CommandRunner + 'static) -> Option<P
 /// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
 /// and those are all sent.
 fn choose_tools(
-    cli: &RunArgs,
+    ground: &Ground<'_>,
     config: &Config,
     mut tools: Tools,
-    attended: bool,
     has_skills: bool,
     has_servers: bool,
-    notes: &Notes,
 ) -> (Tools, Tools) {
+    let Ground { cli, attended, can_hide, notes, .. } = ground;
     let denied = &config.settings().permissions.deny;
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
-        (attended || name != "AskUserQuestion")
+        (*attended || name != "AskUserQuestion")
             && (has_skills || name != "Skill")
+            && (secrets::may_ask(&cli.secrets, *attended, *can_hide) || name != "RequestSecret")
             && !denied.iter().any(|rule| rule == name)
     });
     let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {

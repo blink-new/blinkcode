@@ -16,11 +16,13 @@ mod ground;
 mod live;
 mod notes;
 pub mod offered;
+mod outputs;
 mod parts;
 mod prompt;
 mod provider;
 mod rules;
 mod saved;
+mod secrets;
 mod servers;
 mod settings;
 mod setup;
@@ -45,6 +47,8 @@ pub use facts::{brings_filters, run_git};
 use ground::Ground;
 pub use live::Live;
 use provider::{connect, other_provider};
+pub use secrets::take_from_environment;
+pub use walls::Held;
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -95,6 +99,8 @@ pub struct Request<'a> {
     pub attended: bool,
     /// Without a screen, notes go to standard error at once.
     pub has_screen: bool,
+    /// The front end has a field in which nobody sees what is typed.
+    pub can_hide: bool,
 }
 
 pub struct Assembled {

@@ -13,6 +13,7 @@ use std::{
 };
 
 use blinkcode_api::{CommandOutput, RunningCommand, SessionHost};
+use blinkcode_protocol::{MaskStream, Masker};
 use regex::Regex;
 use tokio::{
     sync::{mpsc, watch},
@@ -21,6 +22,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    beside::{Beside, Place},
     clean::{Cleaner, Found},
     output::Output,
 };
@@ -72,6 +74,9 @@ pub struct Running {
     /// A person, or the model, can type into it.
     pub terminal: bool,
     pub is_confined: bool,
+    pub lost: Vec<String>,
+    /// The names of those it has.
+    pub secrets: Vec<String>,
     pub started: Instant,
     phase: watch::Sender<Phase>,
     /// Counts output, so that a reader can wait for more.
@@ -108,8 +113,14 @@ pub struct Start {
     /// The command writes here instead of to us, so that it can outlive us.
     pub log: Option<File>,
     pub is_confined: bool,
+    /// Variables it would have had in the sandbox.
+    pub lost: Vec<String>,
     pub limit: Option<Duration>,
     pub keep_running: bool,
+    pub secrets: Vec<String>,
+    /// Takes them out of all it prints, before anything is shown or saved.
+    pub hidden: Vec<Masker>,
+    pub place: Place,
 }
 
 /// Keep fresh text for a reader small: what is older is in the file.
@@ -123,6 +134,8 @@ impl Running {
             command: start.command,
             terminal: start.terminal,
             is_confined: start.is_confined,
+            lost: start.lost,
+            secrets: start.secrets,
             started: Instant::now(),
             phase: watch::Sender::new(Phase::Running),
             heard: watch::Sender::new(0),
@@ -135,6 +148,7 @@ impl Running {
             running: Arc::clone(&running),
             command: Some(command),
             cleaner: Cleaner::default(),
+            hidden: start.hidden.iter().map(Masker::stream).collect(),
             live: start.live,
             live_text: String::new(),
             folder_mark: start.folder_mark,
@@ -144,6 +158,7 @@ impl Running {
             log: start.log,
             limit: start.limit,
             keep_running: start.keep_running,
+            place: Some(start.place),
         };
         tokio::spawn(driver.drive(input_of));
         running
@@ -270,11 +285,28 @@ impl Drop for Watching {
     }
 }
 
+fn hide(hidden: &mut MaskStream, item: &mut Found) {
+    match item {
+        Found::Line(line) => *line = hide_line(hidden, line),
+        Found::Piece(piece) => *piece = hidden.push(piece),
+        // Of these only the folder it ended in is read, see `hear`.
+        Found::Command(_) => {}
+    }
+}
+
+fn hide_line(hidden: &mut MaskStream, line: &str) -> String {
+    let fresh = hidden.masker().stream();
+    let start = hidden.push(line);
+    start + &std::mem::replace(hidden, fresh).finish()
+}
+
 struct Driver {
     running: Arc<Running>,
     /// Gone when it has ended.
     command: Option<Box<dyn RunningCommand>>,
     cleaner: Cleaner,
+    /// Goes over each line before anybody has it. Lines are apart from each other.
+    hidden: Vec<MaskStream>,
     live: Option<mpsc::UnboundedSender<String>>,
     live_text: String,
     folder_mark: Vec<u8>,
@@ -285,6 +317,8 @@ struct Driver {
     log: Option<File>,
     limit: Option<Duration>,
     keep_running: bool,
+    /// Among the commands that run.
+    place: Option<Place>,
 }
 
 impl Drop for Driver {
@@ -349,7 +383,7 @@ impl Driver {
             self.settle();
         }
         // Before anyone hears of the end: whoever does may ask for the port or the lock.
-        drop(self.command.take());
+        drop((self.command.take(), self.place.take()));
         let told = {
             let facts = lock(&self.running.facts);
             self.running.phase.send_replace(Phase::Ended(code));
@@ -438,6 +472,9 @@ impl Driver {
     fn hear(&mut self, bytes: &[u8]) {
         let mut found = Vec::new();
         self.cleaner.push(bytes, &mut found);
+        for hidden in self.hidden.iter_mut().filter(|hidden| hidden.masker().knows_of_commands()) {
+            found.iter_mut().for_each(|item| hide(hidden, item));
+        }
         let mut output = lock(&self.running.output);
         let mut facts = lock(&self.running.facts);
         for item in found {
@@ -458,12 +495,21 @@ impl Driver {
                 }
                 Found::Command(body) => {
                     if let Some(path) = body.strip_prefix(&*self.folder_mark) {
-                        facts.folder = Some(PathBuf::from(String::from_utf8_lossy(path).into_owned()));
+                        let path = String::from_utf8_lossy(path);
+                        // A folder can have a secret for its name, and then nobody follows there.
+                        let is_plain = |hidden: &MaskStream| hidden.masker().mask(&path) == path;
+                        if self.hidden.iter().all(is_plain) {
+                            facts.folder = Some(PathBuf::from(path.into_owned()));
+                        }
                     }
                 }
             }
         }
         facts.open_line = self.cleaner.open_line();
+        for hidden in self.hidden.iter().filter(|hidden| hidden.masker().knows_of_commands()) {
+            // What may be the beginning of a secret is left out until more of it is there.
+            facts.open_line = hidden.clone().push(&facts.open_line);
+        }
         facts.last_output = Some(Instant::now());
         drop((output, facts));
         self.running.heard.send_modify(|count| *count += 1);
@@ -475,7 +521,10 @@ impl Driver {
 
     fn settle(&mut self) {
         self.follow_file();
-        if let Some(line) = self.cleaner.finish() {
+        if let Some(mut line) = self.cleaner.finish() {
+            for hidden in self.hidden.iter_mut().filter(|hidden| hidden.masker().knows_of_commands()) {
+                line = hide_line(hidden, &line);
+            }
             let mut facts = lock(&self.running.facts);
             facts.open_line.clear();
             lock(&self.running.output).line(&line);
@@ -607,6 +656,7 @@ pub struct Shells {
     next: OnceLock<AtomicU64>,
     stop: CancellationToken,
     pub keep_running: bool,
+    pub beside: Beside,
 }
 
 impl Drop for Shells {
@@ -619,7 +669,13 @@ impl Drop for Shells {
 
 impl Shells {
     pub fn new(keep_running: bool) -> Self {
-        Self { all: Mutex::default(), next: OnceLock::new(), stop: CancellationToken::new(), keep_running }
+        Self {
+            all: Mutex::default(),
+            next: OnceLock::new(),
+            stop: CancellationToken::new(),
+            keep_running,
+            beside: Beside::default(),
+        }
     }
 
     pub fn token(&self) -> CancellationToken {

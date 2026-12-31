@@ -123,7 +123,13 @@ impl App {
         let (mut effort_name, mut agents_at) = (String::new(), None);
         let (sessions, sessions_style) = self.sessions_in_short().unwrap_or_default();
         let mut sessions_at = None;
-        let parts = [("", effort, SOFT, 0), ("   ", agents, TEXT, 1), ("   ", sessions, sessions_style, 2)];
+        let walls = if self.has_no_sandbox { "no sandbox".to_owned() } else { String::new() };
+        let parts = [
+            ("", effort, SOFT, 0),
+            ("   ", walls, SOFT, 3),
+            ("   ", agents, TEXT, 1),
+            ("   ", sessions, sessions_style, 2),
+        ];
         for (gap, words, style, which) in parts {
             if words.is_empty() || left.width() + gap.len() + words.len() > most {
                 continue;
@@ -134,7 +140,8 @@ impl App {
             match which {
                 0 => effort_name = words,
                 1 => agents_at = Some(from..left.width()),
-                _ => sessions_at = Some(from..left.width()),
+                2 => sessions_at = Some(from..left.width()),
+                _ => {}
             }
         }
         let room = place.width.saturating_sub(left.width() + 3);

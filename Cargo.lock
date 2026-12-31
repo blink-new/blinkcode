@@ -313,6 +313,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+ "zstd",
 ]
 
 [[package]]
@@ -488,6 +489,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -569,12 +571,14 @@ dependencies = [
  "image",
  "memchr",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "similar 3.3.0",
  "tempfile",
  "tokio",
  "tokio-util",
+ "url",
 ]
 
 [[package]]

@@ -29,6 +29,8 @@ pub struct Ground<'a> {
     pub cli: &'a RunArgs,
     /// Whether somebody is there to answer questions.
     pub attended: bool,
+    /// Whether they can type a secret without anybody seeing it.
+    pub can_hide: bool,
     pub notes: Notes,
     pub cwd: PathBuf,
     /// The settings at the start.
@@ -52,7 +54,7 @@ pub struct Ground<'a> {
 impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
-        let Request { args: cli, attended, has_screen } = request;
+        let Request { args: cli, attended, has_screen, can_hide } = request;
         let notes = Notes::new(has_screen);
         let cwd =
             std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
@@ -73,6 +75,7 @@ impl<'a> Ground<'a> {
         Ok(Self {
             cli,
             attended,
+            can_hide,
             notes,
             cwd,
             config,

@@ -6,9 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_api::{Confinement, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{Confinement, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, Decision, EventBody, Masker, PermissionMode, ToolCall, ToolContent, ToolResult,
+    Access, Decision, EventBody, Masker, PermissionMode, SecretUse, ToolCall, ToolContent, ToolResult,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -26,6 +26,7 @@ use crate::{
     host::{AgentHost, PermissionQuestion},
     lock,
     loop_guard::LoopGuard,
+    secrets::Question,
 };
 
 /// Calls that only read run side by side, up to this many.
@@ -195,7 +196,8 @@ impl AgentHost {
                 }
             }
         }
-        match self.permit(&ready, &access, before.permission, &cancel).await {
+        let secrets = ready.tool.secrets(&ready.input);
+        match self.permit(&ready, &access, before.permission, secrets.as_ref(), &cancel).await {
             Ok(confinement) => context.confinement = confinement,
             Err(refusal) => return self.finish(&id, refusal, Duration::ZERO, None),
         }
@@ -213,7 +215,11 @@ impl AgentHost {
         let watch = self.watch(&id, &access, &context.confinement).await;
         let began = self.shared.evidence.now();
         let started = Instant::now();
+        if let Some(secrets) = &secrets {
+            self.shared.secrets.hand_over(&id, secrets);
+        }
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
+        self.shared.secrets.give_back(&id);
         let took = started.elapsed();
         self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
@@ -313,6 +319,9 @@ impl AgentHost {
             confinement: Confinement::Sandbox {
                 writable: Vec::new(),
                 unreadable: Vec::new(),
+                read_only: vec![],
+                readable: vec![],
+                unix_sockets: vec![],
                 network: false,
             },
             files: Arc::clone(&self.place.files),
@@ -447,12 +456,36 @@ impl AgentHost {
         ready: &Ready,
         access: &Access,
         hook: Option<Permission>,
+        secrets: Option<&SecretWant>,
         cancel: &CancellationToken,
     ) -> Result<Confinement, ToolResult> {
         let id = &ready.call.id;
         let mode = self.mode();
         let check = PermissionCheck { mode, ..self.check(&ready.call.name, &ready.input, access) };
-        let (reason, suggested_rule, destructive, confinement) = match self.verdict(&check) {
+        let verdict = self.verdict(&check);
+        let secret = match (secrets, &verdict) {
+            (Some(want), Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. }) => {
+                let shared = &self.shared;
+                match shared.secrets.question(want, access, confinement, shared.attended).await {
+                    Ok(Question::Settled) => return Ok(confinement.clone()),
+                    Ok(Question::Ask(_)) if mode == PermissionMode::DontAsk => {
+                        let reason = "In this mode nobody is asked, and the person has not said yes to exactly \
+                                      this command with this secret.";
+                        return Err(self.deny(ready, access, reason.into()));
+                    }
+                    Ok(Question::Ask(secret)) => Some(secret),
+                    Ok(Question::None) => None,
+                    Err(problem) => return Err(ToolResult::error(id, problem)),
+                }
+            }
+            _ => None,
+        };
+        // No hook and no mode says yes for the person when a secret goes along.
+        let hook = hook.filter(|said| secret.is_none() || *said != Permission::Allow);
+        let (reason, suggested_rule, destructive, confinement) = match verdict {
+            Verdict::Allow { confinement, .. } if secret.is_some() => {
+                ("The command gets a secret of yours.".into(), None, false, confinement)
+            }
             Verdict::Allow { confinement, .. } if hook == Some(Permission::Ask) => {
                 ("A hook wants you to decide.".into(), None, false, confinement)
             }
@@ -472,7 +505,7 @@ impl AgentHost {
             if let Some(reason) = said.block {
                 return Err(self.deny(ready, access, format!("A hook of the person said no. {reason}")));
             }
-            if said.permission == Some(Permission::Allow) {
+            if said.permission == Some(Permission::Allow) && secret.is_none() {
                 return Ok(confinement);
             }
         }
@@ -494,13 +527,23 @@ impl AgentHost {
             input: &ready.input,
             access,
             reason,
-            suggested_rule,
+            suggested_rule: suggested_rule.filter(|_| secret.is_none()),
             destructive,
+            secret: secret.clone(),
         };
         match self.shared.ask_permission(self, question, cancel).await {
             None => Err(not_run(id)),
             Some(answered) => match answered.decision {
-                Decision::Allow | Decision::AllowAlways { .. } => Ok(confinement),
+                Decision::Allow => Ok(confinement),
+                Decision::AllowAlways { scope, .. } => {
+                    if let Some(SecretUse { names, .. }) = &secret
+                        && let Some(problem) =
+                            self.shared.secrets.allow(names, access, &confinement, scope).await
+                    {
+                        self.emit(EventBody::Notice { text: problem });
+                    }
+                    Ok(confinement)
+                }
                 Decision::Deny { feedback } => {
                     lock(&self.shared.refused).insert(same);
                     Err(ToolResult::error(id, words_of_refusal(feedback)))
@@ -660,7 +703,7 @@ fn shorten(text: &mut String) {
     text.replace_range(head..tail, &left_out);
 }
 
-fn masked(value: Value, masker: &Masker) -> Value {
+pub(crate) fn masked(value: Value, masker: &Masker) -> Value {
     match value {
         Value::String(text) => Value::String(masker.mask(&text).into_owned()),
         Value::Array(items) => items.into_iter().map(|item| masked(item, masker)).collect(),

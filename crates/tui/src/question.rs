@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 
-use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
+use blinkcode_protocol::{Access, Decision, Keep, Reach, SecretUse, ToolCall, access::RuleScope};
 use serde_json::Value;
 
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
     diff::{Change, Diff, Hunk},
     input::{Code, Key},
     plan::Plan,
+    secret::{SecretCard, reach_in_words},
     style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
     transcript::VERBS,
@@ -50,6 +51,8 @@ pub struct Permission {
     pub may_free_edits: bool,
     /// The whole change with its place in the file, when somebody could work it out.
     pub preview: Option<Diff>,
+    /// The command gets these secrets of the person, and can go there with them.
+    pub secret: Option<SecretUse>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +62,8 @@ pub enum Choice {
     FreeEdits,
     /// Shows what would be allowed from now on, and asks once more.
     Always,
+    /// The same command may have the secrets again: in this session, or in this project.
+    Keep(Keep),
     No,
 }
 
@@ -77,6 +82,7 @@ pub enum Pending {
     Permission(Permission),
     Ask(Ask),
     Plan(Plan),
+    Secret(Box<SecretCard>),
 }
 
 impl Pending {
@@ -85,6 +91,7 @@ impl Pending {
             Self::Permission(permission) => &permission.request_id,
             Self::Ask(ask) => &ask.request_id,
             Self::Plan(plan) => &plan.request_id,
+            Self::Secret(card) => &card.request_id,
         }
     }
 }
@@ -140,6 +147,14 @@ impl Questions {
         }
     }
 
+    /// The card for a secret, when that is what is on screen.
+    pub fn secret(&mut self) -> Option<&mut SecretCard> {
+        match self.waiting.front_mut() {
+            Some(Pending::Secret(card)) => Some(card),
+            _ => None,
+        }
+    }
+
     /// The question on screen, as the engine calls it.
     pub fn id(&self) -> Option<&str> {
         self.waiting.front().map(Pending::request_id)
@@ -157,6 +172,7 @@ impl Questions {
             match pending {
                 Pending::Permission(permission) => permission.agent.as_ref(),
                 Pending::Ask(ask) => ask.agent.as_ref(),
+                Pending::Secret(card) => card.agent.as_ref(),
                 Pending::Plan(_) => None,
             }
         }
@@ -169,6 +185,7 @@ impl Questions {
             Pending::Permission(permission) => permission.title(400, 0).text.trim().to_owned(),
             Pending::Ask(ask) => ask.gist(),
             Pending::Plan(_) => "A plan waits for your yes".to_owned(),
+            Pending::Secret(card) => card.gist(),
         })
     }
 
@@ -298,6 +315,11 @@ impl Questions {
 
     pub fn choices(&self) -> Vec<Choice> {
         let Some(question) = self.permission() else { return Vec::new() };
+        if let Some(secret) = &question.secret {
+            let lasting =
+                secret.keep.iter().filter(|keep| **keep != Keep::Command).map(|keep| Choice::Keep(*keep));
+            return [Choice::Yes].into_iter().chain(lasting).chain([Choice::No]).collect();
+        }
         let mut out = vec![Choice::Yes];
         if question.may_free_edits && !question.is_risky() && matches!(question.access, Access::Write { .. })
         {
@@ -342,6 +364,11 @@ impl Questions {
                     (self.confirming, self.selected) = (true, 1);
                     return None;
                 }
+                Choice::Keep(keep) => Decision::AllowAlways {
+                    // Only the scope counts here: it is this very command and no pattern.
+                    rule: String::new(),
+                    scope: if *keep == Keep::Project { RuleScope::ProjectLocal } else { RuleScope::Session },
+                },
                 Choice::No => Decision::Deny { feedback: None },
             }
         };
@@ -382,6 +409,10 @@ impl Questions {
                 other => other,
             };
             return panel;
+        }
+        let more = self.len().saturating_sub(1);
+        if let Some(card) = self.secret() {
+            return card.rows(width, height, armed, more);
         }
         if let Some(plan) = self.planned() {
             let was_read = plan.is_read();
@@ -445,6 +476,12 @@ impl Questions {
                 }
                 Choice::Always => {
                     choices::Choice::new(format!("Yes, and don't ask again for {}", in_words(&rule)), "")
+                }
+                Choice::Keep(Keep::Project) => {
+                    choices::Choice::new("Yes, and whenever this very command comes in this project", "")
+                }
+                Choice::Keep(_) => {
+                    choices::Choice::new("Yes, and whenever this very command comes in this session", "")
                 }
                 Choice::No => choices::Choice::new("No", "esc"),
             };
@@ -546,7 +583,10 @@ pub fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Li
 impl Permission {
     /// Leaving the sandbox and destroying things take more than Enter.
     pub fn is_risky(&self) -> bool {
-        self.destructive || matches!(self.access, Access::Execute { unconfined_reason: Some(_), .. })
+        self.destructive
+            // A secret that can go anywhere is as good as given away.
+            || self.secret.as_ref().is_some_and(|secret| secret.reach == Reach::Anywhere)
+            || matches!(self.access, Access::Execute { unconfined_reason: Some(_), .. })
     }
 
     /// The rule that "don't ask again" would add. Only one that would have allowed this very
@@ -650,6 +690,11 @@ impl Permission {
             let indent = Line::new(&" ".repeat(VERBS), SOFT);
             wrap(&Line::new(&text::exact(value).replace('\n', " "), TEXT), width, &label, &indent, out);
         };
+        // First, because the last ones make room in a small window.
+        if let Some(secret) = &self.secret {
+            fact("Gets", &secret.names.iter().map(|name| format!("${name}")).collect::<Vec<_>>().join(", "));
+            fact("Reaches", &reach_in_words(&secret.reach).0);
+        }
         if !self.reason.trim().is_empty() {
             fact("Why", self.reason.trim());
         }
@@ -689,6 +734,7 @@ mod tests {
             destructive: false,
             may_free_edits: false,
             preview: None,
+            secret: None,
         }
     }
 

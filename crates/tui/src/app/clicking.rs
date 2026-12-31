@@ -58,6 +58,15 @@ impl App {
         if !self.questions.is_armed(self.now) {
             return;
         }
+        if let Some(card) = self.questions.secret() {
+            // A click opens the field, and never sends what is in it without a second thought.
+            let (is_harmless, id) = (card.is_harmless(), card.request_id.clone());
+            if card.mark(choice) && (is_harmless || self.is_second_click(&id, choice)) {
+                let said = self.questions.secret().and_then(SecretCard::take);
+                self.secret_said(said);
+            }
+            return;
+        }
         let is_new = self.questions.is_last_page_new(self.now);
         if let Some(ask) = self.questions.asked() {
             let done = if is_new && ask.sends(choice) { None } else { ask.choose(choice) };

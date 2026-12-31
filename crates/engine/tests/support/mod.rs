@@ -21,9 +21,9 @@ use blinkcode_api::{
 };
 use blinkcode_engine::{
     Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo, Nothing,
-    Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions, Servers,
-    Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded, Verdict,
-    Watch,
+    Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions,
+    SecretOptions, Servers, Session, SessionLog, SessionOptions, StartHook, Started, Surroundings,
+    ToolSource, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
@@ -575,6 +575,7 @@ pub struct Stage {
     pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
+    pub secrets: SecretOptions,
 }
 
 pub const PRICE: Price = Price { input: 1.0, cached_input: 0.1, output: 5.0 };
@@ -620,6 +621,7 @@ impl Stage {
             more_tools: Vec::new(),
             later_tools: Vec::new(),
             prices: Default::default(),
+            secrets: SecretOptions::default(),
         }
     }
 
@@ -676,6 +678,7 @@ impl Stage {
                 attended: self.attended,
                 retry: self.retry,
                 masker: Masker::new([Secret::new("blnk_ak_SECRETSECRET")]),
+                secrets: self.secrets.clone(),
                 version: "0".into(),
                 resume: self.resume.clone(),
                 hooks: self.hooks.clone(),

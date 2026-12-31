@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use blinkcode_protocol::{Keep, Secret};
+
 use super::inbox::{Inbox, Message};
 use crate::{
     app::RESULTS,
@@ -49,6 +51,11 @@ pub trait Host: Send + Sync {
     /// Something about the session on the screen as a whole. The error is for the person.
     fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
         Err("There are no sessions here".into())
+    }
+
+    /// The answer to a request for a secret. `None` is a no.
+    fn give_secret(&self, _request_id: &str, _given: Option<(Secret, Keep)>) -> Result<(), String> {
+        Err("Nothing here takes a secret".into())
     }
 
     /// Show these parts in the line under the prompt, from now on.

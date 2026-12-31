@@ -110,6 +110,7 @@ impl Plain {
                 reason,
                 suggested_rule,
                 destructive,
+                secret,
             } => {
                 let permission = Permission {
                     request_id: request_id.clone(),
@@ -121,6 +122,7 @@ impl Plain {
                     destructive: *destructive,
                     may_free_edits: false,
                     preview: None,
+                    secret: secret.clone(),
                 };
                 self.waiting.push(Waiting::Permission(Box::new(permission)));
                 self.ask_first(now, 1);
@@ -492,10 +494,10 @@ pub fn run_plain(
             plain.line(&line, now);
         }
         for message in batch.system {
-            if let Arrived::Held(held) = message
-                && !held.things.is_empty()
-            {
-                plain.say(trust::notice(&held));
+            match message {
+                Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
+                Arrived::WithoutSandbox => plain.say("There is no sandbox here."),
+                _ => {}
             }
         }
         if batch.closed {
