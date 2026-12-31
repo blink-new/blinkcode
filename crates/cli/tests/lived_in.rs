@@ -145,7 +145,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     say(terminal, "/hooks");
     let screen = terminal.wait_for("What the model was told beside your words").unwrap();
     let text = in_one_line(&screen);
-    assert!(text.contains("SessionStart") && text.contains("from ~/.claude/settings.json"), "{screen}");
+    assert!(text.contains("Yours, ~/.claude/settings.json SessionStart echo '<shared-memory>"), "{screen}");
     say(terminal, "/context");
     let screen = terminal.wait_for("Your own set-up adds about").unwrap();
     let text = in_one_line(&screen);
@@ -279,4 +279,36 @@ async fn a_hook_that_does_not_work_is_named_once_in_a_session() {
     let asked = stage.asked();
     assert_eq!(asked.len(), 6);
     assert!(!asked.iter().any(|request| request.to_string().contains("fell")), "{}", asked[5]);
+}
+
+/// `/hooks` names every hook by its moment, with its script and whose it is. One whose script is gone says so,
+/// and so does one of the project that waits for a yes. After the yes it doesn't wait any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_of_the_hooks() {
+    let stage = Stage::new([]).await;
+    let hook = |command: &str| json!({"hooks": [{"type": "command", "command": command}]});
+    let for_bash = json!({"matcher": "Bash", "hooks": hook("$HOME/.claude/hooks/gone.sh")["hooks"]});
+    let settings = json!({"hooks": {"Stop": [hook("say done")], "PreToolUse": [for_bash]}});
+    put(stage.home.path(), ".claude/settings.json", &settings.to_string());
+    let of_project = json!({"hooks": {"PostToolUse": [hook("sh ./tidy.sh")]}});
+    stage.write(".claude/settings.json", &of_project.to_string());
+    stage.write("tidy.sh", "exit 0\n");
+    let terminal = open(&stage, ASKS, &[]);
+    say(&terminal, "/hooks");
+    let text = in_one_line(&terminal.wait_for("waits for your yes").unwrap());
+    let mine =
+        "Yours, ~/.claude/settings.json PreToolUse Bash $HOME/.claude/hooks/gone.sh not there Stop say done";
+    assert!(text.contains(mine), "{text}");
+    let theirs = "This project's, .claude/settings.json PostToolUse sh ./tidy.sh waits for your yes · /trust";
+    assert!(
+        text.contains(&theirs.replace('/', std::path::MAIN_SEPARATOR_STR)) || text.contains(theirs),
+        "{text}"
+    );
+    drop(terminal);
+
+    let terminal = open(&stage, &[ASKS, &["--trust"]].concat(), &[]);
+    put(stage.home.path(), ".claude/hooks/gone.sh", "exit 0\n");
+    say(&terminal, "/hooks");
+    let text = in_one_line(&terminal.wait_for("tidy.sh").unwrap());
+    assert!(!text.contains("waits for") && !text.contains("not there"), "{text}");
 }

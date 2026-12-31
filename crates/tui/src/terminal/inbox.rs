@@ -19,6 +19,7 @@ use crate::{
     commands::{Choice, CustomCommand},
     connect::Page,
     history::Earlier,
+    hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
     servers::Server,
@@ -87,7 +88,7 @@ pub enum Message {
         change: String,
     },
     Status(Vec<(String, String)>),
-    Hooks(Vec<(String, String)>),
+    Hooks(Vec<HookRow>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// Do walls hold the commands of the agent?

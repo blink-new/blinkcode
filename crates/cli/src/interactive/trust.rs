@@ -12,6 +12,7 @@ use similar::TextDiff;
 use tokio::sync::Notify;
 
 use super::{
+    hooks,
     servers::Desk,
     status::{self, About},
 };
@@ -72,12 +73,12 @@ impl Waiting {
         self.ask(|held| status::rows(&held.about, &held.config))
     }
 
-    /// The hooks that count, and what runs at which moment.
-    pub fn hooks(&self) -> Vec<(String, String)> {
-        self.ask(|held| held.about.hooks.clone())
+    /// The hooks as they are now, and which of them can't run.
+    pub fn hooks(&self) -> Vec<tui::HookRow> {
+        self.ask(|held| hooks::rows(&held.about.live.now(), held.about.is_bare))
     }
 
-    fn ask(&self, about: impl Fn(&Held) -> Vec<(String, String)>) -> Vec<(String, String)> {
+    fn ask<T>(&self, about: impl Fn(&Held) -> Vec<T>) -> Vec<T> {
         let (held, started) = &*self.0;
         let held = held.lock().unwrap_or_else(PoisonError::into_inner);
         let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
@@ -213,12 +214,7 @@ mod tests {
         let config = Config::load(Options::new(paths, at("project"))).unwrap();
         let live = Live::new(config.clone(), true);
         let waiting = Waiting::default();
-        let about = About {
-            start: serde_json::Value::Null,
-            live: Arc::clone(&live),
-            hooks: Vec::new(),
-            is_bare: false,
-        };
+        let about = About { start: serde_json::Value::Null, live: Arc::clone(&live), is_bare: false };
         waiting.hold(config, Vec::new(), about, None, Arc::default());
         (waiting, live)
     }
