@@ -22,7 +22,7 @@ use globset::{GlobBuilder, GlobMatcher};
 
 use crate::{
     Config, HeldBack, Level, Levels, Origin, Severity,
-    check::{Check, clean, fields_of, nearest},
+    check::{Check, clean, fields_of},
     files::{self, Stamp, Unread},
     front,
     jsonc::{Kind, Node},

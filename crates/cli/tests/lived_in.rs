@@ -63,7 +63,7 @@ fn live_in(home: &Path) {
     put(
         home,
         ".config/blink/config.toml",
-        "[default]\napi_key = \"blnk_ak_0000000000000000000000000000000000000000000000old1\"\n",
+        "[default]\napi_key = \"blnk_ak_1111111111111111old1\"\n",
     );
 }
 
