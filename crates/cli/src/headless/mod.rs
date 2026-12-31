@@ -182,12 +182,15 @@ enum Input {
 async fn run(session: Session, input: Input, run: Run) -> Exit {
     let mut signals = Signals::listen();
     let mut again = signals.clone();
-    tokio::select! {
+    let background = run.background.clone();
+    let exit = tokio::select! {
         biased;
-        // Asked a second time, it ends at once. Dropping the session ends its commands.
+        // Asked a second time, it says nothing more.
         exit = again.after(1) => exit,
         exit = work(session, input, run, &mut signals) => exit,
-    }
+    };
+    background.over().await;
+    exit
 }
 
 async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -> Exit {
