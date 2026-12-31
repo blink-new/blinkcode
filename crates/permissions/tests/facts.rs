@@ -87,7 +87,8 @@ fn what_a_command_runs_and_changes() {
     let world = World::new();
     put(&world, "tool.py", "print(1)");
     put(&world, "package.json", "{}");
-    let at = |name: &str| world.root.join(name).display().to_string();
+    // The folders of a test have the long names of Windows, and what comes out has the short ones.
+    let at = |name: &str| world.root.join(name).display().to_string().replace(r"\\?\", "");
 
     let script = &deeds(&world, "python3 -u tool.py --all")[0].scripts;
     assert_eq!((script[0].path.as_str(), script.len()), (at("tool.py").as_str(), 1));

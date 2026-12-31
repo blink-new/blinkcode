@@ -24,6 +24,17 @@ pub enum Refused {
     Never(String),
 }
 
+/// What holds the commands of a session, for scripts and for the status line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    Sandbox,
+    /// They run without walls: those that only read or that a rule allows, and the others after a yes
+    /// or in the mode that asks about nothing. Says why.
+    Outside(String),
+    /// None runs. Says why.
+    NoneRuns(String),
+}
+
 /// What holds for the commands of one session.
 #[derive(Debug, Clone)]
 pub struct Walls {
@@ -165,6 +176,20 @@ impl Walls {
             Ok(confined) => Some(confined),
             Err(Refused::Never(_)) => None,
         }
+    }
+
+    /// Waits for the trial of the sandbox.
+    pub fn held(&self, mode: PermissionMode, attended: bool) -> Held {
+        let why = match self.confinement(mode, &Hold::sandbox(), &[]) {
+            Ok(Confinement::Sandbox { .. }) => return Held::Sandbox,
+            Ok(Confinement::None) => "The sandbox is switched off in the settings.".into(),
+            Err(Refused::NeedsYes(why)) => why,
+            Err(Refused::Never(why)) => return Held::NoneRuns(why),
+        };
+        // While something can't be read, even a command that only reads takes a yes.
+        let may_ask = attended && !matches!(mode, PermissionMode::Plan | PermissionMode::DontAsk);
+        let runs = may_ask || !self.cautious;
+        if runs && !cfg!(windows) { Held::Outside(why) } else { Held::NoneRuns(why) }
     }
 
     /// `refused_files` are those a rule keeps from being read.
@@ -340,6 +365,23 @@ pub mod tests {
                 }
                 assert_eq!(nothing_leaves(without_a_sandbox(walls())).helper(mode, helper), None);
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_holds_the_commands_of_a_session() {
+        let outside = |walls: &Walls, mode, attended| matches!(walls.held(mode, attended), Held::Outside(_));
+        for mode in [Default, AcceptEdits, Auto, DontAsk, Bypass, Plan] {
+            assert_eq!(walls().held(mode, false), Held::Sandbox);
+            for none in [without_a_sandbox(walls()), switched_off(walls())] {
+                assert!(outside(&none, mode, false) && outside(&none, mode, true), "{mode:?}");
+                let careful = Walls { cautious: true, ..none };
+                assert!(!outside(&careful, mode, false), "{mode:?}, with nobody there");
+                assert_eq!(outside(&careful, mode, true), !matches!(mode, Plan | DontAsk), "{mode:?}");
+            }
+            let never = nothing_leaves(without_a_sandbox(walls()));
+            assert!(matches!(never.held(mode, true), Held::NoneRuns(_)), "{mode:?}");
         }
     }
 }

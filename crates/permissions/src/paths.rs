@@ -290,7 +290,7 @@ impl Spot {
     }
 
     pub(crate) fn from_both(written: PathBuf, real: PathBuf) -> Self {
-        Self { written, real, names: OnceCell::new() }
+        Self { written: plain(written), real: plain(real), names: OnceCell::new() }
     }
 
     /// The names as written, and those of where it leads.
@@ -305,18 +305,28 @@ impl Spot {
 
 /// A path from a command, seen from a folder.
 pub(crate) fn join(folder: &Path, text: &str) -> PathBuf {
-    if cfg!(windows) {
-        // Git Bash writes `C:\x` as `/c/x`.
-        let bytes = text.as_bytes();
-        if bytes.len() >= 2
-            && bytes[0] == b'/'
-            && bytes[1].is_ascii_alphabetic()
-            && bytes.get(2).is_none_or(|c| *c == b'/')
-        {
-            return PathBuf::from(format!("{}:/{}", bytes[1] as char, text.get(3..).unwrap_or_default()));
-        }
+    if cfg!(windows)
+        && let Some(path) = in_git_bash(text, &std::env::temp_dir())
+    {
+        return path;
     }
     folder.join(text)
+}
+
+/// What the Bash of Git for Windows means: `C:\x` is `/c/x` there, and `/tmp` the folder of the
+/// person for temporary files.
+fn in_git_bash(text: &str, temp: &Path) -> Option<PathBuf> {
+    let below =
+        |folder: &str| text.strip_prefix(folder).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    if let Some(rest) = below("/tmp") {
+        return Some(temp.join(rest.trim_start_matches('/')));
+    }
+    let drives = below("/proc/cygdrive").or_else(|| below("/cygdrive")).unwrap_or(text);
+    let mut letters = drives.strip_prefix('/')?.chars();
+    let drive = letters.next().filter(char::is_ascii_alphabetic)?;
+    let rest = letters.as_str();
+    (rest.is_empty() || rest.starts_with('/'))
+        .then(|| PathBuf::from(format!("{drive}:/{}", rest.trim_start_matches('/'))))
 }
 
 /// The folders `cd` may lead to: shells take `link/..` as written, the system follows the link.
@@ -347,7 +357,11 @@ pub(crate) fn straight(path: &Path) -> PathBuf {
 
 /// Where a path leads in the end, whether the file is there yet or not.
 pub(crate) fn real(path: &Path) -> PathBuf {
-    let mut path = path.to_path_buf();
+    let mut path = plain(path.to_path_buf());
+    // Looking there sends the person's sign-in to that computer, before anybody was asked.
+    if cfg!(windows) && is_elsewhere(&path) {
+        return straight(&path);
+    }
     'links: for _ in 0..40 {
         if let Ok(real) = fs::canonicalize(&path) {
             return plain(real);
@@ -367,9 +381,9 @@ pub(crate) fn real(path: &Path) -> PathBuf {
             real.extend(&parts[length..]);
             return straight(&real);
         }
-        return straight(&path);
+        return plain(straight(&path));
     }
-    straight(&path)
+    plain(straight(&path))
 }
 
 /// Where a path leads, unless it goes through a link in a place where something can change it.
@@ -399,16 +413,23 @@ fn firm(path: &Path, is_changeable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     (Names::of(&real).small == Names::of(&at).small).then_some(real)
 }
 
-/// Windows writes a resolved path as `\\?\C:\x`.
+/// One name for one file: Windows also writes `C:\x` as `\\?\C:\x`.
 fn plain(path: PathBuf) -> PathBuf {
     if !cfg!(windows) {
         return path;
     }
-    let text = path.to_string_lossy();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
-        _ => path,
-    }
+    let short = path.to_str().and_then(|text| Some(PathBuf::from(without_long_form(text)?)));
+    short.unwrap_or(path)
+}
+
+/// `C:\x` for `\\?\C:\x`, with slashes of either kind. `None` for everything else: `\\?\UNC\host\x`
+/// is on another computer, and `\\?\C:` is a disk.
+pub(crate) fn without_long_form(text: &str) -> Option<&str> {
+    let is_slash = |byte: Option<&u8>| matches!(byte, Some(b'/' | b'\\'));
+    let bytes = text.as_bytes();
+    let is_long = is_slash(bytes.first()) && is_slash(bytes.get(1)) && bytes.get(2) == Some(&b'?');
+    let has_drive = bytes.get(4).is_some_and(u8::is_ascii_alphabetic) && bytes.get(5) == Some(&b':');
+    (is_long && is_slash(bytes.get(3)) && has_drive && is_slash(bytes.get(6))).then(|| &text[4..])
 }
 
 /// The names of a path, for comparing with a pattern. The drive of Windows is a name too.
@@ -659,6 +680,7 @@ pub(crate) fn is_elsewhere(path: &Path) -> bool {
             && path.components().count() > 2
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Device {
     Harmless,
     /// `/dev/tcp/host/80` opens a connection in Bash.
@@ -671,6 +693,11 @@ pub(crate) fn device(path: &Path) -> Option<Device> {
     let text = path.to_string_lossy();
     if cfg!(windows) && matches!(careless_names(path).last().map(String::as_str), Some("nul")) {
         return Some(Device::Harmless);
+    }
+    if cfg!(windows)
+        && let Some(device) = device_of_windows(&text)
+    {
+        return Some(device);
     }
     let name = text.strip_prefix("/dev/")?;
     let disks = [
@@ -686,6 +713,22 @@ pub(crate) fn device(path: &Path) -> Option<Device> {
         _ if name.starts_with("shm/") => return None,
         _ if disks.iter().any(|disk| name.starts_with(disk)) => Device::Disk,
         _ => Device::Other,
+    })
+}
+
+/// `\\.\PhysicalDrive0`, `\\?\GLOBALROOT\Device\x`: what Windows reaches past its files and folders.
+fn device_of_windows(text: &str) -> Option<Device> {
+    let text = text.replace('/', "\\").to_lowercase();
+    let name = text.strip_prefix(r"\\.\").or_else(|| text.strip_prefix(r"\\?\"))?;
+    if name.starts_with(r"unc\") {
+        return None;
+    }
+    let disks = ["physicaldrive", "harddisk", "disk", "cdrom", "volume", "globalroot"];
+    let is_drive = name.len() == 2 && name.ends_with(':');
+    Some(if is_drive || disks.iter().any(|disk| name.starts_with(disk)) {
+        Device::Disk
+    } else {
+        Device::Other
     })
 }
 
@@ -989,6 +1032,70 @@ mod tests {
             fs::write(key, "").unwrap();
             assert_eq!(secret_in(folder.path()).as_ref(), Some(key));
             fs::remove_file(key).unwrap();
+        }
+    }
+
+    /// The names Windows has for a file, a share and a disk. Only a file on a drive has two.
+    #[test]
+    fn the_long_names_of_windows() {
+        for (long, short) in [
+            (r"\\?\C:\Users\me", r"C:\Users\me"),
+            (r"\\?\c:\users", r"c:\users"),
+            ("//?/C:/Users/me", "C:/Users/me"),
+            (r"\\?\D:\", r"D:\"),
+        ] {
+            assert_eq!(without_long_form(long), Some(short));
+            assert_eq!(device_of_windows(short), None);
+        }
+        for other in [
+            r"\\?\UNC\server\share\x",
+            "//?/unc/server/share",
+            r"\\server\share",
+            r"\\.\C:\x",
+            r"\\?\GLOBALROOT\Device\Harddisk0",
+            r"\\?\C:",
+            r"\\?\",
+            r"\\?",
+            "C:/x",
+            "/c/x",
+            "",
+        ] {
+            assert_eq!(without_long_form(other), None, "{other}");
+        }
+        for disk in [
+            r"\\.\PhysicalDrive0",
+            "//./physicaldrive1",
+            r"\\.\C:",
+            r"\\?\c:",
+            r"\\?\GLOBALROOT\Device\Harddisk0",
+            r"\\?\Volume{1}\",
+        ] {
+            assert_eq!(device_of_windows(disk), Some(Device::Disk), "{disk}");
+        }
+        assert_eq!(device_of_windows(r"\\.\pipe\x"), Some(Device::Other));
+        for share in [r"\\?\UNC\server\share\x", r"\\server\share"] {
+            assert_eq!(device_of_windows(share), None);
+            assert!(is_elsewhere(Path::new(share)));
+        }
+    }
+
+    #[test]
+    fn the_names_of_git_bash() {
+        let read = |text: &str| in_git_bash(text, Path::new("temp"));
+        for (text, path) in [
+            ("/c/Users/me", "c:/Users/me"),
+            ("/C/x", "C:/x"),
+            ("/d", "d:/"),
+            ("/c//x", "c:/x"),
+            ("/cygdrive/c/x", "c:/x"),
+            ("/proc/cygdrive/c/x", "c:/x"),
+            ("/tmp/a/b", "temp/a/b"),
+            ("/tmp", "temp/"),
+        ] {
+            assert_eq!(read(text).as_deref(), Some(Path::new(path)), "{text}");
+        }
+        for text in ["C:/x", "x", "/usr/bin", "/cd/x", "/tmpx", "//c/x", "/", "", "/é/x"] {
+            assert_eq!(read(text), None, "{text}");
         }
     }
 

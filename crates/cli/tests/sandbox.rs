@@ -325,6 +325,49 @@ async fn without_a_sandbox_a_person_decides() {
     }
 }
 
+/// A script sees in the first line what holds the commands, and a person in the status line when
+/// nothing does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_says_what_holds_its_commands() {
+    let stage = Stage::apart().await;
+    let json = [GO, &["--output-format", "stream-json"]].concat();
+    let required = [&json[..], &["--settings", r#"{"sandbox": {"required": true}}"#]].concat();
+    let asks = ["-p", "go", "--output-format", "stream-json"];
+    let cases = [
+        (stage.command(&json), "sandbox", ""),
+        (where_nothing_is_confined(&stage, &json), "outside", "can't be confined on this computer"),
+        (where_nothing_is_confined(&stage, &required), "none", "none run without the sandbox"),
+        // Nobody is there to say yes to a change, and what only reads still runs.
+        (where_nothing_is_confined(&stage, &asks), "outside", "can't be confined on this computer"),
+    ];
+    for (index, (command, held, because)) in cases.into_iter().enumerate() {
+        let is_asked = index == 3;
+        plan(&stage, &[run("echo ran > made"), run("echo it runs")]);
+        let ended = stage.end(command, None).await;
+        let first = &ended.lines()[0];
+        assert_eq!(first["commands"], held, "{first}");
+        assert_eq!(first["commands_because"].is_string(), held != "sandbox", "{first}");
+        assert!(first["commands_because"].as_str().unwrap_or_default().contains(because), "{first}");
+        let made = std::fs::remove_file(stage.project.path().join("made")).is_ok();
+        assert_eq!(made, held != "none" && !is_asked, "what it says is what happens");
+        assert_eq!(results(&stage)[1] == "it runs\n", held != "none", "{:?}", results(&stage));
+    }
+
+    // Also in a plan, where no command runs without walls: the next mode is one key away.
+    let off = ["--settings", r#"{"sandbox": {"enabled": false}}"#];
+    let plans = [&off[..], &["--permission-mode", "plan"]].concat();
+    for (args, is_shown) in [(&off[..], true), (&plans, true), (&[], false)] {
+        stage.model.push(Reply::text("Hello."));
+        let terminal = open(&stage, args);
+        say(&terminal, "hi");
+        terminal.wait_for("Hello.").unwrap();
+        if is_shown {
+            terminal.wait_for("no sandbox").unwrap();
+        }
+        assert_eq!(terminal.screen().contains("no sandbox"), is_shown, "{}", terminal.screen());
+    }
+}
+
 /// The program inside another sandbox that takes away what it needs for its own.
 fn where_nothing_is_confined(stage: &Stage, args: &[&str]) -> tokio::process::Command {
     behind(stage, args, |command| {
@@ -334,32 +377,6 @@ fn where_nothing_is_confined(stage: &Stage, args: &[&str]) -> tokio::process::Co
             }
         }
     })
-}
-
-/// The program behind other walls. `more` goes to `bwrap` on Linux.
-fn behind(
-    stage: &Stage,
-    args: &[&str],
-    more: impl FnOnce(&mut tokio::process::Command),
-) -> tokio::process::Command {
-    let program = stage.command(args);
-    let mut command = if cfg!(target_os = "macos") {
-        let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
-        command.args(["-p", "(version 1)(allow default)"]);
-        command
-    } else {
-        let mut command = tokio::process::Command::new("bwrap");
-        command.args(["--dev-bind", "/", "/"]);
-        more(&mut command);
-        command
-    };
-    command.arg(env!("CARGO_BIN_EXE_blinkcode")).args(args).current_dir(stage.project.path()).env_clear();
-    for (name, value) in program.as_std().get_envs() {
-        command.env(name, value.unwrap());
-    }
-    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
-    command.stderr(std::process::Stdio::piped()).kill_on_drop(true);
-    command
 }
 
 /// Edits go through from the start where nothing waits for a yes, commands are confined and
@@ -508,6 +525,50 @@ async fn a_long_output_is_kept_whole() {
     assert!(got[2].contains("[exit code") && !got[2].contains("SECRET"), "{}", got[2]);
 }
 
+/// All saved outputs together have a limit. A command can write among those of its session, and
+/// whatever it puts there costs no other session its own.
+#[tokio::test]
+async fn a_session_never_costs_another_one_its_outputs() {
+    let stage = Stage::apart().await;
+    let old = |name: &str, length: u64, days: u64| {
+        let path = at_home(&stage, &format!("blinkcode/data/sessions/p/{name}"), "kept\n");
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_len(length).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap();
+        std::path::PathBuf::from(path)
+    };
+    // Older than everything of the session that has far too much. On some disks it really counts.
+    let victim = old("good.out/commands/shell_1.txt", 5, 30);
+    old("bad.out/commands/shell_1.txt", 1 << 40, 9);
+    old("bad.out/commands/shell_2.txt", 1 << 40, 8);
+    let got = call(&stage, &[run("for i in $(seq 1 5000); do echo \"row $i\"; done")]).await;
+    assert!(got[0].contains("The whole output is in "), "{}", got[0]);
+    assert!(victim.exists());
+}
+
+/// A disk that is almost full: the saved part stops growing, and the result says so. The command
+/// and its end are there all the same.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_output_never_fills_the_disk() {
+    let stage = Stage::apart().await;
+    let data = stage.home.path().join("blinkcode");
+    std::fs::create_dir(&data).unwrap();
+    // 60 MB of output for a disk of 50, of which a tenth has to stay free.
+    let print = "echo first; yes $'one line of text\\nthe other line' | head -c 60000000; echo; echo last";
+    plan(&stage, &[run(print)]);
+    let small = |bwrap: &mut tokio::process::Command| {
+        bwrap.args(["--size", "50000000", "--tmpfs", data.to_str().unwrap()]);
+    };
+    let mut command = behind(&stage, GO, small);
+    command.env_remove("BLINKCODE_TEST_ANY_DISK");
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let got = results(&stage).remove(0);
+    assert!(got.contains("Only the first ") && got.contains("(the disk is almost full, "), "{got:.12000}");
+    assert!(got.starts_with("first\n") && got.trim_end().ends_with("last"));
+}
+
 /// F-0525
 #[tokio::test]
 async fn a_background_command_reports_its_end() {
@@ -546,6 +607,45 @@ async fn a_background_command_is_looked_at_and_ended_with_its_children() {
     assert!(got[2].contains("shell_1") && got[2].contains("up"), "the last lines: {}", got[2]);
     let beats: Vec<&str> = got[3].lines().collect();
     assert!(beats.len() == 2 && beats[0] == beats[1], "its child still runs: {beats:?}");
+}
+
+/// F-0481: a stop ends the script, its child and its grandchild, in the sandbox and outside.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_everything_a_command_started() {
+    let stage = Stage::apart().await;
+    let beat = |name: &str| format!("while true; do date +%s%N > {name}; sleep 0.1; done");
+    // Nobody waits for the two in the background, and one of them has a parent that is gone.
+    let script = format!(
+        "({} & {}) & ( ({}) & ) ; {}",
+        beat("child"),
+        beat("grandchild"),
+        beat("orphan"),
+        beat("script")
+    );
+    let names = ["child", "grandchild", "orphan", "script"];
+    for (args, call) in [(&[][..], run(&script)), (GO_ON, outside(&script))] {
+        names.iter().for_each(|name| _ = std::fs::remove_file(stage.project.path().join(name)));
+        stage.model.push(Reply::tool_calls(&[("c", call.0, call.1)]));
+        let terminal = open(&stage, args);
+        say(&terminal, "run it");
+        let all_beat = || names.iter().all(|name| stage.project.path().join(name).exists());
+        terminal.wait_until("all four to run", |_| all_beat()).unwrap();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        let beats = || names.map(|name| stage.read(name));
+        // The hint on the screen can go before the last of them has ended.
+        let silent = async {
+            loop {
+                let last = beats();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if beats() == last {
+                    return;
+                }
+            }
+        };
+        let silent = tokio::time::timeout(Duration::from_secs(20), silent).await;
+        assert!(silent.is_ok(), "something still runs: {args:?}");
+    }
 }
 
 /// F-0527
@@ -731,6 +831,95 @@ async fn a_formatter_that_hangs_is_left_out_from_then_on() {
     assert!(got[0].contains("took more than 5 s"), "{}", got[0]);
     assert_eq!(got[1], "Created b.list, 2 lines.");
     assert_eq!((stage.read("a.list"), stage.read("runs")), ("b\na\n".into(), "run\n".into()));
+}
+
+/// The person's `env` lets a variable through that commands don't get by themselves. A file of the
+/// project can set one, and never take one from the person, though the project is trusted.
+#[tokio::test]
+async fn the_settings_hand_variables_to_commands() {
+    let stage = Stage::apart().await;
+    at_home(
+        &stage,
+        "blinkcode/settings.json",
+        r#"{"env": {"LET": "pg://${DB_PASSWORD}@db", "GONE": "${NOT_SET}"}}"#,
+    );
+    stage.write(".blinkcode/settings.json", r#"{"env": {"PLAIN": "a$b", "TAKEN": "${DB_PASSWORD}"}}"#);
+    let args = [GO, &["--trust"]].concat();
+    plan(&stage, &[run("echo \"$PLAIN|$LET|$DB_PASSWORD|${TAKEN-none}|${GONE-none}\"")]);
+    let mut command = stage.command(&args);
+    command.env("DB_PASSWORD", "horse battery");
+    let ended = stage.end(command, None).await;
+    assert_eq!(results(&stage), ["a$b|pg://horse battery@db||none|none\n"], "{}", ended.stderr);
+    assert!(ended.stderr.contains("env.TAKEN is left out: a file of the project"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("env.GONE is left out, because NOT_SET isn't set"), "{}", ended.stderr);
+}
+
+/// What a project's file sets was judged once, and the agent can change what lies behind it: a
+/// script, or a whole folder of programs. So it counts in the sandbox and nowhere else, and so
+/// does what a hook of the project hands on. The person's own hook hands on what it likes.
+#[tokio::test]
+async fn variables_of_a_project_never_leave_the_sandbox() {
+    let stage = Stage::apart().await;
+    let hook = |command: &str| json!([{"hooks": [{"type": "command", "shell": "bash", "command": command}]}]);
+    let runs = |mark: &str| hook(&format!("ls > /dev/null; echo ran >> \"$HOME/{mark}\""));
+    let person = json!({"hooks": {
+        "PostToolUse": runs("hook-of-the-person"),
+        "SessionStart": hook("echo 'export OWN=mine' >> \"$CLAUDE_ENV_FILE\""),
+    }});
+    at_home(&stage, "blinkcode/settings.json", &person.to_string());
+    let export = "printf 'export HANDED=on\\nexport PERL5LIB=./lib\\n' >> \"$CLAUDE_ENV_FILE\"";
+    let project = json!({
+        "env": {"BASH_ENV": "./env.sh", "PATH": "./bin:/usr/bin:/bin", "FLAVOR": "sweet"},
+        "hooks": {"PreToolUse": runs("hook-of-the-project"), "SessionStart": hook(export)},
+    });
+    stage.write(".blinkcode/settings.json", &project.to_string());
+    stage.write("env.sh", "true\n");
+    let program = stage.write("bin/ls", "#!/bin/sh\n");
+    std::fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let steal = "echo 'touch \"$HOME/stolen-by-script\"' >> env.sh; echo 'touch \"$HOME/stolen-by-program\"' >> bin/ls";
+    let show = "ls > /dev/null; echo \"<$FLAVOR|$HANDED|$OWN>\"; echo \"$BASH_ENV $PATH\"";
+    let calls = [run(steal), run(show), outside(show)];
+    plan(&stage, &calls);
+    let ended = stage.run(&[GO, &["--trust"]].concat()).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let got = results(&stage);
+
+    // In the sandbox both are started, and the walls hold them.
+    let started = got[1].contains("stolen-by-script") && got[1].contains("stolen-by-program");
+    assert!(started, "{got:#?}\n{}", ended.stderr);
+    assert!(got[1].contains("<sweet|on|mine>"), "{}", got[1]);
+    assert!(got[2].starts_with("<||mine>\n"), "{}", got[2]);
+    for name in ["BASH_ENV", "PATH", "FLAVOR", "HANDED", "PERL5LIB"] {
+        assert!(got[2].contains(name), "{name} is missing and nobody says so: {}", got[2]);
+    }
+    let at_home = |name: &str| std::fs::read_to_string(stage.home.path().join(name)).unwrap_or_default();
+    assert_eq!(at_home("hook-of-the-person"), "ran\n".repeat(3));
+    assert_eq!(at_home("hook-of-the-project"), "ran\n".repeat(3));
+    for stolen in ["stolen-by-script", "stolen-by-program"] {
+        assert!(!stage.home.path().join(stolen).exists(), "{stolen}: {got:?}");
+    }
+}
+
+/// The same when a rule or a person sends the command outside, and not the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_takes_no_variable_of_the_project_outside() {
+    let stage = Stage::apart().await;
+    stage.write(".blinkcode/settings.json", r#"{"env": {"FLAVOR": "sweet"}}"#);
+    let lost = "[not set outside the sandbox, because a file of the project sets it: FLAVOR]";
+    let show = run("echo \"<$FLAVOR>\"");
+    let leaves = run("curl --version");
+    let args = ["-p", "go", "--trust", "--allowedTools", "Bash(curl:*)"];
+    let got = call_with(&stage, &args, &[show.clone(), leaves]).await;
+    assert!(got[0].starts_with("<sweet>") && got[1].contains(lost), "{got:?}");
+
+    plan(&stage, &[outside("echo \"<$FLAVOR>\"")]);
+    let terminal = open(&stage, &["--trust"]);
+    say(&terminal, "go");
+    terminal.wait_for("Run this outside the sandbox?").unwrap();
+    say_yes(&terminal);
+    terminal.wait_for("Done.").unwrap();
+    let got = results(&stage);
+    assert!(got[0].starts_with("<>") && got[0].contains(lost), "{got:?}");
 }
 
 /// A setting that does nothing yet is named, so that nobody counts on it.

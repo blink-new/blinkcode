@@ -381,7 +381,11 @@ fn path(inside: &str) -> Result<PathRule, Wrong> {
         Some(inside) => (inside, true),
         None => (inside, false),
     };
-    let text = if cfg!(windows) { inside.replace('\\', "/") } else { inside.to_owned() };
+    let text = if cfg!(windows) {
+        paths::without_long_form(inside).unwrap_or(inside).replace('\\', "/")
+    } else {
+        inside.to_owned()
+    };
     if text.contains("[:") {
         return wrong("a pattern can't hold `[:`", None);
     }

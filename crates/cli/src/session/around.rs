@@ -190,7 +190,8 @@ impl Surroundings for Around {
             ));
         }
         let net = Net::new(blinkcode_net::Settings::from_env());
-        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &notes);
+        // Only the list counts from now on. The variables stay those of the start.
+        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &Vec::new(), &notes);
         Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
     }
 

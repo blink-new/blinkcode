@@ -6,7 +6,7 @@ use blinkcode_api::Tool;
 use blinkcode_config::Config;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
-use super::{Draft, Ground, Notes, notes};
+use super::{Draft, Ground, Notes, extensions, notes, outputs};
 use crate::headless::args::RunArgs;
 
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
@@ -23,6 +23,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
+    draft.tools.room = outputs::room(&config.paths().data);
+    draft.tools.variables = extensions::variables(config, &ground.notes);
     let mut options = draft.tools.clone();
     options.edit_form = match ground.profile().edit {
         blinkcode_models::EditForm::Replace => EditForm::Replace,
