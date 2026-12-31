@@ -1,16 +1,24 @@
 //! The decision.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use blinkcode_config::{Behavior, Config, Level, Origin, has_secret};
-use blinkcode_protocol::{Access, PermissionMode};
+use blinkcode_protocol::{Access, AnsweredBy, PermissionMode};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{
     Places, RuleSet, ShellParser,
+    deeds::{self, Deed, Facts, host},
     facts::Word,
+    folders::{Folders, Most, Wanted},
     glob::Pattern,
-    judge::{Effect, FileUse, GOES_ONLINE, Judged, Via, Where, judge, runs_anything, shown_word},
+    judge::{
+        Effect, FileUse, GOES_ONLINE, Judged, Via, Where, judge, runs_anything, shown_word, starts_anything,
+    },
     paths::{self, Device, Guard, Spot},
     rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
     syntax::Unreadable,
@@ -49,6 +57,11 @@ pub struct Evaluation {
     pub offer: Option<Offer>,
     /// It can destroy a lot, so a yes should take more than one careless key.
     pub destructive: bool,
+    /// Who may say yes to a question, at the least.
+    pub answered_by: AnsweredBy,
+    /// What it does, for a judge that answers in the place of the person. Only for a question in
+    /// the mode `auto`.
+    pub facts: Option<Facts>,
 }
 
 /// What holds a command when it runs. The program makes the `Confinement` from it, together with
@@ -63,6 +76,13 @@ pub enum Hold {
     /// Nothing holds it: a person, a rule of theirs or `bypass` said yes to that, or there is no
     /// sandbox on this computer.
     Outside,
+}
+
+impl Hold {
+    /// In the sandbox, with nothing opened besides.
+    pub fn sandbox() -> Self {
+        Self::Sandbox { also_writable: Vec::new() }
+    }
 }
 
 /// A rule for "don't ask again".
@@ -124,11 +144,14 @@ impl Sandbox {
     pub fn from_config(config: &Config, can_confine: bool) -> Self {
         let settings = &config.settings().sandbox;
         let root = &config.project().root;
+        let may_leave = settings.allow_unconfined.unwrap_or(true) && !settings.required;
+        // Whoever lets nothing leave it, or whose settings can't be read, can't switch it off.
+        let is_on = settings.enabled.unwrap_or(true) || !may_leave || config.cautious();
         Self {
-            works: can_confine && settings.enabled.unwrap_or(true),
+            works: can_confine && is_on,
             required: settings.required,
             auto_allow: settings.auto_allow.unwrap_or(true),
-            may_leave: settings.allow_unconfined.unwrap_or(true) && !settings.required,
+            may_leave,
             excluded: settings.excluded_commands.clone(),
             writable: settings.writable.iter().map(|text| config.paths().resolve(root, text)).collect(),
             online: false,
@@ -144,8 +167,9 @@ pub struct PermissionEngine {
     places: Places,
     sandbox: Sandbox,
     excluded: Vec<CommandRule>,
-
     shell: Shell,
+    /// The folders that were looked through for refused files.
+    folders: Arc<Mutex<Folders>>,
 }
 
 /// A rule with the folders it speaks of.
@@ -155,6 +179,8 @@ struct Ready {
     path: Option<ReadyPath>,
     /// It was given for this project or this session, not for all projects.
     here: bool,
+    /// It lets anything run.
+    broad: bool,
 }
 
 impl Ready {
@@ -163,12 +189,23 @@ impl Ready {
             Covers::File { path, .. } => Some(path.ready(rule.behavior, &rule.origin, places)),
             _ => None,
         };
-        Self { here: rule.origin.level > Level::User, rule, path }
+        Self { here: rule.origin.level > Level::User, broad: is_broad(&rule), rule, path }
     }
 
     fn given_here(rule: Rule, places: &Places) -> Self {
         Self { here: true, ..Self::new(rule, places) }
     }
+}
+
+/// `Bash`, `Bash(python3 *)`: whoever has this needs no other permission. `Bash(python3 x.py)`
+/// names what runs.
+fn is_broad(rule: &Rule) -> bool {
+    let Covers::Command(command) = &rule.covers else { return false };
+    let starts = |name: &String| starts_anything(name.rsplit('/').next().unwrap_or(name));
+    rule.behavior == Behavior::Allow
+        && (command.everything
+            || (command.more || command.pattern.is_some())
+                && (command.words.first().is_none_or(starts) || runs_anything(&command.words)))
 }
 
 /// What came out for one part of a call.
@@ -178,6 +215,9 @@ struct Finding {
     why: String,
     rule: Option<Rule>,
     destructive: bool,
+    answered_by: AnsweredBy,
+    /// `why` without the words of the agent, where it has some.
+    plain: Option<&'static str>,
     /// The file it is about, for the rule that is offered.
     file: Option<FileUse>,
 }
@@ -191,7 +231,24 @@ enum Answer {
 
 impl Finding {
     fn new(level: Answer, why: impl Into<String>) -> Self {
-        Self { level, why: why.into(), rule: None, destructive: false, file: None }
+        Self {
+            level,
+            why: why.into(),
+            rule: None,
+            destructive: false,
+            answered_by: AnsweredBy::Judge,
+            plain: None,
+            file: None,
+        }
+    }
+
+    /// Something that protects the person can't be read.
+    fn careful() -> Self {
+        Self::new(Answer::Ask, CAREFUL).at_least(AnsweredBy::Hook)
+    }
+
+    fn at_least(self, answered_by: AnsweredBy) -> Self {
+        Self { answered_by: self.answered_by.max(answered_by), ..self }
     }
 
     fn by(level: Answer, why: impl Into<String>, rule: &Rule) -> Self {
@@ -216,6 +273,7 @@ impl PermissionEngine {
             sandbox: Sandbox::default(),
             excluded: Vec::new(),
             shell: Shell::default(),
+            folders: Arc::default(),
         }
     }
 
@@ -254,7 +312,7 @@ impl PermissionEngine {
         let places = self.places.clone().with_folder(folder);
         let same = |ready: &Ready| Ready { here: ready.here, ..Ready::new(ready.rule.clone(), &places) };
         let rules = self.rules.iter().map(same).collect();
-        Self { rules, places, ..self.clone() }
+        Self { rules, places, folders: Arc::default(), ..self.clone() }
     }
 
     /// Adds a permission the person has just given, for this session. The text comes from
@@ -262,11 +320,69 @@ impl PermissionEngine {
     pub fn allow(&mut self, text: &str, origin: Origin) -> Result<(), String> {
         let mut set = RuleSet::new();
         set.add(Behavior::Allow, text, origin);
-        if let Some(problem) = set.problems().first() {
-            return Err(problem.message.clone());
+        if set.rules.is_empty() {
+            return Err(set.problems().first().map(|problem| problem.message.clone()).unwrap_or_default());
         }
         self.rules.extend(set.rules.into_iter().map(|rule| Ready::given_here(rule, &self.places)));
         Ok(())
+    }
+
+    /// Permissions that don't count in the mode `auto`, because they let anything run.
+    pub fn too_broad_for_auto(&self) -> Vec<&Rule> {
+        self.rules.iter().filter(|ready| ready.broad).map(|ready| &ready.rule).collect()
+    }
+
+    /// Asks about every call, for as long as something that protects the person can't be read.
+    #[must_use]
+    pub fn asking_about_all(self) -> Self {
+        Self { careful: true, ..self }
+    }
+
+    /// Whether a rule speaks about this call, for the condition of a hook. One that nobody can
+    /// read does, so that a guard with a mistake in it still guards.
+    pub fn speaks_about(&self, rule: &str, call: &Call<'_>) -> bool {
+        // A misspelled one would count as a refusal, and gives no permission.
+        if RuleSet::new().with(Behavior::Allow, rule).rules().is_empty() {
+            return true;
+        }
+        let set = RuleSet::new().with(Behavior::Deny, rule);
+        let [found] = set.rules() else { return true };
+        let same_kind = match (&found.covers, call.access) {
+            (Covers::File { changes, .. }, Access::Read { .. }) => !changes,
+            (Covers::File { changes, .. }, Access::Write { .. }) => *changes,
+            _ => true,
+        };
+        let mode = PermissionMode::Bypass;
+        same_kind
+            && Self::new(set.clone(), self.places.clone())
+                .with_shell(self.shell)
+                .decide(&Call { mode, ..*call })
+                .rule
+                .is_some()
+    }
+
+    /// For a search through a folder: whether it passes over a file or folder it meets, whose
+    /// path is real. A rule can refuse a file deep in a folder that may be searched, and what is
+    /// in a file with keys is shown only when the call names it.
+    pub fn passes_over(
+        self: &Arc<Self>,
+        root: &Path,
+        shows_text: bool,
+    ) -> impl Fn(&Path) -> bool + Send + Sync + use<> {
+        let engine = Arc::clone(self);
+        let root = paths::real(root);
+        let has_private = engine.places.private.iter().any(|place| place.starts_with(&root));
+        let refuses = engine.rules.iter().any(|ready| {
+            ready.rule.behavior == Behavior::Deny
+                && matches!(ready.rule.covers, Covers::File { changes: false, .. })
+        });
+        move |path| {
+            let spot = || Spot::from_both(path.to_path_buf(), path.to_path_buf());
+            let is_shut = has_private && engine.places.is_private(path)
+                || shows_text && path.file_name().is_some_and(|name| paths::is_secret(Path::new(name)));
+            refuses && engine.refusal(&spot(), false).is_some()
+                || is_shut && engine.view(None).file_rule(Behavior::Allow, &spot(), false, true).is_none()
+        }
     }
 
     pub fn places(&self) -> &Places {
@@ -286,7 +402,7 @@ impl PermissionEngine {
     }
 
     fn view<'e>(&'e self, extra: Option<&'e Ready>) -> View<'e> {
-        View { engine: self, extra, leaves: false }
+        View { engine: self, extra, leaves: false, is_auto: false }
     }
 
     fn refusal(&self, spot: &Spot, writes: bool) -> Option<&Rule> {
@@ -311,6 +427,8 @@ impl PermissionEngine {
             .filter_map(|ready| ready.path.as_ref())
             .filter(|path| !path.except)
             .flat_map(|path| &path.patterns);
+        // The last name of each pattern: of `**/keys/**` it is `keys`, and the folder fits too.
+        let mut names: Vec<&Pattern> = Vec::new();
         let mut files = Vec::new();
         let mut tops: Vec<PathBuf> = Vec::new();
         for pattern in patterns {
@@ -319,7 +437,8 @@ impl PermissionEngine {
                 // `/work/secrets/**` or a single file.
                 [] | [None] if pattern.fixed.exact.len() > 1 => files.extend(counts(&start).then_some(start)),
                 // `.env` in any folder: not on the whole disk, only here.
-                _ => {
+                rest => {
+                    names.extend(rest.iter().rev().flatten().next());
                     tops.extend(folders.iter().filter(|folder| folder.starts_with(&start)).cloned());
                     tops.extend((start.parent().is_some() && counts(&start)).then_some(start));
                 }
@@ -333,10 +452,11 @@ impl PermissionEngine {
                 apart.push(top);
             }
         }
-        let is_refused = |path: &Path| {
-            self.refusal(&Spot::from_both(path.to_path_buf(), path.to_path_buf()), false).is_some()
+        let wanted = RefusedOnes { engine: self, names };
+        let (found, unseen) = {
+            let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+            folders.walk(&apart, MOST, &wanted)
         };
-        let (found, unseen) = paths::walk(&apart, MOST_SEEN, is_refused);
         files.extend(found);
         files.retain(|path| {
             path.symlink_metadata().is_ok() && !folders.iter().any(|folder| folder.starts_with(path))
@@ -347,8 +467,25 @@ impl PermissionEngine {
     }
 }
 
-/// How many files are looked at for those that rules refuse.
-const MOST_SEEN: usize = 20_000;
+/// How far a project is looked through for files that rules refuse.
+const MOST: Most = Most { folders: 6_000, names: 300_000 };
+
+/// Files that a rule refuses to read.
+struct RefusedOnes<'e> {
+    engine: &'e PermissionEngine,
+    names: Vec<&'e Pattern>,
+}
+
+impl Wanted for RefusedOnes<'_> {
+    fn may_be(&self, name: &str) -> bool {
+        let fits = |name: &str| self.names.iter().any(|wanted| wanted.matches(name, true));
+        if name.is_ascii() { fits(name) } else { fits(&name.nfc().collect::<String>()) }
+    }
+
+    fn is(&self, path: &Path) -> bool {
+        self.engine.refusal(&Spot::from_both(path.to_path_buf(), path.to_path_buf()), false).is_some()
+    }
+}
 
 /// What the sandbox hides because a rule refuses to read it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -375,15 +512,19 @@ struct View<'e> {
     extra: Option<&'e Ready>,
     /// The line gives a reason to run outside the sandbox.
     leaves: bool,
+    /// In `auto` the judge stands where a person would be asked, and a rule that lets anything run
+    /// would leave it nothing to judge.
+    is_auto: bool,
 }
 
 impl<'e> View<'e> {
     fn rules(self, behavior: Behavior) -> impl Iterator<Item = &'e Ready> {
-        self.engine.rules.iter().chain(self.extra).filter(move |ready| ready.rule.behavior == behavior)
+        let all = self.engine.rules.iter().chain(self.extra);
+        all.filter(move |ready| ready.rule.behavior == behavior && !(self.is_auto && ready.broad))
     }
 
     fn decide(self, call: &Call<'_>) -> Evaluation {
-        let evaluation = self.answer(call);
+        let evaluation = Self { is_auto: call.mode == PermissionMode::Auto, ..self }.answer(call);
         if evaluation.action != Action::Ask || call.mode != PermissionMode::DontAsk {
             return evaluation;
         }
@@ -407,9 +548,7 @@ impl<'e> View<'e> {
             Access::Mcp { server, .. } => {
                 self.mode_or_ask(call, format!("what {server} offers needs your yes in this mode"))
             }
-            Access::None | Access::Execute { .. } if self.engine.careful => {
-                Finding::new(Answer::Ask, CAREFUL)
-            }
+            Access::None | Access::Execute { .. } if self.engine.careful => Finding::careful(),
             Access::None | Access::Execute { .. } => {
                 Finding::new(Answer::Fine, "it touches nothing outside this conversation")
             }
@@ -419,7 +558,10 @@ impl<'e> View<'e> {
             (finding.level == Answer::Ask && call.mode != PermissionMode::DontAsk && self.extra.is_none())
                 .then(|| self.offer(call, &finding))
                 .flatten();
-        evaluation(finding, None, offer)
+        let asks_in_auto = call.mode == PermissionMode::Auto && finding.level == Answer::Ask;
+        let facts = asks_in_auto
+            .then(|| Facts { why: sentence(&finding.why), does: Some(vec![deeds::of_access(call.access)]) });
+        Evaluation { facts, ..evaluation(finding, None, offer) }
     }
 
     /// A refusal or a question for the tool as a whole, or for its arguments.
@@ -467,7 +609,7 @@ impl<'e> View<'e> {
             return Finding::new(Answer::Fine, "nothing is asked in this mode");
         }
         if self.engine.careful {
-            return Finding::new(Answer::Ask, CAREFUL);
+            return Finding::careful();
         }
         self.tool_allowed(call).map_or_else(|| Finding::new(Answer::Ask, why), allowed)
     }
@@ -518,6 +660,7 @@ impl<'e> View<'e> {
                 // The tools leave hidden and ignored files out of a search.
                 partly: true,
                 finds_keys: false,
+                veiled: false,
             };
             let finding = self.file(call.mode, &file, self.tool_allowed(call));
             if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
@@ -540,7 +683,7 @@ impl<'e> View<'e> {
             return finding;
         }
         let question = if self.engine.careful {
-            Some(Finding::new(Answer::Ask, CAREFUL))
+            Some(Finding::careful())
         } else {
             self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false))
                 .map(|rule| asked(rule).about(file))
@@ -552,7 +695,7 @@ impl<'e> View<'e> {
         if mode == PermissionMode::Bypass {
             return Finding::new(Answer::Fine, "nothing is asked in this mode");
         }
-        if mode == PermissionMode::Plan && file.writes {
+        if mode == PermissionMode::Plan && file.writes && !self.is_for_the_sandbox(file) {
             return Finding::new(
                 Answer::Deny,
                 format!("it changes {}, and nothing is changed while a plan is made", file.shown),
@@ -568,6 +711,12 @@ impl<'e> View<'e> {
             Some(rule) => allowed(rule),
             None => self.by_mode(mode, file),
         }
+    }
+
+    /// While a plan is made: what `$TMPDIR/x` is, only the sandbox will know. It lets a plan write to
+    /// a folder of its own and nowhere else.
+    fn is_for_the_sandbox(self, file: &FileUse) -> bool {
+        self.engine.sandbox.works && matches!(file.place, Where::Unknown)
     }
 
     /// Refusals: they hold in every mode.
@@ -609,9 +758,8 @@ impl<'e> View<'e> {
         if mode == PermissionMode::Bypass && (!self.engine.sandbox.works || self.leaves) {
             return None;
         }
-        let private = &self.engine.places.private;
         self.any_spot(file, |spot| {
-            let inside = spot.both().any(|path| private.iter().any(|place| path.starts_with(place)));
+            let inside = spot.both().any(|path| self.engine.places.is_private(path));
             (inside && self.file_rule(Behavior::Allow, spot, file.writes, true).is_none()).then_some(())
         })?;
         let why = format!(
@@ -643,7 +791,7 @@ impl<'e> View<'e> {
                     format!("it changes {}, which tells the agent what to do", file.shown)
                 }
             };
-            let finding = Finding::new(Answer::Ask, why);
+            let finding = Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook);
             return Some(if guard == Guard::Always { finding } else { finding.about(file) });
         }
         if file.names {
@@ -692,7 +840,8 @@ impl<'e> View<'e> {
             return Finding::new(Answer::Fine, "this mode allows changes in the project");
         }
         let held = self.engine.sandbox.works && self.engine.sandbox.auto_allow;
-        if (edits || held) && fine(|places, path| places.in_temp(path)) {
+        // A project can lie in there too, and that is no temporary file.
+        if (edits || held) && fine(|places, path| places.in_temp(path) && !places.in_project(path)) {
             return Finding::new(Answer::Fine, "it writes to the folder for temporary files");
         }
         let why = match file.place {
@@ -811,7 +960,7 @@ impl<'e> View<'e> {
             return refused(&ready.rule);
         }
         if self.engine.careful {
-            return Finding::new(Answer::Ask, CAREFUL);
+            return Finding::careful();
         }
         if let Some(ready) = site(Behavior::Ask, false) {
             return asked(&ready.rule);
@@ -875,7 +1024,23 @@ impl<'e> View<'e> {
             && call.mode != PermissionMode::DontAsk
             && self.extra.is_none();
         let offer = can_offer.then(|| self.offer_for_command(call.mode, line, &judged)).flatten();
-        evaluation(finding, Some(hold), offer)
+        let facts = self.facts(call, &finding, Some(&judged));
+        Evaluation { facts, ..evaluation(finding, Some(hold), offer) }
+    }
+
+    /// For the judge. Nothing in them is in the words of the agent, except the names in a command.
+    fn facts(self, call: &Call<'_>, finding: &Finding, judged: Option<&[Judged]>) -> Option<Facts> {
+        if call.mode != PermissionMode::Auto || finding.level != Answer::Ask {
+            return None;
+        }
+        let deed = |part: &Judged| Deed {
+            leaves_sandbox: self.leaves(part),
+            ..deeds::of(part, judged.unwrap_or_default(), &self.engine.places)
+        };
+        Some(Facts {
+            why: sentence(finding.plain.unwrap_or(&finding.why)),
+            does: judged.map(|judged| judged.iter().map(deed).collect()),
+        })
     }
 
     /// The worst of all parts of a line.
@@ -897,7 +1062,11 @@ impl<'e> View<'e> {
                 // A rule says more than "it only reads".
                 worst = Some(finding);
             } else if let Some(worst) = &mut worst {
-                worst.destructive |= finding.destructive && finding.level == Answer::Ask;
+                let asks = finding.level == Answer::Ask;
+                worst.destructive |= finding.destructive && asks;
+                if asks {
+                    worst.answered_by = worst.answered_by.max(finding.answered_by);
+                }
             }
         }
         let finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
@@ -905,17 +1074,15 @@ impl<'e> View<'e> {
             return finding;
         }
         if let Some(reason) = leaves {
-            let destructive = finding.destructive;
-            let changes =
-                mode == PermissionMode::Plan && judged.iter().any(|part| part.effect != Effect::Harmless);
+            let (destructive, answered_by) = (finding.destructive, finding.answered_by);
             let (level, why) = if !self.engine.sandbox.may_leave {
                 (Answer::Deny, STAYS.to_owned())
-            } else if changes {
-                (Answer::Deny, format!("it wants to run outside the sandbox, {WHILE_PLANNING}"))
+            } else if mode == PermissionMode::Plan {
+                (Answer::Deny, PLANS_STAY.to_owned())
             } else {
-                (Answer::Ask, format!("it wants to run outside the sandbox: “{}”", reason.trim()))
+                (Answer::Ask, format!("{LEAVES}: “{}”", reason.trim()))
             };
-            return Finding { destructive, ..Finding::new(level, why) };
+            return Finding { destructive, answered_by, plain: Some(LEAVES), ..Finding::new(level, why) };
         }
         // A yes, or a rule, to leave the sandbox was for one part. The others would go with it.
         if finding.level == Answer::Fine
@@ -1032,15 +1199,24 @@ impl<'e> View<'e> {
         };
         // Questions that no permission and no mode lifts.
         let question = if let Some(why) = &part.always {
-            Some(Finding { destructive: true, ..Finding::new(Answer::Ask, why) })
+            let finding = Finding { destructive: true, ..Finding::new(Answer::Ask, why) };
+            Some(finding.at_least(AnsweredBy::Person))
         } else if let Some(rule) = applying(Behavior::Deny, Applies::Perhaps) {
             let why = format!(
                 "it may be what your rule `{}` refuses, and nobody can know before it runs",
                 rule.text
             );
-            Some(Finding::by(Answer::Ask, why, rule))
+            Some(Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook))
         } else if self.engine.careful {
-            Some(Finding::new(Answer::Ask, CAREFUL))
+            Some(Finding::careful())
+        } else if let Some(file) = part.files.iter().find(|file| file.veiled)
+            && self.rules(Behavior::Deny).any(|ready| ready.path.is_some())
+        {
+            let why = format!(
+                "it names {}, and only it can follow that. One of your rules may refuse it",
+                file.shown
+            );
+            Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook))
         } else {
             applying(Behavior::Ask, Applies::Perhaps)
                 .or_else(|| part.files.iter().find_map(ask_about))
@@ -1082,7 +1258,9 @@ impl<'e> View<'e> {
     ) -> Finding {
         let part = &all[index];
         let plan = mode == PermissionMode::Plan;
-        if let Some(file) = part.files.iter().find(|file| plan && file.writes) {
+        if let Some(file) =
+            part.files.iter().find(|file| plan && file.writes && !self.is_for_the_sandbox(file))
+        {
             return Finding::new(Answer::Deny, format!("it changes {}, {WHILE_PLANNING}", file.shown));
         }
         let (rule, named) = match (whole, self.permission(all, index, self.leaves(part))) {
@@ -1157,11 +1335,8 @@ impl<'e> View<'e> {
         if !self.engine.sandbox.may_leave {
             return Finding::new(Answer::Deny, STAYS);
         }
-        if mode == PermissionMode::Plan && part.effect != Effect::Harmless {
-            return Finding::new(
-                Answer::Deny,
-                format!("it only works outside the sandbox, {WHILE_PLANNING}"),
-            );
+        if mode == PermissionMode::Plan && (rule.is_none() || part.effect != Effect::Harmless) {
+            return Finding::new(Answer::Deny, PLANS_STAY);
         }
         let files = part.files.iter().filter(|file| {
             file.via != Via::Perhaps
@@ -1217,6 +1392,7 @@ impl<'e> View<'e> {
         let promised = finding.file.as_ref().is_some_and(|file| match mode {
             PermissionMode::Auto => false,
             PermissionMode::AcceptEdits => !file.writes && !matches!(file.place, Where::Unknown),
+            PermissionMode::Plan => !matches!(file.place, Where::Unknown),
             _ => file.writes || !matches!(file.place, Where::Unknown),
         });
         if reaches && !promised && (sandbox.auto_allow || mode == PermissionMode::Auto) {
@@ -1296,9 +1472,12 @@ impl<'e> View<'e> {
         } else if call.mode == PermissionMode::Plan && (leaves || !sandbox.works) {
             Finding::new(Answer::Deny, format!("it can't be checked: {why}, {WHILE_PLANNING}"))
         } else {
-            Finding::new(Answer::Ask, format!("it can't be checked: {why}"))
+            let finding = Finding::new(Answer::Ask, format!("it can't be checked: {why}"));
+            // One of them may be about something in this line.
+            if strict || self.engine.careful { finding.at_least(AnsweredBy::Hook) } else { finding }
         };
-        evaluation(finding, hold, None)
+        let facts = self.facts(call, &finding, None);
+        Evaluation { facts, ..evaluation(finding, hold, None) }
     }
 
     // ---- "Don't ask again"
@@ -1369,7 +1548,9 @@ impl<'e> View<'e> {
     }
 }
 
-const STAYS: &str = "it only works outside the sandbox, and your settings let no command leave it";
+const LEAVES: &str = "it wants to run outside the sandbox";
+const STAYS: &str = "your settings let no command run outside the sandbox (`sandbox.allowUnconfined`)";
+const PLANS_STAY: &str = "in plan mode no command runs outside the sandbox";
 const WHILE_PLANNING: &str = "and nothing is changed while a plan is made";
 const CAREFUL: &str =
     "one of your rules or settings can't be read, so every call needs your yes until it is corrected";
@@ -1418,7 +1599,8 @@ fn stricter(question: Option<Finding>, rest: Finding) -> Finding {
         Some(question)
             if question.level > rest.level || question.level == rest.level && rest.level == Answer::Ask =>
         {
-            question
+            let answered_by = if rest.level == Answer::Ask { rest.answered_by } else { AnsweredBy::Judge };
+            question.at_least(answered_by)
         }
         _ => rest,
     }
@@ -1436,6 +1618,7 @@ fn refused(rule: &Rule) -> Finding {
 
 fn asked(rule: &Rule) -> Finding {
     Finding::by(Answer::Ask, format!("{} rule `{}` asks about it", whose(rule), rule.text), rule)
+        .at_least(AnsweredBy::Hook)
 }
 
 fn allowed(rule: &Rule) -> Finding {
@@ -1450,21 +1633,28 @@ fn whose(rule: &Rule) -> &'static str {
     }
 }
 
-fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Evaluation {
-    let mut letters = finding.why.chars();
+/// A reason as a sentence of its own.
+fn sentence(why: &str) -> String {
+    let mut letters = why.chars();
     let first = letters.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
-    let end = if finding.why.ends_with(['.', '”', '!', '?']) { "" } else { "." };
+    let end = if why.ends_with(['.', '”', '!', '?']) { "" } else { "." };
+    format!("{first}{}{end}", letters.as_str())
+}
+
+fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Evaluation {
     Evaluation {
         action: match finding.level {
             Answer::Fine => Action::Allow,
             Answer::Ask => Action::Ask,
             Answer::Deny => Action::Deny,
         },
-        reason: format!("{first}{}{end}", letters.as_str()),
+        reason: sentence(&finding.why),
         rule: finding.rule,
         hold,
         offer,
         destructive: finding.destructive,
+        answered_by: finding.answered_by,
+        facts: None,
     }
 }
 
@@ -1486,19 +1676,6 @@ fn short(text: &str) -> String {
         return line.to_owned();
     }
     format!("{}…", line.chars().take(60).collect::<String>())
-}
-
-/// The computer in an address, in small letters and without its port.
-fn host(url: &str) -> Option<String> {
-    let (_, rest) = url.split_once("://")?;
-    let place = rest.split(['/', '?', '#', '\\']).next()?;
-    let place = place.rsplit('@').next()?;
-    let host = match place.strip_prefix('[') {
-        Some(rest) => rest.split(']').next()?,
-        None => place.split(':').next()?,
-    };
-    let host = host.trim_end_matches('.').to_lowercase();
-    (!host.is_empty()).then_some(host)
 }
 
 /// This computer, the network around it, or the address where a cloud keeps its keys.
