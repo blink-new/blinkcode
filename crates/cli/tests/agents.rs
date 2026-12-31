@@ -595,6 +595,34 @@ async fn a_result_larger_than_the_window_of_an_agent_is_cut() {
     assert_eq!(std::fs::metadata(place).unwrap().len(), log.len() as u64, "the whole is there: {place}");
 }
 
+/// Some models count the ids of their calls from the start in every conversation. Three agents that
+/// read and write at the same time with the same ids get what each of them asked for.
+#[tokio::test]
+async fn agents_whose_calls_have_the_same_ids_keep_apart() {
+    let stage = Stage::new([]).await;
+    let together = Arc::new(Barrier::new(3));
+    let tasks: Vec<_> = (0..3)
+        .map(|n| {
+            let from = stage.write(&format!("in{n}.txt"), &format!("plum{n}"));
+            let read = Reply::tool_calls(&[("r", "Read", json!({"file_path": from}))]);
+            let write = json!({"file_path": format!("out{n}.txt"), "content": format!("made {n}")});
+            stage.model.answer_to(&format!("Fill basket {n}."), read.waits_at(&together));
+            let write = Reply::tool_calls(&[("w", "Write", write)]).waits_at(&together);
+            stage.model.answer_to(&format!("plum{n}"), write);
+            task(&format!("c{n}"), json!({"prompt": format!("Fill basket {n}.")}))
+        })
+        .collect();
+    stage.model.push(start(&tasks));
+    stage.model.answer_to("Created out", Reply::text("It is full."));
+    stage.model.answer_to("is done", Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--permission-mode", "acceptEdits"]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    for n in 0..3 {
+        assert_eq!(stage.read(&format!("out{n}.txt")), format!("made {n}"));
+    }
+    assert_eq!(stage.asked().len(), 1 + 3 * 3 + 1, "nobody had to ask twice");
+}
+
 /// AGENT-157: where a shell is belongs to one agent.
 #[cfg(unix)]
 #[tokio::test]
