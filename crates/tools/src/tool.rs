@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
 };
 
@@ -21,12 +21,13 @@ pub struct Shared {
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
     /// Where the paths of each call led when it asked for permission.
     pub(crate) asked: Mutex<HashMap<String, Vec<PathBuf>>>,
-    pub(crate) shells: Shells,
+    pub(crate) shells: Arc<Shells>,
 }
 
 impl Shared {
     pub(crate) fn new(options: ToolOptions) -> Self {
-        let shells = Shells::new(options.keep_running);
+        let shells = Arc::new(Shells::new(options.keep_running));
+        options.background.is_of(&shells);
         Self { options, folders: Mutex::default(), asked: Mutex::default(), shells }
     }
 
