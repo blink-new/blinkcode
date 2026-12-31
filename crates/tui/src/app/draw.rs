@@ -614,7 +614,7 @@ impl App {
     /// The list stands over whatever is there: in the rows `below` the field when there is room, or else
     /// above the row `above`. So the field never moves.
     fn draw_menu(&self, screen: &mut Screen, place: &Place, above: usize, below: std::ops::Range<usize>) {
-        let Some(menu) = self.menu.as_ref().filter(|_| self.questions.is_empty()) else { return };
+        let Some(menu) = self.menu.as_ref().filter(|_| self.list_has_keyboard()) else { return };
         let (rows, mark) = menu.rows(place.width.saturating_sub(2));
         // By the most it can have: it never changes sides while it gets shorter.
         let is_below = crate::menu::MOST_ROWS + 1 < below.len();

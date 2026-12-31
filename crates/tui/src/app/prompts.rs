@@ -1,0 +1,130 @@
+//! To whom the words in the prompt belong. Each conversation has a prompt of its own, with all that waits behind
+//! it, so nothing that was written to one agent ever reaches another.
+
+use std::mem::{replace, take};
+
+use super::*;
+use crate::menu::Kind;
+
+/// The prompt of a conversation that isn't on the screen. That of the other one stands in [`App`].
+#[derive(Debug, Default)]
+pub struct Prompt {
+    draft: Composer,
+    queue: Vec<Composer>,
+    covered: Option<Composer>,
+    unsent: Option<Composer>,
+    browsing: Option<usize>,
+    is_command: bool,
+    keeps_choice: bool,
+    confirmed_message: Option<String>,
+    answered: Option<String>,
+    given_back: Option<Words>,
+}
+
+impl App {
+    /// Put another prompt on the screen. Gives the one that was there.
+    pub(super) fn change_prompt(&mut self, next: Prompt) -> Prompt {
+        Prompt {
+            draft: replace(&mut self.draft, next.draft),
+            queue: replace(&mut self.queue, next.queue),
+            covered: replace(&mut self.covered, next.covered),
+            unsent: replace(&mut self.unsent, next.unsent),
+            browsing: replace(&mut self.browsing, next.browsing),
+            is_command: replace(&mut self.is_command, next.is_command),
+            keeps_choice: replace(&mut self.keeps_choice, next.keeps_choice),
+            confirmed_message: replace(&mut self.confirmed_message, next.confirmed_message),
+            answered: replace(&mut self.answered, next.answered),
+            given_back: replace(&mut self.given_back, next.given_back),
+        }
+    }
+
+    /// Do this with the prompt of the main agent, also while another conversation is on the screen.
+    pub(super) fn in_main_prompt<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
+        if self.shown_agent.is_none() {
+            return act(self);
+        }
+        let main = take(&mut self.parked.1);
+        let shown = self.change_prompt(main);
+        let done = act(self);
+        self.parked.1 = self.change_prompt(shown);
+        done
+    }
+
+    /// What is being written to the main agent, wherever that is and whatever lies over it.
+    pub(super) fn main_draft(&self) -> &Composer {
+        let (draft, behind) = match &self.shown_agent {
+            Some(_) => (&self.parked.1.draft, [&self.parked.1.covered, &self.parked.1.unsent]),
+            None => (&self.draft, [&self.covered, &self.unsent]),
+        };
+        behind.into_iter().flatten().find(|behind| !behind.is_empty()).unwrap_or(draft)
+    }
+
+    /// Something waits for the end of the turn, also when another conversation is on the screen.
+    pub(super) fn has_queue(&self) -> bool {
+        !self.queue.is_empty() || !self.parked.1.queue.is_empty()
+    }
+
+    /// Words of the person come back, because nobody has read them. They go into the empty prompt. What is being
+    /// written stays as it is, and then they are put aside.
+    pub(super) fn give_back(&mut self, words: Composer) {
+        if words.is_empty() {
+            return;
+        }
+        let is_free =
+            self.draft.is_empty() && !self.draft.is_own() && self.covered.is_none() && self.unsent.is_none();
+        if is_free {
+            // What was cleared there before can still be brought back.
+            self.draft.append(&words);
+        } else {
+            self.keep_aside(words);
+            self.say("Saved the unsent message as a draft    ctrl+s restore from an empty prompt");
+        }
+    }
+
+    /// The list over the prompt closes. Over the earlier prompts the line had only what was looked for, so what
+    /// was being written is there again. True when it was such a list.
+    pub(super) fn close_list(&mut self) -> bool {
+        let had_the_line =
+            self.menu.take().is_some_and(|menu| matches!(menu.kind, Kind::History | Kind::Turn));
+        if had_the_line {
+            self.draft = self.unsent.take().unwrap_or_default();
+        }
+        had_the_line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blinkcode_protocol::Event;
+
+    use super::*;
+
+    fn press(app: &mut App, ctrl: bool, letters: &str) {
+        for letter in letters.chars() {
+            app.input(Input::Key(Key { ctrl, ..Key::new(Code::Char(letter)) }));
+        }
+    }
+
+    /// Another session begins with what was being written to the main agent, and never with words for another one.
+    #[test]
+    fn what_is_left_behind_was_written_to_the_main_agent() {
+        let mut app = App::new(Options::default());
+        let begins = |id: &str| EventBody::AgentStarted {
+            id: id.into(),
+            name: id.into(),
+            model: String::new(),
+            task: String::new(),
+            kind: None,
+            folder: None,
+        };
+        app.event(Event { seq: 1, at: 0, agent_id: None, body: begins("a1") });
+        press(&mut app, false, "half a tho");
+        press(&mut app, true, "p");
+        assert_eq!(app.left_behind().0.text(), "half a tho");
+        app.show_agent(Some("a1".into()));
+        press(&mut app, false, "be brief");
+        assert_eq!(app.left_behind().0.text(), "half a tho");
+        app.show_agent(None);
+        assert_eq!(app.left_behind().0.text(), "half a tho");
+    }
+}

@@ -224,7 +224,9 @@ impl App {
 
     /// One thing at a time: stop the turn, then clear the draft, then leave.
     fn control_c(&mut self) {
-        self.menu = None;
+        if self.close_list() && self.questions.is_empty() {
+            return;
+        }
         if self.has_page() {
             self.page = None;
             return;
@@ -269,7 +271,7 @@ impl App {
                     format::plural(agents, "agent", "agents")
                 ),
                 (false, _) if !self.own.is_empty() => "stops your command and leaves".to_owned(),
-                (false, _) if !self.queue.is_empty() => "leaves, and drops what is queued".to_owned(),
+                (false, _) if self.has_queue() => "leaves, and drops what is queued".to_owned(),
                 (false, _) if self.goals.has_loop() => "ends the loop and leaves".to_owned(),
                 (false, _) => "leaves".to_owned(),
             };
@@ -651,24 +653,23 @@ impl App {
 
     /// For when this turn is done. Until then it is ours, and can be taken back.
     fn queue_draft(&mut self) {
+        if self.shown_agent.is_some() {
+            // It has only one turn, so it hears this while it works or never.
+            return self.say("Agents have no queue    enter send now");
+        }
         self.remember();
         self.queue.push(std::mem::take(&mut self.draft));
     }
 
-    /// After a stop nobody would send what is queued, so all of it goes back into the empty prompt.
+    /// After a stop nobody would send what is queued, so all of it goes back to the person.
     pub(super) fn take_back_queue(&mut self) -> bool {
-        let is_free = self.draft.is_empty()
-            && !self.draft.is_own()
-            && self.menu.is_none()
-            && self.browsing.is_none()
-            && self.shown_agent.is_none();
-        if self.queue.is_empty() || !is_free {
-            return false;
-        }
+        let mut back = Composer::default();
         for queued in std::mem::take(&mut self.queue) {
-            self.draft.append(&queued);
+            back.append(&queued);
         }
-        true
+        let has_some = !back.is_empty();
+        self.give_back(back);
+        has_some
     }
 
     /// What is in the prompt, before it is sent or run.
@@ -731,6 +732,12 @@ impl App {
         }
         self.remember();
         self.draft.take();
+        self.carry_out(asked);
+        true
+    }
+
+    /// Do what a command asks for. It may have been clicked, so nothing here is about the draft.
+    pub(super) fn carry_out(&mut self, asked: Asked) {
         match asked {
             Asked::Engine(Command::SetPermissionMode { mode })
                 if self.options.forbidden_modes.contains(&mode) =>
@@ -751,7 +758,7 @@ impl App {
             // Asks once more only when something would be lost.
             Asked::Exit
                 if self.turn.is_some()
-                    || !self.queue.is_empty()
+                    || self.has_queue()
                     || !self.own.is_empty()
                     || self.goals.has_loop() =>
             {
@@ -836,7 +843,6 @@ impl App {
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),
             Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}
         }
-        true
     }
 
     fn copy_answer(&mut self) {
@@ -1188,8 +1194,10 @@ impl App {
             None if self.menu.is_none() => self.offer_what_follows("model"),
             None => {}
         }
-        if !(self.models.is_empty() && more_come) && std::mem::take(&mut self.enter_waits) {
-            self.menu_key(Key::new(Code::Enter));
+        if !(self.models.is_empty() && more_come)
+            && let Some(key) = self.key_waits.take()
+        {
+            self.menu_key(key);
         }
     }
 
@@ -1207,19 +1215,22 @@ impl App {
     /// `is_new` is false when the same words are looked for in a new list.
     fn look_for(&mut self, query: String, is_new: bool) {
         let Some(menu) = &mut self.menu else { return };
+        if is_new {
+            self.key_waits = None;
+        }
         menu.query.clone_from(&query);
         self.asked += 1;
         menu.asked = self.asked;
         let kind = menu.kind;
         if kind == Kind::File {
-            menu.is_searching = true;
+            menu.searches();
             self.effects.push(Effect::FindFiles { asked: self.asked, query });
             return;
         }
         if kind == Kind::Argument && is("resume", self.command_name()) {
             let is_all = query.trim().is_empty();
             if let Some(menu) = &mut self.menu {
-                menu.is_searching = true;
+                menu.searches();
                 menu.nothing =
                     Some(if is_all { "No earlier sessions in this folder" } else { "No session matches" });
             }
@@ -1319,40 +1330,58 @@ impl App {
 
     /// Files that fit, for the list that asked. Answers to an older question are dropped.
     pub fn found(&mut self, asked: u64, files: Vec<String>, is_first: bool) {
-        if let Some(menu) = self.menu.as_mut().filter(|menu| menu.asked == asked && menu.kind == Kind::File) {
-            let item = |file: String| Item::new(file, "").that_wants_more(true);
-            menu.show(files.into_iter().map(item).collect(), is_first);
+        let item = |file: String| Item::new(file, "").that_wants_more(true);
+        self.list_is_here(asked, Kind::File, files.into_iter().map(item).collect(), is_first);
+    }
+
+    /// What a list asked for. A key that came before it counts now, unless somebody marked something in what was
+    /// there until then: that is another list.
+    fn list_is_here(&mut self, asked: u64, kind: Kind, items: Vec<Item>, is_first: bool) {
+        let menu = self.menu.as_mut().filter(|menu| menu.asked == asked && menu.kind == kind);
+        let Some(menu) = menu else { return };
+        let was_old = menu.is_searching && menu.has_moved();
+        menu.show(items, is_first || was_old);
+        let key = self.key_waits.take().filter(|_| !was_old && self.list_has_keyboard());
+        if let Some(key) = key {
+            self.menu_key(key);
         }
     }
 
     /// Sessions that fit, for the list that asked.
     pub fn found_sessions(&mut self, asked: u64, sessions: Vec<commands::Choice>) {
-        if let Some(menu) =
-            self.menu.as_mut().filter(|menu| menu.asked == asked && menu.kind == Kind::Argument)
-        {
-            let item = |session: commands::Choice| {
-                let label = session.label.unwrap_or_else(|| session.value.clone());
-                Item { value: Some(session.value), ..Item::new(label, session.detail) }
-            };
-            menu.show(sessions.into_iter().map(item).collect(), true);
-        }
+        let item = |session: commands::Choice| {
+            let label = session.label.unwrap_or_else(|| session.value.clone());
+            Item { value: Some(session.value), ..Item::new(label, session.detail) }
+        };
+        self.list_is_here(asked, Kind::Argument, sessions.into_iter().map(item).collect(), true);
+    }
+
+    /// Nothing lies over the list at the prompt, so a key means it.
+    pub(super) fn list_has_keyboard(&self) -> bool {
+        self.questions.is_empty() && !self.has_page() && self.agent_list.is_none() && self.reading.is_none()
     }
 
     /// Returns false for keys that go on to the prompt.
-    fn menu_key(&mut self, key: Key) -> bool {
+    pub(super) fn menu_key(&mut self, key: Key) -> bool {
         if key.code == Code::Tab && self.places.has_models && self.is_choosing_model() {
             self.next_level(!key.shift);
             return true;
         }
-        self.enter_waits = key.code == Code::Enter
-            && self.is_choosing_model()
-            && self.models.is_empty()
-            && self.more_models_come;
-        if self.enter_waits {
+        let has_no_models = self.is_choosing_model() && self.models.is_empty() && self.more_models_come;
+        // The second time it means what stands there, whatever is found.
+        let is_too_early = self.key_waits.take().is_none()
+            && self.menu.as_ref().is_some_and(|menu| menu.is_searching)
+            && !(key.shift || key.alt || key.ctrl);
+        let waits = match key.code {
+            Code::Enter => has_no_models || is_too_early,
+            Code::Tab => is_too_early,
+            _ => false,
+        };
+        if waits {
+            self.key_waits = Some(key);
             return true;
         }
         let Some(menu) = &mut self.menu else { return false };
-        let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
         let is_argument = menu.kind == Kind::Argument;
         match key.code {
             Code::Up => menu.go(false),
@@ -1361,10 +1390,7 @@ impl App {
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
             Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
             Code::Escape => {
-                self.menu = None;
-                if is_history {
-                    self.draft = self.unsent.take().unwrap_or_default();
-                } else if is_argument {
+                if !self.close_list() && is_argument {
                     // Nothing was chosen, so nothing stays behind.
                     self.draft.take();
                     self.is_command = false;
@@ -1487,10 +1513,10 @@ impl App {
             }
             Some(Said::Stop(words)) => {
                 self.questions.done();
-                if self.draft.is_empty() {
-                    self.draft.set(&words.into());
-                }
+                let mut back = Composer::default();
+                back.set(&words.into());
                 self.say("Nothing was approved. Plan mode is still on");
+                self.in_main_prompt(|app| app.give_back(back));
                 self.stop();
             }
             Some(Said::Edit(text)) => {

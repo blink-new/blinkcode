@@ -389,3 +389,24 @@ fn agents_stand_side_by_side_as_they_were_asked_for() {
     let says = screen.lines().find(|row| row.contains("Look at it.")).unwrap();
     assert!(says.contains("The lexer is odd.") && !says.contains("First this."), "{screen}");
 }
+
+/// What has the keyboard is what is seen. The list of agents over the models, and over a list at the prompt.
+#[test]
+fn enter_belongs_to_the_list_that_is_seen() {
+    for command in ["/model ", "/theme "] {
+        let mut person = Person::with_agents(5);
+        person.size = (90, 40);
+        let model = |n: usize| blinkcode_tui::Choice { value: format!("a/model-{n}"), ..Default::default() };
+        person.app.set_models((0..9).map(model).collect(), false);
+        let behind = if command == "/model " { "model-3" } else { "contrast" };
+        assert!(person.types(command).contains(behind), "{}", person.screen());
+        let screen = person.ctrl('t');
+        assert!(screen.contains("agent 3") && !screen.contains(behind), "{command}: {screen}");
+        // Esc leaves it, and the other one is there again.
+        assert!(person.press(Code::Escape).contains(behind), "{command}: {}", person.screen());
+        person.ctrl('t');
+        person.press(Code::Enter);
+        assert_eq!(person.sent(), [], "{command}");
+        assert!(person.screen().contains("Message agent 1"), "{command}: {}", person.screen());
+    }
+}
