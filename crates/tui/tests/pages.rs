@@ -2,7 +2,7 @@
 
 mod support;
 
-use blinkcode_protocol::Command;
+use blinkcode_protocol::{Command, Effort};
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Input};
 use serde_json::json;
@@ -113,4 +113,29 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
     person.screen();
     assert!(!person.press(Code::Enter).contains("new 3"));
     assert!(!person.press(Code::Escape).contains("a.txt"));
+}
+
+/// A name can have letters of two cells and signs of three bytes, and is cut between two of them at any width.
+#[test]
+fn the_page_of_models_takes_any_name_at_any_width() {
+    use blinkcode_tui::{Choice, Model, Price};
+    let model = Model {
+        name: "模型 “Größe” · 三".into(),
+        id: "a/big".into(),
+        window: Some(1_000_000),
+        price: Some(Price { read: 1.0, cached: 0.1, written: 4.0 }),
+        about: "“sieht Bilder” · 看图片".into(),
+        host: "模型.example".into(),
+        efforts: vec![Effort::Off, Effort::Low, Effort::High],
+        ..Model::default()
+    };
+    let mut person = Person::new();
+    person
+        .app
+        .set_models(vec![Choice { value: "a/big".into(), model: Some(model), ..Choice::default() }], false);
+    person.types("/model ");
+    for cols in 1..130 {
+        person.size = (cols, 40);
+        person.screen();
+    }
 }

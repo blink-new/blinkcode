@@ -17,8 +17,8 @@ pub struct CustomCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Builtin {
     pub name: &'static str,
-    /// Other names people know it by. They work, and the list doesn't show them.
-    also: &'static [&'static str],
+    /// Other names people know it by. The list shows one of them to whoever types it.
+    pub also: &'static [&'static str],
     /// What may follow, as it is shown.
     pub argument: &'static str,
     pub description: &'static str,
