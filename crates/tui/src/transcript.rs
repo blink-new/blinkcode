@@ -199,6 +199,8 @@ pub struct Tool {
     pub is_folded: bool,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
+    /// Of a call that started an agent: which kind of agent, and which model works for it.
+    pub worker: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -663,6 +665,7 @@ impl Transcript {
             open: None,
             is_folded: false,
             is_own: true,
+            worker: String::new(),
         })));
     }
 
@@ -1411,12 +1414,24 @@ impl Transcript {
         })
     }
 
-    /// When the main agent asked for a helper with this name, as the number of the event.
-    pub fn asked_for_agent(&self, name: &str) -> Option<u64> {
-        self.items.iter().rev().find_map(|item| match &item.body {
-            Body::Tool(tool) if tool.verb == "Agent" && tool.object == name => Some(item.seq),
+    /// Say in the row of a call who works on it.
+    pub fn name_worker(&mut self, call_id: &str, worker: String) {
+        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(call_id) {
+            (tool.worker, *rows) = (worker, None);
+        }
+    }
+
+    /// The call that asked for an agent with this name, and the event it came with. Of several with one name each
+    /// is taken once, in their order.
+    pub fn asked_for_agent(&self, name: &str, is_taken: impl Fn(&str) -> bool) -> Option<(u64, String)> {
+        let of = |item: &Item| match &item.body {
+            Body::Tool(tool) if tool.verb == "Agent" && tool.object == name => {
+                Some((item.seq, tool.call_id.clone(), tool.is_running() && !is_taken(&tool.call_id)))
+            }
             _ => None,
-        })
+        };
+        let next = self.items.iter().filter_map(of).find(|(.., is_next)| *is_next);
+        next.or_else(|| self.items.iter().rev().find_map(of)).map(|(seq, call, _)| (seq, call))
     }
 
     /// The last answer with text, and whether it is complete.
@@ -1700,6 +1715,7 @@ impl Tool {
             open: None,
             is_folded: false,
             is_own: false,
+            worker: String::new(),
         }
     }
 
@@ -1858,6 +1874,7 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         open: Some(is_open),
         is_folded: false,
         is_own: false,
+        worker: String::new(),
     };
     (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
 }

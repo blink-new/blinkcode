@@ -75,6 +75,8 @@ pub enum Message {
     Look(Look),
     StatusLine(String),
     Commands(Vec<CustomCommand>),
+    /// The same for the list behind `@`.
+    Agents([Vec<(String, String)>; 2]),
     Servers(Vec<Server>),
     MoreServers(MoreServers),
     /// What came of an order about servers.
@@ -240,6 +242,11 @@ impl Inbox {
     /// The person's own commands and skills, for the list after `/`.
     pub fn commands(&self, commands: Vec<CustomCommand>) {
         self.system(Message::Commands(commands));
+    }
+
+    /// The kinds of agents, those of the person and ours, for the list after `@`.
+    pub fn agents(&self, kinds: [Vec<(String, String)>; 2]) {
+        self.system(Message::Agents(kinds));
     }
 
     /// What the person's own status command printed, colors and links included.

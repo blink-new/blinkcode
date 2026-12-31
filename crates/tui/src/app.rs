@@ -232,6 +232,8 @@ pub struct App {
     /// A command that was just answered with words and still stands in the prompt.
     answered: Option<String>,
     custom: Vec<CustomCommand>,
+    /// The kinds of agents, those of the person and ours.
+    kinds: [Vec<(String, String)>; 2],
     /// Up was the last key, and there was no earlier prompt yet.
     asked_for_older: bool,
     /// How many panels there have been.
@@ -583,6 +585,7 @@ impl App {
             confirmed_message: None,
             answered: None,
             custom: Vec::new(),
+            kinds: Default::default(),
             asked_for_older: false,
             panels: 0,
             notices: 0,
@@ -808,12 +811,16 @@ impl App {
                 self.withdraw(&request_id);
             }
             EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
-            EventBody::AgentStarted { id, name, model, task, .. } => {
+            EventBody::AgentStarted { id, name, model, task, kind, .. } => {
                 let mut agent = Agent::new(id, name, model, task, happened);
+                agent.kind = kind;
                 agent.transcript.set_folder(&self.folder);
                 let main = if self.shown_agent.is_some() { &self.parked.0 } else { &self.transcript };
-                agent.called_at = main.asked_for_agent(&agent.name);
+                let is_taken =
+                    |call: &str| self.agents.in_order().iter().any(|a| a.call.as_deref() == Some(call));
+                (agent.called_at, agent.call) = main.asked_for_agent(&agent.name, is_taken).unzip();
                 self.agents.add(agent);
+                self.name_workers();
             }
             EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
                 if let Some(agent) = self.agents.get(&id) {
@@ -1448,6 +1455,22 @@ impl App {
         }
         let (title, files) = transcript::changes(&since.title(), files);
         self.open_page(Page::new(&title, About::Changes(files)));
+    }
+
+    /// The rows of the calls that started an agent say who works there.
+    pub(crate) fn name_workers(&mut self) {
+        let named = |agent: &Agent| {
+            let model = self.model_title(&agent.model);
+            Some((agent.call.clone()?, agent.worker(&model, false)))
+        };
+        let named: Vec<_> = self.agents.in_order().iter().filter_map(named).collect();
+        let main = self.transcript_of(None);
+        named.into_iter().for_each(|(call, worker)| main.name_worker(&call, worker));
+    }
+
+    /// The kinds of agents for the list behind `@`: those of the person with what they are for, then ours.
+    pub fn set_kinds(&mut self, kinds: [Vec<(String, String)>; 2]) {
+        self.kinds = kinds;
     }
 
     /// The kinds of agents there are: those of the person with what they are for, then ours.

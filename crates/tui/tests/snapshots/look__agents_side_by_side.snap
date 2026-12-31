@@ -14,7 +14,7 @@ expression: "screen_after(\"side\", (120, 36), open)"
 
       1   Check the mail                    2   Check the prices                  3   Check the opening hours
           ─────────────────────────────         ─────────────────────────────         ──────────────────────────────
-
+          deepseek-v4.1-flash                   deepseek-v4.1-flash                   deepseek-v4.1-flash
           Reading                   10s         Done                       8s         Searching                  10s
           The mail builds the day with          Prices count nights, no day           The opening hour comes from
           getDate(), so it uses the zo…         is read.                              src/dates.ts. I check which t…

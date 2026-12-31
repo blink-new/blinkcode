@@ -774,6 +774,7 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Commands(commands) => app.set_commands(commands),
+                Message::Agents(kinds) => app.set_kinds(kinds),
                 Message::Servers(servers) => {
                     app.set_servers(servers);
                     self.is_dirty = true;
