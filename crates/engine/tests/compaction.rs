@@ -303,18 +303,28 @@ async fn a_first_message_that_can_not_fit_loses_its_middle() {
     assert!(notice.unwrap().contains("the start and the end"), "the person is told");
 }
 
-/// MODEL-199
+/// MODEL-199: a result is shortened, and an answer of the model can't be.
 #[tokio::test]
 async fn what_fills_the_context_again_and_again_is_named() {
-    let stage = small((0..40).map(read)).summarises((0..10).map(|_| say("Reading."))).with(long_file(9_000));
-    let events = stage.play("read").await;
+    let long = |n: usize| {
+        call(&[("c", "Write", &format!("{{\"n\":{n},\"text\":\"{}\"}}", "word ".repeat(12_000)))]).counts(0)
+    };
+    let stage = small((0..40).map(long))
+        .summarises((0..20).map(|_| say("Writing.")))
+        .with(FakeTool::new("Write", |_, _| Ok(ToolOutput::text("ok"))));
+    let events = stage.play("write").await;
     assert_eq!(outcome(&events), TurnOutcome::Failed);
     let error = events.iter().find_map(|event| match &event.body {
         EventBody::Error { kind: ErrorKind::ContextTooLong, message, .. } => Some(message.clone()),
         _ => None,
     });
-    assert!(error.as_ref().unwrap().contains("the result of Read"), "{error:?}");
+    assert!(error.as_ref().unwrap().contains("an answer of the model"), "{error:?}");
     assert!(stage.requests().len() < 20);
+
+    // The same with files that are read goes on to its end.
+    let steps = (0..12).map(read).chain([say("done")]);
+    let stage = small(steps).summarises((0..20).map(|_| say("Reading."))).with(long_file(9_000));
+    assert_eq!(outcome(&stage.play("read").await), TurnOutcome::Done);
 }
 
 /// MODEL-207: a long session that was left alone is not touched by itself.

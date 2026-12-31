@@ -138,7 +138,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 - **A summary that fails** changes nothing while there is room. Without room the program lists the last steps itself and the session goes on. After three failures in a row no more are paid for.
 - **A smaller model** gets a summary written by the one that has read the conversation.
 - **A provider that refuses a length** without saying what it takes counts as having a window a quarter smaller from then on, and so does one that cuts two answers at the same place.
-- The screen shows the summary, and the session file keeps the full history. When the context is full again within two calls of making room, three times in a row, the turn stops and names what fills it.
+- The screen shows the summary, and the session file keeps the full history. When the context is full again with the very next call after making room, three times in a row, the turn stops and names what fills it.
 
 **A loop** (the same call with the same result three times) changes what the model is told. It never ends the turn by itself.
 

@@ -49,10 +49,10 @@ const LEAST_ANSWER: u64 = 8_000;
 const UNREAD_PERCENT: u64 = 50;
 /// How often a summary is asked for again when a provider fails, and how many may fail in a row.
 const SUMMARY_TRIES: u32 = 3;
-/// When it is full again so few calls after making room, this often in a row, something fills
-/// it each time and nothing gets done. Every few calls is normal for a small window.
+/// When it is full again with the very next call, this often in a row, something fills it each
+/// time and nothing gets done. Every few calls is normal for a small window.
 const OFTEN: usize = 3;
-const AT_ONCE: u64 = 2;
+const AT_ONCE: u64 = 1;
 
 /// When and how a conversation is made smaller.
 #[derive(Debug, Clone, PartialEq)]
