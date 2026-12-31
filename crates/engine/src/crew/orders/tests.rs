@@ -376,6 +376,7 @@ async fn a_hook_can_stop_a_command_of_the_program() {
         once: false,
         status: None,
         env: Vec::new(),
+        is_own: true,
     }];
     let folder = tempfile::tempdir().unwrap();
     stage.cwd = folder.path().to_owned();

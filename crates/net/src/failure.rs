@@ -7,8 +7,12 @@ use reqwest::Url;
 pub enum FailureKind {
     /// Trying again can help: the network, the server, or something between.
     Network,
-    /// Nobody answers at this address or name.
+    /// Nobody answers at this address.
     Unreachable,
+    /// There is no host of this name.
+    UnknownName,
+    /// This computer has no network at all right now.
+    Offline,
     /// The certificate is not trusted. Trying again gives the same.
     Certificate,
     /// The proxy refused us, or can't be used.
@@ -29,7 +33,10 @@ pub struct NetError {
 
 impl NetError {
     pub fn may_retry(&self) -> bool {
-        matches!(self.kind, FailureKind::Network | FailureKind::Unreachable)
+        matches!(
+            self.kind,
+            FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName | FailureKind::Offline
+        )
     }
 
     pub(crate) fn settings(message: impl Into<String>) -> Self {
@@ -69,7 +76,8 @@ pub(crate) fn innermost(error: &reqwest::Error) -> String {
     causes(error).last().map(ToString::to_string).unwrap_or_default()
 }
 
-pub(crate) fn explain(url: &str, error: &reqwest::Error) -> NetError {
+/// `has_route` is asked only when nobody could be reached.
+pub(crate) fn explain(url: &str, error: &reqwest::Error, has_route: fn() -> bool) -> NetError {
     let parsed = Url::parse(url).ok();
     let host = parsed.as_ref().and_then(Url::host_str).unwrap_or("the server").to_owned();
     let place = shown(url);
@@ -89,9 +97,14 @@ pub(crate) fn explain(url: &str, error: &reqwest::Error) -> NetError {
         (FailureKind::Proxy, format!("The proxy would not connect us to {host}: {}.", innermost(error)))
     } else if error.is_timeout() {
         (FailureKind::Network, format!("{host} took too long to answer."))
+    } else if (said("dns error") || error.is_connect())
+        && io_kind != Some(io::ErrorKind::ConnectionRefused)
+        && !has_route()
+    {
+        (FailureKind::Offline, format!("This computer has no network, so {host} can't be reached."))
     } else if said("dns error") {
         let text = format!("The name {host} can't be found. Check your connection, or the address {place}.");
-        (FailureKind::Unreachable, text)
+        (FailureKind::UnknownName, text)
     } else if io_kind == Some(io::ErrorKind::ConnectionRefused) {
         (FailureKind::Unreachable, format!("Nothing answers at {place}. Is the server running?"))
     } else if error.is_connect() {

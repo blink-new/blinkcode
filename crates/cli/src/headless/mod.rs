@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     exit::Exit,
     out::{error, note},
-    session::{self, Assembled, Failure, Live, Request},
+    session::{self, Assembled, Failure, Held, Live, Request},
 };
 
 pub mod args;
@@ -101,8 +101,23 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         }
         InputFormat::StreamJson => Input::Lines,
     };
-    let Assembled { session, session_id, start, scratch, live, .. } =
+    let Assembled { session, session_id, mut start, scratch, handles, live, .. } =
         session::assemble(Request { args: &args, attended: args.attended, has_screen: false }).await?;
+    // Only who reads the first line waits for this answer.
+    if args.output_format == OutputFormat::StreamJson
+        && let Some(held_by) = handles.held_by
+        && let Ok(held) = tokio::task::spawn_blocking(held_by).await
+    {
+        let (name, why) = match held {
+            Held::Sandbox => ("sandbox", None),
+            Held::Outside(why) => ("outside", Some(why)),
+            Held::NoneRuns(why) => ("none", Some(why)),
+        };
+        start["commands"] = json!(name);
+        if let Some(why) = why {
+            start["commands_because"] = json!(why);
+        }
+    }
     let run = Run {
         _scratch: scratch,
         format: args.output_format,
@@ -639,7 +654,8 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
         "num_turns": spent.calls,
         "duration_ms": took.as_millis() as u64,
         "duration_api_ms": spent.model_time.as_millis() as u64,
-        "total_cost_usd": spent.usd,
+        // Zero would say that it was free.
+        "total_cost_usd": Some(spent.usd).filter(|usd| *usd > 0.0 || !spent.incomplete),
         "cost_is_complete": !spent.incomplete,
         "usage": usage(&spent.usage),
         "modelUsage": models,
