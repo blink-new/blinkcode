@@ -3,6 +3,7 @@
 mod whole;
 
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -222,8 +223,9 @@ struct Finding {
     rule: Option<Rule>,
     destructive: bool,
     answered_by: AnsweredBy,
-    /// `why` without the words of the agent, where it has some.
-    plain: Option<&'static str>,
+    /// What a judge reads in the place of `why`: without a reason in the agent's words, and of a line only its first
+    /// part that needs a yes. It knows the others by what they do.
+    for_judge: Option<Cow<'static, str>>,
     /// The file it is about, for the rule that is offered.
     file: Option<FileUse>,
 }
@@ -243,7 +245,7 @@ impl Finding {
             rule: None,
             destructive: false,
             answered_by: AnsweredBy::Judge,
-            plain: None,
+            for_judge: None,
             file: None,
         }
     }
@@ -1168,7 +1170,7 @@ impl<'e> View<'e> {
             ..deeds::of(part, judged.unwrap_or_default(), &self.engine.places)
         };
         Some(Facts {
-            why: sentence(finding.plain.unwrap_or(&finding.why)),
+            why: sentence(finding.for_judge.as_deref().unwrap_or(&finding.why)),
             does: judged.map(|judged| judged.iter().map(deed).collect()),
         })
     }
@@ -1201,11 +1203,15 @@ impl<'e> View<'e> {
         let destructive = asks.iter().any(|(_, finding)| finding.destructive);
         let answered_by = asks.iter().map(|(_, finding)| finding.answered_by).max().unwrap_or_default();
         if worst.as_ref().is_some_and(|worst| worst.level == Answer::Ask) {
+            let for_judge = asks.first().map(|(index, first)| match judged {
+                [_] => first.why.clone().into(),
+                _ => name_the_part(&judged[*index].shown, &first.why).into(),
+            });
             asks.sort_by_key(|(index, finding)| std::cmp::Reverse(self.weight(&judged[*index], finding)));
             let why = self.about_all(mode, judged, &asks);
             // A rule that asks isn't forgotten because another part is worse.
             let rule = asks.iter().find_map(|(_, finding)| finding.rule.clone());
-            worst = asks.into_iter().next().map(|(_, first)| Finding { why, rule, ..first });
+            worst = asks.into_iter().next().map(|(_, first)| Finding { why, for_judge, rule, ..first });
         }
         let mut finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
         if finding.level != Answer::Fine {
@@ -1224,7 +1230,8 @@ impl<'e> View<'e> {
             } else {
                 (Answer::Ask, format!("{LEAVES}: “{}”", reason.trim()))
             };
-            return Finding { destructive, answered_by, plain: Some(LEAVES), ..Finding::new(level, why) };
+            let for_judge = Some(LEAVES.into());
+            return Finding { destructive, answered_by, for_judge, ..Finding::new(level, why) };
         }
         // A yes, or a rule, to leave the sandbox was for one part. The others would go with it.
         if finding.level == Answer::Fine

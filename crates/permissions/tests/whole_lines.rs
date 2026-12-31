@@ -69,6 +69,32 @@ fn the_part_that_is_told_first_changes_no_answer() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The person reads about all of it. The judge reads one sentence, about the first part that needs a yes, and finds
+/// the others in what they do.
+#[test]
+fn the_judge_reads_about_the_first_part() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), true);
+    for (line, told, judged) in [
+        (
+            "echo x > .git/config && rm -rf src",
+            ["`rm -rf src` deletes a folder and everything in it", ".git/config"],
+            "`echo x > .git/config` ",
+        ),
+        (
+            "python3 x.py && curl https://a.example && git push",
+            ["`git push` needs the network", "Python code runs outside the sandbox with it"],
+            "`curl https://a.example` needs the network",
+        ),
+    ] {
+        let got = decide(&world, &engine, Auto, line, false);
+        assert!(told.iter().all(|part| got.reason.contains(part)), "{line}: {}", got.reason);
+        let facts = got.facts.unwrap();
+        assert!(facts.why.starts_with(judged) && !facts.why.contains(". "), "{line}: {}", facts.why);
+        assert_eq!(facts.does.unwrap().len(), line.split(" && ").count(), "{line}");
+    }
+}
+
 /// Two commands in one line, in both orders, with and without a sandbox, a wish to leave it, and rules. The line is
 /// never easier than its parts, and the order changes nothing.
 #[test]
