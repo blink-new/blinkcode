@@ -222,6 +222,11 @@ impl AgentHost {
         let started = Instant::now();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
         let took = started.elapsed();
+        if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
+            (&access, &outcome)
+        {
+            lock(&self.touched).ended(&self.shared.masker.mask(command), *code);
+        }
         self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         lock(&self.touched).wrote(&written, !result.is_error);

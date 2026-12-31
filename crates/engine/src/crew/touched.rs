@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::receipt::short;
+
 /// So many names are said, and then how many more there are.
 const NAMES: usize = 20;
 
@@ -15,6 +17,8 @@ pub(crate) struct Touched {
     not_changed: BTreeSet<PathBuf>,
     /// Files its commands changed. Which ones isn't known here.
     by_commands: usize,
+    /// The last command, and how it ended.
+    last: Option<(String, i32)>,
 }
 
 impl Touched {
@@ -34,7 +38,11 @@ impl Touched {
         self.by_commands += changed;
     }
 
-    /// For the one who started it. Empty when it changed nothing and wanted to change nothing.
+    pub fn ended(&mut self, command: &str, exit_code: i32) {
+        self.last = Some((short(command), exit_code));
+    }
+
+    /// For the one who started it. Empty when it only looked at things.
     pub fn in_words(&self, folder: &Path) -> String {
         let count = |n: usize| if n == 1 { "1 file".to_owned() } else { format!("{n} files") };
         let mut text = String::new();
@@ -51,6 +59,9 @@ impl Touched {
         if !self.not_changed.is_empty() {
             let (many, names) = (count(self.not_changed.len()), names(&self.not_changed, folder));
             text.push_str(&format!(" It tried to change {many} and could not: {names}."));
+        }
+        if let Some((command, code)) = &self.last {
+            text.push_str(&format!(" Its last command ended with exit code {code}: `{command}`."));
         }
         text
     }

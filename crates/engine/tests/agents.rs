@@ -498,6 +498,19 @@ async fn a_resumed_session_starts_no_old_agent_and_gives_new_names() {
     assert!(first.contains("There is no agent a3 to go on with"), "{first}");
 }
 
+/// AGENT-058: an agent says that the tests pass. Whoever asked it reads beside that how its last
+/// command ended.
+#[tokio::test]
+async fn how_the_last_command_of_an_agent_ended_is_told_by_us() {
+    let stage = stage([task(json!({"prompt": "Mend it"})), say("It is not mended.")])
+        .with(FakeTool::shell(&[("cargo test", "1 passed; 2 failed", 101), ("ls", "a", 0)]));
+    let run = |id: &str, command: &str| call(&[(id, "Bash", &json!({"command": command}).to_string())]);
+    when(&stage, "Mend it", [run("a", "ls"), run("b", "cargo test"), say("All tests pass.")]);
+    stage.play("go").await;
+    let report = text_of(&results(stage.requests().last().unwrap())[0]);
+    assert!(report.contains("Its last command ended with exit code 101: `cargo test`."), "{report}");
+}
+
 /// The end of the session is the end of its agents, and their commands end in order.
 #[tokio::test]
 async fn no_agent_outlives_the_session() {
