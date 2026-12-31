@@ -80,7 +80,17 @@ impl Found {
 pub fn find_foreign(places: &Places) -> Vec<Found> {
     let Places { home, app_settings, project, folder } = places;
     let mut found = Vec::new();
-    let mut look = |tool, file: PathBuf, scope, form: Form| found.extend(read(tool, file, scope, form));
+    // In the home folder a file of the project can be one of the person's, which was read already.
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut look = |tool, file: PathBuf, scope, form: Form| {
+        if !matches!(form, Form::ClaudeProject(_)) {
+            if seen.contains(&file) {
+                return;
+            }
+            seen.push(file.clone());
+        }
+        found.extend(read(tool, file, scope, form));
+    };
     look("Claude Code", home.join(".claude.json"), Scope::User, Form::Keyed("mcpServers"));
     // Claude Code knows a project by the folder in which it was started.
     let mut folders: Vec<&PathBuf> = project.iter().chain(folder).collect();
