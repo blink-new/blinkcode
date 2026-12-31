@@ -582,6 +582,22 @@ async fn idle_means_that_everything_sent_before_is_done() {
     session.idle().await;
 }
 
+/// The last event comes a moment before the session lets go of its file. Whoever deletes it waits for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn when_it_is_over_nothing_holds_its_file() {
+    for _ in 0..300 {
+        let stage = Stage::new([say("one")]);
+        let session = stage.start();
+        session.send(prompt_of("a")).await;
+        session.idle().await;
+        session.send(Command::Shutdown).await;
+        while session.next_event().await.is_some() {}
+        session.over().await;
+        drop(session);
+        assert_eq!(Arc::strong_count(&stage.disk), 1);
+    }
+}
+
 /// AGENT-237: a loop has a budget of its own, and what would need the person is refused, because
 /// nobody may be there. The session goes on without it.
 #[tokio::test]
