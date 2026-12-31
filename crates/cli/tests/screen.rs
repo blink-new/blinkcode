@@ -658,6 +658,55 @@ async fn files_of_the_project_are_offered() {
     assert!(!screen.contains("secret.txt") && !screen.contains("HEAD"), "{screen}");
 }
 
+/// 2N16, 2F11: `@` alone begins with what somebody has worked on lately, and then all follows by name. A name with
+/// a dot has to be asked for, and a file with keys by its whole name.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_stand_in_order_and_private_ones_are_asked_for() {
+    let stage = Stage::new([]).await;
+    let old = std::time::SystemTime::now() - Duration::from_secs(90_000);
+    for name in [
+        "lib/a.js",
+        "lib/b.js",
+        "test/app.js",
+        "index.js",
+        "LICENSE",
+        "zoo.md",
+        ".env",
+        ".env.example",
+        ".npmrc",
+        ".zshrc",
+        ".github/ci.yml",
+        "server.pem",
+    ] {
+        let file = std::fs::File::options().write(true).open(stage.write(name, "x")).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    stage.write("test/app.js", "changed");
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("@").unwrap();
+    let screen = terminal.wait_for("index.js").unwrap();
+    // The list stands below the line in which it was typed.
+    let names = |screen: &str| -> Vec<String> {
+        let row = |row: &str| row.trim_start_matches([' ', '›']).trim_end().to_owned();
+        let rows = screen.lines().map(row).skip_while(|row| !row.starts_with('@')).skip(1);
+        rows.filter(|row| !row.is_empty() && !row.contains(' ')).collect()
+    };
+    let wanted =
+        ["test/app.js", "test/", ".env.example", ".github/", "index.js", "lib/", "LICENSE", "zoo.md"];
+    assert_eq!(names(&screen)[..8], wanted, "{screen}");
+    let wait = |typed: &str, wanted: &[&str]| {
+        terminal.type_text(typed).unwrap();
+        terminal.wait_until(&format!("{typed}: {wanted:?}"), |screen| names(screen) == wanted).unwrap();
+    };
+    wait(".", &[".env.example", ".github/", ".zshrc", ".github/ci.yml"]);
+    wait("env", &[".env", ".env.example"]);
+    wait("\u{15}@.js", &["index.js", "test/app.js", "lib/a.js", "lib/b.js"]);
+    terminal.type_text("\u{15}@server").unwrap();
+    terminal.wait_for("No file fits").unwrap();
+    wait(".pem", &["server.pem"]);
+}
+
 /// TUI-273, TUI-314: the model never ends its answer, and leaving is still quick.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stuck_answer_is_stopped_and_left_at_once() {
