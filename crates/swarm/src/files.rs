@@ -3,15 +3,18 @@
 
 use std::{
     collections::HashMap,
-    fs,
-    io::{ErrorKind, Write},
+    fs::File,
+    io::{self, ErrorKind, Read, Seek},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
 
 use blinkcode_api::{FileChange, FileJournal, ToolError};
 
-use crate::Place;
+use crate::{
+    Place,
+    folder::{Folder, Found},
+};
 
 /// A larger file is read or searched in parts.
 const LARGEST: u64 = 64 << 20;
@@ -19,7 +22,15 @@ const LARGEST: u64 = 64 << 20;
 /// Lets a worker change what belongs to its task, and only a file as it last read it.
 pub struct CopyFiles {
     place: Place,
+    /// By where they really are in the copy: one file has one name here, however it was reached.
     seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
+}
+
+/// One file of a change, seen from the root of the copy.
+struct Step {
+    at: PathBuf,
+    before: Option<Found>,
+    after: Option<Vec<u8>>,
 }
 
 impl CopyFiles {
@@ -27,95 +38,92 @@ impl CopyFiles {
         Self { place, seen: Mutex::default() }
     }
 
-    fn full(&self, path: &Path) -> PathBuf {
-        let path = if path.is_absolute() { path.to_owned() } else { self.place.cwd.join(path) };
-        // One file has one name here, however it was reached. A new one has none yet.
-        fs::canonicalize(&path).unwrap_or(path)
-    }
-
     fn seen(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Vec<u8>>> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Why this change can't be made. Everything is asked before anything is written.
-    fn refusal(&self, change: &FileChange) -> Option<String> {
-        if let Some(why) = self.place.refuses(&change.path) {
-            return Some(why);
+    /// The change with what stands there now, or why it can't be made. Everything is asked before
+    /// anything is written.
+    fn step(&self, change: FileChange) -> Result<Step, String> {
+        let at = self.place.own(&change.path)?;
+        let before = self.now(&at).map_err(|error| error.to_string())?;
+        match (&before, self.seen().get(&at)) {
+            (Some((now, _)), Some(known)) if now == known => {}
+            (Some(_), Some(_)) => return Err("it changed since you read it. Read it again".into()),
+            (Some(_), None) => return Err("it exists already. Read it first".into()),
+            (None, _) if change.content.is_some() => {}
+            (None, _) => return Err("there is no such file".into()),
         }
-        let path = self.full(&change.path);
-        match (fs::read(&path), self.seen().get(&path)) {
-            (Ok(now), Some(known)) if now == *known => None,
-            (Ok(_), Some(_)) => Some("it changed since you read it. Read it again".into()),
-            (Ok(_), None) => Some("it exists already. Read it first".into()),
-            (Err(error), _) if error.kind() == ErrorKind::NotFound && change.content.is_some() => None,
-            (Err(error), _) => Some(error.to_string()),
+        Ok(Step { at, before, after: change.content })
+    }
+
+    fn folder_of<'a>(&self, at: &'a Path, make: bool) -> io::Result<(Folder, &'a std::ffi::OsStr)> {
+        let name = at.file_name().ok_or(ErrorKind::IsADirectory)?;
+        Ok((Folder::open(&self.place.root, at.parent().unwrap_or(Path::new("")), make)?, name))
+    }
+
+    fn now(&self, at: &Path) -> io::Result<Option<Found>> {
+        match self.folder_of(at, false).and_then(|(folder, name)| folder.read(name)) {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
-    fn put(&self, change: FileChange) -> std::io::Result<()> {
-        let path = self.full(&change.path);
-        let Some(content) = change.content else {
-            self.seen().remove(&path);
-            return fs::remove_file(path);
+    fn put(&self, step: &Step) -> io::Result<()> {
+        let (folder, name) = self.folder_of(&step.at, step.after.is_some())?;
+        let Some(content) = &step.after else {
+            self.seen().remove(&step.at);
+            return folder.remove(name);
         };
-        let folder = path.parent().unwrap_or(&self.place.root);
-        fs::create_dir_all(folder)?;
-        let mut kind = tempfile::Builder::new();
-        // What the system gives a new file, and not the private mode of a temporary one.
-        #[cfg(unix)]
-        kind.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let mut new = kind.tempfile_in(folder)?;
-        new.write_all(&content)?;
-        if let Ok(about) = fs::metadata(&path) {
-            new.as_file().set_permissions(about.permissions())?;
-        }
-        new.persist(&path)?;
-        self.seen().insert(self.full(&path), content);
+        folder.put(name, content, step.before.as_ref().map(|(_, may)| may.clone()))?;
+        self.seen().insert(step.at.clone(), content.clone());
         Ok(())
+    }
+
+    fn take_back(&self, step: Step) {
+        let after = step.before.as_ref().map(|(content, _)| content.clone());
+        self.put(&Step { after, ..step }).ok();
     }
 }
 
 impl FileJournal for CopyFiles {
-    fn read(&self, path: &Path) -> Result<Vec<u8>, ToolError> {
-        let failed = |why: String| ToolError::Failed(format!("{}: {why}", path.display()));
-        let real = self.full(path);
-        let about = fs::metadata(&real).map_err(|error| match error.kind() {
-            ErrorKind::NotFound => failed("no such file".into()),
-            _ => failed(error.to_string()),
-        })?;
+    fn read(&self, real: &Path, mut file: &File) -> Result<Vec<u8>, ToolError> {
+        let failed = |why: &str| ToolError::Failed(format!("{}: {why}", real.display()));
+        let broken = |error: io::Error| failed(&error.to_string());
+        let about = file.metadata().map_err(broken)?;
         if !about.is_file() {
-            return Err(failed("it is no file".into()));
+            return Err(failed("it is no file"));
         }
         if about.len() > LARGEST {
-            return Err(failed("it is too large to read as a whole; read or search a part of it".into()));
+            return Err(failed("it is too large to read as a whole; read or search a part of it"));
         }
-        let content = fs::read(&real).map_err(|error| failed(error.to_string()))?;
-        self.seen().insert(real, content.clone());
+        let mut content = Vec::new();
+        file.rewind().and_then(|()| file.take(LARGEST).read_to_end(&mut content)).map_err(broken)?;
+        // What lies outside the copy can be read, and never changed.
+        if let Some(at) = self.place.inside(real) {
+            self.seen().insert(at, content.clone());
+        }
         Ok(content)
     }
 
     fn apply(&self, _: &str, changes: Vec<FileChange>) -> Result<(), ToolError> {
-        for change in &changes {
-            if let Some(why) = self.refusal(change) {
-                let name = change.path.display();
-                return Err(ToolError::Failed(format!("{name}: {why}. Nothing was changed.")));
-            }
-        }
-        let mut done: Vec<FileChange> = Vec::new();
-        for change in changes {
-            let path = self.full(&change.path);
-            let before = FileChange { path: path.clone(), content: fs::read(&path).ok() };
-            if let Err(error) = self.put(change) {
+        let failed = |path: &Path, why: &str| {
+            ToolError::Failed(format!("{}: {why}. Nothing was changed.", path.display()))
+        };
+        let step = |change: FileChange| {
+            let path = change.path.clone();
+            self.step(change).map_err(|why| failed(&path, &why))
+        };
+        let steps: Vec<Step> = changes.into_iter().map(step).collect::<Result<_, _>>()?;
+        let mut done: Vec<Step> = Vec::new();
+        for step in steps {
+            if let Err(error) = self.put(&step) {
                 // All of them, or none.
-                for earlier in done.into_iter().rev() {
-                    let missing = earlier.content.is_none() && !earlier.path.exists();
-                    if !missing {
-                        self.put(earlier).ok();
-                    }
-                }
-                return Err(ToolError::Failed(format!("{}: {error}. Nothing was changed.", path.display())));
+                done.into_iter().rev().for_each(|earlier| self.take_back(earlier));
+                return Err(failed(&step.at, &error.to_string()));
             }
-            done.push(before);
+            done.push(step);
         }
         Ok(())
     }
@@ -123,6 +131,8 @@ impl FileJournal for CopyFiles {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::Claim;
 
@@ -135,6 +145,11 @@ mod tests {
         CopyFiles::new(Place { root: root.to_owned(), cwd: root.to_owned(), claims })
     }
 
+    fn read(files: &CopyFiles, name: &str) -> Vec<u8> {
+        let path = files.place.cwd.join(name);
+        files.read(&path, &File::open(&path).unwrap()).unwrap()
+    }
+
     #[test]
     fn a_worker_changes_only_its_own_files_as_it_knows_them() {
         let folder = tempfile::tempdir().unwrap();
@@ -145,14 +160,14 @@ mod tests {
         let files = files(root);
         let error = |changes: Vec<FileChange>| files.apply("c", changes).unwrap_err().to_string();
         assert!(error(vec![change("own/a", Some("2"))]).contains("Read it first"));
-        assert_eq!(files.read(Path::new("own/a")).unwrap(), b"1");
+        assert_eq!(read(&files, "own/a"), b"1");
         files.apply("c", vec![change("own/a", Some("2")), change("own/new/b", Some("b"))]).unwrap();
         files.apply("c", vec![change("own/a", Some("3")), change("own/new/b", None)]).unwrap();
         assert_eq!(fs::read_to_string(root.join("own/a")).unwrap(), "3");
         assert!(!root.join("own/new/b").exists());
         fs::write(root.join("own/a"), "by a command").unwrap();
         assert!(error(vec![change("own/a", Some("4"))]).contains("changed since you read it"));
-        files.read(Path::new("other")).unwrap();
+        read(&files, "other");
         // One of two is refused, so neither is written.
         assert!(
             error(vec![change("own/c", Some("c")), change("other", Some("y"))]).contains("doesn't belong")
@@ -168,10 +183,10 @@ mod tests {
         fs::create_dir(root.join("own")).unwrap();
         fs::write(root.join("own/a"), "1").unwrap();
         let files = files(root);
-        files.read(Path::new("own/a")).unwrap();
-        let too_long = format!("own/{}", "x".repeat(300));
-        let both = [("own/a", "2"), ("own/new", "n")].map(|(name, text)| change(name, Some(text)));
-        let all = both.into_iter().chain([change(&too_long, Some("3"))]).collect();
+        read(&files, "own/a");
+        // The last one needs a folder where the one before it has made a file.
+        let all = [("own/a", "2"), ("own/new", "n"), ("own/new/below", "3")];
+        let all = all.map(|(name, text)| change(name, Some(text))).to_vec();
         let error = files.apply("c", all).unwrap_err().to_string();
         assert!(error.contains("Nothing was changed"), "{error}");
         let left: Vec<_> = fs::read_dir(root.join("own")).unwrap().map(|e| e.unwrap().file_name()).collect();
@@ -189,11 +204,50 @@ mod tests {
         fs::write(root.join("own/run"), "1").unwrap();
         fs::set_permissions(root.join("own/run"), fs::Permissions::from_mode(0o755)).unwrap();
         let files = files(root);
-        files.read(Path::new("own/run")).unwrap();
+        read(&files, "own/run");
         files.apply("c", vec![change("own/run", Some("2")), change("own/new", Some("n"))]).unwrap();
         let mode = |name: &str| fs::metadata(root.join(name)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode("own/run"), 0o755);
         fs::write(root.join("own/usual"), "").unwrap();
         assert_eq!(mode("own/new"), mode("own/usual"));
+    }
+
+    /// AGENT-155: a command of the worker turns its folder into a link to the person's, again and
+    /// again, while the worker writes. Whatever it hits, nothing arrives over there.
+    #[cfg(unix)]
+    #[test]
+    fn no_folder_that_became_a_link_leads_a_change_out_of_the_copy() {
+        use std::{os::unix::fs::symlink, sync::atomic::AtomicBool, sync::atomic::Ordering::Relaxed};
+        let all = tempfile::tempdir().unwrap();
+        let (root, theirs) = (all.path().join("copy"), all.path().join("project"));
+        for folder in [root.join("own/deep"), theirs.join("deep")] {
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("a"), "theirs").unwrap();
+        }
+        let files = files(&root.canonicalize().unwrap());
+        let (own, aside, stop) = (root.join("own"), root.join("aside"), AtomicBool::new(false));
+        let mut written = 0;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Relaxed) {
+                    fs::rename(&own, &aside).ok();
+                    symlink(&theirs, &own).ok();
+                    fs::remove_file(&own).ok();
+                    // The worker may have made a new one meanwhile.
+                    fs::remove_dir_all(&own).ok();
+                    fs::rename(&aside, &own).ok();
+                }
+            });
+            for n in 0..3_000 {
+                let new = change(&format!("own/deep/new{n}"), Some("x"));
+                written += usize::from(files.apply("c", vec![new]).is_ok());
+                files.apply("c", vec![change("own/deep/a", None)]).ok();
+            }
+            stop.store(true, Relaxed);
+        });
+        let left: Vec<_> =
+            fs::read_dir(theirs.join("deep")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["a"], "{written} were written");
+        assert!(written > 0);
     }
 }

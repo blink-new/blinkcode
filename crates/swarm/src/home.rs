@@ -775,7 +775,7 @@ fn text(path: &Path) -> Outcome<&str> {
 }
 
 /// The one true name of a folder, without the `\\?\` that Git on Windows can't read.
-fn real(path: &Path) -> Outcome<PathBuf> {
+pub fn real(path: &Path) -> Outcome<PathBuf> {
     let real = fs::canonicalize(path).map_err(|error| no_folder(path, &error))?;
     let plain =
         real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|text| !text.starts_with("UNC"));
