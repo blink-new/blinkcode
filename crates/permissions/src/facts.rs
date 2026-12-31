@@ -1296,7 +1296,9 @@ impl Walk<'_> {
                     (Some(Some(text)), Some(folders))
                         if !text.starts_with(['-', '+']) && !text.is_empty() =>
                     {
-                        Cwds(Some(folders.iter().flat_map(|folder| paths::cd(folder, text)).collect()))
+                        let led: Option<Vec<_>> =
+                            folders.iter().map(|folder| paths::cd(folder, text)).collect();
+                        Cwds(led.map(|led| led.concat()))
                     }
                     _ => Cwds(None),
                 };

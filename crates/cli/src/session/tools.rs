@@ -2,11 +2,16 @@
 
 use std::sync::Arc;
 
-use blinkcode_api::Tool;
+use blinkcode_api::{CommandRunner, Tool};
 use blinkcode_config::Config;
+use blinkcode_engine::PersonShell;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
+<<<<<<< HEAD
 use super::{Draft, Ground, Notes, company, notes};
+=======
+use super::{Draft, Ground, Notes, extensions, notes, outputs};
+>>>>>>> ff7e731a
 use crate::headless::args::RunArgs;
 
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
@@ -23,6 +28,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if company::may_search(config) {
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
+    draft.tools.room = outputs::room(&config.paths().data);
+    draft.tools.variables = extensions::variables(config, &ground.notes);
     let mut options = draft.tools.clone();
     options.edit_form = match ground.profile().edit {
         blinkcode_models::EditForm::Replace => EditForm::Replace,
@@ -31,6 +38,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     options.net = provider.net.clone();
     options.search = search;
     let mut tools = blinkcode_tools::builtin(options);
+    draft.parts.person = person_shell(&tools, ground.trial.runner());
     if config.settings().memory.enabled != Some(false) {
         tools.push(Arc::new(notes::Notes::new(Arc::clone(&ground.live))));
     }
@@ -41,6 +49,12 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
 }
 
 type Tools = Vec<Arc<dyn Tool>>;
+
+/// What the person's own commands run with, whatever the model is offered.
+fn person_shell(tools: &Tools, runner: impl CommandRunner + 'static) -> Option<PersonShell> {
+    let find = |name: &str| tools.iter().find(|tool| tool.spec().name == name).cloned();
+    Some(PersonShell { run: find("Bash")?, kill: find("KillShell")?, commands: Arc::new(runner) })
+}
 
 /// What a session offers its model: tools sent with every request, and tools that are only
 /// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
@@ -58,11 +72,8 @@ fn choose_tools(
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
         (attended || name != "AskUserQuestion")
-            // The screen can't show a plan yet, and the session would wait for an answer that never
-            // comes. This line goes when the screen has that view.
-            && (!attended || name != "ExitPlanMode")
             && (has_skills || name != "Skill")
-            && !denied.iter().any(|rule| rule == name)
+            && !denied.iter().any(|rule| blinkcode_config::with_our_name(rule) == name)
     });
     let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {
         let (later, now): (Vec<_>, Vec<_>) =

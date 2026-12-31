@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, fmt, sync::OnceLock};
 
+use blinkcode_net::reqwest::Url;
 use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -36,7 +37,7 @@ pub enum Key {
 }
 
 /// How a server wants to be told about reasoning, outside the Messages form.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningStyle {
     /// Nothing is sent: a server we know nothing about may refuse a field it doesn't know.
@@ -50,8 +51,22 @@ pub enum ReasoningStyle {
     Thinking,
 }
 
+/// Where a server takes marks for its prompt cache in Chat Completions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Marks {
+    #[default]
+    None,
+    /// At tools and messages, as in Anthropic's own form.
+    Everywhere,
+    /// At messages only.
+    Messages,
+}
+
 /// What a server understands beyond the common core. The default is the core alone.
-#[derive(Clone, PartialEq, Deserialize)]
+///
+/// All of it is data: see [`Dialect::change`] for what a person can write in their settings.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Dialect {
     pub reasoning: ReasoningStyle,
@@ -67,6 +82,21 @@ pub struct Dialect {
     pub output_schema: bool,
     /// Whether `cache_control` marks are understood in the Messages form.
     pub cache_marks: bool,
+    /// Whether they are understood in Chat Completions, and where.
+    pub chat_cache_marks: Marks,
+    /// Every earlier answer has to carry the field for reasoning, also when it is empty. Absent,
+    /// the model's profile knows.
+    pub reasoning_required: Option<bool>,
+    /// Whether thinking without a signature is refused when it goes back in the Messages form.
+    pub signature_required: bool,
+    /// The server refuses a message of the person right behind a result, so that one of the model
+    /// has to stand between them.
+    pub assistant_after_results: bool,
+    /// The server never says why an answer ended. Then its end is enough, and an answer that was
+    /// cut off can't be told from a whole one.
+    pub ends_without_reason: bool,
+    /// Fields of a request this server doesn't take. They are never sent.
+    pub refuses: Vec<String>,
     /// Whether long tool arguments can be asked for as they are written, instead of whole.
     pub eager_tools: bool,
     /// Google and Amazon want the version of the Messages form in the body.
@@ -86,6 +116,12 @@ impl fmt::Debug for Dialect {
             .field("parallel_tool_calls", &self.parallel_tool_calls)
             .field("output_schema", &self.output_schema)
             .field("cache_marks", &self.cache_marks)
+            .field("chat_cache_marks", &self.chat_cache_marks)
+            .field("reasoning_required", &self.reasoning_required)
+            .field("signature_required", &self.signature_required)
+            .field("assistant_after_results", &self.assistant_after_results)
+            .field("ends_without_reason", &self.ends_without_reason)
+            .field("refuses", &self.refuses)
             .field("eager_tools", &self.eager_tools)
             .field("version_in_body", &self.version_in_body)
             .field("body_keys", &self.body.keys().collect::<Vec<_>>())
@@ -104,11 +140,72 @@ impl Default for Dialect {
             parallel_tool_calls: false,
             output_schema: true,
             cache_marks: true,
+            chat_cache_marks: Marks::None,
+            reasoning_required: None,
+            signature_required: false,
+            assistant_after_results: false,
+            ends_without_reason: false,
+            refuses: Vec::new(),
             eager_tools: false,
             version_in_body: None,
             body: Map::new(),
         }
     }
+}
+
+/// Names OpenCode has for the same things, so that its settings can be taken over as they are.
+const ALSO_CALLED: &[(&str, &str)] = &[
+    ("requireReasoning", "reasoningRequired"),
+    ("requireSignature", "signatureRequired"),
+    ("requireAssistantAfterTool", "assistantAfterResults"),
+    ("streamUsage", "askForUsage"),
+];
+
+impl Dialect {
+    /// Changes what somebody knows better, by the names of the fields here in the spelling of
+    /// settings, such as `maxTokensField`. The names of OpenCode's `compatibility` are understood
+    /// too. Returns a sentence for each that wasn't.
+    pub fn change(&mut self, fields: &Map<String, Value>) -> Vec<String> {
+        let mut complaints = Vec::new();
+        for (name, value) in fields {
+            let (known, value) = match (name.as_str(), value) {
+                ("requireFinishReason", Value::Bool(wanted)) => ("endsWithoutReason", Value::Bool(!wanted)),
+                ("supportsPromptCacheKey", Value::Bool(true)) => {
+                    ("conversationField", Value::from("prompt_cache_key"))
+                }
+                ("supportsPromptCacheKey", Value::Bool(false)) => ("conversationField", Value::Null),
+                ("cacheFormat", Value::String(format)) if format == "anthropic" => {
+                    ("chatCacheMarks", Value::from("everywhere"))
+                }
+                ("cacheFormat", Value::String(format)) if format == "alibaba" => {
+                    ("chatCacheMarks", Value::from("messages"))
+                }
+                (name, value) => {
+                    let known = ALSO_CALLED.iter().find(|(other, _)| *other == name);
+                    (known.map_or(name, |(_, ours)| *ours), value.clone())
+                }
+            };
+            // One field at a time, so that a mistake in one doesn't cost the others.
+            let mut all = serde_json::to_value(&*self).unwrap_or_default();
+            all[in_snake_case(known)] = value;
+            match serde_json::from_value(all) {
+                Ok(changed) => *self = changed,
+                Err(_) => complaints.push(format!("`{name}` is not something a provider can have so.")),
+            }
+        }
+        complaints
+    }
+}
+
+fn in_snake_case(name: &str) -> String {
+    let mut out = String::new();
+    for letter in name.chars() {
+        if letter.is_ascii_uppercase() {
+            out.push('_');
+        }
+        out.push(letter.to_ascii_lowercase());
+    }
+    out
 }
 
 /// One place that runs models. Everything here can be written in a settings file.
@@ -129,18 +226,30 @@ pub struct Endpoint {
     pub urls: BTreeMap<Format, String>,
     /// Whole address of the model list, or empty when there is none.
     pub models_url: Option<String>,
+    /// Tells about a key, free of charge. For providers that show their list of models to everybody,
+    /// so that reading it says nothing about the key.
+    pub key_url: Option<String>,
     pub key: Key,
     /// The header for the key. Without one it is `Authorization: Bearer …`.
     pub key_header: Option<String>,
     pub headers: BTreeMap<String, String>,
+    /// A program that prints more headers as a JSON object, for tokens that change. It is asked
+    /// again after a while and when the server refuses.
+    pub headers_command: Vec<String>,
     /// Which account pays, when that is known. Encrypted reasoning is bound to it.
     pub account: Option<String>,
+    /// Added to every address, as `api-version` at Microsoft's cloud.
+    pub query: BTreeMap<String, String>,
     /// The address that tells what one call cost, with `{id}` for the call.
     pub generation_url: Option<String>,
+    /// Whether it answers yes-or-no questions with probabilities, at `/decisions`.
+    pub decisions: bool,
     /// How long to wait for the first sign of life. The time to send the request is added.
     pub first_byte_seconds: u64,
     /// How long a stream may be silent. A comment counts as life.
     pub idle_seconds: u64,
+    /// How many requests run at the same time. The others wait before they are sent.
+    pub parallel: Option<usize>,
     pub dialect: Dialect,
 }
 
@@ -164,10 +273,14 @@ impl fmt::Debug for Endpoint {
             .field("key", &key_kind)
             .field("key_header", &self.key_header)
             .field("header_names", &self.headers.keys().collect::<Vec<_>>())
+            .field("has_headers_command", &!self.headers_command.is_empty())
             .field("account", &self.account)
+            .field("query_names", &self.query.keys().collect::<Vec<_>>())
             .field("generation_url", &self.generation_url.as_deref().map(safe_address))
+            .field("decisions", &self.decisions)
             .field("first_byte_seconds", &self.first_byte_seconds)
             .field("idle_seconds", &self.idle_seconds)
+            .field("parallel", &self.parallel)
             .field("dialect", &self.dialect)
             .finish()
     }
@@ -182,13 +295,18 @@ impl Default for Endpoint {
             formats: vec![Format::Chat],
             urls: BTreeMap::new(),
             models_url: None,
+            key_url: None,
             key: Key::None,
             key_header: None,
             headers: BTreeMap::new(),
+            headers_command: Vec::new(),
             account: None,
+            query: BTreeMap::new(),
             generation_url: None,
+            decisions: false,
             first_byte_seconds: 300,
             idle_seconds: 90,
+            parallel: None,
             dialect: Dialect::default(),
         }
     }
@@ -236,6 +354,7 @@ impl Endpoint {
         self.base_url = base_url.into();
         self.urls.clear();
         self.models_url = None;
+        self.key_url = None;
         self.generation_url = None;
         self
     }
@@ -262,6 +381,12 @@ impl Endpoint {
     /// Whether it runs on this machine, as far as its address says.
     pub fn is_local(&self) -> bool {
         self.addresses().any(|url| url.contains("127.0.0.1") || url.contains("localhost"))
+    }
+
+    /// A server on this machine that wants no key belongs to whoever sits here. Nobody sends them a
+    /// bill, so what it answers adds nothing to a total, and no price is missing.
+    pub fn is_ones_own(&self) -> bool {
+        self.is_local() && matches!(self.key, Key::None)
     }
 
     /// The first form of `preferred` that this endpoint speaks, else its own first.
@@ -295,6 +420,13 @@ impl Endpoint {
         }
     }
 
+    /// Where yes-or-no questions go, or `None` when it doesn't answer any.
+    pub fn decisions_url(&self) -> Option<String> {
+        let base = self.root();
+        let version = if has_no_path(&base) { "/v1" } else { "" };
+        self.decisions.then(|| format!("{base}{version}/decisions"))
+    }
+
     /// The address to send to, with variables and the model filled in. The error is the name of
     /// a variable that is not set.
     pub fn resolve(
@@ -303,9 +435,20 @@ impl Endpoint {
         model: &str,
         variables: impl Fn(&str) -> Option<String>,
     ) -> Result<String, String> {
-        let url = self.expand(url, variables)?.replace("{model}", model);
+        let mut url = self.expand(url, &variables)?.replace("{model}", model);
         // `OLLAMA_HOST` is usually written without a scheme.
-        Ok(if url.contains("://") { url } else { format!("http://{url}") })
+        if !url.contains("://") {
+            url.insert_str(0, "http://");
+        }
+        if !self.query.is_empty()
+            && let Ok(mut parsed) = Url::parse(&url)
+        {
+            for (name, value) in &self.query {
+                parsed.query_pairs_mut().append_pair(name, &self.expand(value, &variables)?);
+            }
+            url = parsed.into();
+        }
+        Ok(url)
     }
 
     /// Fills in `${NAME}` and `${NAME:-default}`, as in an address or a header.
@@ -475,6 +618,7 @@ mod tests {
             all.extend(moved.formats.iter().map(|format| moved.url(*format)));
             all.extend(moved.list_url());
             all.extend(moved.generation_url.clone());
+            all.extend(moved.key_url.clone());
             assert!(all.iter().all(|url| url.starts_with("https://gateway.corp/v1")), "{all:?}");
         }
     }

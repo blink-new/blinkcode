@@ -117,7 +117,7 @@ async fn in_browser(here: &Here, arguments: &Arguments) -> Result<Option<SignedI
     let opened =
         place == Place::Here && !arguments.no_browser && open_browser(sign_in.address(), &here.environment);
     let can_type = io::stdin().is_terminal() && io::stderr().is_terminal();
-    out::note(match (opened, can_type) {
+    let words = match (opened, can_type) {
         (true, true) => "Your browser should open now. You can also paste a key here.",
         (true, false) => "Your browser should open now.",
         (false, true) => {
@@ -125,13 +125,14 @@ async fn in_browser(here: &Here, arguments: &Arguments) -> Result<Option<SignedI
              address of that page and paste it here. You can also paste a key."
         }
         (false, false) => "Waiting for the browser.",
-    });
+    };
     if !can_type {
+        out::note(words);
         return Ok(Some(sign_in.finish().await?));
     }
 
     let paste = sign_in.paste();
-    let mut field = SecretField::open()?;
+    let mut field = SecretField::open(words)?;
     let finish = sign_in.finish();
     tokio::pin!(finish);
     loop {

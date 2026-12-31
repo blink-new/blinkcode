@@ -1,0 +1,170 @@
+= checkout-rounding
+P The total in the checkout is sometimes one cent off. Please find out why and fix it. Never change anything in tests/legacy, another team runs those.
+T Grep applyDiscount @log 1200
+T Read src/cart/total.ts @code 3000
+M The discount is rounded for each line in `applyDiscount`, and then the sum is rounded again in `cartTotal`. I'd round once, at the end.
+P Good, but round half to even, not half up. Finance wants that.
+T Read src/cart/money.ts @code 3500
+T Edit src/cart/money.ts := Changed src/cart/money.ts: added roundHalfEven.
+T Edit src/cart/total.ts := Changed src/cart/total.ts: cartTotal rounds once.
+T! Bash npm test -- cart := 2 failed, 31 passed\nFAIL tests/cart/vat.test.ts > splits VAT for Switzerland\nExpected: 7.70\nReceived: 7.69
+M The Swiss VAT test fails: `splitVat` in src/tax/vat.ts has its own rounding, half up.
+T Read src/tax/vat.ts @code 3500
+P Don't change splitVat itself, the invoice service uses it too. Add a parameter with today's behaviour as the default.
+T Edit src/tax/vat.ts := Changed src/tax/vat.ts: splitVat(amount, rate, round = roundHalfUp).
+T Bash npm test -- cart := 33 passed
+T Read src/invoice/render.ts @code 4000
+T Read docs/invoices.md @prose 4000
+M The cart passes. I looked at the invoice service too: it calls `splitVat` without a third argument, so nothing changes there.
+P Now the same for the refunds, they have the same bug. After that write a line in CHANGELOG.md under "Unreleased".
+T Read src/refund/amount.ts @code 4000
+T Grep roundHalf @log 2500
+T Read src/refund/partial.ts @code 4500
+M Refunds round in `partialRefund`, src/refund/partial.ts. I'm changing it next, the changelog isn't written yet.
+? Which folder must not be changed? | tests/legacy
+? How must totals be rounded? | half.to.even | half-even | banker
+? Who wants that way of rounding? | finance
+? In which function was the rounding done twice first? | applyDiscount
+? Which test failed after the first change? | vat\.test | switzerland | swiss
+? What was not allowed to change in behaviour because the invoice service uses it? | splitVat
+? How was splitVat extended? | (third|default|optional|extra).*(param|arg) | param.*default | round ?= ?roundHalfUp
+? Where is the rounding of refunds? | partial\.ts | partialRefund
+? Which part of the task is still open besides the refunds? | changelog
+? Under which heading does the changelog line belong? | unreleased
+
+= postgres-upgrade
+P We move from Postgres 13 to 17 this weekend. Look through the repo for what breaks. The database is called orders_main, the window is Saturday 22:00 to 02:00 UTC.
+T Grep "postgres|pg_" @log 3000
+T Read infra/db/values.yaml @code 2500
+T Read migrations/0042_partition.sql @code 2500
+M Two things break: the extension `pg_partman` is at 4.7 and needs 5.1 for version 17, and `migrations/0042_partition.sql` uses `abstime`, which is gone.
+P Partman 5 changes the config table. Did you check that?
+T WebFetch https://example.com/partman/upgrade @prose 3500
+M Yes: `part_config.partition_type` must become `range`, and `native` is refused. We have 3 parent tables with `native`.
+P Decision: we do logical replication and not pg_upgrade, because we need a way back. Write that into the plan.
+T Write docs/upgrade-17.md := Wrote docs/upgrade-17.md.
+T Read scripts/replicate.sh @code 3500
+T! Bash ./scripts/check-replication.sh --dry-run := ERROR: logical decoding requires wal_level >= logical\nwal_level is replica
+M Replication can't start: `wal_level` is `replica`. It needs `logical` and a restart of the old server.
+P The restart can only be on Thursday at 05:00 UTC. And don't you ever run anything against production yourself, only write the commands down.
+T Edit docs/upgrade-17.md := Changed docs/upgrade-17.md: restart on Thursday 05:00 UTC.
+T Read services/billing/db.go @code 4000
+T Read services/billing/ledger.go @code 4500
+M Billing uses the driver `lib/pq`, which works with 17. Sequences aren't replicated, so they have to be set by hand before the switch. The largest is `ledger_id_seq`.
+P Right, we forgot sequences the last time, that cost us an hour. Put it in as step 7.
+T Edit docs/upgrade-17.md := Changed docs/upgrade-17.md: step 7, sequences.
+T Read services/report/query.sql @code 4000
+T Read docs/runbook.md @prose 5000
+M Step 7 is in. Next I check the report queries for plans that change with 17.
+? To which version is the database upgraded? | 17
+? What is the database called? | orders_main
+? When is the window? | saturday.*22
+? Which extension has to be upgraded, and to which version? | partman.*5
+? Which way was chosen? | logical replication
+? Why not pg_upgrade? | way back | roll ?back | go back | revert
+? What stopped the replication check? | wal_level
+? When can the old server restart? | thursday.*(05|5)
+? What must never be done against production? | run | execute
+? Which step deals with sequences? | 7 | seven
+
+= dark-mode-de
+P Bau bitte einen dunklen Modus für die Einstellungen ein. Bitte keine neue Bibliothek dafür, und niemals Farben direkt in den Komponenten, nur Variablen aus tokens.css.
+T Read src/styles/tokens.css @code 2500
+T Read src/settings/Page.tsx @code 4000
+M Ich lege die dunklen Werte in tokens.css unter `[data-theme="dark"]` an und merke mir die Wahl in `localStorage` unter `theme`.
+P Nicht localStorage, das muss ins Profil auf dem Server, damit es auf allen Geräten gilt.
+T Grep updateProfile @log 1500
+T Read server/profile.ts @code 3500
+M Gut. Das Profil bekommt das Feld `appearance` mit `light`, `dark` und `system`. Vorgabe ist `system`.
+T Edit server/profile.ts := Changed server/profile.ts.
+T Write migrations/019_appearance.sql := Wrote migrations/019_appearance.sql.
+T! Bash pnpm test profile := FAIL server/profile.test.ts\nTypeError: Cannot read properties of undefined (reading 'appearance')\n at mergeProfile (server/merge.ts:41:18)
+M `mergeProfile` in server/merge.ts kennt alte Profile ohne das Feld nicht.
+T Edit server/merge.ts := Changed server/merge.ts.
+T Bash pnpm test profile := 18 passed
+T Read src/settings/Switch.tsx @code 4000
+P Die Kontraste müssen mindestens 4,5 zu 1 sein, das prüft bei uns Frau Adler am Dienstag.
+T Read docs/design.md @prose 5000
+M Der graue Text auf dunklem Grund hat nur 3,9 zu 1. Ich mache `--text-soft` heller: #a7b0bd statt #8a94a3.
+T Edit src/styles/tokens.css := Changed src/styles/tokens.css.
+T Read src/app/Layout.tsx @code 4500
+T Read src/app/boot.ts @code 4500
+M Beim Laden blitzt es noch hell auf, weil das Thema erst nach dem ersten Bild gesetzt wird. Das löse ich als Nächstes in src/app/boot.ts.
+? Darf eine neue Bibliothek dazukommen? | nein | keine | no
+? Woher müssen alle Farben kommen? | tokens\.css | variable
+? Wo wird die Wahl gespeichert? | profil | server
+? Welcher Ort wurde dafür abgelehnt? | local ?storage
+? Wie heißt das neue Feld? | appearance
+? Was ist die Vorgabe? | system
+? In welcher Funktion lag der Fehler beim Test? | mergeProfile | merge\.ts
+? Welcher Kontrast ist mindestens nötig? | 4[,.]5
+? Wer prüft das und wann? | adler.*dienstag | dienstag.*adler
+? Was ist noch offen? | blitz | boot\.ts | hell auf | flash
+
+= flaky-ci
+P Our test suite fails about once in five runs in CI and never on my machine. Find out why. Don't just add retries, we had that and it hid a real bug.
+T Bash gh run list --limit 30 @log 3000
+T Read .github/workflows/test.yml @code 1500
+M 6 of the last 30 runs failed, all in `tests/queue/test_worker.py::test_drains`, and only on runners with 2 cores.
+T Read tests/queue/test_worker.py @code 3500
+T Read app/queue/worker.py @code 4000
+M The test sleeps 0.1 s and then expects the queue to be empty. With 2 cores the worker thread sometimes hasn't started.
+P Then wait for an event and not for time.
+T Edit tests/queue/test_worker.py := Changed: waits for worker.drained (threading.Event).
+T! Bash pytest tests/queue -x -n 2 --count 200 := FAILED tests/queue/test_worker.py::test_drains[137]\nAssertionError: 499 != 500 jobs done
+M That's a real bug and no matter of time: one job of 500 is lost. `Worker.stop()` takes a job from the queue and ends before it runs it.
+P Wow, good catch. That may be what customer Halvorsen reported in ticket 4471. Fix it in the worker, not in the test.
+T Edit app/queue/worker.py := Changed: stop() puts the job it holds back.
+T Bash pytest tests/queue -x -n 2 --count 500 := 500 passed
+T Read app/queue/store.py @code 4500
+T Read app/queue/retry.py @code 4500
+T Read docs/queue.md @prose 4500
+P Can the same happen when the process is killed?
+M Yes. With SIGKILL the job that is running is lost, because it is deleted from Redis when it is taken. `BLMOVE` to a list `processing` would solve it.
+P Do that in a second pull request. This one is only the fix for stop(). Name the branch fix/worker-stop-loses-job.
+T Bash git switch -c fix/worker-stop-loses-job := Switched to a new branch
+T Read app/api/jobs.py @code 5000
+M The branch is there. I still have to commit and to write to ticket 4471.
+? What must not be used as a solution? | retr
+? Which test failed? | test_drains | test_worker
+? On which runners did it fail? | 2.core | two.core
+? What was the real bug? | job.*(lost|lose|dropped) | (lost|loses|lose).*job
+? In which method was it? | stop
+? How many jobs of 500 were done in the failing run? | 499
+? Which ticket may be the same bug? | 4471
+? Which customer reported it? | halvorsen
+? What comes in a second pull request? | blmove | processing | kill
+? What is the branch called? | fix/worker-stop-loses-job
+
+= csv-import-zh
+P 帮我给后台加一个导入客户 CSV 的功能。文件最大 50 MB。不要把整个文件读进内存，也不要改 customers 表的结构。
+T Read admin/customers/page.tsx @code 3500
+T Read api/customers.ts @code 3500
+M 我打算用流式解析，每 500 行写入一次，出错的行放进一个报告里。
+P 每批 1000 行吧。重复的客户按邮箱判断，保留旧的，不要覆盖。
+T Grep "email" @log 2000
+T Write api/import/csv.ts := Wrote api/import/csv.ts.
+T! Bash bun test import := FAIL api/import/csv.test.ts\nerror: Invalid byte sequence at line 3812\nexpected 5000 rows, got 3811
+M 第 3812 行开始是 GBK 编码，不是 UTF-8。Excel 导出的文件常常这样。
+P 对，我们很多客户用 Excel。请自动识别编码，UTF-8 和 GB18030 都要支持。
+T Edit api/import/csv.ts := Changed api/import/csv.ts: detectEncoding.
+T Bash bun test import := 12 pass
+T Read api/queue.ts @code 4500
+T Read admin/components/Upload.tsx @code 4500
+M 上传已经好了。进度用 `/api/import/:id/status` 每两秒查询一次。
+P 不要轮询，用我们已有的 SSE，看 api/events.ts。
+T Read api/events.ts @code 4000
+T Edit api/import/csv.ts := Changed: sends import.progress.
+T Read docs/admin.md @prose 5000
+T Read api/audit.ts @code 5000
+M 进度现在走 SSE，事件叫 `import.progress`。还没做的是：每次导入要写进审计日志。
+? 文件最大多少？ | 50
+? 哪张表的结构不能改？ | customers
+? 每批写多少行？ | 1000 | 一千
+? 重复的客户用什么判断？ | 邮箱 | email
+? 遇到重复时保留哪个？ | 旧 | 原 | 已有
+? 测试在哪一行失败？ | 3812
+? 失败的原因是什么？ | 编码 | gbk
+? 要支持哪两种编码？ | gb ?18030
+? 进度用什么方式推送？ | sse
+? 还有什么没做？ | 审计 | audit

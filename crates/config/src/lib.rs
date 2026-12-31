@@ -47,6 +47,8 @@ mod shape;
 mod spending;
 mod start;
 mod text;
+#[allow(dead_code, reason = "the heads of skills will read the rest of it")]
+mod tool_names;
 mod trust;
 
 pub use company::CompanyRules;
@@ -70,9 +72,10 @@ pub use policy::{
 };
 pub use project::Project;
 pub use pull_request::{ProjectFiles, PullRequest};
-pub use secrets::{has_secret, hide_secrets};
+pub use secrets::{find_secrets, has_secret, hide_secrets};
 pub use settings::*;
 pub use shape::settings_schema;
 pub use spending::{Period, Room, SetAside, Spending, SpendingLimit, Totals};
 pub use start::{Cleared, NotStarted, Program, Refusal, RunFile, Start};
+pub use tool_names::{TOOLS, with_our_name};
 pub use trust::Trust;

@@ -138,7 +138,8 @@ fn the_first_frame_is_there_within_50_ms() {
                     cols: 120,
                 };
                 let terminal = Terminal::start_with(options, answers.clone()).unwrap();
-                terminal.wait_for("Ask for anything").unwrap()
+                terminal.wait_for("Ask for anything").unwrap();
+                terminal.elapsed()
             })
             .collect();
         times.sort();
@@ -160,4 +161,90 @@ async fn a_released_program_takes_the_companys_folder_from_nobody() {
     command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
     let ended = stage.end(command, None).await;
     assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""), "the folder was read");
+}
+
+/// MODEL-041: a server says nothing for ten seconds in the middle of its answer. The limit is 1% of
+/// a core.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn waiting_for_a_silent_server_takes_no_processor() {
+    let stage = Stage::new([Reply::text("one two three").hangs_after(1)]).await;
+    let mut child = stage.command(&["-p", "go"]).spawn().unwrap();
+    while stage.asked().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // What the start itself took is not what is measured.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let stat = format!("/proc/{}/stat", child.id().unwrap());
+    let used = || {
+        let stat = std::fs::read_to_string(&stat).unwrap();
+        // Behind the name of the program, which can hold anything: user and system time are fields
+        // 14 and 15 of all, in hundredths of a second.
+        let rest = stat.rsplit_once(") ").unwrap().1;
+        rest.split(' ').skip(11).take(2).map(|field| field.parse::<u64>().unwrap()).sum::<u64>()
+    };
+    let before = used();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let hundredths = used() - before;
+    println!("silent server: {hundredths} hundredths of a second in ten seconds");
+    assert!(child.try_wait().unwrap().is_none(), "it still waits");
+    child.kill().await.unwrap();
+    assert!(hundredths <= 10, "{hundredths}");
+}
+
+/// F-0480: a gigabyte from a command. The program stays under its limit for an idle session, and
+/// the model gets the start, the end and the place of the whole.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a limit: run with --release"]
+async fn a_gigabyte_of_output_stays_out_of_memory() {
+    let stage = Stage::new([]).await;
+    // A disk of its own, in memory, so that the test asks neither how full nor how slow this one is.
+    let data = stage.home.path().join("blinkcode");
+    std::fs::create_dir(&data).unwrap();
+    // Two lines in turn, because one that repeats is folded and needs no file.
+    let lines = "yes $'one line of forty bytes, more or less..\\nthe other of forty bytes, more or less.'";
+    let print = format!("echo first; {lines} | head -c 1000000000; echo; echo last");
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", json!({"command": print}))]));
+    let count = format!("cat '{}'/data/sessions/*/*.out/commands/*.txt | wc -c", data.display());
+    let count = json!({"command": count, "unconfined_reason": "the outputs are hidden"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Bash", count)]));
+    // Long enough to read the peak once more after the command has ended.
+    stage.model.push(Reply::text("Done.").with_pause(Duration::from_millis(500)));
+    let disk = |bwrap: &mut tokio::process::Command| {
+        bwrap.args(["--size", "2000000000", "--tmpfs", data.to_str().unwrap()]);
+    };
+    let child = calls::behind(&stage, &["-p", "print", "--permission-mode", "bypass"], disk).spawn().unwrap();
+    let status = format!("/proc/{}/status", child.id().unwrap());
+    let peak = tokio::spawn(async move {
+        let mut peak = 0;
+        while let Ok(text) = std::fs::read_to_string(&status) {
+            let line = text.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+            let Some(line) = line else { break };
+            peak = line.split_whitespace().next().unwrap().parse::<u64>().unwrap() / 1024;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        peak
+    });
+    // A slow disk needs its time. This only catches a hang.
+    let ended = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output()).await;
+    let ended = ended.expect("the program ends").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&ended.stdout),
+        "Done.\n",
+        "{}",
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    let got = last_text(&stage.asked()[1]);
+    let peak = peak.await.unwrap();
+    println!("a gigabyte of output: {peak} MB at most");
+    assert!(peak < 40, "{peak} MB");
+    assert!(
+        got.len() < 31_000 && got.starts_with("first\n") && got.trim_end().ends_with("last"),
+        "{got:.300}"
+    );
+    assert!(got.contains("The whole output is in "), "{got:.300}");
+    let whole = last_text(&stage.asked()[2]);
+    assert_eq!(whole.trim(), (1_000_000_000 + "first\n\nlast\n".len()).to_string());
 }

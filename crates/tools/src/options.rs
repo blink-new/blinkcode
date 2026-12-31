@@ -18,9 +18,12 @@ pub struct ToolOptions {
     /// Where the whole output of a tool goes when only a part of it fits. Give each session
     /// its own.
     pub output_folder: PathBuf,
+    /// Asked before an output is saved and while it grows. A sentence keeps it from growing.
+    pub room: RoomFor,
     /// Bytes of one command's output the model reads: a third from its start, two thirds
     /// from its end.
     pub output_limit: usize,
+    pub variables: Variables,
     /// How long `Bash` waits when the model names no time. The command then goes on in the
     /// background.
     pub command_time: Duration,
@@ -52,7 +55,9 @@ impl ToolOptions {
         Self {
             edit_form: EditForm::default(),
             output_folder: output_folder.into(),
+            room: Arc::new(disk_has_room),
             output_limit: 30_000,
+            variables: Variables::default(),
             command_time: Duration::from_secs(300),
             background_limit: None,
             keep_running: false,
@@ -66,6 +71,40 @@ impl ToolOptions {
             search: Vec::new(),
         }
     }
+}
+
+/// Variables for commands, from the settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Variables {
+    /// Of the person or the company: for every command.
+    pub own: Vec<(String, String)>,
+    /// Of a file of the project: only in the sandbox. A value can name a script or a folder of
+    /// programs, and the agent can change both after the person has looked at them.
+    pub of_project: Vec<(String, String)>,
+}
+
+/// How many more bytes of this file there is room for, or why there is none.
+pub type RoomFor = Arc<dyn Fn(&Path) -> Result<u64, String> + Send + Sync>;
+
+/// Keeps a tenth of the disk free, and never more than 5 GB. A full disk stops more than us.
+pub fn disk_has_room(file: &Path) -> Result<u64, String> {
+    // A test may not depend on how full the machine is that runs it. No released program asks.
+    if cfg!(debug_assertions) && std::env::var_os("BLINKCODE_TEST_ANY_DISK").is_some() {
+        return Ok(u64::MAX);
+    }
+    #[cfg(unix)]
+    if let Some(about) = file.ancestors().find_map(|place| rustix::fs::statvfs(place).ok()) {
+        let (all, free) = (about.f_blocks * about.f_frsize, about.f_bavail * about.f_frsize);
+        let least = (all / 10).min(5 * 1024 * 1024 * 1024);
+        // Closer to it, it would be asked again for every line.
+        return match free.checked_sub(least).filter(|room| *room > 1024 * 1024) {
+            Some(room) => Ok(room),
+            None => Err(format!("the disk is almost full, {} are free", crate::tool::size(free))),
+        };
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+    Ok(u64::MAX)
 }
 
 /// Asked right before a helper is used, with the mode that holds then. `None` leaves it out.

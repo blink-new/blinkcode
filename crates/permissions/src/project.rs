@@ -368,7 +368,7 @@ impl Git<'_> {
         }
         match text.strip_prefix('~') {
             Some(rest) => Some(self.places.home.as_ref()?.join(rest.strip_prefix('/')?)),
-            None => Some(paths::join(folder, text)),
+            None => paths::join(folder, text),
         }
     }
 

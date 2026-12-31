@@ -26,7 +26,8 @@ use tool::Shared;
 
 pub use files::Formatters;
 pub use options::{
-    EditForm, Helper, HoldHelpers, PassesOver, SearchHit, SearchProvider, SearchQuery, Skips, ToolOptions,
+    EditForm, Helper, HoldHelpers, PassesOver, RoomFor, SearchHit, SearchProvider, SearchQuery, Skips,
+    ToolOptions, Variables, disk_has_room,
 };
 pub use web::{BlinkSearch, searches_of_this_person};
 

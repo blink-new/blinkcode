@@ -3,17 +3,22 @@
 use std::sync::Arc;
 
 use blinkcode_account::{
-    ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeySource, ProviderKeys,
+    ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeyError, ProviderKeySource,
     choose_key,
 };
 use blinkcode_config::Config;
-use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
+use blinkcode_models::{Client, Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
+<<<<<<< HEAD
 use super::{Failure, Notes, company, usage};
 use crate::{exit::Exit, headless::args::RunArgs};
+=======
+use super::{Failure, Notes, own_models, usage};
+use crate::{exit::Exit, headless::args::RunArgs, provider_key};
+>>>>>>> ff7e731a
 
 pub struct Provider {
     pub name: String,
@@ -37,15 +42,21 @@ pub async fn connect(
 ) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
-    // A session that leaves nothing behind keeps no list of models either.
-    let cache_folder = (!cli.no_session_persistence).then(|| config.paths().data.join("cache"));
-    let options = ClientOptions { cache_folder, ..ClientOptions::default() };
+    // Before any command runs, also when this session needs none of these keys.
+    if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
+        notes.add(trouble);
+    }
+    let options = own_models::options(cli, config);
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
+<<<<<<< HEAD
         company::keeps_nothing(config, &endpoint, model).map_err(usage)?;
         let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
+=======
+        let (key, key_source) = key_of(config, &environment, &endpoint, notes).await?;
+>>>>>>> ff7e731a
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
@@ -71,10 +82,11 @@ pub async fn connect(
     endpoint.account = chosen.workspace_id;
     let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
     let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
+    let client = Client::new(endpoint, net.clone(), options);
     Ok(Provider {
         name: "blink".into(),
-        model: named.into(),
-        client: Client::new(endpoint, net.clone(), options),
+        model: client.full_name(named),
+        client,
         key: Some(chosen.key),
         key_source: chosen.source.to_string(),
         net,
@@ -83,13 +95,19 @@ pub async fn connect(
 }
 
 /// The key of another provider and where it came from: a variable, else what was saved.
-async fn provider_key(
+async fn key_of(
     config: &Config,
     environment: &Environment,
     endpoint: &Endpoint,
     notes: &Notes,
 ) -> Result<(Option<Secret>, String), Failure> {
-    let Key::Env(variables) = &endpoint.key else { return Ok((None, "none needed".into())) };
+    let none_needed = || Ok((None, "none needed".to_owned()));
+    let variables = match &endpoint.key {
+        Key::Env(variables) => variables.as_slice(),
+        // An address of the person's own: it may want a key, and then they have saved one.
+        Key::None if Endpoint::preset(&endpoint.id).is_none() => &[],
+        _ => return none_needed(),
+    };
     for name in variables {
         if let Some(key) = environment.get(name) {
             return Ok((Some(Secret::new(key)), name.clone()));
@@ -99,15 +117,24 @@ async fn provider_key(
         .base_url
         .parse()
         .map_err(|error| usage(format!("The address of {} can't be used: {error}", endpoint.title())))?;
-    let saved = ProviderKeys::new(environment.clone(), config.paths().config.join("provider-keys.json"));
-    let key = saved
-        .get(&endpoint.id, &ProviderKeySource::Auto, &home)
-        .await
-        .map_err(|error| Failure { exit: Exit::SignIn, message: error.to_string() })?;
+    let (saved, _) = provider_key::saved(environment, config.paths());
+    let key = match saved.get(&endpoint.id, &ProviderKeySource::Auto, &home).await {
+        Ok(key) => key,
+        Err(error) if variables.is_empty() && !matches!(error, ProviderKeyError::BlinkKey(_)) => {
+            return none_needed();
+        }
+        Err(error) => return Err(Failure { exit: Exit::SignIn, message: error.to_string() }),
+    };
     if let Some(text) = &key.note {
         notes.add(text.clone());
     }
     Ok((Some(key.secret().clone()), key.source))
+}
+
+/// A line of a person's settings, as their shell runs it.
+fn shell(line: &str) -> Vec<String> {
+    let start = if cfg!(windows) { ["cmd", "/C"] } else { ["sh", "-c"] };
+    start.into_iter().chain([line]).map(str::to_owned).collect()
 }
 
 pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
@@ -135,6 +162,11 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
             endpoint.key = Key::Env(vec![variable.clone()]);
         }
         endpoint.headers.extend(own.headers.clone());
+        if let Some(line) = &own.headers_helper {
+            endpoint.headers_command = shell(line);
+        }
+        endpoint.idle_seconds = own.idle_timeout_ms.map_or(endpoint.idle_seconds, |ms| ms.div_ceil(1_000));
+        endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
     }
     Some(endpoint)
 }

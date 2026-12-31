@@ -11,12 +11,12 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
 
-use crate::{Hook, Resume};
+use crate::{Hook, PersonShell, Resume};
 
 /// Everything a session is assembled from.
 #[derive(Clone)]
@@ -28,6 +28,8 @@ pub struct Parts {
     /// Only named at the start, and brought in when the model wants one.
     pub later_tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
+    /// For commands the person runs themselves. `None` when they can't.
+    pub person: Option<PersonShell>,
     pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
@@ -75,6 +77,7 @@ impl Parts {
             tools: Vec::new(),
             later_tools: Vec::new(),
             commands,
+            person: None,
             files,
             permissions,
             surroundings: Arc::new(Nothing),
@@ -94,6 +97,11 @@ pub trait ModelCatalog: Send + Sync {
     /// the company doesn't allow it.
     fn find(&self, name: &str) -> Result<String, String> {
         Ok(name.to_owned())
+    }
+
+    /// The effort this model really works at when somebody chose this one, or none.
+    fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
+        chosen
     }
 }
 

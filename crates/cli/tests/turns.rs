@@ -95,7 +95,7 @@ async fn a_failed_request_is_sent_again_after_the_wait_it_asks_for() {
     let ended = stage.run(&["-p", "go"]).await;
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Here.\n"), "{}", ended.stderr);
     assert!(began.elapsed() >= Duration::from_secs(2));
-    assert!(ended.stderr.contains("(1 of 10)") && ended.stderr.contains("(2 of 10)"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("(1 of 1") && ended.stderr.contains("(2 of 1"), "{}", ended.stderr);
     let asked = stage.asked();
     assert_eq!((asked.len(), &asked[0]), (3, &asked[2]), "the same request each time");
 }

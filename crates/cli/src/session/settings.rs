@@ -6,7 +6,11 @@ use std::path::PathBuf;
 use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths};
 use serde_json::{Value, json};
 
+<<<<<<< HEAD
 use super::{Failure, Notes, company, live, rules, usage};
+=======
+use super::{Failure, Notes, live, own_models, rules, usage};
+>>>>>>> ff7e731a
 use crate::headless::args::{Extra, RunArgs, split_rules};
 
 /// The text of an option that takes JSON or the name of a file with it.
@@ -56,6 +60,9 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     if !cli.fallback_model.is_empty() {
         own["fallbackModels"] = json!(cli.fallback_model);
     }
+    if let Some(model) = &cli.model {
+        own["model"] = json!(model);
+    }
     if let Some(effort) = cli.effort {
         own["effort"] = json!(effort);
     }
@@ -70,8 +77,12 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     options.command_line.push(("<command line>".into(), own.to_string()));
     let config = Config::load(options).map_err(usage)?;
     live::said(&config).for_each(|text| notes.add(text));
+<<<<<<< HEAD
     company::may_start(&config).map_err(usage)?;
     company::not_applied(&config).into_iter().for_each(|text| notes.add(text));
+=======
+    own_models::check(cli, &config, notes);
+>>>>>>> ff7e731a
     Ok(config)
 }
 

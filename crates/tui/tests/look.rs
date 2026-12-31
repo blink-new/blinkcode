@@ -34,6 +34,18 @@ fn permission_question() {
     insta::assert_snapshot!(screen("permission", 110, 44));
 }
 
+/// F-0558
+#[test]
+fn plan_that_waits() {
+    insta::assert_snapshot!(screen("plan", 100, 40));
+}
+
+/// In a small window its end is out of sight, and so is the yes.
+#[test]
+fn plan_in_a_small_window() {
+    insta::assert_snapshot!(screen("plan", 60, 24));
+}
+
 #[test]
 fn takeover_offer() {
     insta::assert_snapshot!(screen("takeover", 80, 24));
@@ -110,10 +122,49 @@ fn a_notice_leaves_the_first_screen_there() {
     insta::assert_snapshot!(screen.text());
 }
 
+/// CC-178: somebody can ask for the list before the models are there, as in the first session of all.
+#[test]
+fn the_list_of_models_opens_and_grows_when_they_come() {
+    use blinkcode_tui::{Choice, Code, Input, Key};
+    let models = |names: &[&str]| {
+        let model =
+            |name: &&str| Choice { value: (*name).into(), label: None, detail: "200k context".into() };
+        names.iter().map(model).collect::<Vec<_>>()
+    };
+    let shown = |app: &mut App| {
+        let mut screen = Screen::new(80, 24);
+        app.draw(&mut screen);
+        screen.text()
+    };
+    let asked_for = |text: &str| {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        text.chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
+        app
+    };
+    // Nothing opens over what somebody writes meanwhile.
+    for text in ["/model ki", "a model ", ""] {
+        let mut app = asked_for(text);
+        app.set_models(models(&["a/one"]), false);
+        assert!(!shown(&mut app).contains("200k context"), "{text}");
+    }
+    let mut app = asked_for("/model ");
+    assert!(!shown(&mut app).contains("200k context"));
+    // What is known is shown at once, and that it isn't all.
+    app.set_models(models(&["b/two", "c/three"]), true);
+    let screen = shown(&mut app);
+    assert!(screen.contains("› b/two") && screen.contains("are still coming"), "{screen}");
+    // The mark stays on what somebody went to, wherever that is in the longer list.
+    app.input(Input::Key(Key::new(Code::Down)));
+    app.set_models(models(&["a/one", "c/three", "b/two", "d/four"]), false);
+    let screen = shown(&mut app);
+    assert!(screen.contains("› c/three") && screen.contains("a/one"), "{screen}");
+    assert!(!screen.contains("are still coming"), "{screen}");
+}
+
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {
-    for session in ["first-start", "working-turn", "permission", "takeover", "undo", "receipt"] {
+    for session in ["first-start", "working-turn", "permission", "plan", "takeover", "undo", "receipt"] {
         for (cols, rows) in [(80, 24), (60, 16), (40, 12), (20, 10), (5, 3), (1, 1), (200, 1), (1, 200)] {
             let text = screen(session, cols, rows);
             assert!(text.lines().count() <= rows, "{session} at {cols}x{rows}\n{text}");
