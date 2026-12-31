@@ -26,6 +26,8 @@ pub struct ServerPage {
     ticks: Vec<bool>,
     /// The ticked ones are being added.
     is_adding: bool,
+    /// Some were added, and the others weren't read again since.
+    has_added: bool,
     /// What came of the last order, in all its words.
     said: Option<Result<String, String>>,
 }
@@ -68,7 +70,12 @@ impl ServerPage {
     }
 
     pub fn has_said(&mut self, said: Result<String, String>) {
+        self.has_added = said.is_ok() && self.is_adding;
         (self.said, self.is_adding) = (Some(said), false);
+    }
+
+    pub fn take_added(&mut self) -> bool {
+        std::mem::take(&mut self.has_added)
     }
 
     pub fn is_adding(&mut self) {
@@ -137,9 +144,11 @@ impl ServerPage {
         // The others have a tick before their names, and what stands behind the names is one column for all.
         let own =
             Columns { name: columns.name + if self.others().next().is_some() { TICK } else { 0 }, width };
+        // On every row the same word would say nothing.
+        let has_others = here.iter().any(|server| !server.scope.starts_with("yours"));
         for (at, server) in here.iter().enumerate() {
             sheet.choices.push(sheet.rows.len());
-            own.of_server(server, at == marked, &mut sheet.rows);
+            own.of_server(server, has_others, at == marked, &mut sheet.rows);
         }
         let found = self.more.as_ref().map_or(0, |more| more.found.len());
         for (at, (other, tick)) in self.others().zip(&self.ticks).enumerate() {
@@ -183,7 +192,7 @@ impl ServerPage {
         sheet
     }
 
-    /// `In Claude Code, Codex and Cursor`: whose files they are from.
+    /// `Found in Claude Code, Codex and Cursor`: whose files they are from.
     fn title(&self) -> String {
         let mut tools: Vec<&str> = Vec::new();
         for tool in self.others().flat_map(|other| &other.from) {
@@ -196,7 +205,44 @@ impl ServerPage {
             [one] => (*one).to_owned(),
             [all @ .., last] => format!("{} and {last}", all.join(", ")),
         };
-        format!("In {}, and not here yet", text::exact(&tools))
+        format!("Found in {}", text::exact(&tools))
+    }
+}
+
+/// Why a server doesn't work, in a few words. The whole reason stands in its own view.
+fn in_short(why: &str) -> String {
+    const LONGEST: usize = 48;
+    const KNOWN: [(&str, &str); 11] = [
+        ("was not found. Is it installed", "not installed"),
+        ("can't be found. Check your connection", "address not found"),
+        ("This computer has no network", "no network"),
+        ("Nothing answers at", "nothing answers there"),
+        ("took too long to answer", "no answer"),
+        ("did not answer within ", "no answer within "),
+        ("stopped with exit code ", "stopped with exit code "),
+        ("refuses us (HTTP ", "refused the key (HTTP "),
+        ("refuses the request (HTTP ", "refused the request (HTTP "),
+        ("no MCP server at this address (HTTP ", "no MCP server there (HTTP "),
+        ("has a problem of its own (HTTP ", "error on their side (HTTP "),
+    ];
+    for (reason, short) in KNOWN {
+        if let Some((_, rest)) = why.split_once(reason) {
+            // What follows is a number, and with it the short words are whole.
+            let end = if short.ends_with("(HTTP ") {
+                rest.find(')').map(|at| at + 1)
+            } else {
+                rest.find([':', ';', ','])
+            };
+            let rest = if short.ends_with(' ') { &rest[..end.unwrap_or(rest.len())] } else { "" };
+            return format!("{short}{}", rest.trim_end_matches('.'));
+        }
+    }
+    let first = why.split([':', ';']).next().unwrap_or(why).split(". ").next().unwrap_or(why);
+    let first = first.trim().trim_end_matches('.').trim_start_matches("it ");
+    if first.is_empty() || text::width(first) > LONGEST {
+        "doesn't work".to_owned()
+    } else {
+        first.to_owned()
     }
 }
 
@@ -244,25 +290,20 @@ impl Columns {
         wrap(&Line::new(words, style), self.width, &indent, &indent, out);
     }
 
-    fn of_server(self, server: &Server, is_marked: bool, out: &mut Vec<Line>) {
+    /// One row, and all that there is to say about it behind Enter.
+    fn of_server(self, server: &Server, has_owner: bool, is_marked: bool, out: &mut Vec<Line>) {
         let (state, style) = match &server.state {
-            // What it wrote last often says more than how it ended.
-            ServerState::Failed(why) => match server.last_output.last() {
-                Some(last) => (format!("{}: {last}", why.trim_end_matches('.')), BAD),
-                None => (why.clone(), BAD),
-            },
-            ServerState::Blocked(why) => (why.clone(), WARN),
+            ServerState::Failed(why) => (in_short(why), BAD),
+            ServerState::Blocked(why) => (in_short(why), WARN),
             _ => server.state(),
         };
+        let owner = if has_owner { &*server.scope } else { "" };
         let (name, state) = (plain(&server.name), plain(&state));
         let name_style = if is_marked { TEXT.bold() } else { TEXT };
-        let (line, is_whole) = self.row(("", TEXT), (&name, name_style), (&state, style), &server.scope);
+        let (line, _) = self.row(("", TEXT), (&name, name_style), (&state, style), owner);
         out.push(line);
-        if is_marked && !is_whole {
-            if text::width(&name) > self.name {
-                self.below(&name, TEXT, 0, out);
-            }
-            self.below(&state, SOFT, 0, out);
+        if is_marked && text::width(&name) > self.name {
+            self.below(&name, TEXT, 0, out);
         }
     }
 
@@ -363,6 +404,45 @@ mod tests {
             let whole: String = command.split_whitespace().collect();
             assert!(shown.contains(&whole), "{width}: ticked, while another one is marked");
         }
+    }
+
+    /// Nothing is cut in the list, and what the server wrote stands only in its own view.
+    #[test]
+    fn a_dead_server_says_why_in_a_few_words() {
+        for (why, short) in [
+            (
+                "the program \"/home/me/bin/figma\" was not found. Is it installed, and in PATH?",
+                "not installed",
+            ),
+            ("api.example.com refuses the request (HTTP 400)", "refused the request (HTTP 400)"),
+            (
+                "api.example.com refuses us (HTTP 401). Check the key in its settings",
+                "refused the key (HTTP 401)",
+            ),
+            (
+                "The name a.example can't be found. Check your connection, or the address a.example.",
+                "address not found",
+            ),
+            ("it did not answer within 30 s: connections?", "no answer within 30 s"),
+            ("it stopped with exit code 1: no DATABASE_URL", "stopped with exit code 1"),
+            ("it refused to start: a very long sentence of somebody else", "refused to start"),
+            (&"x".repeat(80), "doesn't work"),
+        ] {
+            assert_eq!(in_short(why), short, "{why}");
+        }
+        let server = |name: &str, scope: &str| Server {
+            name: name.into(),
+            scope: scope.into(),
+            state: ServerState::Failed("it did not answer within 30 s".into()),
+            last_output: vec!["connections?".into()],
+            ..Server::default()
+        };
+        let page = ServerPage::default();
+        let shown = drawn(&page, &[server("a", "yours"), server("b", "yours, in this project")], 0, 100);
+        assert!(shown.contains("no answer within 30 s") && !shown.contains("connections"), "{shown}");
+        assert!(!shown.contains("yours"), "it would stand on every row: {shown}");
+        let shown = drawn(&page, &[server("a", "yours"), server("b", "of the project")], 0, 100);
+        assert!(shown.contains("yours") && shown.contains("of the project"), "{shown}");
     }
 
     #[test]

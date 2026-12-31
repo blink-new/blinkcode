@@ -129,6 +129,13 @@ impl App {
                 servers.set_more(more);
             }
         });
+        // The marked one was added and is another row now. One begins to read at the first.
+        if let Some(page) = &mut self.page
+            && let About::Servers(servers) = &mut page.about
+            && servers.take_added()
+        {
+            (page.selected, page.quiet) = (0, Quiet::default());
+        }
     }
 
     /// What came of an order about servers, in all its words where there is room for them.

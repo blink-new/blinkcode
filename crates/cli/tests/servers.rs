@@ -772,12 +772,12 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
     // One key ticks them all, and Enter brings them. The program was never ticked by itself.
     say(&terminal, "/mcp");
     let screen = terminal.wait_for("enter add 1").unwrap();
-    assert!(screen.contains("In Claude Code, and not here yet") && screen.contains("/no/such/a"), "{screen}");
+    assert!(screen.contains("Found in Claude Code") && screen.contains("/no/such/a"), "{screen}");
     terminal.type_text("a").unwrap();
     terminal.wait_for("enter add 2").unwrap();
     terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("Added ").unwrap();
-    assert!(!screen.contains("not here yet"), "{screen}");
+    assert!(!screen.contains("Found in"), "{screen}");
     terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
     let mut names: Vec<_> =

@@ -154,7 +154,7 @@ fn the_servers_of_other_tools_are_added_with_two_keys() {
         other("broken", "", false, Some("It names no program")),
     ]));
     let page = person.screen();
-    assert!(page.contains("In Claude Code and Codex, and not here yet"), "{page}");
+    assert!(page.contains("Found in Claude Code and Codex"), "{page}");
     assert!(page.contains("a tick all") && !page.contains("enter add"), "it was not read yet: {page}");
     person.waits(1_000);
     assert!(person.screen().contains("enter add 1"), "{}", person.screen());
@@ -173,6 +173,7 @@ fn the_servers_of_other_tools_are_added_with_two_keys() {
     person.app.set_more_servers(more(&[other("broken", "", false, Some("It names no program"))]));
     let page = person.screen();
     assert!(page.contains("Their keys are in the system keychain") && page.contains("starts when used"));
+    assert!(page.marks("files"), "the first one: {page}");
     assert_eq!(person.press(Code::Escape).lines().filter(|row| row.contains("keychain")).count(), 0);
     assert_eq!(person.sent(), []);
 }
