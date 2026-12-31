@@ -23,7 +23,7 @@ pub(crate) use lock::Lock;
 pub(crate) use reader::Paths;
 pub use reader::SessionReader;
 pub(crate) use replay::visible;
-pub use replay::{AgentLeft, Replay, Spent};
+pub use replay::{AgentLeft, CommandLeft, Replay, Spent};
 pub(crate) use writer::remove;
 pub use writer::{Appended, OutputFile, SaveProblem, SessionWriter};
 

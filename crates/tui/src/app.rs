@@ -830,7 +830,10 @@ impl App {
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
             }
-            EventBody::BackgroundFinished { note, .. } => self.transcript_of(None).note(&note, SOFT),
+            // Without a word it is one of an earlier program, and that was said at the start.
+            EventBody::BackgroundFinished { note, .. } if !note.is_empty() => {
+                self.transcript_of(None).note(&note, SOFT);
+            }
             EventBody::Error { kind, message, url } => {
                 self.note_error(kind, url.as_deref());
                 self.transcript_of(None).end_live(now);
