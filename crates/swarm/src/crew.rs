@@ -154,15 +154,20 @@ impl Place {
         real.strip_prefix(settle(&self.root)?).ok().map(Path::to_owned)
     }
 
-    /// Why an agent may not write here. `None` when the file belongs to its task. Links are
-    /// followed first, so none leads out of the copy.
+    /// Why an agent may not write here. `None` when the file belongs to its task.
     pub fn refuses(&self, path: &Path) -> Option<String> {
+        self.own(path).err()
+    }
+
+    /// Where a file of the task really is, seen from the root of the copy, or why an agent may not
+    /// write there. Links are followed first, so none leads out of the copy.
+    pub fn own(&self, path: &Path) -> Result<PathBuf, String> {
         let path = if path.is_absolute() { path.to_owned() } else { self.cwd.join(path) };
         let (Some(real), Some(root)) = (settle(&path), settle(&self.root)) else {
-            return Some(format!("{} can't be told apart from other places.", path.display()));
+            return Err(format!("{} can't be told apart from other places.", path.display()));
         };
         let Ok(inside) = real.strip_prefix(&root) else {
-            return Some(format!(
+            return Err(format!(
                 "{} is outside your copy of the project, {}. Work only there.",
                 path.display(),
                 self.root.display()
@@ -170,10 +175,10 @@ impl Place {
         };
         let name = inside.to_string_lossy().replace('\\', "/");
         if self.claims.iter().any(|claim| claim.covers(&name)) {
-            return None;
+            return Ok(inside.to_owned());
         }
         let own: Vec<&str> = self.claims.iter().map(Claim::as_str).collect();
-        Some(if own.is_empty() {
+        Err(if own.is_empty() {
             "This task only reads. It changes no file.".into()
         } else {
             format!(

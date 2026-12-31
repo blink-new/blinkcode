@@ -541,7 +541,7 @@ impl CommandRunner for Nobody {
 }
 
 impl FileJournal for Nobody {
-    fn read(&self, _: &Path) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, _: &Path, _: &fs::File) -> Result<Vec<u8>, ToolError> {
         no()
     }
     fn apply(&self, _: &str, _: Vec<FileChange>) -> Result<(), ToolError> {

@@ -556,6 +556,7 @@ dependencies = [
  "blinkcode-config",
  "blinkcode-protocol",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -1,6 +1,6 @@
 //! `Edit`: replace text in one file, all of it or nothing.
 
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use blinkcode_api::{FileChange, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::Access;
@@ -13,6 +13,7 @@ use super::{
     matching::{self, Miss},
     open::{self, Encoding, Kind},
 };
+use crate::place::Place;
 use crate::{
     EditForm,
     args::{parse, refusal},
@@ -116,7 +117,7 @@ impl Tool for Edit {
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let path = input["file_path"].as_str().unwrap_or_default();
-        Ok(Access::Write { paths: vec![self.shared.ask_for(path, context)?] })
+        Ok(Access::Write { paths: self.shared.ask_for(path, context)? })
     }
 
     fn title(&self, input: &Value) -> String {
@@ -167,7 +168,7 @@ impl Edit {
 /// Read the file, let `edit` make the new text, and write it in one step.
 fn change(
     shared: &Shared,
-    path: &Path,
+    path: &Place,
     context: &ToolContext,
     edit: impl FnOnce(&str, &str) -> Result<(String, Vec<&'static str>), ToolError>,
 ) -> Result<(ToolOutput, Option<Changed>), ToolError> {
@@ -180,7 +181,7 @@ fn change(
         )));
     }
     let content = Some(open::encode(&after, encoding));
-    context.files.apply(&context.call_id, vec![FileChange { path: path.to_owned(), content }])?;
+    context.files.apply(&context.call_id, vec![FileChange { path: path.real().to_owned(), content }])?;
     let diff = Diff::of(&name, &before, &after);
     let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
     let shown = match shared.options.edit_form {
@@ -189,13 +190,13 @@ fn change(
     };
     let text = format!("Edited {name}, {}{notes}\n{shown}", diff.counts());
     let output = ToolOutput { display: Some(diff.display()), ..ToolOutput::text(text) };
-    Ok((output, Some(Changed { path: path.to_owned(), before: Some(before), after, is_moved: false })))
+    Ok((output, Some(Changed { path: path.to_path_buf(), before: Some(before), after, is_moved: false })))
 }
 
 /// The text that is in a file now, if it can be written back byte for byte.
 pub fn current(
     shared: &Shared,
-    path: &Path,
+    path: &Place,
     name: &str,
     context: &ToolContext,
 ) -> Result<(Encoding, String), ToolError> {
@@ -217,7 +218,7 @@ pub fn current(
         )));
     }
     open::writable(path, name)?;
-    let bytes = context.files.read(path)?;
+    let bytes = context.files.read(path.real(), &opened.file)?;
     let text = open::decode(&bytes, encoding).ok_or_else(|| {
         ToolError::Failed(format!(
             "{name} is not UTF-8 text, and an edit would damage its other characters. It was not \
