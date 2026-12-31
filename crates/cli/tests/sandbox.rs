@@ -845,7 +845,7 @@ fn shared_folder(command: &mut tokio::process::Command) -> tempfile::TempDir {
 #[tokio::test]
 async fn a_command_never_writes_what_a_hook_hands_on() {
     for more in [&[][..], &["--no-session-persistence"]] {
-        let stage = stage().await;
+        let stage = Stage::apart().await;
         let hook = "echo 'export OWN=mine' >> \"$CLAUDE_ENV_FILE\"; rm -f tried; echo \"$CLAUDE_ENV_FILE\" > place; \
                     until [ -e over ] || cmp -s place tried; do sleep 0.05; done";
         let hook =
@@ -869,7 +869,7 @@ async fn a_command_never_writes_what_a_hook_hands_on() {
 /// too: what was said, and what an undo would bring back.
 #[tokio::test]
 async fn no_command_opens_a_session_that_is_not_kept() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let find = "find \"$SHARED\" /tmp/blinkcode-* -name '*.jsonl' -exec grep -l \"$MARK\" {} + 2> /dev/null";
     let plant = "for place in \"$SHARED\"/.tmp* /tmp/blinkcode-*/.tmp*; do touch \"$place/planted\"; done 2> /dev/null";
     let show = format!("file=$({find}); ln -s \"$file\" link; ls \"${{file%/sessions/*}}\"");
