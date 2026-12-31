@@ -21,6 +21,7 @@ mod paying;
 mod reading;
 mod reading_page;
 mod selecting;
+mod waiting;
 
 pub use keys::RESULTS;
 use reading::Reading;
@@ -304,6 +305,8 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
+    /// What goes on while the model isn't asked.
+    waits: waiting::Waits,
     /// Since when somebody is asked something.
     asked_since: Option<u64>,
     /// Something to look at, over the conversation.
@@ -602,6 +605,7 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
+            waits: waiting::Waits::default(),
             asked_since: None,
             page: None,
             receipt: None,
@@ -665,6 +669,7 @@ impl App {
         }
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
+        self.waits.hear(&event, self.now);
         match &event.body {
             EventBody::SessionStarted { permission_mode: mode, .. } => {
                 self.began_with_all = *mode == PermissionMode::Bypass;

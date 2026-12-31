@@ -281,6 +281,50 @@ fn the_state_line_says_what_it_waits_for() {
     assert!(screen.contains("Working") && screen.contains("make all") && screen.contains("5m"), "{screen}");
 }
 
+/// TUI-278: whoever waits for something else than the model reads that, and never that the model is silent.
+#[test]
+fn the_state_line_names_what_isnt_the_model() {
+    let hook = |status: Option<&str>| json!({"type": "hook_started", "event": "Stop", "name": "scripts/check-all.sh --slow", "status": status});
+    let agent = |id: &str, kind: &str| json!({"type": "agent_started", "id": id, "name": id, "model": "b/small", "task": "Look", "kind": kind});
+    for (begins, says) in [
+        (vec![agent("a1", "review")], "Waiting for the review"),
+        (vec![agent("explorer", "explore")], "Waiting for explorer"),
+        (vec![agent("a1", "explore"), agent("a2", "explore")], "Waiting for 2 agents"),
+        (vec![hook(None)], "Waiting for the hook scripts/check-all.sh --slow"),
+        (vec![hook(Some("Checking the style"))], "Checking the style"),
+        (vec![json!({"type": "compaction_started"})], "Summarising the conversation"),
+    ] {
+        let mut person = working();
+        person.sees(None, message("assistant", "It is done."));
+        person.waits(3_000);
+        begins.into_iter().for_each(|event| person.sees(None, event));
+        person.waits(43_000);
+        let screen = person.screen();
+        assert!(screen.contains(&format!("{says}    43s    esc to stop")), "{says}: {screen}");
+        assert!(!screen.contains("Nothing from the model"), "{says}: {screen}");
+    }
+}
+
+/// What the model has gone on beside is no reason to wait: an agent or a hook in the background.
+#[test]
+fn nobody_waits_for_what_runs_in_the_background() {
+    let mut person = working();
+    person.starts("a1", "explorer", "Look around");
+    person.sees(None, json!({"type": "hook_started", "event": "PostToolUse", "name": "lint"}));
+    person.sees(None, message("user", "The agent has begun."));
+    person.waits(20_000);
+    let screen = person.screen();
+    assert!(screen.contains("Nothing from the model for    20s"), "{screen}");
+
+    // Once it is over, the model has the word again.
+    person.sees(None, json!({"type": "compaction_started"}));
+    person.waits(5_000);
+    assert!(person.screen().contains("Summarising"));
+    person.sees(None, json!({"type": "compaction_failed", "reason": "no room"}));
+    let screen = person.screen();
+    assert!(!screen.contains("Summarising") && screen.contains("Thinking"), "{screen}");
+}
+
 /// MODEL-057, TUI-278: without a network two quick tries are nothing to speak of. Then the whole reason stands in
 /// the conversation, once, and there it stays when somebody stops.
 #[test]

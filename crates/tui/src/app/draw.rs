@@ -736,7 +736,7 @@ impl App {
                 ((what.to_owned(), Some(own.since)), own.heard)
             }
             (Some(agent), ..) if agent.ended.is_none() => {
-                (self.state(agent.started, agent.heard), agent.heard)
+                (self.state(Some(&agent.id), agent.started, agent.heard), agent.heard)
             }
             (None, None, Some(turn)) => (self.doing(turn), turn.heard),
             // Nothing is said here when nothing goes on.
@@ -814,7 +814,7 @@ impl App {
             return ("Stopping".to_owned(), Some(turn.since));
         }
         // No event says that a try has begun. Once its time has come, the silence is its own.
-        self.state(turn.since, turn.retry.as_ref().map_or(turn.heard, |retry| retry.at))
+        self.state(None, turn.since, turn.retry.as_ref().map_or(turn.heard, |retry| retry.at))
     }
 
     /// While somebody is asked, the time is theirs and not that of the turn.
@@ -825,6 +825,7 @@ impl App {
             && let Some(turn) = &mut self.turn
         {
             let waited = self.now.saturating_sub(since);
+            self.waits.rest(waited);
             (turn.since, turn.heard) = (turn.since + waited, (turn.heard + waited).min(self.now));
         }
     }
@@ -834,8 +835,11 @@ impl App {
         self.shown_agent.as_deref().and_then(|id| self.agents.find(id))
     }
 
-    /// What the conversation on screen is at, and since when.
-    fn state(&self, since: u64, heard: u64) -> (String, Option<u64>) {
+    /// What this agent is at, or what it waits for, and since when.
+    fn state(&self, who: Option<&str>, since: u64, heard: u64) -> (String, Option<u64>) {
+        if let Some((what, since)) = self.waits.of(who, self.now) {
+            return (what, Some(since));
+        }
         let silent = self.now.saturating_sub(heard) >= SILENCE_MS;
         let (what, since) = match self.transcript.doing() {
             Doing::Working => ("Working", since),
