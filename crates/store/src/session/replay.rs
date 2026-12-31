@@ -4,7 +4,12 @@ use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 use blinkcode_protocol::{
     Cost, EventBody, Goal, GoalEnd, Message, Part, PermissionMode, Role, Schedule, ToolCall, ToolResult,
-    Usage, cut::gap, event::Todo, model::Effort, report::UsageReport,
+    Usage,
+    cut::gap,
+    event::Todo,
+    message::{as_brought, brought},
+    model::Effort,
+    report::UsageReport,
 };
 
 use super::{EventKind, SessionReader};
@@ -165,7 +170,10 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     let mut started = Vec::new();
     let mut finished = BTreeMap::new();
     let mut messages = Vec::new();
+    // Also when the person went back to a place before the end of it.
+    let brought_in = (0..upto).rfind(|&at| reader.kind(at) == Some(EventKind::BroughtIn));
     for (i, &at) in positions.iter().enumerate() {
+        let is_theirs = Some(at) > brought_in;
         let is_summarised = i < start;
         let wanted = match reader.kind(at) {
             Some(EventKind::Prompt | EventKind::Heard) => true,
@@ -190,7 +198,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                 let record = whole.unwrap_or(record);
                 if let Some(EventBody::MessageAdded { message }) = record.known() {
                     if message.role == Role::User {
-                        state.words.extend(message.words_of_person().map(|text| said(text, is_whole)));
+                        state
+                            .words
+                            .extend(message.words_of_person().map(|text| said(text, is_whole, is_theirs)));
                     }
                     if is_summarised {
                         continue;
@@ -210,7 +220,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                 let whole = reader.whole(&record);
                 let is_whole = whole.is_ok();
                 if let Some(EventBody::Heard { text }) = whole.unwrap_or(record).known() {
-                    state.words.push(said(text, is_whole));
+                    state.words.push(said(text, is_whole, is_theirs));
                 }
             }
             Some(EventBody::ToolStarted { call, .. }) => started.push(call.id.clone()),
@@ -252,9 +262,12 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     Ok(state)
 }
 
-/// The person may have ruled something in the part that is gone, so that has to be seen.
-fn said(text: &str, is_whole: bool) -> String {
-    if is_whole { text.to_owned() } else { format!("{text}\n{}", gap(0, 0, "The rest is lost.", "")) }
+/// What the person said, as their words count later: with a sign where something is missing, because
+/// they may have ruled something there, and with the marks of a paste when it can be somebody else's.
+fn said(text: &str, is_whole: bool, is_theirs: bool) -> String {
+    let text =
+        if is_whole { text.to_owned() } else { format!("{text}\n{}", gap(0, 0, "The rest is lost.", "")) };
+    if is_theirs || as_brought(&text).is_some() { text } else { brought(&text) }
 }
 
 /// What holds until something else takes its place, however long ago it was said.

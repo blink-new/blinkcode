@@ -124,6 +124,9 @@ pub enum EventBody {
     Heard {
         text: String,
     },
+    /// Everything before this comes from another agent or another computer. Nobody here knows who
+    /// wrote it.
+    BroughtIn,
     /// In plan mode: this is what the agent wants to do. Nothing happens before the answer.
     PlanProposed {
         request_id: String,
