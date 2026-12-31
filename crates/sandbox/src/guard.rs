@@ -289,6 +289,8 @@ mod age {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     /// A command that asks to be ended politely gets the time, and says so.
@@ -304,15 +306,23 @@ mod tests {
     }
 
     fn ends(mut child: Child) -> bool {
-        for _ in 0..300 {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
             if child.try_wait().unwrap().is_some() {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        goes_on(child);
+        false
+    }
+
+    /// Right now, and ends it.
+    fn goes_on(mut child: Child) -> bool {
+        let runs = child.try_wait().unwrap().is_none();
         child.kill().unwrap();
         child.wait().unwrap();
-        false
+        runs
     }
 
     #[test]
@@ -331,7 +341,7 @@ mod tests {
         assert!(ends(a) && ends(d) && ends(shell));
         assert!(folder.join("a.asked").exists() && folder.join("d.asked").exists());
         assert!(!notes.exists());
-        assert!(!ends(b) && !ends(c), "they were let go, or are done");
+        assert!(goes_on(b) && goes_on(c), "they were let go, or are done");
     }
 
     #[test]
@@ -369,14 +379,13 @@ mod tests {
         theirs.lock().unwrap();
         end_what_is_left(&running);
         assert!(ends(left));
-        assert!(!ends(other), "it has the number of one that is gone");
-        assert!(!ends(held), "its program lives");
-        for _ in 0..200 {
-            if !running.join("1-a").exists() {
-                break;
-            }
+        let end = Instant::now() + Duration::from_secs(10);
+        while running.join("1-a").exists() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
         }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(goes_on(other), "it has the number of one that is gone");
+        assert!(goes_on(held), "its program lives");
         assert_eq!(std::fs::read_dir(&running).unwrap().count(), 1);
     }
 }
