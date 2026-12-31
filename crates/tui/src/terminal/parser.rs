@@ -46,8 +46,8 @@ pub enum Answer {
     /// The system changed between light and dark.
     SchemeChanged,
     Name(String),
-    /// The row of the cursor, counted from 0.
-    Cursor(usize),
+    /// Row and column of the cursor, counted from 0.
+    Cursor(usize, usize),
     /// Every terminal answers this one, so nothing asked before it is still to come.
     Attributes,
 }
@@ -306,6 +306,10 @@ fn step(bytes: &[u8], has_protocol: bool) -> Step {
         b']' | b'P' | b'_' | b'^' | b'X' => string(bytes),
         // Alt with a special key, as older terminals send it.
         0x1b if matches!(bytes.get(2), Some(b'[' | b'O')) => match step(&bytes[1..], has_protocol) {
+            // The key, and then something the terminal says.
+            Step::Take(_, reports) if reports.iter().any(|report| matches!(report, Report::Answer(_))) => {
+                Step::Take(1, vec![key(Code::Escape)])
+            }
             Step::Take(length, reports) => {
                 Step::Take(length + 1, reports.into_iter().map(with_alt).collect())
             }
@@ -501,7 +505,8 @@ fn csi_report(parameters: &str, last: u8) -> Vec<Report> {
     let field = |at: usize| fields.get(at).and_then(|field| field.first()).copied().unwrap_or(0);
     // F3 with Shift, Alt or Ctrl looks the same, but always names row 1 and never column 1.
     if last == b'R' && fields.len() == 2 && (field(0) > 1 || field(1) == 1) {
-        return vec![Report::Answer(Answer::Cursor(field(0).saturating_sub(1) as usize))];
+        let place = |at: usize| field(at).saturating_sub(1) as usize;
+        return vec![Report::Answer(Answer::Cursor(place(0), place(1)))];
     }
     let input = match last {
         b'I' if parameters.is_empty() => Some(Input::Focus(true)),
@@ -735,7 +740,8 @@ mod tests {
         }
     }
 
-    const ANSWERS: [&[u8]; 9] = [
+    const ANSWERS: [&[u8]; 10] = [
+        b"\x1b[4;17R",
         b"\x1b[?62;4c",
         b"\x1b[?2026;2$y",
         b"\x1b]10;rgb:d9d9/dcdc/e3e3\x1b\\",
@@ -781,6 +787,21 @@ mod tests {
         assert_eq!(parser.feed(b"\x1b", 0), []);
         assert_eq!(parser.tick(119), []);
         assert_eq!(parser.feed(b"[?62;4c", 120), [Report::Answer(Answer::Attributes)]);
+    }
+
+    /// TUI-259: a question that somebody says no to while the terminal is telling where the cursor is.
+    #[test]
+    fn esc_right_before_an_answer_is_not_lost() {
+        let place = Report::Answer(Answer::Cursor(3, 16));
+        for expects_answers in [false, true] {
+            let mut parser = Parser { expects_answers, ..Parser::default() };
+            assert_eq!(parser.feed(b"\x1b\x1b[4;17R", 0), [key(Code::Escape), place.clone()]);
+            assert_eq!(parser.feed(b"\x1b", 100), []);
+            assert_eq!(
+                parser.feed(b"\x1b[4;17Ry", 101),
+                [key(Code::Escape), place.clone(), key(Code::Char('y'))]
+            );
+        }
     }
 
     /// TUI-157

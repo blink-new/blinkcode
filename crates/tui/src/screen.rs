@@ -459,6 +459,12 @@ impl Screen {
         self.shown_cursor = self.cursor;
     }
 
+    /// Put it back to where the last frame left it. A hidden one goes to the row `first`.
+    pub fn return_cursor(&self, first: usize, out: &mut Vec<u8>) {
+        let (col, row) = self.shown_cursor.unwrap_or((0, first));
+        self.move_to(col, row, out);
+    }
+
     fn write_link(&self, link: u16, out: &mut Vec<u8>) {
         match link.checked_sub(1).and_then(|index| self.table.links.get(usize::from(index))) {
             // The id joins the rows of a link that wraps.
