@@ -152,6 +152,8 @@ pub struct App {
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     models: Vec<commands::Choice>,
+    /// Those of the account are still on their way.
+    more_models_come: bool,
     /// What the project would run, and may not yet.
     held: HeldBack,
     has_no_sandbox: bool,
@@ -297,6 +299,7 @@ impl App {
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),
+            more_models_come: false,
             held: HeldBack::default(),
             has_no_sandbox: false,
             look: Look::default(),
