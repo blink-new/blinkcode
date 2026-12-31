@@ -6,10 +6,13 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
+    ops::Range,
     path::Path,
 };
 
 use serde::{Deserialize, Serialize};
+
+use crate::words::Words;
 
 /// Read at most the end of the file: the newest prompts, and a start that is never slow.
 const MAX_READ: u64 = 4 * 1024 * 1024;
@@ -20,6 +23,9 @@ const MAX_ENTRIES: usize = 5_000;
 #[derive(Serialize, Deserialize)]
 struct Entry {
     text: String,
+    /// Where it came from elsewhere, in bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pasted: Vec<Range<usize>>,
     folder: String,
     /// The person ran it after `!`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -29,9 +35,9 @@ struct Entry {
 /// What was written in a folder, oldest first, each only once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Earlier {
-    pub prompts: Vec<String>,
+    pub prompts: Vec<Words>,
     /// Commands that were run after `!`.
-    pub own: Vec<String>,
+    pub own: Vec<Words>,
 }
 
 pub fn read(path: &Path, folder: &str) -> Earlier {
@@ -41,7 +47,8 @@ pub fn read(path: &Path, folder: &str) -> Earlier {
         // A line that was cut off by a crash, or isn't ours, is skipped.
         let Ok(entry) = serde_json::from_slice::<Entry>(line) else { continue };
         if entry.folder == folder && seen.insert((entry.is_own, entry.text.clone())) {
-            if entry.is_own { &mut earlier.own } else { &mut earlier.prompts }.push(entry.text);
+            let words = Words::with(entry.text, entry.pasted);
+            if entry.is_own { &mut earlier.own } else { &mut earlier.prompts }.push(words);
         }
         if seen.len() == MAX_ENTRIES {
             break;
@@ -62,7 +69,8 @@ fn read_end(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// Add a prompt or a command. One that begins with a space is meant to be forgotten.
-pub fn add(path: &Path, folder: &str, text: &str, is_own: bool) -> io::Result<()> {
+pub fn add(path: &Path, folder: &str, words: &Words, is_own: bool) -> io::Result<()> {
+    let text = words.text();
     if text.trim().is_empty() || text.starts_with(' ') || text.len() > MAX_ENTRY {
         return Ok(());
     }
@@ -83,7 +91,8 @@ pub fn add(path: &Path, folder: &str, text: &str, is_own: bool) -> io::Result<()
             line.push(b'\n');
         }
     }
-    serde_json::to_writer(&mut line, &Entry { text: text.to_owned(), folder: folder.to_owned(), is_own })?;
+    let (text, pasted) = (text.to_owned(), words.ranges().to_vec());
+    serde_json::to_writer(&mut line, &Entry { text, pasted, folder: folder.to_owned(), is_own })?;
     line.push(b'\n');
     file.write_all(&line)
 }
@@ -123,6 +132,24 @@ pub fn forget(path: &Path, mut wanted: impl FnMut(&str) -> bool) -> io::Result<(
 mod tests {
     use super::*;
 
+    fn texts(all: &[Words]) -> Vec<&str> {
+        all.iter().map(Words::text).collect()
+    }
+
+    /// What was pasted is known in the next session too. A file from before has no word about it.
+    #[test]
+    fn what_was_pasted_stays_known() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.jsonl");
+        let mut words = Words::from("Read ü this: ");
+        words.push(&Words::pasted("one\ntwo"));
+        words.push(&" please".into());
+        add(&path, "/work", &words, false).unwrap();
+        assert_eq!(read(&path, "/work").prompts, [words]);
+        fs::write(&path, "{\"text\":\"old\",\"folder\":\"/work\"}\n").unwrap();
+        assert_eq!(read(&path, "/work").prompts, [Words::from("old")]);
+    }
+
     /// TUI-242, TUI-244
     #[test]
     fn two_programs_lose_nothing() {
@@ -133,19 +160,23 @@ mod tests {
                 let path = &path;
                 scope.spawn(move || {
                     for number in 0..50 {
-                        add(path, "/work", &format!("{window}{number}\nsecond line"), false).unwrap();
+                        add(path, "/work", &format!("{window}{number}\nsecond line").into(), false).unwrap();
                     }
                 });
             }
         });
-        add(&path, "/work", " a secret", false).unwrap();
-        add(&path, "/elsewhere", "other", false).unwrap();
-        add(&path, "/work", "a7\nsecond line", false).unwrap();
-        add(&path, "/work", "a7\nsecond line", true).unwrap();
+        add(&path, "/work", &" a secret".into(), false).unwrap();
+        add(&path, "/elsewhere", &"other".into(), false).unwrap();
+        add(&path, "/work", &"a7\nsecond line".into(), false).unwrap();
+        add(&path, "/work", &"a7\nsecond line".into(), true).unwrap();
         let Earlier { prompts: read, own } = read(&path, "/work");
-        assert_eq!(own, ["a7\nsecond line"], "a command and a prompt with the same words are two things");
+        assert_eq!(
+            texts(&own),
+            ["a7\nsecond line"],
+            "a command and a prompt with the same words are two things"
+        );
         assert_eq!(read.len(), 100);
-        assert_eq!(read.last().unwrap(), "a7\nsecond line", "used again, so it is the newest");
+        assert_eq!(read.last().unwrap().text(), "a7\nsecond line", "used again, so it is the newest");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -158,16 +189,16 @@ mod tests {
     fn a_damaged_file_costs_only_the_damaged_lines() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("history.jsonl");
-        add(&path, "/work", "first", false).unwrap();
+        add(&path, "/work", &"first".into(), false).unwrap();
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         file.write_all(&[0; 500]).unwrap();
         file.write_all(b"\n{\"text\":\"cut o").unwrap();
-        add(&path, "/work", "second", false).unwrap();
-        assert_eq!(read(&path, "/work").prompts, ["first", "second"]);
+        add(&path, "/work", &"second".into(), false).unwrap();
+        assert_eq!(texts(&read(&path, "/work").prompts), ["first", "second"]);
         file.write_all(&vec![b'x'; 9 * 1024 * 1024]).unwrap();
-        add(&path, "/work", "third", false).unwrap();
+        add(&path, "/work", &"third".into(), false).unwrap();
         let begun = std::time::Instant::now();
-        assert_eq!(read(&path, "/work").prompts, ["third"]);
+        assert_eq!(texts(&read(&path, "/work").prompts), ["third"]);
         assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
         assert_eq!(read(Path::new("/nowhere"), "/work"), Earlier::default());
     }

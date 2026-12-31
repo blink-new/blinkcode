@@ -1,7 +1,7 @@
 //! What each key does. The topmost thing on the screen gets it first.
 
 use super::*;
-use blinkcode_protocol::report::FileCount;
+use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
 use crate::{
     ask::Done,
@@ -396,8 +396,8 @@ impl App {
         match (self.draft.is_empty(), is_second) {
             (false, false) => self.say("esc again empties the prompt"),
             (false, true) => {
-                let (text, is_own) = (self.draft.full_text(), self.draft.is_own());
-                self.remember(&text);
+                let is_own = self.draft.is_own();
+                self.remember();
                 self.draft.take();
                 self.draft.set_own(is_own);
                 self.say("Emptied. Up brings it back");
@@ -451,20 +451,22 @@ impl App {
         if self.draft.is_own() {
             return self.run_own();
         }
-        let text = self.draft.full_text();
+        let words = self.draft.words();
+        let text = words.text().to_owned();
         if self.is_command && text.starts_with('/') && self.run_command(&text) {
             return;
         }
-        self.remember(&text);
+        self.remember();
         self.transcript.go_to_end();
         if let Some(agent_id) = self.shown_agent.clone() {
-            self.draft.take();
             let ended = self.agents.get(&agent_id).is_some_and(|agent| agent.ended.is_some());
             if ended {
                 // It can't hear it. The words stay, and the screen says so.
-                self.draft.set(&text);
                 return self.say("This agent has ended. esc goes to the main one");
             }
+            self.draft.take();
+            // It goes out as one text, so with a paste in it no word of it counts as the person's.
+            let text = if words.is_typed() { text } else { format!("{}{text}{}", BROUGHT.0, BROUGHT.1) };
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }
@@ -516,25 +518,24 @@ impl App {
 
     /// For when this turn is done. Until then it is ours, and can be taken back.
     fn queue_draft(&mut self) {
-        let text = self.draft.full_text();
-        self.remember(&text);
+        self.remember();
         self.queue.push(std::mem::take(&mut self.draft));
     }
 
     /// What is in the prompt, before it is sent or run.
-    pub(super) fn remember(&mut self, text: &str) {
-        let is_own = self.draft.is_own();
+    pub(super) fn remember(&mut self) {
+        let (words, is_own) = (self.draft.words(), self.draft.is_own());
         (self.browsing, self.unsent) = (None, None);
         let history = if is_own { &mut self.own_history } else { &mut self.history };
-        history.retain(|earlier| earlier != text);
-        if !text.starts_with(' ') {
-            history.push(text.to_owned());
-            self.effects.push(Effect::Remember { text: text.to_owned(), is_own });
+        history.retain(|earlier| earlier.text() != words.text());
+        if !words.text().starts_with(' ') {
+            history.push(words.clone());
+            self.effects.push(Effect::Remember { words, is_own });
         }
     }
 
     /// Commands remember commands, and prompts remember prompts.
-    fn earlier(&self) -> &[String] {
+    fn earlier(&self) -> &[Words] {
         if self.unsent.as_ref().unwrap_or(&self.draft).is_own() { &self.own_history } else { &self.history }
     }
 
@@ -563,7 +564,7 @@ impl App {
             }
             _ => {}
         }
-        self.remember(text);
+        self.remember();
         self.draft.take();
         match asked {
             Asked::Engine(Command::SetPermissionMode { mode })
@@ -657,7 +658,7 @@ impl App {
         for (history, read) in [(&mut self.history, earlier.prompts), (&mut self.own_history, earlier.own)] {
             // What was sent while the file was being read is newer.
             let newer = std::mem::replace(history, read);
-            history.retain(|text| !newer.contains(text));
+            history.retain(|words| !newer.iter().any(|newer| newer.text() == words.text()));
             history.extend(newer);
         }
         if std::mem::take(&mut self.asked_for_older) {
@@ -854,7 +855,10 @@ impl App {
                 };
                 self.transcript.turns().map(prompt).collect()
             }
-            _ => self.earlier().iter().rev().map(|text| Item::new(text, "").that_wants_more(true)).collect(),
+            _ => {
+                let item = |words: &Words| Item::new(words.text(), "").that_wants_more(true);
+                self.earlier().iter().rev().map(item).collect()
+            }
         };
         let found =
             fuzzy::best(&query, all.iter().map(|item| item.label.trim_start_matches('/')), RESULTS, || false);
@@ -962,7 +966,9 @@ impl App {
             Kind::Own => self.take_completed(&item),
             Kind::History => {
                 let is_own = self.unsent.as_ref().is_some_and(Composer::is_own);
-                self.draft.set(&item.label);
+                let words = self.earlier().iter().find(|words| words.text() == item.label);
+                let words = words.cloned().unwrap_or_else(|| Words::brought(&item.label));
+                self.draft.set(&words);
                 self.draft.set_own(is_own);
                 self.is_command = !is_own && item.label.starts_with('/');
                 (self.browsing, self.unsent) = (None, None);
@@ -1022,7 +1028,7 @@ impl App {
             Some(Said::Stop(words)) => {
                 self.questions.done();
                 if self.draft.is_empty() {
-                    self.draft.set(&words);
+                    self.draft.set(&words.into());
                 }
                 self.say("Nothing was approved. Plan mode is still on");
                 self.stop();

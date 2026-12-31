@@ -40,7 +40,7 @@ use windows as system;
 
 use crate::{
     Abilities, App, Depth, Ground, Rgb, Screen, Sight, Theme, app::Effect, attach, history, input::Input,
-    own, shortcuts, theme::Wish,
+    own, shortcuts, theme::Wish, words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -337,7 +337,7 @@ impl Window<'_> {
                             inbox.system(Message::Paths { asked, paths });
                         });
                     }
-                    Effect::Remember { text, is_own } => self.remember(app, text, is_own),
+                    Effect::Remember { words, is_own } => self.remember(app, words, is_own),
                     Effect::Copy { text, what } => self.copy(text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
@@ -687,11 +687,11 @@ impl Window<'_> {
         thread::spawn(move || inbox.system(Message::History(history::read(&path, &folder))));
     }
 
-    fn remember(&self, app: &App, text: String, is_own: bool) {
+    fn remember(&self, app: &App, words: Words, is_own: bool) {
         let Some(path) = self.history.clone() else { return };
         let folder = app.folder().to_owned();
         // A full disk costs the history, not the work.
-        thread::spawn(move || history::add(&path, &folder, &text, is_own));
+        thread::spawn(move || history::add(&path, &folder, &words, is_own));
     }
 
     fn read_dropped(&self, text: String, paths: Vec<String>) {

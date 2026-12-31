@@ -71,6 +71,28 @@ pub const PROGRAM_MARKS: [&str; 5] =
 /// A command the person ran themselves, and what it printed.
 pub const OWN_COMMAND: &str = "<own-command>\n";
 
+/// Around a text that is in the person's message and was written by somebody else: they pasted it, or
+/// picked it from what an agent offered.
+pub const BROUGHT: (&str, &str) = ("<pasted>\n", "\n</pasted>");
+
+/// What came along, when this whole text is such a one. An end mark inside it ends nothing.
+pub fn as_brought(text: &str) -> Option<&str> {
+    text.strip_prefix(BROUGHT.0)?.strip_suffix(BROUGHT.1)
+}
+
+/// A paste this short, on one line, is a path, an address or a command. Somebody pastes that on
+/// purpose, so it counts as typed.
+pub fn is_short_paste(text: &str) -> bool {
+    text.chars().count() <= 200 && !text.trim_end().contains(['\n', '\r'])
+}
+
+impl Part {
+    /// A text that somebody else wrote.
+    pub fn brought(text: &str) -> Self {
+        Self::Text { text: format!("{}{text}{}", BROUGHT.0, BROUGHT.1) }
+    }
+}
+
 impl Message {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
         Self { role, parts: vec![Part::Text { text: text.into() }] }

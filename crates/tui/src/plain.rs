@@ -5,6 +5,7 @@
 
 use std::{
     io::{self, BufRead, Write},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -28,6 +29,8 @@ use crate::{
 
 /// An answer that was begun before the question could be read isn't one.
 const TOO_SOON_MS: u64 = 500;
+/// Nobody ends two lines within this time.
+const TOGETHER: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 enum Waiting {
@@ -218,6 +221,26 @@ impl Plain {
         };
         self.asked_at = now;
         self.out.extend(lines);
+    }
+
+    /// Lines that came at once. Nobody types that fast, so they were pasted, and somebody else may have
+    /// written them: none of them runs, says yes or is a prompt of its own.
+    pub fn lines(&mut self, together: &[String], now: u64) {
+        let text = together.join("\n");
+        if text.trim().lines().count() < 2 {
+            return self.line(&text, now);
+        }
+        match self.waiting.first() {
+            None => {
+                self.say(format!("{} lines came at once, so they are one prompt.", together.len()));
+                self.commands.push(Command::Prompt { parts: vec![Part::brought(&text)] });
+            }
+            Some(Waiting::Permission(_)) => {
+                self.say("Several lines came at once, so none of them is an answer. Please type it.");
+            }
+            // Those are words of one's own, however many lines they have.
+            Some(Waiting::Questions { .. } | Waiting::Plan { .. }) => self.line(&text, now),
+        }
     }
 
     /// A line the person entered.
@@ -420,12 +443,18 @@ pub fn run_plain(
     mut send: impl FnMut(Command),
 ) -> io::Result<Ended> {
     let lines = inbox.clone();
+    let (say, heard) = mpsc::channel();
     thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            match line {
-                Ok(line) => lines.line(line),
-                Err(_) => break,
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if say.send(line).is_err() {
+                break;
             }
+        }
+    });
+    thread::spawn(move || {
+        while let Ok(first) = heard.recv() {
+            let more = std::iter::from_fn(|| heard.recv_timeout(TOGETHER).ok());
+            lines.lines([first].into_iter().chain(more).collect());
         }
         lines.no_more_lines();
     });
@@ -447,8 +476,8 @@ pub fn run_plain(
         for event in batch.events {
             plain.event(&event, now);
         }
-        for line in batch.lines {
-            plain.line(&line, now);
+        for together in batch.lines {
+            plain.lines(&together, now);
         }
         for message in batch.system {
             match message {

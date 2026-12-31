@@ -80,7 +80,7 @@ impl App {
                 .chars()
                 .filter(|letter| text::exact(&letter.to_string()) == letter.to_string())
                 .collect();
-            self.draft.set(&visible);
+            self.draft.set(&visible.into());
             return self.say(
                 "There were characters in it that can't be seen. They are gone now. Enter runs the rest",
             );
@@ -93,7 +93,7 @@ impl App {
                  again runs it anyway"
             ));
         }
-        self.remember(&text);
+        self.remember();
         self.draft.take();
         self.menu = None;
         self.transcript.go_to_end();

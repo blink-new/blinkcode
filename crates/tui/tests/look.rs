@@ -234,7 +234,7 @@ fn an_earlier_prompt_comes_when_it_was_read() {
         screen.text()
     };
     let earlier = || blinkcode_tui::Earlier {
-        prompts: vec!["rename the module".to_owned(), "count the refunds".to_owned()],
+        prompts: vec!["rename the module".into(), "count the refunds".into()],
         ..Default::default()
     };
     let mut app = App::new(blinkcode_tui::Options::default());

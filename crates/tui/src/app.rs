@@ -47,6 +47,7 @@ use crate::{
     transcript::{Doing, Point, Transcript, VERBS},
     trust::{self, HeldBack},
     undo,
+    words::Words,
 };
 
 /// Text wider than this is tiring to read.
@@ -183,9 +184,9 @@ pub struct App {
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
     /// Earlier prompts, newest last, and which of them is in the editor.
-    history: Vec<String>,
+    history: Vec<Words>,
     /// The same for what the person ran after `!`.
-    own_history: Vec<String>,
+    own_history: Vec<Words>,
     browsing: Option<usize>,
     /// The draft that waits while an earlier prompt is shown.
     unsent: Option<Composer>,
@@ -259,7 +260,7 @@ pub enum Effect {
     },
     /// Keep a prompt, or a command of the person's own, for the next time.
     Remember {
-        text: String,
+        words: Words,
         is_own: bool,
     },
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
@@ -614,12 +615,11 @@ impl App {
             EventBody::PromptsReturned { prompts } => {
                 // Words for the agent never become part of a command.
                 let command = self.draft.is_own().then(|| std::mem::take(&mut self.draft));
-                for text in prompts.iter().flatten().filter_map(|part| match part {
-                    Part::Text { text } => Some(text),
-                    _ => None,
-                }) {
-                    let gap = if self.draft.is_empty() { "" } else { "\n" };
-                    self.draft.paste(&format!("{gap}{text}"));
+                for prompt in prompts {
+                    if !self.draft.is_empty() {
+                        self.draft.put(&"\n".into());
+                    }
+                    self.draft.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
                 }
                 if let Some(command) = command {
                     self.aside.push(std::mem::replace(&mut self.draft, command));
@@ -840,7 +840,7 @@ impl App {
     /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also
     /// with a `!` in front.
     pub fn begin_with(&mut self, text: &str) {
-        self.draft.paste(text);
+        self.draft.put(&Words::brought(text));
     }
 
     /// What the dropped files turned out to be. `None` when they don't exist, so it was text.
@@ -854,9 +854,9 @@ impl App {
                     self.warn_of_blind_model();
                 }
                 Dropped::File(path) if path.contains(char::is_whitespace) => {
-                    self.draft.paste(&format!("@\"{path}\" "));
+                    self.draft.put(&format!("@\"{path}\" ").into());
                 }
-                Dropped::File(path) => self.draft.paste(&format!("@{path} ")),
+                Dropped::File(path) => self.draft.put(&format!("@{path} ").into()),
                 Dropped::Refused(why) => self.say(&why),
             }
         }

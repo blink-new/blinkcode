@@ -47,6 +47,7 @@ mod transcript;
 mod trust;
 mod undo;
 mod whole;
+mod words;
 
 pub use app::{App, Effect, Look, Options, Sight};
 pub use changes::Since;
@@ -58,3 +59,4 @@ pub use screen::{Abilities, Screen};
 pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use trust::{Held, HeldBack, HeldFile, Trusted};
+pub use words::Words;

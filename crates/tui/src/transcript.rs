@@ -3,6 +3,8 @@
 //! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
+use std::ops::Range;
+
 use blinkcode_protocol::{
     Access, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
@@ -20,6 +22,7 @@ use crate::{
     style::{ACCENT, BAD, GOOD, OWN, SOFT, Style, TEXT, WARN},
     terminal::keep_end,
     text::{self, Line, wrap},
+    words::Words,
 };
 
 /// The width of the verb column, with the space after it.
@@ -92,13 +95,33 @@ struct Item {
 
 #[derive(Debug)]
 enum Body {
-    Prompt { text: String, images: usize },
+    Prompt {
+        text: String,
+        /// Where it came from elsewhere, in bytes.
+        brought: Vec<Range<usize>>,
+        images: usize,
+    },
     Answer(Document),
-    Thinking { text: String, since: u64, took: Option<u64>, open: bool },
+    Thinking {
+        text: String,
+        since: u64,
+        took: Option<u64>,
+        open: bool,
+    },
     Tool(Box<Tool>),
-    Note { text: String, style: Style },
-    Receipt { receipt: Box<Receipt>, ms: u64, since: u64 },
-    Counted { count: u64, since: u64 },
+    Note {
+        text: String,
+        style: Style,
+    },
+    Receipt {
+        receipt: Box<Receipt>,
+        ms: u64,
+        since: u64,
+    },
+    Counted {
+        count: u64,
+        since: u64,
+    },
     Todos(Vec<Todo>),
 }
 
@@ -288,7 +311,7 @@ impl Transcript {
     }
 
     /// Go back to just before an event. Gives the words of the prompt that was taken back.
-    pub fn rewind(&mut self, event: u64, to_event: u64) -> Option<String> {
+    pub fn rewind(&mut self, event: u64, to_event: u64) -> Option<Words> {
         let place = |item: &Item| item.seq >= to_event;
         let (from, back) = match self.undone.take().filter(|undone| undone.event == to_event) {
             Some(undone) => (undone.from.min(self.items.len()), undone.items),
@@ -299,7 +322,9 @@ impl Transcript {
         items.retain(|item| !matches!(item.body, Body::Counted { .. }));
         let is_redo = !back.is_empty();
         let prompt = items.iter().find_map(|item| match &item.body {
-            Body::Prompt { text, .. } if !is_redo => Some(text.clone()),
+            Body::Prompt { text, brought, .. } if !is_redo => {
+                Some(Words::with(text.clone(), brought.clone()))
+            }
             _ => None,
         });
         self.items.extend(back);
@@ -372,18 +397,13 @@ impl Transcript {
             Role::User => {
                 let parts = own_parts(&message.parts);
                 let images = parts.iter().filter(|part| matches!(part, Part::Image { .. })).count();
-                let words: Vec<_> = parts
-                    .iter()
-                    .filter_map(|part| match part {
-                        Part::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect();
                 if let Some(told) = told(&message.parts) {
                     self.note(&told, SOFT);
                 }
                 if !parts.is_empty() {
-                    self.add(Body::Prompt { text: words.join("\n"), images });
+                    let words = Words::of(&parts);
+                    let brought = words.ranges().to_vec();
+                    self.add(Body::Prompt { text: words.into_text(), brought, images });
                 }
                 return;
             }
@@ -1192,7 +1212,7 @@ impl Item {
 impl Body {
     fn rows(&self, width: usize, out: &mut Vec<Line>) {
         match self {
-            Self::Prompt { text, images } => {
+            Self::Prompt { text, images, .. } => {
                 let text = text::prose(text);
                 let (first, rest) = (Line::default(), Line::default());
                 for line in text.trim_end().split('\n') {
