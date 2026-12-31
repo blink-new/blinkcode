@@ -144,13 +144,18 @@ async fn what_goes_on_in_the_sandbox_stays_there() {
     assert!(!stage.home.path().join("out").exists(), "it is held as before");
 }
 
-/// What the person's own files took with them is gone, so nothing points there.
+/// The files of such a session go with it, so nothing points there, and what it leaves running can print on.
 #[tokio::test]
 async fn a_run_that_keeps_nothing_names_no_file() {
     let stage = stage().await;
-    plan(&stage, &[("Bash", json!({"command": "sleep 600 & echo started"}))]);
+    let beat = "(while true; do echo beat; echo beat >> beats; sleep 0.1; done) & echo started";
+    plan(&stage, &[("Bash", json!({"command": beat}))]);
     let ended = stage.run(&[JSON, &["--no-session-persistence"]].concat()).await;
     let left = &ended.result()["left_running"][0];
     assert!(left["output"].is_null(), "{left}");
+    assert!(ended.stderr.contains("Its output is lost from here on."), "{}", ended.stderr);
+    let beats = || stage.read("beats").len();
+    let before = beats();
+    until("it to go on", || beats() > before + 20).await;
     end(left);
 }

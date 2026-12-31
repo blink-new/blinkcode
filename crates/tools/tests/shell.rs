@@ -346,7 +346,7 @@ async fn the_end_of_a_run_lets_go_of_what_stays() {
         bench.ok("Bash", json!({"command": format!("({}) & echo up", beat("left"))})).await;
         bench.ok("Bash", sent("sent", false)).await;
         bench.ok("Bash", sent("terminal", true)).await;
-        let left = background.leave(wanted).await;
+        let left = background.leave(wanted, false).await;
         let names: Vec<&str> = left.iter().map(|left| left.id.as_str()).collect();
         assert_eq!(names, if wanted { vec!["shell_1", "shell_2"] } else { vec!["shell_1"] });
         let bench = support::without_tools(bench);
@@ -384,7 +384,7 @@ async fn a_link_leads_nothing_out_when_the_run_ends() {
     let swap = format!("mv {0} {0}.old && ln -s {1} {0}; echo x >> {0}", file.display(), target.display());
     bench.call("Bash", json!({"command": swap})).await.ok();
     assert!(file.symlink_metadata().unwrap().is_symlink(), "a command can put it there");
-    let left = background.leave(false).await;
+    let left = background.leave(false, false).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     let group = format!("-{}", left[0].group.unwrap());
     std::process::Command::new("kill").args(["--", &group]).status().unwrap();

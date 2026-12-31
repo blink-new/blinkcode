@@ -212,15 +212,17 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
 
 /// What a shell would leave running, we leave running, and say so. The rest ends with this run.
 async fn leave(run: &Run, report: &mut Report, is_done: bool) {
-    report.left = run.background.leave(is_done).await;
-    for left in &mut report.left {
-        // Such a session takes its files with it.
-        left.file = left.file.take().filter(|_| run._scratch.is_none());
+    // A session that is not kept takes its files with it.
+    report.left = run.background.leave(is_done, run._scratch.is_some()).await;
+    for left in &report.left {
         report.late.remove(&left.id);
         let command = left.command.lines().next().unwrap_or_default();
         let end = end_of(left).map(|end| format!(" End it with `{end}`.")).unwrap_or_default();
-        let file = left.file.as_ref().map(|file| format!(" It prints to {}.", file.display()));
-        note(&format!("{} goes on after this run: {command}.{end}{}", left.id, file.unwrap_or_default()));
+        let file = left.file.as_ref().map_or_else(
+            || " Its output is lost from here on.".to_owned(),
+            |file| format!(" It prints to {}.", file.display()),
+        );
+        note(&format!("{} goes on after this run: {command}.{end}{file}", left.id));
     }
     for (id, title) in &report.late {
         note(&format!("{id} still ran and ends with this run: {title}"));
