@@ -266,6 +266,7 @@ impl Agent {
                 TurnOutcome::Interrupted
             }
             Err(Stop::Budget(text)) => {
+                self.last_error = Some(text.clone());
                 self.host.emit(EventBody::Notice { text });
                 TurnOutcome::BudgetLimit
             }
@@ -792,7 +793,7 @@ impl Agent {
                 // The new one may read less at once than the old one did.
                 self.make_room(cancel).await?;
             }
-            let info = self.info();
+            let mut info = self.info();
             if let Some(error) = shared.outbox.storage_error() {
                 let message =
                     format!("The session can't be saved: {error}. Nothing more is sent until it can.");
@@ -801,6 +802,13 @@ impl Agent {
             self.wait_for_quiet(cancel).await?;
             let input = self.context_tokens();
             let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
+            if info.price.is_none() && self.host.purses.need_a_price() {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(Stop::Interrupted),
+                    () = shared.parts.catalog.look_for_prices() => info = self.info(),
+                }
+            }
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
