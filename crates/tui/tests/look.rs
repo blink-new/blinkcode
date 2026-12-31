@@ -849,6 +849,19 @@ fn a_model_is_found_by_the_words_of_its_name() {
     typed(&mut app, " 5.6 claude");
     let screen = shown(&mut app, 120, 36);
     assert!(screen.marks("Claude Opus 5.6") && !screen.contains("Opus 5.5"), "{screen}");
+    // A slip still finds it, and letters that only happen to be there find nothing.
+    for (slip, meant) in
+        [("opsu", Some("Claude Opus 4.8")), ("claud 5.6", Some("Claude Opus 5.6")), ("dmn", None)]
+    {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.set_models(many_models(), false);
+        typed(&mut app, &format!("/model {slip}"));
+        let screen = shown(&mut app, 120, 36);
+        match meant {
+            Some(name) => assert!(screen.marks(name), "{slip}: {screen}"),
+            None => assert!(screen.contains("No model fits"), "{slip}: {screen}"),
+        }
+    }
 }
 
 /// F5: Esc leaves nothing behind, and brings back what was being written.
