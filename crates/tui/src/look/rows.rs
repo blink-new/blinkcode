@@ -29,6 +29,8 @@ pub const OWN_PREVIEW: usize = 16;
 const OWN_FIRST: usize = 5;
 /// Changed lines that stay of a large change when its turn is over.
 pub const FOLDED_PREVIEW: usize = 8;
+/// Columns for how long something has been running: `59m 59s`, `100h 00m`.
+const CLOCK: usize = 8;
 /// Rows of an opened block. Longer output has its own view.
 pub const MAX_OPEN: usize = 400;
 
@@ -160,9 +162,11 @@ impl Tool {
             State::Failed => BAD,
             State::Waiting | State::Done => SOFT,
         };
+        // The time stands at the right edge, and is drawn later because it changes.
+        let row = width.saturating_sub(if self.clock().is_some() { CLOCK } else { 0 });
         if self.is_own {
             // The person's own words, as a prompt is.
-            let room = width.saturating_sub(self.result.width() + 2);
+            let room = row.saturating_sub(self.result.width() + 2);
             let mut line = Line::new(&text::shorten(&self.object, room), TEXT.bold());
             line.push(&" ".repeat(width.saturating_sub(line.width() + self.result.width())), TEXT);
             line.push_line(&self.result);
@@ -172,8 +176,8 @@ impl Tool {
             if self.fold == Fold::ToARow && !self.is_open(all) {
                 result.push_line(&to_diff());
             }
-            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &result, width));
-            let is_cut = VERBS + text::width(&self.object) + self.result.width() + 2 > width;
+            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &result, row));
+            let is_cut = VERBS + text::width(&self.object) + self.result.width() + 2 > row;
             if is_cut && (all || self.open == Some(true)) {
                 let whole = Line::new(&text::exact(&self.object), SOFT);
                 wrap(&whole, width, &frame::indent(), &frame::indent(), out);
