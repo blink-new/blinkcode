@@ -494,9 +494,9 @@ words! {
 
     /// Which changes a fresh agent looks at.
     pub enum ReviewWhen {
+        #[default]
         Always = "always",
         /// Not a small one whose tests or build passed after the last edit.
-        #[default]
         Large = "large",
         Never = "never",
     }

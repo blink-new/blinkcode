@@ -104,17 +104,23 @@ impl Draft {
     }
 }
 
+/// Whether the benchmark asks for another way of working. It is no setting: nobody should have to
+/// think about it.
+pub fn measures(what: &str) -> bool {
+    std::env::var("BLINKCODE_MEASURE").is_ok_and(|asked| asked.split(',').any(|asked| asked == what))
+}
+
 /// The person's choice, else what a measurement says about the model.
 fn review(ground: &Ground<'_>) -> Option<ReviewOptions> {
     use blinkcode_config::ReviewWhen as Chosen;
     let settings = &ground.config.settings().review;
-    let by_profile = if ground.profile().review { Chosen::Large } else { Chosen::Never };
+    let by_profile = if ground.profile().review { Chosen::Always } else { Chosen::Never };
     let when = match settings.when.unwrap_or(by_profile) {
         Chosen::Always => ReviewWhen::Always,
         Chosen::Large => ReviewWhen::Large,
         Chosen::Never => return None,
     };
-    Some(ReviewOptions { when, model: settings.model.clone() })
+    Some(ReviewOptions { when, model: settings.model.clone(), by_itself: measures("own-look") })
 }
 
 fn effort(ground: &Ground<'_>) -> Option<blinkcode_protocol::Effort> {

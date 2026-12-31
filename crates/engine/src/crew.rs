@@ -462,7 +462,9 @@ impl AgentHost {
         let crew = &self.shared.crew;
         let kind = match crew.definition(kind) {
             Ok(kind) => kind.clone(),
-            Err(_) if kind == Some(REVIEW) => review::kind(self.shared.reviewer.clone()),
+            Err(_) if kind == Some(REVIEW) => {
+                review::kind(self.shared.reviewer.clone(), review::STEPS_ON_REQUEST)
+            }
             Err(problem) => return Err(problem),
         };
         Ok(Order {

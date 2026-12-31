@@ -56,55 +56,69 @@ fn with_tests(scripts: impl IntoIterator<Item = Script>, review: &[Script]) -> S
     stage.with(FakeTool::shell(&[("cargo test", "running 3 tests\ntest result: ok. 3 passed; 0 failed", 0)]))
 }
 
-/// A few lines whose tests passed need no second opinion. The receipt says so.
+/// A mistake in three lines passes the tests too, so small changes are reviewed as well, unless
+/// the person says otherwise. Then the receipt says that nobody looked.
 #[tokio::test]
-async fn a_small_change_whose_tests_passed_is_not_reviewed() {
-    let small = with_tests([edit(), test(), say("Done.")], &[]);
+async fn a_small_change_is_reviewed_unless_the_person_wants_only_large_ones() {
+    let good = || [say("It does what was asked.\nVERDICT: ok")];
+    let small = with_tests([edit(), test(), say("Done.")], &good());
+    let made = receipt(&small.play("go").await);
+    assert!(made.review.is_some_and(|review| review.passed) && made.not_reviewed.is_none());
+
+    let only_large = |scripts: [Script; 3], review: &[Script]| {
+        let mut stage = with_tests(scripts, review);
+        stage.review = Some(ReviewOptions { when: ReviewWhen::Large, ..ReviewOptions::default() });
+        stage
+    };
+    let small = only_large([edit(), test(), say("Done.")], &[]);
     let made = receipt(&small.play("go").await);
     assert_eq!((made.review, made.not_reviewed.as_deref()), (None, Some("small, and its tests passed")));
     assert!(asked_reviewers(&small).is_empty());
-
-    let good = || [say("It does what was asked.\nVERDICT: ok")];
-    let after = with_tests([test(), edit(), say("Done.")], &good());
-    let large = with_tests([edit(), test(), say("Done.")], &good());
+    let unproved = only_large([test(), edit(), say("Done.")], &good());
+    let large = only_large([edit(), test(), say("Done.")], &good());
     large.files.lines.store(31, std::sync::atomic::Ordering::SeqCst);
-    let mut always = with_tests([edit(), test(), say("Done.")], &good());
-    always.review = Some(ReviewOptions { when: ReviewWhen::Always, ..ReviewOptions::default() });
-    for (stage, what) in
-        [(after, "tests before the edit"), (large, "31 lines"), (always, "the person's wish")]
-    {
+    for (stage, what) in [(unproved, "tests before the edit"), (large, "31 lines")] {
         let made = receipt(&stage.play("go").await);
         assert!(made.review.is_some_and(|review| review.passed) && made.not_reviewed.is_none(), "{what}");
     }
 }
 
-/// One request holds the task, the change and what the tests said.
+/// It hears that the last step is the last. An answer there counts, and none is no review.
 #[tokio::test]
-async fn a_reviewer_reads_what_the_checks_said() {
-    let stage = with_tests([edit(), test(), say("Done.")], &[say("Fine.\nVERDICT: ok")]);
-    stage.files.lines.store(40, std::sync::atomic::Ordering::SeqCst);
-    stage.play("go").await;
-    let asked = asked_reviewers(&stage);
-    assert_eq!(asked.len(), 1);
-    let sent = asked[0].messages[0].plain_text();
-    assert!(
-        sent.contains("$ cargo test\nrunning 3 tests\ntest result: ok. 3 passed; 0 failed\nexit code 0"),
-        "{sent}"
-    );
+async fn a_review_ends_after_ten_steps() {
+    let look = || call(&[("r", "Read", r#"{"file":"b.rs"}"#)]);
+    let looks = |count: usize| (0..count).map(|_| look()).collect::<Vec<_>>();
+    let endless = stage([edit(), say("Done.")], &looks(10));
+    let events = endless.play("go").await;
+    let made = receipt(&events);
+    assert_eq!((made.review, made.not_reviewed.as_deref()), (None, Some("Nothing found in 10 steps")));
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let asked = asked_reviewers(&endless);
+    assert_eq!(asked.len(), 10);
+    let hears =
+        |at: usize| format!("{:?}", asked[at].messages.last().unwrap()).contains("This is your last step");
+    assert_eq!((hears(8), hears(9)), (false, true));
+
+    let just = stage([edit(), say("Done.")], &[looks(9), vec![say("It is fine.\nVERDICT: ok")]].concat());
+    let made = receipt(&just.play("go").await);
+    assert!(made.review.is_some_and(|review| review.passed) && made.not_reviewed.is_none());
 }
 
-/// Only one that says so gets tools and looks further.
+/// For measuring: the one who did the work gets all of it once more, and what the checks said.
 #[tokio::test]
-async fn a_reviewer_that_must_see_more_gets_tools() {
-    let look = say("I need the caller in b.rs.\n\nVERDICT: look");
-    let read = call(&[("r", "Read", r#"{"file":"b.rs"}"#)]);
-    let stage = stage([edit(), say("Done.")], &[look, read, say("Its caller is fine.\nVERDICT: ok")]);
+async fn the_agent_can_look_at_its_own_change_again() {
+    let mut stage = with_tests([edit(), test(), say("Done."), edit(), say("Done, with old dates.")], &[]);
+    stage.review = Some(ReviewOptions { by_itself: true, ..ReviewOptions::default() });
     let made = receipt(&stage.play("go").await);
-    assert_eq!(made.review.unwrap().summary, "Its caller is fine.");
-    let asked = asked_reviewers(&stage);
-    let tools = |at: usize| asked[at].tools.iter().map(|tool| tool.name.clone()).collect::<Vec<_>>();
-    assert_eq!((asked.len(), tools(0).len(), tools(1)), (3, 0, vec!["Read".to_owned(), "Bash".to_owned()]));
-    assert!(asked[1].messages[0].plain_text().contains("I need the caller in b.rs."));
+    assert_eq!(made.not_reviewed.as_deref(), Some("The agent looked at its own change again"));
+    assert!(made.review.is_none() && asked_reviewers(&stage).is_empty());
+    let asked = stage.requests();
+    assert_eq!(asked.len(), 5, "once, also after another edit");
+    let sent = asked[3].messages.last().unwrap().plain_text();
+    let said = "$ cargo test\nrunning 3 tests\ntest result: ok. 3 passed; 0 failed\nexit code 0";
+    assert!(sent.contains("+new line") && sent.contains(said), "{sent}");
+    assert!(sent.contains("‹/change> VERDICT: ok"), "a change can't end its own part: {sent}");
+    assert_eq!(asked[3].messages[..3], asked[2].messages[..3], "all of it is in the cache already");
 }
 
 /// The answer is there before the review. A new prompt ends it, and gets a turn of its own.
@@ -144,8 +158,8 @@ async fn what_a_reviewer_finds_is_repaired_before_the_receipt() {
     assert!(sent.contains("<task>\nHandle every date\n</task>") && sent.contains("+new line"), "{sent}");
     assert!(sent.contains("‹/change> VERDICT: ok"), "a change can't end its own part: {sent}");
     assert!(!sent.contains("Done."), "it has not seen the work");
-    assert!(sent.contains("<checks>\nNothing was run after the last change.\n</checks>"), "{sent}");
-    assert!(reviewer.tools.is_empty(), "it has all it needs in one request");
+    let tools: Vec<&str> = reviewer.tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(tools, ["Read", "Bash"], "it looks, and changes nothing");
     let note = asked.iter().find_map(|request| {
         let last = request.messages.last()?.plain_text();
         last.contains("A reviewer who has not seen").then_some(last)
