@@ -289,7 +289,8 @@ async fn no_command_in_the_sandbox_can_look_into_it() {
     // walls can hold.
     const LOOK: &str = r#"
 import glob, os, time
-while not os.path.exists("started"):
+until = time.time() + 20
+while not os.path.exists("started") and time.time() < until:
     time.sleep(0.05)
 with open("seen", "w") as seen:
     for file in glob.glob("/proc/[0-9]*/environ"):
@@ -309,15 +310,16 @@ open("go", "w").close()
     };
     let stage = self::stage().await;
     stage.write("look.py", LOOK);
-    play(&stage, &[], &[beside(None), with_secret(wait)]).await;
+    let (_, got) = play(&stage, &[], &[beside(None), with_secret(wait)]).await;
+    assert!(stage.project.path().join("started").exists(), "the one with the secret did not run: {got:#?}");
     assert!(stage.read("seen").contains("HOME=") && !stage.read("seen").contains(VALUE));
 
     let stage = self::stage().await;
     stage.write("look.py", LOOK);
     let twin = format!("MARK=of_the_twin bash -c '{wait}'");
     let twin = ("Bash", json!({"command": twin, "unconfined_reason": "the test wants it"}));
-    play(&stage, &[], &[beside(Some("the test wants it")), twin]).await;
-    assert!(stage.read("seen").contains("MARK=of_the_twin"));
+    let (_, got) = play(&stage, &[], &[beside(Some("the test wants it")), twin]).await;
+    assert!(stage.read("seen").contains("MARK=of_the_twin"), "{got:#?}");
 }
 
 /// F-0692. Outside of the sandbox, and on macOS everywhere, one program can read the variables of
