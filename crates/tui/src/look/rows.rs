@@ -104,6 +104,11 @@ impl Tool {
         }
     }
 
+    /// Before what it printed. Under the person's own command it stands on the same edge.
+    fn margin(&self) -> Line {
+        if self.is_own { Line::default() } else { frame::indent() }
+    }
+
     /// Its rows say how many more there are.
     pub fn is_cut(&self, all: bool) -> bool {
         self.is_open(all)
@@ -165,7 +170,7 @@ impl Tool {
         }
         if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
             let limit = self.limit(LIVE_PREVIEW, all);
-            return output_rows(text, *lines, width, limit, false, out);
+            return output_rows(text, *lines, (width, self.margin()), limit, false, out);
         }
         if !self.is_open(all) {
             return;
@@ -178,7 +183,7 @@ impl Tool {
             }
             Detail::Output { text, lines } => {
                 let limit = self.limit(FAILURE_PREVIEW, all);
-                output_rows(text, *lines, width, limit, true, out);
+                output_rows(text, *lines, (width, self.margin()), limit, true, out);
             }
         }
     }
@@ -222,14 +227,21 @@ pub fn more_lines(count: usize, width: usize) -> Line {
 }
 
 /// The end of what a command printed: that is where it says what went wrong.
-fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
-    let indent = frame::indent();
+fn output_rows(
+    output: &str,
+    lines: usize,
+    (width, indent): (usize, Line),
+    limit: usize,
+    say_more: bool,
+    out: &mut Vec<Line>,
+) {
+    let room = width.saturating_sub(indent.width());
     // Instead of saying that one line is hidden, it can stand there itself.
     let limit = if lines - 1 == limit { lines } else { limit };
     let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
     if say_more && lines > kept.len() {
         let mut line = indent.clone();
-        line.push_line(&more_lines(lines - kept.len(), width.saturating_sub(VERBS)));
+        line.push_line(&more_lines(lines - kept.len(), room));
         out.push(line);
     }
     for line in kept.into_iter().rev() {
@@ -240,7 +252,7 @@ fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more:
             line = &line[..(0..=most).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0)];
         }
         let line = text::output(line);
-        let line = Line::new(&text::shorten(&line, width.saturating_sub(VERBS)), SOFT);
+        let line = Line::new(&text::shorten(&line, room), SOFT);
         wrap(&line, width, &indent, &indent, out);
     }
 }

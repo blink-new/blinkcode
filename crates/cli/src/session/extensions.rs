@@ -393,6 +393,15 @@ fn is_same_variable(one: &str, other: &str) -> bool {
     if cfg!(windows) { one.eq_ignore_ascii_case(other) } else { one == other }
 }
 
+/// The kinds of agents for somebody who reads: those of the person, and ours without the ones that they have
+/// replaced.
+pub fn kinds(own: &[AgentDefinition]) -> [Vec<(String, String)>; 2] {
+    let said = |kind: &AgentDefinition| (kind.name.clone(), kind.description.clone());
+    let is_ours = |kind: &&AgentDefinition| !own.iter().any(|own| own.name == kind.name);
+    let ours = AgentDefinition::built_in();
+    [own.iter().map(said).collect(), ours.iter().filter(is_ours).map(said).collect()]
+}
+
 /// The kinds of agents the model may start.
 fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Result<Agents, String> {
     // Those of the command line win over files with the same name.

@@ -225,6 +225,8 @@ struct Started {
     start: Value,
     /// The moment, and what runs then.
     hooks: Vec<(String, String)>,
+    /// The kinds of agents, those of the person and ours.
+    kinds: [Vec<(String, String)>; 2],
     is_bare: bool,
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
@@ -243,8 +245,20 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, hooks, handles } =
-        assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
+    let Assembled {
+        session,
+        session_id,
+        start,
+        scratch,
+        config,
+        model,
+        live,
+        held,
+        skills,
+        hooks,
+        kinds,
+        handles,
+    } = assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -276,6 +290,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         effort,
         start,
         hooks,
+        kinds,
         is_bare: args.bare,
         facts,
         config,
@@ -569,6 +584,7 @@ impl Current {
             start: started.start.clone(),
             live: Arc::clone(&started.live),
             hooks: std::mem::take(&mut started.hooks),
+            kinds: std::mem::take(&mut started.kinds),
             is_bare: started.is_bare,
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));

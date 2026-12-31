@@ -395,8 +395,7 @@ impl App {
             }
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
-                let keys = keys_page(&self.shortcuts, self.has_alt);
-                self.open_words(pages::KEYS, keys.trim_start_matches("**Keys**"));
+                self.open_page(Page::new(pages::KEYS, About::Keys));
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
@@ -838,6 +837,7 @@ impl App {
             Asked::Status => self.open_status(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
+            Asked::Kinds => self.effects.push(Effect::Kinds),
             Asked::Config(change) if change.is_empty() => self.open_settings(),
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),
             Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}

@@ -178,6 +178,10 @@ impl Host for Folder {
         Ok(done)
     }
 
+    fn kinds(&self) -> [Vec<(String, String)>; 2] {
+        self.waiting.kinds()
+    }
+
     fn save_line(&self, parts: &[String]) -> Result<(), String> {
         look::save_line(&self.path, parts)?;
         self.waiting.saved();

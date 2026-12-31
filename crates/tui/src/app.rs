@@ -12,6 +12,7 @@ use serde::Deserialize;
 mod agent_keys;
 mod clicking;
 mod draw;
+mod key_page;
 mod keys;
 mod models;
 mod own_keys;
@@ -304,6 +305,8 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
+    /// Since when somebody is asked something.
+    asked_since: Option<u64>,
     /// Something to look at, over the conversation.
     page: Option<Page>,
     receipt: Option<Receipt>,
@@ -394,6 +397,8 @@ pub enum Effect {
     SaveLine(Vec<String>),
     /// Have a line like this written; answer with [`App::send_words`].
     WriteLine(String),
+    /// The kinds of agents; answer with [`App::show_kinds`].
+    Kinds,
     /// Read the themes from files; answer with [`App::set_themes`].
     FindThemes,
     /// Ask who pays, how much is left and what was spent; answer with [`App::learn_usage`].
@@ -590,6 +595,7 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
+            asked_since: None,
             page: None,
             receipt: None,
             redo: None,
@@ -760,7 +766,7 @@ impl App {
             EventBody::AgentFinished { id, ok, summary, .. } => {
                 let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
-                    agent.ended = Some((now, ok, summary));
+                    agent.ended = Some((now, ok, transcript::report_of(&summary).to_owned()));
                 }
             }
             EventBody::Rewound { to_event, files, conversation } => {
@@ -1339,6 +1345,30 @@ impl App {
         }
         let (title, files) = transcript::changes(&since.title(), files);
         self.open_page(Page::new(&title, About::Changes(files)));
+    }
+
+    /// The kinds of agents there are: those of the person with what they are for, then ours.
+    pub fn show_kinds(&mut self, own: &[(String, String)], ours: &[(String, String)]) {
+        let mut page = String::new();
+        match self.agents.count() {
+            0 => {}
+            1 => page.push_str("One has worked in this session. `ctrl+t` shows it.\n"),
+            count => page.push_str(&format!("{count} have worked in this session. `ctrl+t` shows them.\n")),
+        }
+        for (title, kinds) in [("Yours", own), ("Always there", ours)] {
+            if kinds.is_empty() {
+                continue;
+            }
+            page.push_str(&format!("\n**{title}**\n\n| | |\n|---|---|\n"));
+            for (name, about) in kinds {
+                let [name, about] = [name, about].map(|text| crate::pages::cell(text));
+                page.push_str(&format!("| {name} | {about} |\n"));
+            }
+        }
+        if own.is_empty() {
+            page.push_str("\nA file in `.claude/agents` or `.blinkcode/agents` makes one of your own.\n");
+        }
+        self.open_words("Agents", &page);
     }
 
     /// The hooks that count, and all that the model was told beside the words of the person.

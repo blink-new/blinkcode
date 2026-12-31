@@ -18,10 +18,10 @@ expression: "press(&mut app, Code::Char('t'), true)"
 
 
 
-     ▂▄▆  Thinking    9s    esc to stop
 
 
-      ›    Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back
+     ▂▄▆  Thinking    9s
 
+          ↑↓ move    enter open    ctrl+x stop    type to filter    esc back
 
           ▸▸ Ask first on    2 agents (ctrl+t)                              0% context

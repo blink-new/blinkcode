@@ -9,7 +9,7 @@ use crate::{
         frame,
         signs::{self, GAP, VERBS},
     },
-    style::{ACCENT, BAD, GOOD, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, GOOD, Ink, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line},
     transcript::one_line,
 };
@@ -62,7 +62,7 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
     let mut say = |verb: &str, style: Style, words: &str| {
         // What a reviewer is content with can be passed over.
         let words =
-            Line::new(&text::prose(words).replace('\n', " "), if style == SOFT { SOFT } else { TEXT });
+            with_code(&text::prose(words).replace('\n', " "), if style == SOFT { SOFT } else { TEXT });
         frame::fact(verb, style, &words, width, out);
     };
     if let Some(review) = &receipt.review {
@@ -97,6 +97,21 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
     if !(is_told && facts.is_empty()) {
         out.push(files(rest, facts, width));
     }
+}
+
+/// Words with code between backticks, which get the color of code instead of the signs.
+fn with_code(words: &str, style: Style) -> Line {
+    let mut line = Line::default();
+    let mut rest = words;
+    while let Some((before, (code, after))) =
+        rest.split_once('`').and_then(|(before, rest)| Some((before, rest.split_once('`')?)))
+    {
+        line.push(before, style);
+        line.push(code, Style { ink: Ink::Type, ..style });
+        rest = after;
+    }
+    line.push(rest, style);
+    line
 }
 
 /// `5 passed   pytest -q                    0.3s`

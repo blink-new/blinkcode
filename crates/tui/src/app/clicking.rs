@@ -43,6 +43,7 @@ impl App {
             Hit::Key(key) => self.known_key(key),
             Hit::Address(address) => self.effects.push(Effect::Open(address)),
             Hit::Call(item) => self.open_call(item, Find::default()),
+            Hit::Newest => self.transcript.go_to_end(),
             Hit::Undo => self.commands.push(Command::PlanRewind { to_event: None }),
             Hit::List(command) if self.questions.is_empty() => self.type_command(command),
             Hit::Run(command) if self.questions.is_empty() => drop(self.run_command(command)),

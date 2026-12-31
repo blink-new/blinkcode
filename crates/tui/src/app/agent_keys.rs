@@ -24,12 +24,12 @@ impl App {
         let Some(list) = &mut self.agent_list else { return };
         let stopping = list.stopping.take();
         match key.code {
-            // First the filter goes, then the list.
-            Code::Escape if !list.filter.is_empty() => {
-                list.filter.clear();
-                self.agents.step(list, &waiting, 0, self.now);
-            }
             Code::Escape => self.agent_list = None,
+            // No name begins like that. It is a command, so it goes where commands are written.
+            Code::Char('/') if list.filter.is_empty() && !(key.ctrl || key.alt) => {
+                self.agent_list = None;
+                self.known_key(key);
+            }
             Code::Left | Code::Up if self.places.has_columns => self.agents.step_aside(list, -1),
             Code::Right | Code::Down if self.places.has_columns => self.agents.step_aside(list, 1),
             Code::Char(number @ '1'..='9') if self.places.has_columns && !(key.ctrl || key.alt) => {
@@ -67,6 +67,12 @@ impl App {
                 self.agents.step(list, &waiting, 0, self.now);
             }
         }
+    }
+
+    /// The marked one is at work.
+    pub(super) fn can_stop_marked(&self) -> bool {
+        let marked = self.agent_list.as_ref().and_then(|list| list.marked.as_deref());
+        marked.and_then(|id| self.agents.find(id)).is_some_and(|agent| agent.ended.is_none())
     }
 
     /// A paste looks for an agent as typing does. The prompt behind the list isn't there to be seen.
@@ -151,16 +157,13 @@ impl App {
         let marked = marked.unwrap_or(0);
         let id = columns[marked].id.clone();
         let (rows, _) = side::arrange(height);
-        let transcript = if shown.as_ref() == Some(&id) {
-            &mut self.transcript
-        } else {
-            match self.agents.get(&id) {
-                Some(agent) => &mut agent.transcript,
-                None => return false,
-            }
+        let wanted = if rows > 0 { rows + side::BEGAN } else { 0 };
+        let can_stop = self.can_stop_marked();
+        let below = match self.agents.get(&id) {
+            Some(agent) if shown.as_ref() != Some(&id) => agent.transcript.tail(place.width, wanted),
+            _ => self.transcript.tail(place.width, wanted),
         };
-        let below = transcript.tail(place.width, if rows > 0 { rows + side::BEGAN } else { 0 });
-        side::Side { totals, columns, marked, began, below }.draw(screen, place, first, height);
+        side::Side { totals, columns, marked, began, below, can_stop }.draw(screen, place, first, height);
         if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
             // It covers the keys, and one of them may be what it speaks of.
             let line = Line::new(&text::shorten(&text::prose(said).replace('\n', " "), place.width), SOFT);

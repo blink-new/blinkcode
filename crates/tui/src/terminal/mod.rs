@@ -533,6 +533,10 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         self.saver.add(move || inbox.system(Message::Configured(host.configure(&change))));
                     }
+                    Effect::Kinds => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Kinds(host.kinds())));
+                    }
                     Effect::Hooks => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Hooks(host.hooks())));
@@ -758,6 +762,10 @@ impl Window<'_> {
                 }
                 Message::Configured(result) => {
                     app.configured(result);
+                    self.is_dirty = true;
+                }
+                Message::Kinds([own, ours]) => {
+                    app.show_kinds(&own, &ours);
                     self.is_dirty = true;
                 }
                 Message::Hooks(hooks) => {

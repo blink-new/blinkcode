@@ -151,6 +151,8 @@ pub struct Assembled {
     pub skills: Vec<Skill>,
     /// The hooks that count: the moment, and what runs then.
     pub hooks: Vec<(String, String)>,
+    /// The kinds of agents, those of the person and ours, each with what it is for.
+    pub kinds: [Vec<(String, String)>; 2],
     pub handles: Handles,
 }
 
@@ -165,6 +167,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     let Ground { cli, notes, saved, config, live, waits, found, provider, .. } = ground;
     notes.into_kept().into_iter().for_each(|note| live.take(note));
     let hooks = extensions::in_words(&config, &found, cli.bare);
+    let kinds = extensions::kinds(&options.agents.definitions);
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
@@ -176,6 +179,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         held: waits,
         skills: found.skills().to_vec(),
         hooks,
+        kinds,
         handles,
     })
 }
