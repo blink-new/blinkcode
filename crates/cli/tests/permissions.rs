@@ -919,6 +919,49 @@ async fn a_question_stays_while_the_rules_change() {
     assert!(!stage.project.path().join("made").exists(), "{}", terminal.screen());
 }
 
+/// F-0098: said in a folder below, it is kept at the root of the project, in a file that Git doesn't
+/// see, and it counts in every other folder of the project.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lasting_yes_stays_out_of_git() {
+    let stage = Stage::apart().await;
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.args(args).current_dir(stage.project.path()).env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let done = git.output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let below = |name: &str| {
+        let folder = stage.project.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Makefile"), "built:\n\t@echo it was built\n").unwrap();
+        folder.to_str().unwrap().to_owned()
+    };
+    let (api, web) = (below("api"), below("web"));
+    git(&["init", "-q"]);
+    git(&["add", "api", "web"]);
+    git(&["-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-qm", "Two parts"]);
+    let settings = ["--permission-mode", "default", "--settings", r#"{"sandbox": {"enabled": false}}"#];
+    plan(&stage, &[run("make built")]);
+    let terminal = open(&stage, &[&["-C", &api][..], &settings].concat());
+    say(&terminal, "make it");
+    wait_for_a_question(&terminal);
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("1  Yes, always allow").unwrap();
+    terminal.wait_until("the second look", |screen| screen.contains("› 2  Back")).unwrap();
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("Done.").unwrap();
+    drop(terminal);
+    let kept = stage.read(".blinkcode/settings.local.json");
+    assert!(kept.contains("Bash(make"), "{kept}");
+    assert!(!stage.project.path().join("api/.blinkcode").exists());
+    assert_eq!(git(&["status", "--porcelain", "--untracked-files=all"]), "");
+
+    let args = [&["-C", &web, "-p", "go", "--permission-mode", "default"], NO_SANDBOX].concat();
+    let got = call_with(&stage, &args, &[run("make built")]).await;
+    assert!(got[0].contains("it was built"), "{}", got[0]);
+}
+
 /// While a question is open, a link comes to lead elsewhere. The yes was for the old place.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_does_not_follow_a_link_that_moved() {

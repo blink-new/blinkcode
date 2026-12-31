@@ -174,3 +174,31 @@ async fn a_rule_for_certain_files_comes_with_them() {
     let has_rule: Vec<bool> = asked.iter().map(|asked| asked.contains("words for typescript")).collect();
     assert_eq!(has_rule, [false, false, true]);
 }
+
+/// F-0118: a file that changes while a session runs counts from the next prompt. The new text comes
+/// at the end, and all that was sent before stays as it was, so that the provider's cache holds.
+#[tokio::test]
+async fn a_changed_file_counts_from_the_next_prompt() {
+    let stage = Stage::new((0..3).map(|_| Reply::text("Hi."))).await;
+    stage.write("AGENTS.md", "Use npm.");
+    let args = ["-p", "--output-format", "stream-json", "--input-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("one")).await;
+    talk.until("result").await;
+    stage.write("AGENTS.md", "Use pnpm, always.");
+    for prompt in ["two", "three"] {
+        talk.say(&said(prompt)).await;
+        talk.until("result").await;
+    }
+    talk.finish().await;
+
+    let asked = stage.asked();
+    let messages = |at: usize| asked[at]["messages"].as_array().unwrap().clone();
+    let (first, second, third) = (messages(0), messages(1), messages(2));
+    assert!(asked[0].to_string().contains("Use npm.") && !asked[0].to_string().contains("pnpm"));
+    assert!(second.starts_with(&first) && third.starts_with(&second), "nothing sent before has changed");
+    let new = json!(second[first.len()..]).to_string();
+    assert!(new.contains("Use pnpm, always.") && new.contains("two"), "{new}");
+    assert!(!json!(third[second.len()..]).to_string().contains("pnpm"), "it is told once");
+}
