@@ -23,7 +23,7 @@ use blinkcode_protocol::{
     Event, EventBody, Question, Swarm, SwarmOrder, SwarmStep, Todo, ToolSpec, TurnOutcome,
     swarm::{SwarmOptions, SwarmPhase},
 };
-use blinkcode_swarm::{Crew, Delivered, Done, Hire, Place, Price, Ran, Role, Settings, Words, Working};
+use blinkcode_swarm::{Crew, Delivered, Done, Hire, Kept, Place, Price, Ran, Role, Settings, Words, Working};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{
@@ -129,6 +129,10 @@ pub struct Inner {
     pub limit: Mutex<f64>,
     changed: Notify,
     pub runs_nothing: AtomicBool,
+    /// A file that a rule closes in the person's folder.
+    pub closed: Mutex<Option<String>>,
+    /// What the person writes in their folder while they are asked about the result.
+    pub while_asked: Mutex<Option<(PathBuf, String)>>,
     project: PathBuf,
 }
 
@@ -292,6 +296,17 @@ impl Crew for Fake {
         *self.0.spent.lock().unwrap()
     }
 
+    async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept> {
+        let meanwhile = self.0.while_asked.lock().unwrap().take();
+        meanwhile.iter().for_each(|(path, text)| fs::write(path, text).unwrap());
+        match &*self.0.closed.lock().unwrap() {
+            Some(name) if files.iter().any(|file| file.name == *name) => {
+                Err(Kept { reason: "A rule closes them.".into(), files: vec![name.clone()] })
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn deliver(&self, files: Vec<Delivered>) -> Result<(), String> {
         for file in files {
             match file.content {
@@ -335,6 +350,8 @@ impl Stage {
             busy: AtomicUsize::new(0),
             busiest: AtomicUsize::new(0),
             checks: Mutex::default(),
+            closed: Mutex::default(),
+            while_asked: Mutex::default(),
             spent: Mutex::new(0.0),
             limit: Mutex::new(0.0),
             changed: Notify::new(),

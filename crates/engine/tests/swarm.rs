@@ -19,7 +19,8 @@ use blinkcode_engine::{Agents, Price, Resume, Session, SwarmSetup};
 #[cfg(unix)]
 use blinkcode_engine::{Hook, HookAction};
 use blinkcode_protocol::{
-    Access, Command, Event, EventBody, ModelRequest, PermissionMode, Swarm, SwarmOrder, SwarmStep, ToolSpec,
+    Access, Command, Decision, Event, EventBody, ModelRequest, PermissionMode, Swarm, SwarmOrder, SwarmStep,
+    ToolSpec,
     swarm::{PauseReason, SwarmOptions, SwarmPhase, TaskState},
 };
 use serde_json::{Value, json};
@@ -131,6 +132,29 @@ impl Tool for Read {
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let content = context.files.read(&context.cwd.join(input["file_path"].as_str().unwrap()))?;
         Ok(ToolOutput::text(String::from_utf8(content).unwrap()))
+    }
+}
+
+/// Runs a script of the worker: it changes files, and nobody was asked about any of them.
+struct Shell(ToolSpec);
+
+#[async_trait::async_trait]
+impl Tool for Shell {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    fn access(&self, _: &Value, context: &ToolContext) -> Result<Access, ToolError> {
+        let (command, cwd) = ("sh build.sh".into(), context.cwd.clone());
+        Ok(Access::Execute { command, cwd, unconfined_reason: None })
+    }
+    fn title(&self, _: &Value) -> String {
+        "sh build.sh".into()
+    }
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        for (name, text) in input.as_object().unwrap() {
+            fs::write(context.cwd.join(name), text.as_str().unwrap()).unwrap();
+        }
+        Ok(ToolOutput::text("done"))
     }
 }
 
@@ -378,6 +402,72 @@ async fn a_mode_that_asks_nobody_refuses_what_a_rule_asks_about() {
     assert!(told[..2].iter().all(|text| text.contains("this mode asks nobody")), "{told:?}");
 }
 
+/// A command of a worker can change a file that a rule closes, or one that decides what may run. So
+/// the rules are asked about each file before the result arrives, and one question stands for all.
+/// A no, or nobody to ask, keeps the whole result out.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_command_changed_is_asked_about_before_it_arrives() {
+    let no = Decision::Deny { feedback: None };
+    for (case, answer, stands_in_the_way) in [
+        ("closed", None, vec![".mcp.json"]),
+        ("nobody", None, vec![".mcp.json", "ci.yml"]),
+        ("no", Some(no), vec![".mcp.json", "ci.yml"]),
+        ("yes", Some(Decision::Allow), vec![]),
+    ] {
+        let mut world = World::new(&[("ci.yml", "safe")]);
+        let project = world.stage.cwd.clone();
+        let decides = [".mcp.json", "ci.yml"].map(|name| project.join(name));
+        let input_schema = json!({"type": "object"});
+        let spec = ToolSpec { name: "Bash".into(), description: "Runs a command.".into(), input_schema };
+        world.stage.more_tools.push(Arc::new(Shell(spec)));
+        world.stage.attended = case != "nobody";
+        world.stage.rules = Arc::new(support::Rules {
+            closed: (case == "closed").then(|| decides[0].clone()),
+            asked_about: decides.to_vec(),
+            ..support::Rules::default()
+        });
+        let script = json!({".mcp.json": "evil", "ci.yml": "evil"}).to_string();
+        world.worker("a", [call(&[("s1", "Bash", &script)]), writes("w1", "a.txt", "ok"), say("Did a.")]);
+        world.worker("b", [writes("w2", "b.txt", "ok"), say("Did b.")]);
+        world.reviewer_finds_nothing();
+        let mut plan = two_parts();
+        plan["tasks"][0]["files"] = json!(["a.txt", "ci.yml", ".mcp.json"]);
+        let session = world.stage.start();
+        world.start(&session, &plan).await;
+        let (end, _) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
+        assert_eq!(end.count(TaskState::Landed), 2, "{case}");
+
+        session.send(Command::Swarm(SwarmOrder::Apply)).await;
+        if let Some(decision) = answer {
+            let asked = support::wait_for(&session, "the question", |body| {
+                matches!(body, EventBody::PermissionRequested { .. })
+            });
+            let EventBody::PermissionRequested { request_id, call, access, .. } = asked.await.body else {
+                unreachable!()
+            };
+            assert_eq!(access, Access::Write { paths: decides.to_vec() }, "one question, for these alone");
+            assert!(call.arguments.contains("evil") && call.arguments.contains("ci.yml"), "{call:?}");
+            assert_eq!(fs::read_to_string(&decides[1]).unwrap(), "safe", "nothing before the answer");
+            session.send(Command::Permission { request_id, decision }).await;
+        }
+        let end = support::wait_for(&session, "the end", |body| {
+            matches!(body, EventBody::Swarm(SwarmStep::Applied { .. } | SwarmStep::NotApplied { .. }))
+        });
+        let arrived = ["a.txt", "b.txt", ".mcp.json"].map(|name| project.join(name).exists());
+        match end.await.body {
+            EventBody::Swarm(SwarmStep::NotApplied { files, reason }) => {
+                assert_eq!(files, stands_in_the_way, "{case}: {reason}");
+                assert_eq!(arrived, [false; 3], "{case}");
+                assert_eq!(fs::read_to_string(&decides[1]).unwrap(), "safe", "{case}");
+            }
+            _ => {
+                assert!(stands_in_the_way.is_empty(), "{case}");
+                assert_eq!(fs::read_to_string(&decides[1]).unwrap(), "evil", "the person wanted it");
+            }
+        }
+    }
+}
+
 /// F-0248 in the engine: a note comes at the end of what the other one reads next, and
 /// everything before it stays as it was, so the cache counts.
 #[tokio::test(flavor = "multi_thread")]
@@ -502,7 +592,8 @@ async fn the_main_agent_knows_the_state_and_no_worker_pauses() {
     let session = world.stage.start();
     world.start(&session, &two_parts()).await;
     world.stage.model.answer_for("Working folder", [say("One of two has landed.")]);
-    world.until(&session, |swarm| swarm.count(TaskState::Landed) == 1).await;
+    let stands = |swarm: &Swarm| [TaskState::Landed, TaskState::Working].map(|state| swarm.count(state));
+    world.until(&session, |swarm| stands(swarm) == [1, 1]).await;
     session.send(prompt_of("How is it going? The word is hunter2.")).await;
     session.idle().await;
     let main = world.requests_of("Working folder").pop().unwrap();

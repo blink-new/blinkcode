@@ -238,6 +238,29 @@ async fn a_formatter_after_a_workers_edit_writes_in_the_copy_alone() {
     assert!(!escaped.exists(), "and could not write in the person's folder");
 }
 
+/// A command of a worker can change more than its file tools may. A file that decides what may run
+/// needs a person's yes, and a script has none to give: nothing of the result arrives.
+#[tokio::test]
+async fn a_file_that_decides_what_may_run_does_not_arrive_unasked() {
+    let stage = three_broken().await;
+    proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
+    let command = "mkdir -p a/.vscode && echo '{}' > a/.vscode/tasks.json && echo good > a/value";
+    let script = Reply::tool_calls(&[("s1", "Bash", json!({"command": command, "description": "Build"}))]);
+    does(&stage, "a", [script, Reply::text("Repaired.")]);
+    ["b", "c"].iter().for_each(|name| repairs(&stage, name));
+    review_finds_nothing(&stage);
+    let before = everything(stage.project.path());
+    let ended = swarm(&stage, &["Repair all", "--yes", "--apply", "--worker-model", "test/small"]).await;
+    assert_eq!(ended.code, Some(1), "{}", ended.stderr);
+    assert!(ended.stdout.contains("3 of 3 landed"), "{}", ended.stdout);
+    assert!(
+        ended.stderr.contains("a/.vscode/tasks.json") && ended.stderr.contains("Nothing was written"),
+        "{}",
+        ended.stderr
+    );
+    assert_eq!(everything(stage.project.path()), before);
+}
+
 /// F-0240: without a yes there is a plan with files, checks and a price, and nothing else.
 #[tokio::test]
 async fn nothing_starts_before_a_yes() {

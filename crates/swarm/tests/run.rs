@@ -482,6 +482,41 @@ async fn the_result_never_overwrites_the_person_and_is_never_lost_unasked() {
     assert_eq!((stage.homes(), stage.read("a.txt")), (0, "mine\n".into()));
 }
 
+/// The rules are asked before anything is written, and the folder is looked at again after that:
+/// the answer may have taken the person a while.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rules_and_the_folder_are_asked_before_the_result_arrives() {
+    let stage = Stage::new(&[("a.txt", "old\n")]);
+    stage.does("a", [writes("a.txt", "ok\n")]);
+    stage.does("b", [writes("b.txt", "ok\n")]);
+    stage.does("review", [finds(&[])]);
+    stage.start(parts(&[("a", &[]), ("b", &[])])).await;
+    stage.finished().await;
+    let not_applied = |words: &'static str| {
+        let stage = &stage;
+        async move {
+            let is_it = |step: &SwarmStep| matches!(step, SwarmStep::NotApplied { reason, .. } if reason.contains(words));
+            stage.until(words, |_| stage.steps().last().is_some_and(is_it)).await;
+        }
+    };
+    *stage.crew.closed.lock().unwrap() = Some("b.txt".into());
+    stage.order(SwarmOrder::Apply);
+    not_applied("A rule closes them. Nothing was written").await;
+    assert_eq!((stage.read("a.txt"), stage.read("b.txt")), ("old\n".into(), String::new()));
+
+    *stage.crew.closed.lock().unwrap() = None;
+    *stage.crew.while_asked.lock().unwrap() = Some((stage.project.join("a.txt"), "mine\n".into()));
+    stage.order(SwarmOrder::Apply);
+    not_applied("changed meanwhile").await;
+    assert_eq!((stage.read("a.txt"), stage.read("b.txt")), ("mine\n".into(), String::new()));
+    assert!(!stage.steps().iter().any(|step| matches!(step, SwarmStep::Applying)));
+
+    support::write(&stage.project, "a.txt", "old\n");
+    stage.order(SwarmOrder::Apply);
+    stage.until("the result", |swarm| swarm.phase == SwarmPhase::Applied).await;
+    assert_eq!((stage.read("a.txt"), stage.read("b.txt")), ("ok\n".into(), "ok\n".into()));
+}
+
 /// No worker can repair a command that isn't there, so nobody is paid to try.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_that_can_not_run_stops_the_swarm_at_once() {

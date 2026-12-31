@@ -14,7 +14,7 @@ use blinkcode_protocol::{
     swarm::{SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_swarm::{
-    Crew, Delivered, Done, Hire, Place as Copy, Price, Ran, Role, Settings, Words, Working, run_to_end,
+    Crew, Delivered, Done, Hire, Kept, Place as Copy, Price, Ran, Role, Settings, Words, Working, run_to_end,
     summary,
 };
 use serde_json::json;
@@ -332,6 +332,10 @@ impl Crew for Team {
 
     fn spent(&self) -> f64 {
         lock(&self.purse).as_ref().map_or(0.0, |purse| purse.spent().usd)
+    }
+
+    async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept> {
+        self.host.may_deliver(files).await
     }
 
     async fn deliver(&self, files: Vec<Delivered>) -> Result<(), String> {

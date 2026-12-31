@@ -383,10 +383,11 @@ class _Call:
         response = web.StreamResponse(
             status=upstream.status, headers={"content-type": "text/event-stream", "cache-control": "no-cache"}
         )
-        await response.prepare(request)
         hide_usage = self.form == "chat" and not usage_wanted
         note: dict[str, Any] = {}
         try:
+            # In here too the harness can have hung up already, which is no failure of the provider.
+            await response.prepare(request)
             async for event in _events(upstream.content):
                 reader.feed(event)
                 if not (hide_usage and _only_usage(event)):

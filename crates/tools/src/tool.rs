@@ -35,9 +35,9 @@ impl Shared {
     /// settings that the same worker can change.
     pub(crate) fn hold(&self, context: &ToolContext, helper: Helper) -> Option<Confinement> {
         let usual = (self.options.helpers)(context.session.permission_mode(), helper)?;
-        Some(match (&context.confinement, usual) {
-            (own @ Confinement::Sandbox { .. }, Confinement::Sandbox { .. }) => own.clone(),
-            (_, usual) => usual,
+        Some(match &context.confinement {
+            own @ Confinement::Sandbox { .. } => own.clone(),
+            Confinement::None => usual,
         })
     }
 
