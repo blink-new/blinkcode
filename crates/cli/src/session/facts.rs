@@ -23,6 +23,10 @@ const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blin
 
 /// What the conversation begins with. The state of the repository comes when it is known.
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
+    // A bare run reads none on purpose, so there is nothing to say about them.
+    if !ground.cli.bare {
+        ground.instructions.problems().into_iter().for_each(|text| ground.notes.add(text));
+    }
     let model = &ground.provider.model;
     let own = ground.config.settings().models.get(model).and_then(|own| own.context_window);
     let window = own.unwrap_or(ground.provider.client.model(model).window().0);

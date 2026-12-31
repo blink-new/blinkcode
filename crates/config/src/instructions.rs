@@ -41,6 +41,8 @@ const TOTAL_BYTES: u64 = 160 * 1024;
 const STEPS: usize = 5;
 const MOST_FILES: usize = 1000;
 const UNREAD: &str = "It can't be read";
+const EXCLUDED: &str = "Your settings leave it out.";
+const SAME: &str = "It says the same as ";
 /// How deep rules folders are searched.
 const RULES_DEPTH: usize = 6;
 
@@ -134,6 +136,26 @@ pub struct Instructions {
 pub type Refuses = dyn Fn(&Path) -> bool;
 
 impl Instructions {
+    /// What the person should know: a file was cut, an import leads in a circle, a pattern is
+    /// wrong. What they left out themselves isn't among it.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for file in &self.files {
+            let place = |line: u32| Origin { line, ..file.origin.clone() };
+            out.extend(file.notes.iter().map(|note| format!("{}: {note}", place(0))));
+            if let InstructionState::LeftOut(why) = &file.state
+                && why != EXCLUDED
+                && !why.starts_with(SAME)
+            {
+                let by = file.imported_by.as_ref();
+                let by =
+                    by.map(|by| format!(", which {} imports in line {}", by.display(), file.origin.line));
+                out.push(format!("{}{} is left out. {why}", place(0), by.unwrap_or_default()));
+            }
+        }
+        out
+    }
+
     /// Reads what counts from the start. `refuses` is asked about every file.
     pub fn load(config: &Config, refuses: &Refuses) -> Self {
         let mut reader = Reader::new(config);
@@ -434,6 +456,8 @@ struct Reader {
     owners: Vec<u32>,
     /// Files by their true path, so that a link and its target count once.
     seen: HashSet<PathBuf>,
+    /// The files whose imports are being read right now, each imported by the one before.
+    open: Vec<PathBuf>,
     /// Texts, so that a copy counts once.
     texts: HashMap<String, PathBuf>,
     folders: HashSet<PathBuf>,
@@ -503,6 +527,7 @@ impl Reader {
             #[cfg(unix)]
             owners: owners(config),
             seen: HashSet::new(),
+            open: Vec::new(),
             texts: HashMap::new(),
             folders: HashSet::new(),
             rules: Vec::new(),
@@ -799,7 +824,7 @@ impl Reader {
                 && (glob.is_match(path) || glob.is_match(inside))
         });
         if excluded {
-            return self.leave_out(entry, "Your settings leave it out.", "it is left out");
+            return self.leave_out(entry, EXCLUDED, "it is left out");
         }
         if !self.seen.insert(real.clone()) {
             if step.importer.is_some()
@@ -807,6 +832,10 @@ impl Reader {
                 && step.importer.is_some_and(|(by, _)| files::canonical(by).is_ok_and(|by| by == real))
             {
                 return self.leave_out(entry, "It imports itself.", "it is this file");
+            }
+            if step.depth > 0 && self.open.contains(&real) {
+                let why = "The imports go round in a circle, so it is read once.";
+                return self.leave_out(entry, why, "it was read already");
             }
             return Read::Fine;
         }
@@ -869,7 +898,9 @@ impl Reader {
         entry.text = body;
         let place = self.out.len();
         self.out.push(entry.clone());
+        self.open.push(real);
         self.imports(&mut entry, step.depth, refuses);
+        self.open.pop();
         entry.tokens = entry.text.len() as u64 / 4;
         self.out[place] = entry;
         Read::Fine
