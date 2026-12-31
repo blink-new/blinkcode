@@ -10,11 +10,20 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 - Several questions of the agent are one form: go back and forth, choose or write, and send all answers together.
 - The mouse: click whatever a key can choose, and mark text to copy it as it was written. `screen.mouse: false` leaves the mouse to the terminal.
 - What you paste is marked as somebody else's words, so nothing in it can count as your yes.
+- `/mcp` shows your servers: what each one runs, its tools and its state. Let one in, switch it off, sign in, or start it again.
+- Themes of your own in `~/.config/blinkcode/themes`, and those you have for OpenCode as they are.
+- `/statusline` builds the line under the prompt from ready parts, or has the agent write a script for it.
+- Attached pictures are drawn in terminals that can, such as kitty and Ghostty.
+- The key files of Claude Code and OpenCode work as `keys.json`, copied or as a link.
 
 ### Fixed
 
 - With `--plain`, pasted lines are one prompt. Before, each line was one, and a line with `/exit` or `yes` in it had an effect.
 - An effort that is chosen right after the first start is shown.
+- Enter during a countdown to the next try makes that try at once, also when something was typed and deleted.
+- A prompt and a setting are kept also when you leave right after them.
+- When the program is ended from outside, it says how to come back to the session.
+- `--inline`: over a slow line rows no longer come twice after the window got another size, and after Ctrl+Z the prompt stands below what the shell has printed.
 
 ## [0.1.1] - 2026-12-31
 

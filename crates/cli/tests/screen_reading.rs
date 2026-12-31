@@ -927,3 +927,93 @@ fn readable(output: &str, text: Color, paper: Color) -> std::collections::BTreeS
     _ = (ink, behind);
     pairs
 }
+
+/// F-0644: a theme is a file of the person or of the project, those for OpenCode as they are. Each
+/// changes the colors while it is only marked, and one that nobody could read is named.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_theme_of_ones_own_is_a_file() {
+    let stage = Stage::new([]).await;
+    let theme = |ground: &str, muted: &str| {
+        json!({"$schema": "https://opencode.ai/theme.json", "defs": {"ground": ground, "words": "#e0e0f0"},
+            "theme": {"background": "ground", "text": {"dark": "words", "light": "words"}, "textMuted": muted}})
+        .to_string()
+    };
+    let write = |path: std::path::PathBuf, text: String| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(stage.home.path().join("blinkcode/themes/night.json"), theme("#101a2a", "#8890a8"));
+    write(stage.home.path().join(".config/opencode/themes/forest.json"), theme("#0c1f14", "#88a890"));
+    write(stage.project.path().join(".opencode/themes/fog.json"), theme("#303038", "#383840"));
+    write(stage.project.path().join(".blinkcode/themes/broken.json"), theme("sky", "#888888"));
+    let terminal = ready(&stage, &[]);
+    let paints = |color: &str| raw(&terminal).contains(&format!("48;2;{color}"));
+    terminal.type_text("/theme ").unwrap();
+    for row in ["night", "forest", "yours, from OpenCode"] {
+        terminal.wait_for(row).unwrap();
+    }
+    assert!(!paints("16;26;42") && !paints("12;31;20"));
+    terminal.type_text("broken").unwrap();
+    terminal.wait_for("nothing has this name").unwrap();
+    (0..6).for_each(|_| terminal.press(Key::Backspace).unwrap());
+    // Marked and not chosen, and it is there already.
+    terminal.type_text("forest").unwrap();
+    terminal.wait_until("the colors of the forest", |_| paints("12;31;20")).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+
+    say(&terminal, "/theme fog");
+    terminal.wait_for("some words can't be read on their background: muted text (1.1 : 1)").unwrap();
+    say(&terminal, "/theme broken");
+    // The list says it too, so the command has to be gone first.
+    let is_said =
+        |screen: &str| screen.contains("broken can't be used") && !screen.contains("› /theme broken");
+    terminal.wait_until("why it can't be used", is_said).unwrap();
+    say(&terminal, "/theme night");
+    terminal.wait_for("night, from now on").unwrap();
+    assert!(paints("16;26;42"));
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = ready(&stage, &[]);
+    let seen = raw(&terminal);
+    assert!(seen.contains("48;2;16;26;42"), "the next start has it from the first frame on");
+}
+
+/// F-0651: the ready parts are chosen from a list, stand there at once and at the next start, and
+/// `/statusline` with other words has the agent write a script, which reads the same JSON.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_from_ready_parts_or_written_for_you() {
+    let stage = Stage::new([Reply::text("One."), Reply::text("I wrote it.")]).await;
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "hello");
+    terminal.wait_for("One.").unwrap();
+    wait_for_the_end(&terminal);
+    let folder = stage.project.path().file_name().unwrap().to_str().unwrap();
+    let foot = |screen: &str| screen.trim_end().lines().last().unwrap_or_default().trim().to_owned();
+    say(&terminal, "/statusline");
+    for part in ["turns", "folder"] {
+        // The list is there again for the next part.
+        terminal.wait_for("The Git branch").unwrap();
+        terminal.type_text(part).unwrap();
+        terminal.wait_for(&format!("› {part}")).unwrap();
+        terminal.press(Key::Enter).unwrap();
+    }
+    terminal.wait_for("✓ The folder, short").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    let both = format!("1 turn   {folder}");
+    terminal.wait_until("both parts", |screen| foot(screen) == both).unwrap();
+
+    say(&terminal, "/statusline the branch in yellow");
+    terminal.wait_for("I wrote it.").unwrap();
+    let told = last_text(&stage.asked()[1]);
+    for part in ["the branch in yellow", "total_cost_usd", "status-line.", "settings.json"] {
+        assert!(told.contains(part), "{part} is missing: {told}");
+    }
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = ready(&stage, &[]);
+    let both = format!("0 turns   {folder}");
+    terminal.wait_until("both parts again", |screen| foot(screen) == both).unwrap();
+}

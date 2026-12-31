@@ -12,6 +12,7 @@ mod folder;
 mod look;
 mod own_line;
 mod preview;
+mod servers;
 mod status;
 mod takeover;
 mod trust;
@@ -34,10 +35,11 @@ use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
 use serde_json::Value;
+use servers::Desk;
 use takeover::Takeover;
 use tempfile::TempDir;
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{Notify, mpsc, watch},
     task::JoinHandle,
 };
 use trust::Waiting;
@@ -46,6 +48,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
+    servers::Servers,
     session::{Assembled, Failure, Held, Live, Request, Switch, assemble},
 };
 
@@ -176,11 +179,12 @@ struct Started {
     commands: Vec<CustomCommand>,
     effort: RealEffort,
     switch: Switch,
-    /// What the person's own status line is told, and the settings that name its command.
+    /// What the person's own status line is told.
     facts: own_line::Facts,
     config: Config,
     client: Client,
     model: String,
+    servers: Option<Servers>,
     /// The commands of the session.
     background: Background,
     writer: SessionWriter,
@@ -228,6 +232,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         config,
         client,
         model,
+        servers: handles.servers,
         background: handles.background,
         writer: handles.writer,
         _scratch: scratch,
@@ -285,7 +290,7 @@ fn show(
     }
     runtime.shutdown_background();
     let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
-    if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left))) {
+    if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left | Ended::Signal(_)))) {
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
     Next::Leave(match ended {
@@ -444,7 +449,12 @@ impl Current {
         let was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
         before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
-        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone()));
+        let root = started.config.project().root.clone();
+        let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));
+        // Rings when the settings were written from the screen.
+        let saved = Arc::new(Notify::new());
+        let (config, start) = (started.config.clone(), started.start.clone());
+        inbox.hold(waiting.hold(config, held, start, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
         if let Some(held_by) = started.held_by.take() {
             let unheld = inbox.clone();
@@ -456,7 +466,7 @@ impl Current {
             });
         }
         let (tell, told) = watch::channel(started.facts.clone());
-        tokio::spawn(own_line::keep(started.config.clone(), told, inbox.clone()));
+        tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
         Self { started, was_used, tell }
     }
 }
