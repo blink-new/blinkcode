@@ -140,6 +140,7 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         | "plan_proposed"
         | "plan_answered"
         | "folder_changed"
+        | "own_started"
         | "withheld"
         | "goal"
         | "goal_ended"
@@ -173,6 +174,7 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         | EventBody::PlanProposed { .. }
         | EventBody::PlanAnswered { .. }
         | EventBody::FolderChanged { .. }
+        | EventBody::OwnStarted { .. }
         | EventBody::Withheld { .. }
         | EventBody::Goal { .. }
         | EventBody::GoalEnded { .. }

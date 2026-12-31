@@ -492,7 +492,7 @@ async fn relay(
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
-                now.was_used |= matches!(command, Command::Prompt { .. });
+                now.was_used |= matches!(command, Command::Prompt { .. } | Command::RunOwn(_));
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
@@ -539,7 +539,9 @@ struct Current {
 impl Current {
     fn show(mut started: Started, inbox: &Inbox, waiting: &Waiting) -> Self {
         let before = std::mem::take(&mut started.before);
-        let was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
+        let was_used = before
+            .iter()
+            .any(|event| matches!(event.body, EventBody::MessageAdded { .. } | EventBody::OwnStarted { .. }));
         // An earlier conversation ends with what was said last, and not with what the start has to say.
         started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
         before.into_iter().for_each(|event| inbox.send(event));
