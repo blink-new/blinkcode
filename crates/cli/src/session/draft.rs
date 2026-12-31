@@ -85,6 +85,7 @@ impl Draft {
                 has_own_share: settings.compaction.at_percent.is_some(),
                 config: Arc::new(ground.config.clone()),
                 provider: provider.name.clone(),
+                learned: std::sync::Mutex::default(),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {

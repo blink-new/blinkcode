@@ -50,7 +50,7 @@ fn child_that_edits_until_it_is_killed() {
     for i in 0..u64::MAX {
         let changes = FILES.map(|file| {
             let path = std::path::Path::new(&root).join(file);
-            let _ = journal.read(&path);
+            has_read(&journal, &path);
             FileChange {
                 path,
                 content: (i % 7 != 6).then(|| format!("{} {i}", std::process::id()).into_bytes()),

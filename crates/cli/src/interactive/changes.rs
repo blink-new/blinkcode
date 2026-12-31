@@ -2,6 +2,7 @@
 
 use std::{fs, path::Path, time::Duration};
 
+use blinkcode_config::git::DIFF;
 use blinkcode_tui::Since;
 
 use crate::session::{brings_filters, run_git};
@@ -29,7 +30,7 @@ async fn find(folder: &Path, since: &Since) -> Result<String, String> {
             "This folder isn't in a Git repository. /diff turn shows the edits of the last turn".into()
         );
     };
-    if brings_filters(folder).await {
+    if brings_filters(folder, PATIENCE).await {
         return Err(
             "This repository's own settings run programs on every file, so its changes aren't shown".into()
         );
@@ -40,9 +41,8 @@ async fn find(folder: &Path, since: &Since) -> Result<String, String> {
         _ if git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_none() => EMPTY_TREE.to_owned(),
         _ => "HEAD".to_owned(),
     };
-    let diff = ["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
-    let of_what = ["--ignore-submodules=dirty", &from, "--"];
-    let Some(mut text) = git(folder, &[&diff[..], &of_what].concat()).await else {
+    let diff = [&["-c", "core.quotepath=false", "diff"], &DIFF[..], &[&from, "--"]].concat();
+    let Some(mut text) = git(folder, &diff).await else {
         return Err("Git gave no answer".into());
     };
     let top = Path::new(top.trim_end_matches(['\n', '\r']));

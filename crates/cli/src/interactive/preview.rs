@@ -1,7 +1,11 @@
 //! The change a question asks about, worked out from the file as it is now, so that it is shown
 //! with its place and the lines around it.
 
-use std::{fs, path::Path, time::Duration};
+use std::{
+    io::{ErrorKind, Read},
+    path::Path,
+    time::Duration,
+};
 
 use blinkcode_protocol::{Access, EventBody, ToolCall};
 use serde_json::Value;
@@ -19,21 +23,24 @@ pub async fn of(body: &EventBody) -> Option<(String, String, String)> {
     else {
         return None;
     };
-    let [path] = paths.as_slice() else { return None };
-    let (path, call) = (path.clone(), call.clone());
-    let name = path.display().to_string();
-    let work = tokio::task::spawn_blocking(move || change(&path, &call));
+    // Behind a link the place it leads to stands last, and that is the one a yes is for.
+    let (name, place) = (paths.first()?, paths.last()?);
+    let (name, place, call) = (name.display().to_string(), place.clone(), call.clone());
+    let work = tokio::task::spawn_blocking(move || change(&place, &call));
     let change = tokio::time::timeout(PATIENCE, work).await.ok()?.ok()??;
     Some((request_id.clone(), name, change))
 }
 
-fn change(path: &Path, call: &ToolCall) -> Option<String> {
+fn change(place: &Path, call: &ToolCall) -> Option<String> {
     let arguments: Value = serde_json::from_str(&call.arguments).ok()?;
-    let before = match fs::metadata(path) {
-        Ok(file) if file.is_file() && file.len() <= LARGEST => fs::read_to_string(path).ok()?,
-        Ok(_) => return None,
-        Err(_) => String::new(),
-    };
+    let mut before = String::new();
+    match blinkcode_tools::open_in_place(place) {
+        Ok(file) if file.metadata().is_ok_and(|about| about.is_file() && about.len() <= LARGEST) => {
+            file.take(LARGEST).read_to_string(&mut before).ok()?;
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        _ => return None,
+    }
     let after = match arguments["content"].as_str() {
         Some(content) => content.to_owned(),
         None => match arguments["edits"].as_array() {
@@ -67,8 +74,8 @@ mod tests {
 
     fn change_of(text: &str, arguments: Value) -> Option<String> {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("a.txt");
-        fs::write(&path, text).unwrap();
+        let path = folder.path().canonicalize().unwrap().join("a.txt");
+        std::fs::write(&path, text).unwrap();
         change(&path, &ToolCall { id: "c".into(), name: "Edit".into(), arguments: arguments.to_string() })
     }
 
@@ -79,6 +86,30 @@ mod tests {
         assert!(shown.contains("@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-old\n+new\n 6\n 7\n 8\n"), "{shown}");
         let whole = change_of("a\nb\n", json!({"content": "a\nc\n"})).unwrap();
         assert!(whole.contains(" a\n-b\n+c\n"), "{whole}");
+    }
+
+    /// A command can change where a link leads while the question is open. What is shown is what a yes is for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_place_that_was_judged_is_shown_and_no_link_followed() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        for (name, text) in [("harmless", "a\nproject\n"), ("judged", "a\nhome\n")] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        std::os::unix::fs::symlink("harmless", root.join("link")).unwrap();
+        let edit = json!({"old_string": "a", "new_string": "b"}).to_string();
+        let ask = |paths: Vec<std::path::PathBuf>| EventBody::PermissionRequested {
+            request_id: "r".into(),
+            call: ToolCall { id: "c".into(), name: "Edit".into(), arguments: edit.clone() },
+            access: Access::Write { paths },
+            reason: String::new(),
+            suggested_rule: None,
+            destructive: false,
+        };
+        let (_, name, change) = of(&ask(vec![root.join("link"), root.join("judged")])).await.unwrap();
+        assert!(name.ends_with("link") && change.contains("home") && !change.contains("project"), "{change}");
+        assert_eq!(of(&ask(vec![root.join("link")])).await, None, "a link that came later is not followed");
     }
 
     #[test]

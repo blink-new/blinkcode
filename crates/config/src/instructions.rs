@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
 };
 
+use blinkcode_protocol::cut::{cut, share_of};
 use globset::{GlobBuilder, GlobMatcher};
 
 use crate::{
@@ -180,6 +181,26 @@ impl Instructions {
     /// to tell.
     pub fn prompt(&self) -> String {
         render(&self.files[..self.start])
+    }
+
+    /// The same for a model with a small window: at most about `most` bytes, and the files that
+    /// had to be shortened for it. Each keeps its start and its end, and says where it is.
+    pub fn prompt_within(&self, most: usize) -> (String, Vec<PathBuf>) {
+        let mut files = self.files[..self.start].to_vec();
+        let is_told = |file: &InstructionFile| file.state == InstructionState::Loaded;
+        let sizes: Vec<u64> =
+            files.iter().filter(|file| is_told(file)).map(|file| file.text.len() as u64).collect();
+        let share = usize::try_from(share_of(&sizes, most as u64)).unwrap_or(usize::MAX);
+        let mut shortened = Vec::new();
+        for file in files.iter_mut().filter(|file| is_told(file)) {
+            let place = file.place.as_ref().unwrap_or(&file.origin.file);
+            let whole = format!("The whole file is {}. Read it before you change anything.", place.display());
+            if let Some(text) = cut(&file.text, share, &whole) {
+                file.text = text;
+                shortened.push(place.clone());
+            }
+        }
+        (render(&files), shortened)
     }
 
     /// Tells that work touched some files: read, written, attached, found or named in a
