@@ -71,7 +71,9 @@ impl App {
                 page.selected = servers.tick_all(at, &self.servers)
             }
             (About::Servers(servers), Did::Choice(at)) => match servers.enter(at, &self.servers) {
-                Enter::Open(name) => self.open_server(&name),
+                Enter::Open(name) => {
+                    self.open_server(&name);
+                }
                 Enter::Tick => servers.tick(at, &self.servers),
                 Enter::Add(which) => {
                     servers.is_adding();

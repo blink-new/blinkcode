@@ -2,7 +2,6 @@
 //! which can be ticked and added. A program is run by whoever adds it, so its whole command is there to read.
 
 use crate::{
-    format,
     look::signs,
     page::Sheet,
     servers::{MoreServers, OtherServer, Server, ServerState},
