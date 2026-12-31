@@ -86,6 +86,9 @@ fn time_to_read(words: &str) -> u64 {
     SAID_MS + words.len() as u64 * 40
 }
 
+/// What full access means, when somebody goes to it.
+const FULL_ACCESS: &str = "Full access allows edits and commands without approval, even outside the sandbox";
+
 /// How long the mark stays lit after a sign from the model.
 const BEAT_MS: u64 = 400;
 
@@ -1035,9 +1038,10 @@ impl App {
             }
             EventBody::PermissionModeChanged { mode } => {
                 if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {
-                    self.say(
-                        "Full access allows edits and commands without approval, even outside the sandbox",
-                    );
+                    self.say(FULL_ACCESS);
+                } else if mode != PermissionMode::Bypass {
+                    // What is said about a mode goes with it.
+                    self.said.take_if(|(said, _)| said == FULL_ACCESS);
                 }
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
                 self.keep_what_counts();

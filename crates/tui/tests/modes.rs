@@ -227,3 +227,25 @@ fn a_choice_is_kept_once_it_counts() {
     chooses(&mut person, "Mode ", "auto");
     assert_eq!(saves(&mut person), ["permissions.defaultMode=auto"]);
 }
+
+/// 2F5: what full access means stands there only while it is on. Another word stays when the mode changes.
+#[test]
+fn the_warning_goes_with_the_mode() {
+    let warns = "Full access allows edits and commands without approval";
+    let goes_to = |person: &mut Person, mode: &str| {
+        person.sees(None, json!({"type": "permission_mode_changed", "mode": mode}));
+        person.screen()
+    };
+    for next in ["default", "accept-edits", "plan"] {
+        let mut person = starts_with("bypass");
+        person.size = (120, 40);
+        assert!(!goes_to(&mut person, "auto").contains(warns));
+        assert!(goes_to(&mut person, "bypass").contains(warns), "{}", person.screen());
+        let screen = goes_to(&mut person, next);
+        assert!(!screen.contains(warns), "{next}\n{screen}");
+        assert!(goes_to(&mut person, "bypass").contains(warns), "and comes with it");
+    }
+    let mut person = starts_with("bypass");
+    person.app.say("Copied 3 lines");
+    assert!(goes_to(&mut person, "default").contains("Copied 3 lines"));
+}
