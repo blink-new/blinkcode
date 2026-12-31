@@ -252,6 +252,10 @@ impl Agent {
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
         (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
+        if self.host.id.is_none() && !shared.is_prepared.swap(true, Ordering::Relaxed) {
+            let files = Arc::clone(&shared.parts.files);
+            tokio::task::spawn_blocking(move || files.prepare());
+        }
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -279,6 +283,8 @@ impl Agent {
                 TurnOutcome::Failed
             }
         };
+        // Only what the person waited for: the model, and what it did.
+        let took = started.elapsed();
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }
@@ -286,7 +292,7 @@ impl Agent {
         self.host.emit(EventBody::TurnFinished {
             turn: self.turn,
             outcome,
-            duration_ms: started.elapsed().as_millis() as u64,
+            duration_ms: took.as_millis() as u64,
         });
         outcome
     }

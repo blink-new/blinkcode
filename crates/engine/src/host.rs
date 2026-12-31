@@ -80,6 +80,8 @@ pub(crate) struct Shared {
     pub attended: bool,
     /// A prompt runs that came by itself, so nobody may be looking.
     pub is_alone: AtomicBool,
+    /// The files were told that somebody works here.
+    pub is_prepared: AtomicBool,
     pub mode: Mutex<PermissionMode>,
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,

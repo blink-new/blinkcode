@@ -153,6 +153,9 @@ pub trait Files: Send + Sync {
     /// call is over, however it ended.
     fn allow(&self, _agent_id: Option<&str>, _call_id: &str, _places: &[PathBuf]) {}
 
+    /// Somebody begins to work here. What can be got ready for `watch` is, beside everything else.
+    fn prepare(&self) {}
+
     /// Called before a command runs that may write. `None` when it can't be watched.
     fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
 
@@ -300,8 +303,9 @@ impl Surroundings for Nothing {
 
 /// The files as they were before a command.
 pub trait Watch: Send {
-    /// How many of them the command changed. Called when it has ended, however it ended.
-    fn finish(self: Box<Self>) -> usize;
+    /// How many of them the command changed, or `None` when nobody can say in time. Called when it has ended,
+    /// however it ended.
+    fn finish(self: Box<Self>) -> Option<usize>;
 }
 
 /// Decides what a call may do. Called for every tool call, so it must answer at once.
@@ -312,6 +316,11 @@ pub trait Permissions: Send + Sync {
     /// hook. A rule nobody can read fits, so that a guard with a mistake in it still guards.
     fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
         true
+    }
+
+    /// Whether a command only reads, for certain. Nothing has to be saved for undo then.
+    fn only_reads(&self, _command: &str, _cwd: &Path) -> bool {
+        false
     }
 
     /// The files with code that a command runs, for a yes that has to end when one of them changes.

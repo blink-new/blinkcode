@@ -227,6 +227,7 @@ impl Session {
             cwd: options.cwd.clone(),
             attended: options.attended,
             is_alone: AtomicBool::new(false),
+            is_prepared: AtomicBool::new(false),
             mode: Mutex::new(options.permission_mode),
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),

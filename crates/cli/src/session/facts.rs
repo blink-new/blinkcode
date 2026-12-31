@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_api::holds_a_home;
 use blinkcode_config::{Attribution, Config, Instructions, git};
 use blinkcode_engine::Opening;
 use blinkcode_protocol::cut::cut;
@@ -152,8 +153,8 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    if needs_trust(cwd, git_time()).await {
-        // `git status` would run what came with the folder, or name files that didn't.
+    if holds_a_home(cwd) || needs_trust(cwd, git_time()).await {
+        // `git status` would go through a whole home, run what came with the folder, or name files that didn't.
         let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
     }

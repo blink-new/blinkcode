@@ -568,8 +568,8 @@ struct FakeWatch {
 }
 
 impl Watch for FakeWatch {
-    fn finish(self: Box<Self>) -> usize {
-        self.changes
+    fn finish(self: Box<Self>) -> Option<usize> {
+        Some(self.changes)
     }
 }
 

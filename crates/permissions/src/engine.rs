@@ -375,6 +375,24 @@ impl PermissionEngine {
         sums::of(line, cwd, &self.places)
     }
 
+    /// Whether a line only reads, as far as the table of commands knows, and it knows every word of it. What
+    /// can't be read may do anything.
+    pub fn only_reads(&self, line: &str, cwd: &Path) -> bool {
+        let judged = match self.shell {
+            Shell::Posix => ShellParser
+                .parse(line, &paths::real(cwd), &self.places)
+                .map(|facts| judge(&facts, &self.places)),
+            Shell::PowerShell => windows::powershell(line, cwd, &self.places),
+            Shell::Cmd => windows::cmd(line, cwd, &self.places),
+        };
+        let is_harmless = |part: &Judged| {
+            part.effect == Effect::Harmless
+                && part.destroys.is_none()
+                && !part.files.iter().any(|file| file.writes)
+        };
+        judged.is_ok_and(|judged| !judged.is_empty() && judged.iter().all(is_harmless))
+    }
+
     /// Permissions that don't count in the mode `auto`, because they let anything run.
     pub fn too_broad_for_auto(&self) -> Vec<&Rule> {
         self.rules.iter().filter(|ready| ready.broad).map(|ready| &ready.rule).collect()

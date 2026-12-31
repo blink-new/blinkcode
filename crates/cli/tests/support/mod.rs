@@ -96,6 +96,7 @@ impl Stage {
             .env("BLINKCODE_MODEL", MODEL)
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")
+            .env("BLINKCODE_TEST_WAITS_FOR_UNDO", "yes")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

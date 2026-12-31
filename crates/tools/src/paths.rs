@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_api::{Confinement, ToolContext, ToolError};
+use blinkcode_api::{Confinement, ToolContext, ToolError, holds_a_home};
 
 use crate::{
     place::{Folder, Place},
@@ -236,7 +236,7 @@ fn similar(path: &Place, folder: &Path, project: &Path, confinement: &Confinemen
         let alike = names.iter().filter(|(there, _)| alike(there, name));
         found.extend(alike.map(|(there, _)| folder.join(there)));
     }
-    if found.is_empty() {
+    if found.is_empty() && !holds_a_home(project) {
         let until = Instant::now() + TIME_TO_LOOK;
         let wanted = squeeze(name);
         let mut elsewhere: Vec<PathBuf> =

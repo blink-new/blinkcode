@@ -215,6 +215,10 @@ impl Permissions for Rules {
         verdict
     }
 
+    fn only_reads(&self, command: &str, cwd: &Path) -> bool {
+        self.engine().only_reads(command, cwd)
+    }
+
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
         self.engine().speaks_about(rule, &call(request))
     }

@@ -260,8 +260,8 @@ impl AgentHost {
             Confinement::None => true,
             Confinement::Sandbox { writable, .. } => !writable.is_empty(),
         };
-        let Access::Execute { command, .. } = access else { return None };
-        if !writes || self.is_apart() {
+        let Access::Execute { command, cwd, .. } = access else { return None };
+        if !writes || self.is_apart() || self.shared.parts.permissions.only_reads(command, cwd) {
             return None;
         }
         let (files, agent) = (Arc::clone(&self.shared.parts.files), self.id.clone());
@@ -285,9 +285,14 @@ impl AgentHost {
         match (access, outcome) {
             (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
             (Access::Execute { command, .. }, outcome) => {
+                // When nobody can say what it changed, what was checked before may be worth nothing.
                 let changed = match watch {
-                    Some(watch) => spawn_blocking(move || watch.finish()).await.unwrap_or_default(),
-                    None => 0,
+                    Some(watch) => spawn_blocking(move || watch.finish())
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_none_or(|files| files > 0),
+                    None => false,
                 };
                 match outcome {
                     // Whoever only looks works in a folder that can't be written, and tests can fail
@@ -295,9 +300,9 @@ impl AgentHost {
                     Ok(ToolOutput { exit_code: Some(code), .. })
                         if *code != 0 && self.mode() == PermissionMode::Plan => {}
                     Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
-                        evidence.ran(command, *code, &text_in(content), began, changed > 0);
+                        evidence.ran(command, *code, &text_in(content), began, changed);
                     }
-                    _ if changed > 0 => evidence.changed(),
+                    _ if changed => evidence.changed(),
                     _ => {}
                 }
             }

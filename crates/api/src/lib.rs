@@ -5,6 +5,7 @@
 
 mod command;
 mod files;
+mod homes;
 mod model;
 mod session;
 mod shell;
@@ -14,6 +15,7 @@ pub use command::{
     CommandError, CommandOutput, CommandRequest, CommandRunner, Confinement, LetGo, RunningCommand, Stream,
 };
 pub use files::{FileChange, FileJournal};
+pub use homes::holds_a_home;
 pub use model::{ModelClient, ModelError, ModelStream};
 pub use session::{AgentRequest, Isolation, SessionHost};
 pub use shell::shell_line;
