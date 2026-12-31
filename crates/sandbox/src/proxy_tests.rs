@@ -13,7 +13,7 @@ use std::{
 use blinkcode_api::{CommandRequest, CommandRunner, Confinement, RunningCommand};
 
 use crate::{
-    NetworkPolicy, SandboxOptions, SandboxRunner,
+    Listener, NetworkPolicy, SandboxOptions, SandboxRunner,
     hello::{REFUSED, made::*},
     proxy::{Policy, Request, connect, http, login},
 };
@@ -72,6 +72,18 @@ impl Session {
         let Confinement::Sandbox { only_hosts, .. } = &mut request.confinement else { unreachable!() };
         *only_hosts = Some(only.iter().map(|&host| host.into()).collect());
         request
+    }
+
+    /// The same for one that holds a secret, and shares its network with nobody.
+    fn request_alone(&self, only: &[&str], command: &str) -> CommandRequest {
+        let mut request = self.request_for(only, command);
+        let Confinement::Sandbox { alone, .. } = &mut request.confinement else { unreachable!() };
+        *alone = true;
+        request
+    }
+
+    async fn run_alone(&self, only: &[&str], command: &str) -> (i32, String) {
+        self.end(self.runner.start(self.request_alone(only, command)).await.unwrap()).await
     }
 
     async fn run_for(&self, only: &[&str], command: &str) -> (i32, String) {
@@ -310,24 +322,30 @@ async fn a_server_of_a_command_is_out_of_reach_for_the_network() {
 #[tokio::test]
 async fn a_command_without_the_network_does_not_find_the_proxy() {
     let session = Session::new(&["allowed.test"]);
-    let (_goes_on, proxy) = session.start_with_address().await;
+    let (mut goes_on, proxy) = session.start_with_address().await;
     assert!(proxy.starts_with("http://sandbox:") && proxy.contains("@127.0.0.1:"), "{proxy}");
-    let ask = format!("{CURL} -x {proxy} http://allowed.test/");
-    assert!(session.run(&ask, Some(true)).await.1.contains("hello"));
-    let (code, said) = session.run(&ask, Some(false)).await;
-    assert!(code != 0 && !said.contains("hello"), "{said}");
-    // It has one of its own, which only notes what it wanted.
+    // It has a password of its own, which only notes what it wanted.
     let (_, said) = session.run(&format!("{CURL} http://allowed.test/"), Some(false)).await;
     assert!(said.contains("doesn't allow allowed.test"), "{said}");
     assert_eq!(session.refused(), ["allowed.test"]);
+
+    let ask = format!("{CURL} -x {proxy} http://allowed.test/");
+    assert!(session.run(&ask, Some(true)).await.1.contains("hello"));
+    // On Linux they share a `localhost`, so one that is told the password of another can use it for as
+    // long as that one runs. docs/sandbox.md says so.
+    let (_, said) = session.run(&ask, Some(false)).await;
+    assert_eq!(said.contains("hello"), cfg!(target_os = "linux"), "{said}");
+    goes_on.stop(Duration::from_millis(100)).await.unwrap();
+    let (_, said) = session.run(&ask, Some(false)).await;
+    assert!(!said.contains("hello"), "{said}");
 }
 
-/// Nor does one that was there first, once the network is opened for another.
+/// Nor does one that is alone, and was there first, once the network is opened for another.
 #[tokio::test]
 async fn the_network_of_a_later_command_is_not_open_to_an_earlier_one() {
     let session = Session::new(&["allowed.test"]);
     let wait = format!("echo up; read proxy; {CURL} -x $proxy http://allowed.test/ || echo refused");
-    let mut first = session.start(&wait, Some(false)).await;
+    let mut first = session.runner.start(session.request_alone(&[], &wait)).await.unwrap();
     first.output().recv().await.unwrap();
     let (_goes_on, proxy) = session.start_with_address().await;
     let twin = session.run(&format!("{CURL} -x {proxy} http://allowed.test/"), Some(true)).await;
@@ -772,14 +790,14 @@ async fn a_command_with_hosts_of_its_own_reaches_those_and_no_others() {
     assert_eq!(session.refused(), [""; 0], "no yes opens it, so nobody is asked");
 }
 
-/// Neither finds the way out of the other, nor a server of it that could send things on.
+/// With a secret. Neither finds the way out of the other, nor a server of it that could send things on.
 #[tokio::test]
 async fn nobody_shares_the_way_out_of_such_a_command() {
     let session = Session::new(&["allowed.test", "other.test"]);
     session.runner.hosts().stand_in("other.test", session.server);
     let wait = "echo $http_proxy; read end";
     let mut all = session.start(wait, Some(true)).await;
-    let mut one = session.runner.start(session.request_for(&["allowed.test"], wait)).await.unwrap();
+    let mut one = session.runner.start(session.request_alone(&["allowed.test"], wait)).await.unwrap();
     let said = async |running: &mut Box<dyn RunningCommand>| {
         String::from_utf8(running.output().recv().await.unwrap().bytes).unwrap().trim().to_owned()
     };
@@ -787,7 +805,7 @@ async fn nobody_shares_the_way_out_of_such_a_command() {
     let through = |proxy: &str, host: &str| format!("curl -sS -m 5 --proxy {proxy} http://{host}/");
     let (_, twin) = session.run(&through(&for_all, "other.test"), Some(true)).await;
     assert!(twin.contains("hello from other.test"), "{twin}");
-    let (_, got) = session.run_for(&["allowed.test"], &through(&for_all, "other.test")).await;
+    let (_, got) = session.run_alone(&["allowed.test"], &through(&for_all, "other.test")).await;
     assert!(!got.contains("hello from"), "{got}");
     // The session may not reach this one any more, and the proxy of the other could.
     let (_, got) = session.run(&through(&for_one, "other.test"), Some(false)).await;
@@ -806,7 +824,7 @@ async fn nobody_shares_the_way_out_of_such_a_command() {
     );
     let (_, twin) = session.run(&ask, Some(true)).await;
     assert!(twin.contains("TAKEN"), "{twin}");
-    let (code, got) = session.run_for(&["allowed.test"], &ask).await;
+    let (code, got) = session.run_alone(&["allowed.test"], &ask).await;
     assert!(code != 0 && !got.contains("TAKEN"), "{got}");
 }
 
@@ -971,4 +989,153 @@ async fn no_session_takes_the_port_that_a_left_server_knows() {
         assert!(std::time::Instant::now() < end, "the port rests for good");
         port_of(&Session::new(&["allowed.test"])).await;
     }
+}
+
+const SERVE: &str = "python3 -u -c \"import socket; s = socket.create_server(('127.0.0.1', 0)); \
+                     print(s.getsockname()[1])\nwhile True: s.accept()[0].send(b'SERVED')\"";
+
+fn ask_port(port: &str) -> String {
+    format!("python3 -c \"import socket; print(socket.create_connection(('127.0.0.1', {port}), 3).recv(9))\"")
+}
+
+/// F-0474: `npm run dev` without a network, and a test beside it that needs a host. Which hosts each of
+/// them may reach makes no difference for that.
+#[tokio::test]
+async fn commands_of_a_session_reach_each_others_servers_whatever_hosts_they_have() {
+    let session = Session::new(&["allowed.test", "other.test"]);
+    session.runner.hosts().stand_in("other.test", session.server);
+    let kinds = [None, Some(vec![]), Some(vec!["allowed.test"]), Some(vec!["other.test"])];
+    let request = |hosts: &Option<Vec<&str>>, command: &str| match hosts {
+        None => session.request(command, Some(false)),
+        Some(hosts) => session.request_for(hosts, command),
+    };
+    for serving in &kinds {
+        let mut server = session.runner.start(request(serving, SERVE)).await.unwrap();
+        let port = String::from_utf8(server.output().recv().await.unwrap().bytes).unwrap();
+        for asking in &kinds {
+            let ask = format!("{}; {CURL} http://other.test/", ask_port(port.trim()));
+            let (_, said) = session.end(session.runner.start(request(asking, &ask)).await.unwrap()).await;
+            assert!(said.contains("SERVED"), "{serving:?} {asking:?}: {said}");
+            let may = asking.as_ref().is_some_and(|hosts| hosts.contains(&"other.test"));
+            assert_eq!(said.contains("hello from other.test"), may, "{asking:?}: {said}");
+        }
+        let (code, said) = session.run_alone(&["other.test"], &ask_port(port.trim())).await;
+        assert!(code != 0 && !said.contains("SERVED"), "one with a secret: {said}");
+    }
+}
+
+/// A server could read for others what they may not see, or change for them what they may not change.
+#[tokio::test]
+async fn only_commands_that_see_the_same_files_share_a_localhost() {
+    let session = Session::new(&[]);
+    let hidden = session.project.join("hidden");
+    std::fs::write(&hidden, "KEEP").unwrap();
+    let mut server = session.start(SERVE, Some(false)).await;
+    let port = String::from_utf8(server.output().recv().await.unwrap().bytes).unwrap();
+    let ask = |change: &dyn Fn([&mut Vec<PathBuf>; 5])| {
+        let mut request = session.request(&ask_port(port.trim()), Some(false));
+        let Confinement::Sandbox { writable, read_only, unreadable, readable, unix_sockets, .. } =
+            &mut request.confinement
+        else {
+            unreachable!()
+        };
+        change([writable, read_only, unreadable, readable, unix_sockets]);
+        session.runner.start(request)
+    };
+    let (_, said) = session.end(ask(&|_| {}).await.unwrap()).await;
+    assert!(said.contains("SERVED"), "{said}");
+    for at in 0..5 {
+        let other = ask(&|places| places[at].push(hidden.clone())).await.unwrap();
+        let (code, said) = session.end(other).await;
+        assert!(code != 0 && !said.contains("SERVED"), "{at}: {said}");
+    }
+    let (_, said) =
+        session.end(ask(&|places| places[0].insert(0, places[0][0].clone())).await.unwrap()).await;
+    assert!(said.contains("SERVED"), "the same places, only named twice: {said}");
+}
+
+/// A database of the person, on a port that they said yes to.
+#[tokio::test]
+async fn one_port_of_a_program_outside_opens_for_one_command() {
+    let session = Session::new(&[]);
+    let serve = |text: &'static [u8]| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            listener.incoming().flatten().for_each(|mut caller| drop(caller.write_all(text)));
+        });
+        port
+    };
+    let (named, other) = (serve(b"NAMED"), serve(b"OTHER"));
+    let ask = |port: u16| ask_port(&port.to_string());
+    let request = |command: &str, ports: &[u16], own: bool| {
+        let mut request = session.request(command, Some(false));
+        let Confinement::Sandbox { local_ports, alone, .. } = &mut request.confinement else {
+            unreachable!()
+        };
+        (*local_ports, *alone) = (ports.to_vec(), own);
+        request
+    };
+    let run = async |command: &str, ports: &[u16], own: bool| {
+        session.end(session.runner.start(request(command, ports, own)).await.unwrap()).await.1
+    };
+    assert!(!run(&ask(named), &[], false).await.contains("NAMED"), "nobody said yes");
+    for own in [false, true] {
+        let said = run(&format!("{}; {}", ask(named), ask(other)), &[named], own).await;
+        assert!(said.contains("NAMED") && !said.contains("OTHER"), "{said}");
+    }
+    // Others of the session run beside it, before it and after it.
+    let wait = format!("echo up; read go; {}", ask(named));
+    let mut earlier = session.start(&wait, Some(false)).await;
+    earlier.output().recv().await.unwrap();
+    let mut goes_on =
+        session.runner.start(request(&format!("{}; read end", ask(named)), &[named], false)).await.unwrap();
+    let said = goes_on.output().recv().await.unwrap().bytes;
+    assert!(String::from_utf8_lossy(&said).contains("NAMED"));
+    earlier.write(b"\n").await.unwrap();
+    let (_, said) = session.end(earlier).await;
+    assert!(!said.contains("NAMED"), "{said}");
+    assert!(!run(&ask(named), &[], false).await.contains("NAMED"));
+    let two = run(&ask(named), &[named], false).await;
+    assert!(two.contains("NAMED"), "two may use it at once: {two}");
+    drop(goes_on);
+    assert!(!run(&ask(named), &[], false).await.contains("NAMED"));
+}
+
+/// Before anybody is asked: a server of the session needs no yes.
+#[tokio::test]
+async fn who_listens_on_a_port_is_known_before_a_command_runs() {
+    let session = Session::new(&[]);
+    let walls = |alone: bool| {
+        let mut request = session.request("", Some(false));
+        let Confinement::Sandbox { alone: own, .. } = &mut request.confinement else { unreachable!() };
+        *own = alone;
+        request.confinement
+    };
+    let who = |port: u16| session.runner.listener(port, &walls(false));
+    let outside = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = outside.local_addr().unwrap().port();
+    assert_eq!(who(port), Listener::Outside);
+    drop(outside);
+    assert_eq!(who(port), Listener::Nobody);
+
+    let mut server = session.start(SERVE, Some(false)).await;
+    let port =
+        String::from_utf8(server.output().recv().await.unwrap().bytes).unwrap().trim().parse().unwrap();
+    assert_eq!(who(port), Listener::Inside);
+    assert_ne!(session.runner.listener(port, &walls(true)), Listener::Inside, "one with a secret");
+    let start = std::time::Instant::now();
+    (0..20).for_each(|_| assert_eq!(who(port), Listener::Inside));
+    assert!(start.elapsed() < Duration::from_millis(400), "{:?} for 20 questions", start.elapsed());
+
+    // It goes before a program outside, and the reason is told.
+    let mut request = session.request("true", Some(false));
+    let Confinement::Sandbox { local_ports, .. } = &mut request.confinement else { unreachable!() };
+    *local_ports = vec![port];
+    if cfg!(target_os = "linux") {
+        let why = session.runner.start(request).await.err().unwrap().to_string();
+        assert!(why.contains("taken in the sandbox by a server that this session started"), "{why}");
+    }
+    server.stop(Duration::from_millis(100)).await.unwrap();
+    assert_eq!(who(port), Listener::Nobody);
 }
