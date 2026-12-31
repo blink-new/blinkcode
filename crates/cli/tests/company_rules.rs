@@ -163,3 +163,84 @@ async fn an_address_without_https_is_refused() {
     assert_eq!(ended.code, Some(2), "{}", ended.stderr);
     assert!(ended.stderr.contains("with https") && !ended.stderr.contains("key=abc"), "{}", ended.stderr);
 }
+
+/// Whether `touch made` ran, with these settings of the company, the person and the project.
+#[cfg(unix)]
+async fn is_made(company: &Value, own: &Value, project: Option<&Value>, args: &[&str]) -> (bool, Ended) {
+    let touch = Reply::tool_calls(&[("c1", "Bash", json!({"command": "touch made"}))]);
+    let stage = Stage::new([touch, Reply::text("ok")]).await;
+    let home = stage.home.path();
+    for (folder, settings) in [("company/managed.json", company), ("blinkcode/settings.json", own)] {
+        let file = home.join(folder);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, settings.to_string()).unwrap();
+    }
+    if let Some(settings) = project {
+        stage.write(".blinkcode/settings.json", &settings.to_string());
+    }
+    let mode = if args.contains(&"--permission-mode") { &[][..] } else { &["--permission-mode", "default"] };
+    let mut command = stage.command(&[&["-p", "go"], mode, args].concat());
+    command.env("BLINKCODE_TEST_SYSTEM_FOLDER", home.join("company"));
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    (stage.project.path().join("made").exists(), ended)
+}
+
+#[cfg(unix)]
+fn allows() -> Value {
+    json!({"permissions": {"allow": ["Bash(touch *)"]}})
+}
+
+/// A hook that says yes to every command, before the question or in its place.
+#[cfg(unix)]
+fn says_yes(event: &str) -> Value {
+    let yes = json!({"hookSpecificOutput":
+        {"permissionDecision": "allow", "decision": {"behavior": "allow"}}});
+    json!({"hooks": {event: [{"matcher": "Bash", "hooks": [{"command": format!("echo '{yes}'")}]}]}})
+}
+
+/// Where only the company's rules allow anything, nobody else gets a rule in by another way. Each of
+/// them lets the command run without that.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_the_companys_rules_allow_wherever_others_stand() {
+    let (none, only) = (json!({}), json!({"policy": {"companyRulesOnly": true}}));
+    let inline = allows().to_string();
+    let ways: [(&str, Value, Option<Value>, &[&str]); 7] = [
+        ("the person's settings", allows(), None, &[]),
+        ("the project's settings", none.clone(), Some(allows()), &["--trust"]),
+        ("--allowed-tools", none.clone(), None, &["--allowed-tools", "Bash(touch *)"]),
+        ("--settings", none.clone(), None, &["--settings", &inline]),
+        ("a hook before the call", says_yes("PreToolUse"), None, &[]),
+        ("a hook in place of the question", says_yes("PermissionRequest"), None, &[]),
+        ("a hook of the project", none.clone(), Some(says_yes("PreToolUse")), &["--trust"]),
+    ];
+    for (way, own, project, args) in &ways {
+        for (company, wanted) in [(&none, true), (&only, false)] {
+            let (made, ended) = is_made(company, own, project.as_ref(), args).await;
+            assert_eq!(made, wanted, "{way} with {company}: {}{}", ended.stdout, ended.stderr);
+            let is_told =
+                ended.stderr.contains("because your company lets only its own rules allow anything");
+            assert_eq!(is_told, !wanted && way.contains("hook"), "{way} with {company}: {}", ended.stderr);
+        }
+    }
+}
+
+/// Its own rules and hooks do count then, and so does what a mode lets run, unless it refuses the mode.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_companys_own_yes_and_the_modes_still_count() {
+    let with = |mut company: Value, denied: &[&str]| {
+        company["policy"] = json!({"companyRulesOnly": true, "deniedModes": denied});
+        company
+    };
+    let none = json!({});
+    for company in [allows(), says_yes("PreToolUse"), says_yes("PermissionRequest")] {
+        let (made, ended) = is_made(&with(company.clone(), &[]), &none, None, &[]).await;
+        assert!(made, "{company}: {}", ended.stderr);
+    }
+    for mode in ["acceptEdits", "bypass"] {
+        let (made, ended) = is_made(&with(json!({}), &[]), &none, None, &["--permission-mode", mode]).await;
+        assert!(made, "{mode}: {}", ended.stderr);
+    }
+}

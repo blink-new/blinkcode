@@ -1298,7 +1298,7 @@
         },
         "companyRulesOnly": {
           "type": "boolean",
-          "description": "Only the company's permission rules may allow something. Only for the company's managed.json."
+          "description": "Only the company's permission rules may allow something. Other people's rules, \"don't ask again\" and the yes of a hook that isn't the company's don't count. What a mode or the sandbox lets run without a question still does: `deniedModes` and `sandboxRequired` are for those. Only for the company's managed.json."
         },
         "companyHooksOnly": {
           "type": "boolean",
