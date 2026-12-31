@@ -18,7 +18,11 @@ use blinkcode_protocol::Masker;
 use blinkcode_update::{How, Name, Reach, install_method, this_version};
 use serde_json::json;
 
-use crate::{exit::Exit, out};
+use crate::{
+    exit::Exit,
+    out,
+    session::{self, company},
+};
 
 /// A proxy that is there answers at once.
 const PROXY_TIME: Duration = Duration::from_secs(5);
@@ -229,8 +233,17 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     if config.problems().is_empty() && rules.problems().is_empty() {
         found.add("settings", State::Good, "every file can be read");
     }
-    for source in config.policy().sources() {
-        found.add("company", State::Note, format!("Rules of your company count: {}", source.name));
+    for rules in config.company_rules() {
+        found.add("company", State::Note, format!("{}: {}", rules.source, rules.says.join("; ")));
+    }
+    if let Err(refused) = company::may_start(&config) {
+        found.add("company", State::Problem, refused);
+    }
+    for text in company::not_applied(&config) {
+        found.add("settings", State::Problem, text);
+    }
+    if !config.spending_limits().is_empty() {
+        found.add("spending", State::Good, session::spent_in_words(&config));
     }
     if !config.held_back().is_empty() {
         let names: Vec<_> =

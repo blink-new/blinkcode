@@ -30,8 +30,6 @@ use crate::{
 
 /// Calls that only read run side by side, up to this many.
 const SIDE_BY_SIDE: usize = 10;
-/// How long an interrupted tool may take to clean up and say what it had done.
-const GRACE: Duration = Duration::from_secs(2);
 /// A last line of defence. Tools limit their results far below this and say where the rest is.
 const LONGEST_RESULT: usize = 400_000;
 
@@ -255,11 +253,13 @@ impl AgentHost {
             Confinement::None => true,
             Confinement::Sandbox { writable, .. } => !writable.is_empty(),
         };
-        if !matches!(access, Access::Execute { .. }) || !writes || self.is_apart() {
+        let Access::Execute { command, .. } = access else { return None };
+        if !writes || self.is_apart() {
             return None;
         }
-        let (files, agent, id) = (Arc::clone(&self.shared.parts.files), self.id.clone(), id.to_owned());
-        spawn_blocking(move || files.watch(agent.as_deref(), &id)).await.ok().flatten()
+        let (files, agent) = (Arc::clone(&self.shared.parts.files), self.id.clone());
+        let (id, command) = (id.to_owned(), command.clone());
+        spawn_blocking(move || files.watch(agent.as_deref(), &id, &command)).await.ok().flatten()
     }
 
     /// Keeps what a call proves or changes, for the receipt.
@@ -430,7 +430,7 @@ impl AgentHost {
         tokio::pin!(run);
         let out_of_time = async {
             cancel.cancelled().await;
-            tokio::time::sleep(GRACE).await;
+            tokio::time::sleep(ready.tool.time_to_stop()).await;
         };
         tokio::pin!(out_of_time);
         let outcome = loop {

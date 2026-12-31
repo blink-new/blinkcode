@@ -224,6 +224,9 @@ impl App {
             return true;
         }
         let is_reading_question = !self.questions.is_empty() && !key.shift;
+        if matches!(self.panel, Some(Panel { what: What::Takeover(_, Some(_)), .. })) {
+            return false;
+        }
         match key.code {
             Code::PageUp if !is_reading_question => self.transcript.scroll(-page),
             Code::PageDown if !is_reading_question => self.transcript.scroll(page),
@@ -236,14 +239,21 @@ impl App {
         true
     }
 
+    fn scroll_with_wheel(&mut self, by: isize) {
+        match &mut self.panel {
+            Some(Panel { what: What::Takeover(_, Some(shown)), .. }) => shown.scroll(by),
+            _ => self.transcript.scroll(by),
+        }
+    }
+
     fn mouse(&mut self, mouse: Mouse) {
         let only_focused = self.focused_at.is_some_and(|at| self.now.saturating_sub(at) < CLICK_MS);
         self.hover(mouse);
         match mouse.kind {
             MouseKind::Move => {}
             MouseKind::Press if !only_focused && self.click(mouse) => {}
-            MouseKind::WheelUp => self.transcript.scroll(-WHEEL),
-            MouseKind::WheelDown => self.transcript.scroll(WHEEL),
+            MouseKind::WheelUp => self.scroll_with_wheel(-WHEEL),
+            MouseKind::WheelDown => self.scroll_with_wheel(WHEEL),
             MouseKind::Press if !only_focused && !self.questions.is_empty() => {
                 self.press_on_text(mouse);
             }
@@ -1129,7 +1139,7 @@ impl App {
 
     /// Undo and trust stand where the prompt is.
     fn panel_covers_prompt(&self) -> bool {
-        self.panel.as_ref().is_some_and(|panel| !matches!(panel.what, What::Takeover(_)))
+        self.panel.as_ref().is_some_and(|panel| !matches!(panel.what, What::Takeover(..)))
     }
 
     /// Whoever goes on typing wants the prompt, so what stands in its place goes away.
@@ -1155,9 +1165,27 @@ impl App {
         let is_no = key.code == Code::Escape && !key.repeat && covers;
         let counts = is_no || self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
         let Some(panel) = &mut self.panel else { return };
+        if let What::Takeover(_, shown @ Some(_)) = &mut panel.what {
+            match key.code {
+                Code::Up => shown.iter_mut().for_each(|shown| shown.scroll(-1)),
+                Code::Down | Code::Enter => shown.iter_mut().for_each(|shown| shown.scroll(1)),
+                Code::PageUp => shown.iter_mut().for_each(|shown| shown.scroll(-20)),
+                Code::PageDown | Code::Char(' ') => shown.iter_mut().for_each(|shown| shown.scroll(20)),
+                Code::Home => shown.iter_mut().for_each(|shown| shown.scroll(isize::MIN)),
+                Code::End => shown.iter_mut().for_each(|shown| shown.scroll(isize::MAX)),
+                Code::Escape | Code::Char('v' | 'q') => {
+                    // The card has to be seen again before it takes an answer.
+                    if let Some(Panel { what: What::Takeover(offer, _), .. }) = self.panel.take() {
+                        self.open(What::Takeover(offer, None));
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {
-            What::Takeover(_) | What::Undo(_) => (count - 1, false),
+            What::Takeover(..) | What::Undo(_) => (count - 1, false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
         };
@@ -1167,6 +1195,7 @@ impl App {
             Code::Enter => Some(panel.selected),
             Code::Escape => Some(leaves),
             Code::Char('y') if trusts => Some(1),
+            Code::Char('v') if matches!(panel.what, What::Takeover(..)) => Some(1),
             Code::Char(digit @ '1'..='9') => Some(digit as usize - '1' as usize).filter(|at| *at < count),
             _ => None,
         };
@@ -1191,10 +1220,13 @@ impl App {
         self.asked_with_u = false;
         let Some(Panel { what, .. }) = self.panel.take() else { return };
         match (what, choice) {
-            (What::Takeover(offer), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
-            // The full view of what would be sent comes with the transcript of the other agent.
-            (What::Takeover(offer), 1) => self.open(What::Takeover(offer)),
-            (What::Takeover(_), _) => {}
+            (What::Takeover(offer, _), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
+            // The card stays until the answer covers it.
+            (What::Takeover(offer, _), 1) => {
+                self.commands.push(Command::ShowTakeover { id: offer.id.clone() });
+                self.open(What::Takeover(offer, None));
+            }
+            (What::Takeover(offer, _), _) => self.commands.push(Command::DeclineTakeover { id: offer.id }),
             (What::Trust(question), choice) => match question.choose(choice) {
                 trust::Outcome::Next(question) => self.open(What::Trust(question)),
                 trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),

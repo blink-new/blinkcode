@@ -6,6 +6,8 @@
 
 use std::fmt::Write;
 
+use blinkcode_protocol::{Message, Part, Role};
+
 const PROMPT: &str = include_str!("prompt.md");
 
 /// The parts of a system prompt.
@@ -49,9 +51,19 @@ pub struct Opening {
     pub more: Vec<String>,
 }
 
+/// How every opening begins, which is how it is found again.
+const START: &str = "<environment>\n";
+
 impl Opening {
+    /// Whether the model of this conversation has read an opening. One that was held in another
+    /// program has none.
+    pub fn is_in(messages: &[Message]) -> bool {
+        let is_opening = |part: &Part| matches!(part, Part::Text { text } if text.starts_with(START));
+        messages.iter().any(|message| message.role == Role::User && message.parts.iter().any(is_opening))
+    }
+
     pub fn text(&self) -> String {
-        let mut text = String::from("<environment>\n");
+        let mut text = String::from(START);
         let mut line = |name: &str, value: &str| {
             if !value.trim().is_empty() {
                 writeln!(text, "{name}: {}", value.trim()).ok();

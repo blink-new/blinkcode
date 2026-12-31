@@ -40,6 +40,4 @@ pub use service::Account;
 pub use sign_in::{KeyLife, PasteError, PasteField, Place, SignIn, SignInError, SignInKind, SignedIn};
 pub use standing::{Credits, Dollars, KeyInfo, NextStep, PlanCredits, Standing, WaitFor, Workspace};
 
-/// Variables that hold a Blink key. Take them out of the environment of every command that runs
-/// for the model, and of every other program we start.
-pub const SECRET_VARIABLES: [&str; 3] = ["BLINK_API_KEY", "BLINK_PROJECT_KEY", "BLINKCODE_API_KEY"];
+pub use blinkcode_config::SECRET_VARIABLES;
