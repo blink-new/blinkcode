@@ -50,8 +50,7 @@ const PROTECTED_AT_HOME: &[&str] = &[
 #[cfg(target_os = "linux")]
 pub fn missing_in(project: &Path) -> Vec<&'static str> {
     let all = PROTECTED.iter().chain(&[".git"]);
-    let is_missing = |place: &Path| place.symlink_metadata().is_err() || crate::is_placeholder(place);
-    all.copied().filter(|place| is_missing(&project.join(place))).collect()
+    all.copied().filter(|place| project.join(place).symlink_metadata().is_err()).collect()
 }
 
 /// Each of those with the folder it lies in, also where a variable has moved some of them.
