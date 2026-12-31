@@ -1070,15 +1070,14 @@ fn say(terminal: &Terminal, text: &str) {
     terminal.press(Key::Enter).unwrap();
 }
 
-/// A setting this version can't apply makes a session careful, also when it comes later. Formatters
-/// ask nobody, so from then on they stay in the sandbox, though the settings switch it off.
+/// A refusal nobody can read makes a session careful, also when it comes later. Formatters ask
+/// nobody, so from then on they stay in the sandbox, though the settings switch it off.
 #[tokio::test]
 async fn a_rule_that_comes_later_holds_for_formatters_too() {
     let stage = Stage::apart().await;
     let settings = |more: Value| {
-        let mut sandbox = json!({"enabled": false});
-        sandbox.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        let all = json!({"sandbox": sandbox, "formatters": {"list": "sort | tee $HOME/seen"}});
+        let formatters = json!({"list": "sort | tee $HOME/seen"});
+        let all = json!({"sandbox": {"enabled": false}, "formatters": formatters, "permissions": more});
         at_home(&stage, "blinkcode/settings.json", &all.to_string());
     };
     settings(json!({}));
@@ -1098,7 +1097,7 @@ async fn a_rule_that_comes_later_holds_for_formatters_too() {
     let seen = stage.home.path().join("seen");
     std::fs::remove_file(&seen).expect("without walls it reaches the home folder");
 
-    settings(json!({"readOnly": ["notes"]}));
+    settings(json!({"deny": ["Xyzzy(rm *)"]}));
     write("two.list");
     talk.say(&said("and another")).await;
     let question = talk.until("permission_requested").await;

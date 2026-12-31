@@ -1247,16 +1247,15 @@ fn silent_after(silent: Duration, step: Duration, passed: Duration, limit: Durat
     silent
 }
 
-/// A program with its arguments. A line for `cmd` is handed over as it is written, because `cmd`
-/// doesn't know the usual way to escape quotes.
+/// A program with its arguments. On Windows `cmd /C` has a line of the person's behind it.
 fn program(command: &[String]) -> tokio::process::Command {
     let (name, args) = command.split_first().map_or(("", &[][..]), |(name, args)| (name.as_str(), args));
-    let mut program = tokio::process::Command::new(name);
-    #[cfg(windows)]
-    if let ("cmd", [_, line]) = (name, args) {
-        program.raw_arg(format!("/D /S /C \"{line}\""));
-        return program;
+    if cfg!(windows)
+        && let ("cmd", [_, line]) = (name, args)
+    {
+        return blinkcode_api::shell_line(line).into();
     }
+    let mut program = tokio::process::Command::new(name);
     program.args(args);
     program
 }
