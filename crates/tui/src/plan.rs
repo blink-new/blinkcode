@@ -129,8 +129,9 @@ impl Plan {
             Code::Down if self.is_writing() => drop(self.words.go_row(true)),
             Code::Down if !self.window.is_at_end() => self.window.scroll(3),
             Code::Down => self.selected += 1,
-            Code::Char(' ') if !self.is_writing() => self.window.scroll_page(true),
-            Code::Char(digit @ '1'..='9') if is_plain && !self.is_writing() => {
+            Code::Char(' ') if !key.burst && !self.is_writing() => self.window.scroll_page(true),
+            Code::Char('1'..='9') if key.repeat && !self.is_writing() => {}
+            Code::Char(digit @ '1'..='9') if key.is_alone() && !self.is_writing() => {
                 let row = digit as usize - '1' as usize;
                 if row < self.modes.len() && self.is_read() {
                     return self.approve(row);
