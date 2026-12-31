@@ -884,7 +884,10 @@ impl Agent {
                             let asked = shared.retry_now.notified();
                             self.host.emit(EventBody::Retrying {
                                 attempt: failures.count.max(1),
-                                max_attempts: failures.most(&shared.retry),
+                                max_attempts: match &error {
+                                    ModelError::Offline { .. } => 0,
+                                    _ => failures.most(&shared.retry),
+                                },
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
                                 status: error.status(),

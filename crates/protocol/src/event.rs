@@ -211,6 +211,7 @@ pub enum EventBody {
     /// far is void: the next one starts from the beginning.
     Retrying {
         attempt: u32,
+        /// 0 while the computer has no network: that counts as no attempt.
         max_attempts: u32,
         delay_ms: u64,
         reason: String,

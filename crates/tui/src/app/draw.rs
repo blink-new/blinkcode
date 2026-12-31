@@ -675,9 +675,7 @@ impl App {
         let alive = self.options.still || self.now.saturating_sub(heard) < BEAT_MS;
         put_sign(screen, place, row, if alive { signs::ALIVE } else { signs::SILENT });
 
-        // How to go on matters more than the end of a long reason.
-        let keys = if self.waits_to_retry() && place.width > 60 { 36 } else { 0 };
-        let mut line = Line::new(&text::shorten(&what, place.width - keys), ACCENT.bold());
+        let mut line = Line::new(&text::shorten(&what, place.width), ACCENT.bold());
         line.push_line(&command);
         if let Some(since) = since {
             line.push(&format!("    {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
@@ -726,8 +724,9 @@ impl App {
         if let Some(retry) = turn.retry.as_ref().filter(|retry| retry.at > self.now) {
             // Rounded up, as every countdown: at 0 it happens.
             let wait = format::elapsed((retry.at.saturating_sub(self.now) + 999).max(1_000));
-            let reason = text::exact(&retry.reason);
-            return (format!("Trying again in {wait}, {} of {}: {reason}", retry.attempt, retry.of), None);
+            let count =
+                if retry.of > 0 { format!(", {} of {}", retry.attempt, retry.of) } else { String::new() };
+            return (format!("Trying again in {wait}{count}"), None);
         }
         if turn.is_stopping {
             return ("Stopping".to_owned(), Some(turn.since));
