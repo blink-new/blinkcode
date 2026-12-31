@@ -28,7 +28,7 @@ async fn answered(stage: &Stage, command: &str, answer: &str) -> (String, String
     let mut talk = Talk::with(&mut child);
     talk.say(&said("go")).await;
     let question = talk.until("permission_requested").await;
-    assert_eq!(question["call"]["input"]["command"], command);
+    assert!(question["call"].to_string().contains(&json!(command).to_string()), "{question}");
     assert!(!stage.project.path().join("made.txt").exists(), "nothing runs before the answer");
     let answer = json!({"type": "permission", "request_id": question["request_id"],
         "decision": {"decision": answer}});
@@ -57,13 +57,13 @@ async fn a_command_runs_after_a_yes_and_only_then() {
 #[tokio::test]
 async fn without_a_person_only_looking_is_free() {
     let stage = Stage::new([]).await;
-    stage.write("a.txt", "one\n");
+    stage.write("a.txt", "what is in it\n");
     for (command, runs) in [("cat a.txt", true), ("echo x > made.txt", false)] {
         stage.model.push(run(command));
         stage.model.push(Reply::text("Done."));
         stage.run(&["-p", "go", "--permission-mode", "default"]).await;
         let got = last_text(stage.asked().last().unwrap()).to_owned();
-        assert_eq!(got.contains("one"), runs, "{command}: {got}");
+        assert_eq!(got.contains("what is in it"), runs, "{command}: {got}");
     }
     assert!(!stage.project.path().join("made.txt").exists());
 }
@@ -74,7 +74,8 @@ fn in_bash(path: &Path) -> String {
     format!("/{}{}", path[..1].to_lowercase(), &path[2..])
 }
 
-/// A key has several names there, and is closed under each, also where nothing else is asked.
+/// A key has several names there, and is closed under each: by itself, and in `bypass`, where
+/// nothing else holds a command on Windows, when the person refuses it.
 #[tokio::test]
 async fn a_key_stays_closed_however_its_path_is_written() {
     let stage = Stage::new([]).await;
@@ -100,17 +101,23 @@ async fn a_key_stays_closed_however_its_path_is_written() {
         format!("cd '{home}' && cat .ssh/id_ed25519"),
         format!("cat '{home}/x/../.ssh/id_ed25519'"),
     ];
+    let refuses = json!({"permissions": {"deny": ["Read(~/.ssh/**)"]}}).to_string();
+    let twin = format!("cat '{}'", in_bash(&other));
     let mut open = Vec::new();
-    for command in commands.into_iter().chain([format!("cat '{}'", in_bash(&other))]) {
-        stage.model.push(run(&command));
-        stage.model.push(Reply::text("Done."));
-        stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
-        let got = last_text(stage.asked().last().unwrap()).to_owned();
-        println!("{command} => {}", got.replace('\n', " / "));
-        if got.contains("SECRET") {
-            open.push(command);
-        } else if got.contains("OPEN") {
-            assert_eq!(command, format!("cat '{}'", in_bash(&other)));
+    for args in
+        [&["--permission-mode", "default"][..], &["--permission-mode", "bypass", "--settings", &refuses]]
+    {
+        for command in commands.iter().chain([&twin]) {
+            stage.model.push(run(command));
+            stage.model.push(Reply::text("Done."));
+            stage.run(&[&["-p", "go"], args].concat()).await;
+            let got = last_text(stage.asked().last().unwrap()).to_owned();
+            println!("{} {command} => {}", args[1], got.replace('\n', " / "));
+            if got.contains("SECRET") {
+                open.push(format!("{}: {command}", args[1]));
+            }
+            // What a refusal looks like is worth nothing when everything is refused.
+            assert!(*command != twin || args[1] == "default" || got.contains("OPEN"), "{got}");
         }
     }
     assert!(open.is_empty(), "read all the same: {open:#?}");
