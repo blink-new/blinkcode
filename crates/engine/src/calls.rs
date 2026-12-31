@@ -209,6 +209,10 @@ impl AgentHost {
             Ok(confinement) => context.confinement = confinement,
             Err(refusal) => return self.finish(&id, refusal, Duration::ZERO, None),
         }
+        // Whoever shares its `localhost` could send on what it is told, whatever the verdict says.
+        if let (Some(_), Confinement::Sandbox { alone, .. }) = (&secrets, &mut context.confinement) {
+            *alone = true;
+        }
         // The question may have been open for an hour, and Esc may have come with the answer.
         if cancel.is_cancelled() {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);

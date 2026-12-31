@@ -99,8 +99,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         "the package `bubblewrap` is not installed (`sudo apt install bubblewrap` or the like does it)",
     )?;
     let system = |error: io::Error| error.to_string();
-    let apart = confined.alone || confined.network && confined.hosts.has_own();
-    let net = confined.session.net(bwrap, confined.network, apart).await?;
+    let net = confined.session.net(bwrap, confined.network, confined.view.as_ref()).await?;
     if let Some(proxy) = net.proxy() {
         confined.reach_through(proxy.admit(confined.hosts.clone()).map_err(system)?);
     }

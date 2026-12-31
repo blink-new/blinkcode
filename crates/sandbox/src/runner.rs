@@ -120,7 +120,7 @@ impl CommandRunner for SandboxRunner {
 }
 
 #[cfg(unix)]
-pub(crate) use unix::Confined;
+pub(crate) use unix::{Confined, View};
 
 #[cfg(unix)]
 mod unix {
@@ -156,6 +156,17 @@ mod unix {
     /// A socket or a folder that a wall was to cover can go away while the walls are built.
     const TRIES: usize = 5;
 
+    /// Everything about files in the walls of a command. Who shares a `localhost` can hand on what it
+    /// sees and do what it is asked to, so only commands with the same view share one.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct View([std::collections::BTreeSet<PathBuf>; 5]);
+
+    impl View {
+        fn new(places: [&[PathBuf]; 5]) -> Self {
+            Self(places.map(|places| places.iter().cloned().collect()))
+        }
+    }
+
     /// All that a system needs to know to build the walls around one command.
     pub struct Confined<'a> {
         pub command: Vec<OsString>,
@@ -180,8 +191,8 @@ mod unix {
         pub network: bool,
         /// The hosts it may reach. Without a network there are none, and the names are only noted.
         pub hosts: Policy,
-        /// It shares its network with nobody.
-        pub alone: bool,
+        /// Whoever has the same shares its `localhost`. `None` shares it with nobody.
+        pub view: Option<View>,
         /// Its way through the proxy, once there is one.
         pub pass: Option<Pass>,
     }
@@ -309,11 +320,12 @@ mod unix {
             }
             // Zsh puts here-documents beside this name, which is in `/tmp` otherwise.
             variables.push(("TMPPREFIX".into(), temporary.short.join("zsh").into_os_string()));
+            let view =
+                (!*alone).then(|| View::new([writable, read_only, unreadable, readable, unix_sockets]));
             // Whoever listens at a socket outside can send things on, and Docker anything.
             let none = std::collections::BTreeSet::new();
-            let is_for_one = *alone || *network && only_hosts.is_some();
-            let grants = if is_for_one { &none } else { &self.session.options.grants };
-            let unix_sockets = if is_for_one { &[][..] } else { unix_sockets };
+            let grants = if *alone { &none } else { &self.session.options.grants };
+            let unix_sockets = if *alone { &[][..] } else { unix_sockets };
             let mut sockets = Vec::new();
             if grants.contains(&Grant::Docker) {
                 sockets.push(real(Path::new("/var/run/docker.sock")));
@@ -372,7 +384,7 @@ mod unix {
                     session: &self.session.here,
                     network: *network,
                     hosts: own.clone(),
-                    alone: *alone,
+                    view: view.clone(),
                     pass: None,
                 };
                 let (launch, setup) = system::launch(&mut confined).await?;

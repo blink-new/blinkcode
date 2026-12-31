@@ -85,6 +85,7 @@ impl Policy {
     }
 
     /// Whether it has hosts of its own.
+    #[cfg(target_os = "macos")]
     pub fn has_own(&self) -> bool {
         self.only.is_some()
     }

@@ -18,17 +18,19 @@ use tokio::{io::AsyncReadExt, net::unix::pipe, time::timeout};
 
 use crate::{
     proxy::Proxy,
+    runner::View,
     spawn::{self, Launch, STATUS},
 };
 
 const LONGEST_SETUP: Duration = Duration::from_secs(30);
 
-/// Commands that may use the network are in another namespace than those that may not.
+/// The networks of a session, each for the commands with one view of the files. What a command may reach
+/// from there hangs on its password at the proxy.
 #[derive(Debug, Default)]
-pub struct Session {
-    closed: tokio::sync::Mutex<Option<Arc<Net>>>,
-    open: tokio::sync::Mutex<Option<Arc<Net>>>,
-}
+pub struct Session(tokio::sync::Mutex<Vec<(View, Arc<Net>)>>);
+
+/// That nobody uses at the moment. The next command with that view starts a little faster with it.
+const MOST_IDLE: usize = 4;
 
 #[derive(Debug)]
 pub struct Net {
@@ -39,18 +41,26 @@ pub struct Net {
 }
 
 impl Session {
-    /// `open`: for a command that may use the network. `apart`: for one that shares it with nobody. Then
-    /// nobody finds a server of it, and it finds none. The network goes with it.
-    pub async fn net(&self, bwrap: &str, open: bool, apart: bool) -> Result<Arc<Net>, String> {
-        if apart {
-            return Net::new(bwrap, open).await.map(Arc::new);
-        }
-        let mut place = if open { &self.open } else { &self.closed }.lock().await;
-        if let Some(net) = &*place {
+    /// `open`: for a command that may use the network. Without a view it shares it with nobody: nobody
+    /// finds a server of it, and it finds none. The network goes with it.
+    pub async fn net(&self, bwrap: &str, open: bool, view: Option<&View>) -> Result<Arc<Net>, String> {
+        let Some(view) = view else { return Net::new(bwrap, open).await.map(Arc::new) };
+        let mut all = self.0.lock().await;
+        let fits = |(own, net): &&(View, Arc<Net>)| own == view && (net.proxy.is_some() || !open);
+        if let Some((_, net)) = all.iter().find(fits) {
             return Ok(Arc::clone(net));
         }
         let net = Arc::new(Net::new(bwrap, open).await?);
-        Ok(Arc::clone(place.insert(net)))
+        let mut idle = 0;
+        // From the newest on.
+        for at in (0..all.len()).rev() {
+            idle += usize::from(Arc::strong_count(&all[at].1) == 1);
+            if idle >= MOST_IDLE && Arc::strong_count(&all[at].1) == 1 {
+                all.remove(at);
+            }
+        }
+        all.push((view.clone(), Arc::clone(&net)));
+        Ok(net)
     }
 }
 
