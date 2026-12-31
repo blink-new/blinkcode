@@ -38,7 +38,8 @@ pub fn next(swarm: &Swarm) -> Next {
     };
     let mut writers = (swarm.plan.writers as usize).saturating_sub(working(true));
     let mut readers = (swarm.plan.readers as usize).saturating_sub(working(false));
-    let is_spent = swarm.usd >= swarm.plan.budget_usd * LAST_START;
+    // A billionth of a dollar less counts as well: 80% of $3.00 is not exactly $2.40 in here.
+    let is_spent = swarm.usd + 1e-9 >= swarm.plan.budget_usd * LAST_START;
     let weight = weights(swarm);
     let mut ready: Vec<Start> = Vec::new();
     let mut held_by_money = 0;
@@ -235,17 +236,17 @@ mod tests {
         assert_eq!(names(&run), ["b"]);
     }
 
-    /// What ran when the program was killed starts again; what landed never does.
+    /// Who was resting when the money ran low goes on, because the work is begun.
     #[test]
-    fn going_on_repeats_nothing_that_landed() {
+    fn a_worker_that_rests_is_no_new_start() {
         let mut run = swarm(vec![task("a", &[]), task("b", &[]), task("c", &[])], 4);
-        for name in ["a", "b", "c"] {
+        for name in ["a", "b"] {
             begin(&mut run, name, Attempt::First);
         }
         land(&mut run, "a");
-        feed(&mut run, SwarmStep::TaskChecking { task: "b".into() });
-        feed(&mut run, SwarmStep::WentOn { budget_usd: 1.0 });
-        assert_eq!(names(&run), ["b", "c"]);
+        feed(&mut run, SwarmStep::TaskRested { task: "b".into() });
+        run.as_mut().unwrap().usd = 0.9;
+        assert_eq!(started(&run), [("b".to_owned(), Attempt::First)], "and what landed never runs again");
         assert_eq!(run.unwrap().phase, SwarmPhase::Running);
     }
 }

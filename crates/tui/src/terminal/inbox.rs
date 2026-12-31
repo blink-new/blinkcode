@@ -19,6 +19,7 @@ use crate::{
     commands::{Choice, CustomCommand},
     history::Earlier,
     own_theme::ThemeFile,
+    payer::Help,
     servers::Server,
     trust::{HeldBack, Trusted},
 };
@@ -81,6 +82,13 @@ pub enum Message {
     /// Do walls hold the commands of the agent?
     Sandbox(bool),
     PullRequest(Option<PullRequest>),
+    /// What helps after a turn that nobody pays for.
+    Help(Option<Help>),
+    /// The same, found before anybody asked.
+    Trouble(Help),
+    LookedAgain(Option<Help>),
+    /// There is money, or the reason why nobody looks for it any more.
+    Money(Result<(), String>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
     Copied {
@@ -198,6 +206,11 @@ impl Inbox {
     /// Whether commands run inside a sandbox in this session.
     pub fn sandbox(&self, holds: bool) {
         self.system(Message::Sandbox(holds));
+    }
+
+    /// Nothing will answer in this session, and this is why and what helps.
+    pub fn trouble(&self, help: Help) {
+        self.system(Message::Trouble(help));
     }
 
     pub fn lines(&self, together: Vec<String>) {

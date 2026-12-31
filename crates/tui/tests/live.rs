@@ -385,6 +385,85 @@ fn a_question_is_answered_only_after_a_quiet_moment() {
     assert_eq!(played.commands(1).len(), 1, "the second question took no early key");
 }
 
+/// A terminal that says that the window is in front whenever it is asked for focus reports.
+mod told_of_focus {
+    use std::{cell::Cell, time::Instant};
+
+    use super::*;
+
+    #[cfg(unix)]
+    const COLOR_QUESTION: &str = "\x1b]11;?";
+    const FOCUS_REPORTS: &str = "\x1b[?1004h";
+
+    /// What was written until nothing more came for this long. Panics when it never ends.
+    fn once_quiet(terminal: &Terminal, for_so_long: Duration) -> String {
+        let begun = Instant::now();
+        let last = Cell::new((terminal.raw_output().len(), begun));
+        let is_quiet = |_: &str| {
+            let length = terminal.raw_output().len();
+            if length != last.get().0 {
+                last.set((length, Instant::now()));
+            }
+            assert!(begun.elapsed() < Duration::from_secs(15), "it writes without end");
+            last.get().1.elapsed() >= for_so_long
+        };
+        terminal.wait_until("a terminal in which nothing happens", is_quiet).unwrap();
+        raw(terminal)
+    }
+
+    /// TUI-351
+    #[test]
+    fn nothing_is_written_while_nothing_happens() {
+        let played = play("first-start", &[], light().telling_focus());
+        played.terminal.wait_until("an empty prompt", is_idle).unwrap();
+        let written = once_quiet(&played.terminal, Duration::from_secs(2));
+        let asked = written.matches(FOCUS_REPORTS).count();
+        // The console of Windows stands in between, and asks for them once itself.
+        let most = if cfg!(windows) { 2 } else { 1 };
+        assert!((1..=most).contains(&asked), "asked for once, at the start, and not {asked} times");
+    }
+
+    /// TUI-351, TUI-259
+    #[test]
+    fn a_question_takes_enter_and_a_number() {
+        let played = play("permission", &[], light().telling_focus());
+        let terminal = &played.terminal;
+        terminal.wait_for("Run this outside the sandbox?").unwrap();
+        terminal.wait_for("enter").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        assert_eq!(played.commands(1)[0]["request_id"], "p1");
+        terminal.wait_for("npm ci").unwrap();
+        terminal.wait_for("enter").unwrap();
+        terminal.type_text("1").unwrap();
+        assert_ne!(played.commands(2)[1]["request_id"], "p1");
+    }
+
+    /// TUI-351, TUI-207. The console of Windows stands between the program and the terminal of the test, and
+    /// doesn't hand on the question for the color.
+    #[cfg(unix)]
+    #[test]
+    fn a_window_that_comes_back_is_asked_once() {
+        let played = play("first-start", &[], light().telling_focus());
+        played.terminal.wait_until("an empty prompt", is_idle).unwrap();
+        let before = once_quiet(&played.terminal, Duration::from_secs(1));
+        played.terminal.send(b"\x1b[O\x1b[I").unwrap();
+        let asked_again = |_: &str| raw(&played.terminal).len() > before.len();
+        played.terminal.wait_until("the modes to be set again", asked_again).unwrap();
+        let after = once_quiet(&played.terminal, Duration::from_secs(1));
+        let new = &after[before.len()..];
+        assert_eq!(new.matches(COLOR_QUESTION).count(), 1, "the theme may have changed: {new:?}");
+        assert_eq!(new.matches("\x1b[=7;1u").count(), 1, "the keyboard mode may be gone: {new:?}");
+        // It said so itself, so its reports are on.
+        assert_eq!(new.matches(FOCUS_REPORTS).count(), 0, "{new:?}");
+        // The same report once more is no news.
+        played.terminal.send(b"\x1b[I").unwrap();
+        played.terminal.type_text("x").unwrap();
+        played.terminal.wait_for_marked("x").unwrap();
+        let end = once_quiet(&played.terminal, Duration::from_secs(1));
+        assert_eq!(end[after.len()..].matches(COLOR_QUESTION).count(), 0);
+    }
+}
+
 /// TUI-100, TUI-101, TUI-108
 #[test]
 fn any_size_ends_in_the_same_screen_as_a_fresh_start() {

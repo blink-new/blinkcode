@@ -102,6 +102,13 @@ impl Answers {
         self
     }
 
+    /// Says that the window is in front as often as a program asks for focus reports, as Ghostty does,
+    /// and tmux.
+    #[must_use]
+    pub fn telling_focus(self) -> Self {
+        self.also("\x1b[?1004h", "\x1b[I")
+    }
+
     /// Every answer comes this much later.
     #[must_use]
     pub fn after(self, delay: Duration) -> Self {

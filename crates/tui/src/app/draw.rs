@@ -94,15 +94,25 @@ impl App {
         let count = self.panel.as_ref().map_or(0, |panel| panel.what.count());
         let height = bottom.saturating_sub(4);
         let armed = self.panel_is_armed();
+        let asks = |screen: &mut Screen, rows, selected| {
+            let top = frame::card(screen, place, bottom, rows, (selected, count));
+            put_sign(screen, place, top, signs::QUESTION);
+            top
+        };
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => return self.draw_asked(screen, place, bottom),
             Some(Panel { what: What::Undo(plan), selected, .. }) => {
                 let rows = undo::rows(plan, *selected, armed, place.width, height);
-                frame::card(screen, place, bottom, rows, (*selected, count))
+                asks(screen, rows, *selected)
             }
             Some(Panel { what: What::Trust(question), selected, .. }) => {
                 let rows = question.rows(*selected, armed, place.width, height);
-                frame::card(screen, place, bottom, rows, (*selected, count))
+                asks(screen, rows, *selected)
+            }
+            Some(Panel { what: What::Payer(question), selected, .. }) => {
+                let (mut rows, mark) = question.rows(*selected, armed, place.width);
+                choices::end(&mut rows, choices::keys("choose", "leave it", armed, place.width), height);
+                asks(screen, (rows, mark), *selected)
             }
             Some(Panel { what: What::Server(server, scroll), selected, .. }) => {
                 let rows = server.rows(*selected, *scroll, armed, place.width, height);
@@ -117,11 +127,12 @@ impl App {
             bottom = self.draw_queue(screen, place, bottom.saturating_sub(1));
         }
         bottom = self.draw_steps(screen, place, bottom);
+        bottom = self.draw_waiting(screen, place, bottom);
         bottom = self.draw_now(screen, place, bottom);
         let first = self.draw_header(screen, place);
         self.draw_transcript(screen, place, first, bottom);
         self.draw_request(screen, place, first);
-        if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_), .. })) {
+        if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_), .. })) {
             screen.fade(bottom);
         }
         self.draw_menu(screen, place, above, above..above);
@@ -135,7 +146,8 @@ impl App {
             && self.reading.is_none()
             && self.shown_agent.is_none()
             && self.turn.is_none()
-            && self.queue.is_empty();
+            && self.queue.is_empty()
+            && self.waits_for_money().is_none();
         if self.is_inline || !is_quiet || floor < START || !self.transcript.has_not_begun() {
             return false;
         }
@@ -646,6 +658,23 @@ impl App {
             screen.areas.push(Area::new(row, from..end, Hit::Key(key)));
         }
         row
+    }
+
+    /// Somebody pays on a page, and the prompt goes out by itself after that.
+    fn draw_waiting(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let air = usize::from(screen.rows() >= LOW);
+        let Some(row) = bottom.checked_sub(1 + air).filter(|row| *row > 2) else { return bottom };
+        let Some((left, page)) = self.waits_for_money() else { return bottom };
+        put_sign(screen, place, row, signs::ALIVE);
+        let end = screen.put_line(place.left, row, place.right, &payer::waiting(left));
+        if end + 21 <= place.right {
+            let after = screen.put(end + 4, row, place.right, "esc", ACCENT.bold());
+            screen.put(after, row, place.right, " stops waiting", SOFT);
+            screen.areas.push(Area::new(row, end + 4..after + 14, Hit::Key(Code::Escape.into())));
+        }
+        let page = Line::new(&text::shorten(page, place.width), TEXT.underline());
+        screen.put_line(place.left, row - 1, place.right, &page);
+        row - 1
     }
 
     fn doing(&self, turn: &Turn) -> (String, Option<u64>) {

@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -108,6 +111,7 @@ struct Inner {
     /// Whose key pays now, when the program gave us the value itself. No other place keeps it, so
     /// after a change the old one is gone.
     signed_in: Mutex<Option<SignedIn>>,
+    is_signed_out: AtomicBool,
     /// A key a program gave us, and when.
     command_key: tokio::sync::Mutex<Option<(Secret, Instant)>>,
     /// Headers a program gave us, and when.
@@ -171,6 +175,7 @@ impl Client {
             catalog,
             learned: Mutex::default(),
             signed_in: Mutex::new(signed_in),
+            is_signed_out: AtomicBool::default(),
             command_key: tokio::sync::Mutex::default(),
             headers: Mutex::default(),
             headers_asked: tokio::sync::Mutex::default(),
@@ -218,6 +223,18 @@ impl Client {
     /// with the key it has. `account` is who pays, when that is known.
     pub fn sign_in(&self, key: Secret, account: Option<String>) {
         *self.signed_in() = Some(SignedIn { key, account });
+        self.0.is_signed_out.store(false, Ordering::SeqCst);
+    }
+
+    /// From now on no request goes out, from no clone of this client, until somebody signs in.
+    pub fn sign_out(&self) {
+        self.0.is_signed_out.store(true, Ordering::SeqCst);
+        *self.signed_in() = None;
+    }
+
+    /// The key that pays now, for another service of the same account.
+    pub fn signed_in_key(&self) -> Option<Secret> {
+        self.signed_in().as_ref().map(|now| now.key.clone())
     }
 
     fn signed_in(&self) -> MutexGuard<'_, Option<SignedIn>> {
@@ -445,6 +462,9 @@ impl Client {
             return Ok(Some(now.key.clone()));
         }
         let endpoint = &self.0.endpoint;
+        if self.0.is_signed_out.load(Ordering::SeqCst) {
+            return Err(ModelError::SignIn { message: format!("You signed out of {}.", endpoint.title()) });
+        }
         match &endpoint.key {
             // A value is in `signed_in`.
             Key::None | Key::Value(_) => Ok(None),

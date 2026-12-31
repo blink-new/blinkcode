@@ -1,0 +1,407 @@
+//! Every state in which somebody can start, by a person at a real terminal: none of them may end in
+//! words without a next step.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use blinkcode_testkit::look::is_idle;
+use blinkcode_testkit::{FakeModel, Key, Reply, Terminal};
+use serde_json::{Value, json};
+use support::{person::*, *};
+
+const DEAD: &str = "blnk_ak_DEADDEADDEADDEADDEADDEADDEAD";
+const NEW: &str = "blnk_ak_NEWNEWNEWNEWNEWNEWNEWNEWNEW";
+const ENDED: &str = "The sign-in saved on this computer no longer works.";
+const NOBODY: (&str, &str) = ("BLINK_API_KEY", "");
+const OVER_SSH: (&str, &str) = ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22");
+/// Nothing listens there, also when the computer of the test has a model of its own.
+const NO_LOCAL: (&str, &str) = ("OLLAMA_HOST", "http://127.0.0.1:9");
+
+/// What the `blink` command, or an earlier sign-in, left on this computer.
+fn save(stage: &Stage, key: &str) {
+    let folder = stage.home.path().join(".config/blink");
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = format!("[default]\napi_key = \"{key}\"\nworkspace_id = \"wsp_1\"\n");
+    std::fs::write(folder.join("config.toml"), text).unwrap();
+}
+
+fn saved(stage: &Stage) -> String {
+    std::fs::read_to_string(stage.home.path().join(".config/blink/config.toml")).unwrap()
+}
+
+/// The service takes no key at all.
+fn refuse_all(stage: &Stage) {
+    for path in ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/usage/summary"] {
+        stage.model.route(path, refusal(401, "invalid_api_key"));
+    }
+}
+
+fn refusal(status: u16, code: &str) -> Reply {
+    Reply::error(status, json!({"error": {"code": code, "message": "No."}}))
+}
+
+fn take_all(stage: &Stage) {
+    let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
+    route("/api/v1/ai/key", json!({"data": {"plan": "pro", "is_free_tier": false}}));
+    route("/api/v1/ai/credits", json!({"data": {"remaining": 20.0, "plan_credits": 0}}));
+    route("/api/usage/summary", json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}}));
+    let new =
+        json!({"key": NEW, "workspace_id": "wsp_1", "workspace_name": "Acme", "email": "a@example.com"});
+    route("/api/auth/cli-token", new);
+}
+
+/// The person comes back from the browser of another computer.
+fn finish_in_browser(terminal: &Terminal) {
+    terminal.wait_for("Paste here").unwrap();
+    let screen: String = terminal.screen().split_whitespace().collect();
+    let value = |name: &str| {
+        let start = screen.find(&format!("{name}=")).unwrap() + name.len() + 1;
+        screen[start..].split('&').next().unwrap().to_owned()
+    };
+    let (port, state) = (value("port"), value("state"));
+    terminal.paste(&format!("http://localhost:{port}/callback?code=c0de&state={state}")).unwrap();
+    terminal.wait_for("Pasted,").unwrap();
+    terminal.press(Key::Enter).unwrap();
+}
+
+/// The keys that went to a model.
+fn keys_of(service: &FakeModel) -> Vec<String> {
+    let requests = service.requests();
+    let asked = requests.iter().filter(|request| request.path.ends_with("/chat/completions"));
+    asked.map(|request| request.header("authorization").unwrap_or_default().replace("Bearer ", "")).collect()
+}
+
+fn settings(stage: &Stage, value: &Value) {
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), value.to_string()).unwrap();
+}
+
+/// A provider that has these models.
+async fn provider(models: &[&str]) -> FakeModel {
+    let service = FakeModel::start([]).await.unwrap();
+    let list: Vec<Value> = models.iter().map(|id| json!({"id": id, "object": "model"})).collect();
+    service.route("/v1/models", Reply::json(json!({"object": "list", "data": list})));
+    service
+}
+
+/// The same behind an address of the settings, where the program first looks which form is spoken.
+async fn gateway(models: &[&str]) -> FakeModel {
+    let service = provider(models).await;
+    for path in ["/v1/responses", "/v1/messages", "/anthropic/v1/messages", "/model/info"] {
+        service.route(path, Reply::error(404, json!({})));
+    }
+    service.push(Reply::error(400, json!({"error": {"message": "messages is required"}})));
+    service
+}
+
+/// The first prompt after the first screen is answered. That is what each way has to lead to.
+fn first_answer(terminal: &Terminal, service: &FakeModel) {
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    service.push(Reply::text("Hello."));
+    say(terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+}
+
+// ---- Nobody is signed in ----
+
+/// A key in a variable is offered by its name, and is written nowhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_sign_in_a_key_from_a_variable_answers() {
+    let (stage, other) = (Stage::new([]).await, gateway(&["z-ai/glm-5.4", "tiny"]).await);
+    settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
+    let key = ("OPENROUTER_API_KEY", "sk-or-v1-mine");
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
+    terminal.wait_for("OPENROUTER_API_KEY is set").unwrap();
+    let screen = terminal.screen();
+    assert!(screen.contains("Sign in with Blink") && screen.contains("A model on this computer"), "{screen}");
+    terminal.type_text("2").unwrap();
+    first_answer(&terminal, &other);
+    assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-mine");
+    assert_eq!(leave(terminal), 0);
+    // The next start asks nothing.
+    let again = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
+    first_answer(&again, &other);
+    assert_eq!(leave(again), 0);
+}
+
+/// A pasted key is known by its beginning and shown nowhere.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_sign_in_a_pasted_key_answers() {
+    let (stage, other) = (Stage::new([]).await, gateway(&["deepseek/deepseek-v4.1-flash", "tiny"]).await);
+    settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")]);
+    terminal.wait_for("Where should the models come from?").unwrap();
+    terminal.paste("sk-or-v1-pasted").unwrap();
+    first_answer(&terminal, &other);
+    assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-pasted");
+    let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+    assert!(!raw.contains("sk-or-v1-pasted"), "a key is never shown");
+    // A test has no keychain, and says so.
+    assert!(raw.contains("OPENROUTER_API_KEY"), "the way to keep it is named");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// Typed by hand, on every system: how much there is stands on the screen, and nothing of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_key_is_counted_and_never_shown() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL]);
+    terminal.wait_for("Where should the models come from?").unwrap();
+    // It begins with a number, and that chooses nothing.
+    terminal.type_text("2blnk").unwrap();
+    terminal.wait_for("5 characters, not shown").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("esc leaves").unwrap();
+    terminal.type_text(NEW).unwrap();
+    terminal.wait_for(&format!("{} characters, not shown", NEW.len())).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    first_answer(&terminal, &stage.model);
+    assert_eq!(keys_of(&stage.model), [NEW]);
+    assert!(!String::from_utf8_lossy(&terminal.raw_output()).contains(NEW));
+    assert_eq!(leave(terminal), 0);
+}
+
+/// Nothing runs yet. The page says what to start, and goes on by itself when it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_sign_in_a_model_on_this_computer_answers() {
+    let (stage, local) = (Stage::new([]).await, FakeModel::start([]).await.unwrap());
+    local.route("/v1/models", Reply::error(503, json!({})));
+    let here = ("OLLAMA_HOST", local.url());
+    let terminal = open(&stage, &[], &[NOBODY, here, ("BLINKCODE_MODEL", "")]);
+    terminal.wait_for("A model on this computer").unwrap();
+    terminal.type_text("3").unwrap();
+    terminal.wait_for("Start Ollama or LM Studio").unwrap();
+    local.route("/v1/models", Reply::json(json!({"object": "list", "data": [{"id": "qwen3.5"}]})));
+    first_answer(&terminal, &local);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// With the plan of the person who signs in there are no models: the page with the plans, and the
+/// other two ways, come right then.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_signs_in_on_the_free_plan_is_told_at_once() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    stage.model.route("/api/v1/ai/key", Reply::json(json!({"data": {"plan": "free", "is_free_tier": true}})));
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, OVER_SSH]);
+    terminal.wait_for("Sign in with Blink").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    finish_in_browser(&terminal);
+    terminal.wait_for("The Free plan has no models yet").unwrap();
+    let screen = terminal.wait_for("See the paid plans").unwrap();
+    assert!(screen.contains("Use my own key"), "{screen}");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("/pricing").unwrap();
+    take_all(&stage);
+    first_answer(&terminal, &stage.model);
+    assert_eq!(leave(terminal), 0);
+}
+
+// ---- A key that is dead ----
+
+/// The owner's own first start: the shared file has a key that was revoked. It is said before
+/// anybody has typed in vain, and the new sign-in takes its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_sign_in_is_said_at_the_start_and_replaced() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    refuse_all(&stage);
+    save(&stage, DEAD);
+    let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
+    terminal.wait_for(ENDED).unwrap();
+    let screen = terminal.wait_for("enter").unwrap();
+    for way in ["The `blink` command uses it too", "Sign in with Blink", "Use my own key", "on this computer"]
+    {
+        assert!(screen.contains(way), "{way}: {screen}");
+    }
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Paste here").unwrap();
+    take_all(&stage);
+    finish_in_browser(&terminal);
+    terminal.wait_for("You are signed in").unwrap();
+    first_answer(&terminal, &stage.model);
+    assert_eq!(keys_of(&stage.model), [NEW]);
+    assert!(saved(&stage).contains(NEW) && !saved(&stage).contains(DEAD));
+    assert_eq!(leave(terminal), 0);
+}
+
+/// Instead of signing in again: a model of somebody else, in the same start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_sign_in_can_be_left_for_a_model_on_this_computer() {
+    let (stage, local) = (Stage::new([]).await, provider(&["qwen3.5"]).await);
+    refuse_all(&stage);
+    save(&stage, DEAD);
+    let terminal = open(&stage, &[], &[NOBODY, ("OLLAMA_HOST", local.url())]);
+    terminal.wait_for(ENDED).unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    wait_for_bottom(&terminal, "qwen3.5");
+    first_answer(&terminal, &local);
+    assert!(saved(&stage).contains(DEAD), "nobody asked to touch it");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// The variable is named, and passed over after a yes. The saved sign-in works, so nobody has to
+/// sign in, and the prompt goes out again by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_key_in_the_variable_is_named_and_passed_over() {
+    let stage = Stage::new([]).await;
+    save(&stage, NEW);
+    let terminal = open(&stage, &[], &[("BLINK_API_KEY", DEAD), OVER_SSH]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal
+        .wait_until("the account to be asked", |_| {
+            stage.model.requests().iter().any(|one| one.path.starts_with("/api/v1/ai/credits"))
+        })
+        .unwrap();
+    refuse_all(&stage);
+    stage.model.push(refusal(401, "invalid_api_key"));
+    say(&terminal, "count");
+    terminal.wait_for("The key in the variable BLINK_API_KEY no longer works.").unwrap();
+    terminal.wait_for("enter").unwrap();
+    take_all(&stage);
+    stage.model.push(Reply::text("Counted."));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Counted.").unwrap();
+    assert_eq!(keys_of(&stage.model), [DEAD, NEW]);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// The key works and may not run models.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_without_rights_for_ai_leads_to_a_way() {
+    let stage = Stage::new([]).await;
+    save(&stage, DEAD);
+    for path in ["/api/v1/ai/key", "/api/v1/ai/credits"] {
+        stage.model.route(path, refusal(403, "insufficient_scope"));
+    }
+    let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
+    let screen = terminal.wait_for("Use my own key").unwrap();
+    assert!(screen.contains("The sign-in saved on this computer"), "{screen}");
+    assert!(screen.contains("Sign in with Blink"), "{screen}");
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// Nothing is left to pay with.
+#[tokio::test(flavor = "multi_thread")]
+async fn used_up_money_is_said_at_the_start_with_the_page() {
+    let stage = Stage::new([]).await;
+    save(&stage, NEW);
+    let nothing = json!({"data": {"remaining": 0.0, "plan_credits": 0}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(nothing));
+    let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
+    terminal.wait_for("Your AI balance and your plan credits are used up.").unwrap();
+    let screen = terminal.wait_for("enter").unwrap();
+    assert!(screen.contains("/ai/balance") && screen.contains("Use my own key"), "{screen}");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Waiting for what you do on the page").unwrap();
+    take_all(&stage);
+    terminal.wait_for("It is done").unwrap();
+    first_answer(&terminal, &stage.model);
+    assert_eq!(leave(terminal), 0);
+}
+
+// ---- Nobody answers ----
+
+/// A service that is down says nothing about the key: nobody is told to sign in again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_that_is_down_is_not_taken_for_a_dead_key() {
+    let stage = Stage::new([]).await;
+    save(&stage, NEW);
+    for path in ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/usage/summary"] {
+        stage.model.route(path, Reply::error(503, json!({})));
+    }
+    let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
+    terminal.wait_for("Blink can't be reached").unwrap();
+    let screen = terminal.wait_for("Try again").unwrap();
+    assert!(!screen.contains("no longer works") && !screen.contains("Sign in with Blink"), "{screen}");
+    assert!(screen.contains("on this computer"), "{screen}");
+    terminal.wait_for("enter").unwrap();
+    take_all(&stage);
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Blink answers").unwrap();
+    first_answer(&terminal, &stage.model);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// The same without any network.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_network_a_model_on_this_computer_is_offered() {
+    let stage = Stage::new([]).await;
+    save(&stage, NEW);
+    let nowhere = "http://127.0.0.1:9";
+    let more = [NOBODY, ("BLINK_APIS_URL", nowhere), ("BLINK_APP_URL", nowhere), OVER_SSH];
+    let terminal = open(&stage, &[], &more);
+    terminal.wait_for("Blink can't be reached").unwrap();
+    let screen = terminal.wait_for("Use a model on this computer").unwrap();
+    assert!(!screen.contains("no longer works"), "{screen}");
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+// ---- Nobody can be asked ----
+
+/// `-p`, `doctor` and `auth` say whose key it is, and the one command that helps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_is_told_whose_key_is_dead_and_what_helps() {
+    let stage = Stage::new([]).await;
+    refuse_all(&stage);
+    save(&stage, DEAD);
+    for args in [&["-p", "hi"][..], &["doctor"], &["auth", "status"]] {
+        for (key, place, helps) in [
+            ("", "the sign-in saved on this computer", "blinkcode login"),
+            (DEAD, "the key in the variable BLINK_API_KEY", "unset BLINK_API_KEY"),
+        ] {
+            stage.model.push(refusal(401, "invalid_api_key"));
+            let mut command = stage.command(args);
+            command.env("BLINK_API_KEY", key);
+            if key.is_empty() {
+                command.env_remove("BLINK_API_KEY");
+            }
+            let ended = stage.end(command, None).await;
+            let said = format!("{}{}", ended.stdout, ended.stderr);
+            assert_ne!(ended.code, Some(0), "{args:?}: {said}");
+            assert!(said.contains(place) && said.contains(helps), "{args:?}: {said}");
+            assert!(!said.contains(DEAD), "{args:?}: {said}");
+        }
+    }
+}
+
+/// Nobody is signed in: the three ways, each with its line to type.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_without_a_sign_in_is_told_the_three_ways() {
+    let stage = Stage::new([]).await;
+    let mut command = stage.command(&["-p", "hi"]);
+    command.env_remove("BLINK_API_KEY").env("OLLAMA_HOST", NO_LOCAL.1);
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(3), "{}", ended.stderr);
+    for line in ["blinkcode login", "--model openrouter:", "--model ollama:"] {
+        assert!(ended.stderr.contains(line), "{line}: {}", ended.stderr);
+    }
+}
+
+/// The service explains with each call that plan credits paid. A person reads it once.
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_credits_are_named_once_in_one_line() {
+    let long = "Plan credits paid for this, because the AI balance could not. They pay 3.33 times as much.";
+    let paid = || {
+        Reply::chunks(vec![
+            json!({"choices": [{"index": 0, "delta": {"content": "Hi."}, "finish_reason": "stop"}]}),
+            json!({"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "notice": long}}),
+        ])
+    };
+    let stage = Stage::new([paid(), paid()]).await;
+    let (first, second) = (stage.run(&["-p", "hi"]).await, stage.run(&["-p", "hi"]).await);
+    assert!(first.stderr.contains("Paid from your plan credits · blinkcode usage"), "{}", first.stderr);
+    assert!(!first.stderr.contains("3.33"), "{}", first.stderr);
+    assert!(!second.stderr.contains("lan credits"), "{}", second.stderr);
+}
