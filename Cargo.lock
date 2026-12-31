@@ -397,6 +397,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "blinkcode-judge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "blinkcode-api",
+ "blinkcode-config",
+ "blinkcode-models",
+ "blinkcode-net",
+ "blinkcode-permissions",
+ "blinkcode-protocol",
+ "blinkcode-testkit",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+]
+
+[[package]]
 name = "blinkcode-lsp"
 version = "0.1.0"
 dependencies = [
@@ -500,6 +520,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "blinkcode-api",
+ "blinkcode-config",
  "blinkcode-protocol",
  "libc",
  "tempfile",

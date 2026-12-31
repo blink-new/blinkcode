@@ -102,7 +102,12 @@ def job_of(program: run.Program, ours: run.Program, url: str) -> tuple[dict, dic
         "cwd": run.PROJECT, "uid": 4242, "server": url, "prompt": TASK, "start_limit": 30,
         "files": FILES, "last_words": LAST_WORDS,
     }  # fmt: skip
-    return job, {name: fill(text) for name, text in {**ours.files, **program.files}.items()}
+    files = {name: fill(text) for name, text in {**ours.files, **program.files}.items()}
+    if settings := files.get(".claude/settings.json"):
+        # Without a mode of its own it asks at the first prompt whether to use its automatic one.
+        rules = json.loads(settings)["permissions"]
+        files[".claude/settings.json"] = json.dumps({"permissions": {**rules, "defaultMode": "acceptEdits"}})
+    return job, files
 
 
 async def taken_over(program: run.Program, ours: run.Program) -> tuple[dict, list[dict]]:
@@ -159,7 +164,9 @@ def test_a_job_that_another_program_left_is_finished(name, monkeypatch):
     assert result["test"] == "ok", (result["test"], shown)
     assert result["their_files"] > 0 and result["changed"] == []
 
-    asked = [record for record in records if record.get("method") == "POST" and record["at"] > result["began_at"]]
+    asked = [
+        record for record in records if record.get("method") == "POST" and record["at"] > result["began_at"]
+    ]
     assert asked and all(record["at"] >= result["entered_at"] for record in asked), "sent before the yes"
     first = json.dumps(asked[0]["body"])
     assert TASK in first and "python3 test_prices.py" in first, first[:2000]

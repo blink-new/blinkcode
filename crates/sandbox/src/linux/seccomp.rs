@@ -39,6 +39,13 @@ const NEW_NAMESPACES: u32 = (libc::CLONE_NEWUSER
     | libc::CLONE_NEWUTS
     | libc::CLONE_NEWCGROUP) as u32;
 
+/// `libc` leaves this one out for ARM with musl. The number belongs to the processor, not to the C
+/// library, and `libc` has it for ARM with glibc.
+#[cfg(all(target_arch = "aarch64", target_env = "musl"))]
+const KEXEC_FILE_LOAD: c_long = 294;
+#[cfg(not(all(target_arch = "aarch64", target_env = "musl")))]
+const KEXEC_FILE_LOAD: c_long = libc::SYS_kexec_file_load;
+
 const REFUSED: &[c_long] = &[
     // The keys of the session, and programs of the system that fetch some.
     libc::SYS_add_key,
@@ -50,7 +57,7 @@ const REFUSED: &[c_long] = &[
     libc::SYS_delete_module,
     libc::SYS_finit_module,
     libc::SYS_init_module,
-    libc::SYS_kexec_file_load,
+    KEXEC_FILE_LOAD,
     libc::SYS_kexec_load,
     libc::SYS_perf_event_open,
     libc::SYS_quotactl,

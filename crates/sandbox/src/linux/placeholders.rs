@@ -4,7 +4,7 @@
 //! the project where `.claude` or `.git` could be made, or a file that says nothing where Git
 //! would look for one, and a mount covers it. It goes with the last command that needs it, also
 //! when that one belongs to another run of the program. What a killed run left behind goes when
-//! the program next starts.
+//! the program next starts, or when a command next runs there.
 //!
 //! How that is known: `locks/made/<number>` holds the path of each one that is ours, and who
 //! uses it holds a shared lock on the byte with that number in `locks/used`. The sandbox itself
@@ -42,7 +42,7 @@ pub struct Placeholders {
 impl Placeholders {
     pub fn turn(folder: &Path) -> io::Result<Turn> {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder.join("made"))?;
-        let turn = open(&folder.join("turn"))?;
+        let turn = open_fresh(&folder.join("turn"))?;
         let start = Instant::now();
         while !lock(&turn, libc::F_WRLCK, 0)? {
             if start.elapsed() > LONGEST_TURN {
@@ -79,7 +79,8 @@ impl Drop for Placeholders {
 
 impl Turn {
     pub fn is_placeholder(&self, place: &Path) -> bool {
-        self.mark(place).exists()
+        // The marks go with everything else in `/tmp`, for example when the computer starts again.
+        self.mark(place).exists() || is_ours(place)
     }
 
     fn mark(&self, place: &Path) -> PathBuf {
@@ -92,7 +93,7 @@ impl Turn {
         if missing.is_empty() {
             return Ok(held);
         }
-        let used = open(&self.folder.join("used")).map_err(|error| error.to_string())?;
+        let used = open_fresh(&self.folder.join("used")).map_err(|error| error.to_string())?;
         for (place, filler) in missing {
             // Whoever sweeps takes the same turn, so the lock is free or shared.
             lock(&used, libc::F_RDLCK, byte(place)).map_err(|error| error.to_string())?;
@@ -139,17 +140,10 @@ impl Turn {
         for (place, mark) in made {
             if lock(&used, libc::F_WRLCK, byte(&place)).unwrap_or(false) {
                 // It stays when somebody has written to it or put something in it, and is theirs
-                // from then on.
+                // from then on. The date alone proves nothing: others give it to their files too.
                 match place.symlink_metadata() {
-                    // The date alone proves nothing: others give it to their files as well.
-                    Ok(about)
-                        if about.is_file()
-                            && about.modified().is_ok_and(|time| time == untouched())
-                            && std::fs::read(&place).is_ok_and(|text| Filler::is_text(&text)) =>
-                    {
-                        let _ = std::fs::remove_file(&place);
-                    }
                     Ok(about) if about.is_dir() => drop(std::fs::remove_dir(&place)),
+                    _ if is_ours(&place) => drop(std::fs::remove_file(&place)),
                     _ => {}
                 }
                 let _ = std::fs::remove_file(mark);
@@ -160,7 +154,12 @@ impl Turn {
 
 fn make(place: &Path, filler: Filler) -> io::Result<()> {
     match filler {
-        Filler::Folder => std::fs::DirBuilder::new().mode(0o755).create(place),
+        Filler::Folder => {
+            std::fs::DirBuilder::new().mode(0o755).create(place)?;
+            // Without the date only the mark says whose it is.
+            let _ = File::open(place).and_then(|folder| folder.set_modified(untouched()));
+            Ok(())
+        }
         Filler::File(text) => {
             let mut file = File::options().write(true).create_new(true).open(place)?;
             file.write_all(text.as_bytes())?;
@@ -173,6 +172,24 @@ fn make(place: &Path, filler: Filler) -> io::Result<()> {
 /// it too.
 fn untouched() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1)
+}
+
+/// Whether we made it, and nobody has used it since.
+fn is_ours(place: &Path) -> bool {
+    let Ok(about) = place.symlink_metadata() else { return false };
+    about.modified().is_ok_and(|time| time == untouched())
+        && if about.is_dir() {
+            std::fs::read_dir(place).is_ok_and(|mut inside| inside.next().is_none())
+        } else {
+            about.is_file() && std::fs::read(place).is_ok_and(|text| Filler::is_text(&text))
+        }
+}
+
+/// Also says that it is in use. What has an old date in `/tmp` is cleared away one day.
+fn open_fresh(path: &Path) -> io::Result<File> {
+    let file = open(path)?;
+    file.set_modified(SystemTime::now())?;
+    Ok(file)
 }
 
 fn open(path: &Path) -> io::Result<File> {
@@ -226,6 +243,27 @@ mod tests {
         drop(sandbox);
         drop(hold());
         assert!(!place.exists() && !Placeholders::turn(&locks).unwrap().is_placeholder(&place));
+    }
+
+    /// `/tmp` is empty when the computer starts again, and the marks in it are gone.
+    #[test]
+    fn what_was_left_is_known_without_its_mark() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, places) =
+            (folder.path().join("locks"), [".claude", "commondir"].map(|name| folder.path().join(name)));
+        let missing = [(places[0].clone(), Filler::Folder), (places[1].clone(), Filler::File(".\n"))];
+        let hold = || Placeholders::turn(&locks).unwrap().hold(&missing).unwrap();
+        std::mem::forget(hold());
+        std::fs::remove_dir_all(&locks).unwrap();
+        let turn = Placeholders::turn(&locks).unwrap();
+        assert!(places.iter().all(|place| turn.is_placeholder(place)));
+        drop(turn);
+        drop(hold());
+        assert!(!places.iter().any(|place| place.exists()));
+
+        let theirs = folder.path().join("theirs");
+        std::fs::create_dir(&theirs).unwrap();
+        assert!(!Placeholders::turn(&locks).unwrap().is_placeholder(&theirs), "an empty folder is no proof");
     }
 
     /// Whoever takes over the first process of a sandbox has its files, and could unlock this one.
