@@ -54,6 +54,7 @@ The first of these decides:
 2. `--effort`, or the company's `effort` in its place
 3. the `effort` of the model
 4. `effort` for all models: `--settings`, `BLINKCODE_EFFORT`, then the settings files in the order above
+5. what was measured to be enough for this model: `low` for DeepSeek V4.1 Flash. On a public board it solved as much as `high` (62.1% and 63.3%, within chance) for 26% less money and 22% less time; [the source](../crates/models/src/profiles/deepseek.json) has the details. No other model has a default of ours, so its provider decides.
 
 `maxEffort` is a limit for all of them: with `medium` there, `--effort high` sends medium.
 

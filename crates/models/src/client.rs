@@ -299,7 +299,7 @@ impl Client {
             let real = profile.choose_effort(Some(*level), known.efforts.as_deref()).level();
             real.is_none_or(|real| real <= most)
         };
-        let wanted = wanted.map_or(most, |wanted| wanted.min(most));
+        let wanted = wanted.or(profile.effort.default).map_or(most, |wanted| wanted.min(most));
         let lower = [Effort::Xhigh, Effort::High, Effort::Medium, Effort::Low, Effort::Minimal];
         std::iter::once(wanted)
             .chain(lower.into_iter().filter(|level| *level < wanted))

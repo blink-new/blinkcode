@@ -4,7 +4,8 @@
   "sources": [
     "https://api-docs.deepseek.com/guides/thinking_mode (2026-12-30): efforts and what missing ones mean; reasoning_content must go back on every assistant message when the request has tools, else 400",
     "https://api-docs.deepseek.com/guides/tool_calls (2026-12-30): parallel calls",
-    "https://api-docs.deepseek.com/news/news261214 (2026-12-14)"
+    "https://api-docs.deepseek.com/news/news261214 (2026-12-14)",
+    "https://huggingface.co/spaces/harness-hub/harness-leaderboard (2026-12-29): V4.1 Flash of September with low effort solved 62.1% and with high 63.3%, which is within chance, for 26% less money and 22% less time; 70 tasks in 29 programs, about 12,000 trials. Nobody has measured the version of 14 December yet"
   ],
   "formats": ["chat", "messages", "responses"],
   "effort": {
@@ -23,6 +24,14 @@
   "tool_call_marks": ["<｜DSML｜", "<｜tool▁calls▁begin｜>", "<tool_call>"],
   "think_tags": true,
   "variants": [
+    {
+      "match": ["deepseek-v4-1-flash"],
+      "effort": {
+        "values": ["none", "low", "high", "max"],
+        "instead": { "minimal": "low", "medium": "high", "xhigh": "high" },
+        "default": "low"
+      }
+    },
     {
       "match": ["deepseek-v3", "deepseek-r1", "deepseek-coder"],
       "effort": { "values": [] },

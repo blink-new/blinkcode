@@ -256,6 +256,10 @@ async fn one_order_decides_the_effort_and_a_limit_holds() {
     // There medium stands for high, which is more than the limit.
     let deepseek = "deepseek/deepseek-v4.1-flash-1214";
     assert_eq!(run(&[2], Some("medium"), deepseek).await.as_deref(), Some("low"));
+    // Its profile has a default, which a limit doesn't raise. Everybody's own choice counts before it.
+    assert_eq!(run(&[], None, deepseek).await.as_deref(), Some("low"));
+    assert_eq!(run(&[], Some("max"), deepseek).await.as_deref(), Some("low"));
+    assert_eq!(run(&[4], None, deepseek).await.as_deref(), Some("max"));
 }
 
 /// F-0379: the request has the provider's name for it, and everything a person sees has ours.
