@@ -315,6 +315,32 @@ async fn a_yes_opens_nothing_through_a_link() {
     }
 }
 
+/// The model is told about them, or it looks into each.
+#[tokio::test]
+async fn the_empty_folders_a_command_sees_are_known() {
+    let ground = Ground::new();
+    let names = || {
+        let mut names = ground.runner.empty_folders(&ground.project);
+        names.sort_unstable();
+        names
+    };
+    let seen = async || ground.inside("ls -A").await.ok();
+    let expected = if cfg!(target_os = "linux") {
+        vec![".agents", ".blinkcode", ".claude", ".git", ".mcp.json", ".vscode"]
+    } else {
+        vec![]
+    };
+    assert_eq!(names(), expected);
+    assert_eq!(seen().await.lines().collect::<Vec<_>>(), expected);
+    ground.without("git init -q . && mkdir .claude && echo {} > .mcp.json").await.ok();
+    let expected: &[&str] =
+        if cfg!(target_os = "linux") { &[".agents", ".blinkcode", ".vscode"] } else { &[] };
+    assert_eq!(names(), expected);
+    // Git leaves them alone, so none of them ends up in a commit.
+    let git = "git status --short | cut -c4- && git ls-files --others --exclude-standard";
+    assert_eq!(ground.inside(git).await.ok(), ".mcp.json\n.mcp.json\n");
+}
+
 /// Nothing that wasn't written stays behind.
 #[tokio::test]
 async fn an_open_place_that_nobody_used_is_not_made() {
@@ -818,6 +844,15 @@ async fn a_project_inside_a_hidden_folder_works() {
     (ground.project, ground.writable) = (project.clone(), vec![project]);
     assert_eq!(ground.inside("cat file && echo more > new && cat new").await.ok(), "textmore\n");
     ground.only_seen_without("cat ../config").await;
+
+    // Deeper in there each folder on the way can be looked at, and none of them read.
+    let project = ground.home.join(".kube/a/b/project");
+    write(&project.join("file"), "text");
+    write(&ground.home.join(".kube/a/SECRET"), "x");
+    (ground.project, ground.writable) = (project.clone(), vec![project.clone()]);
+    let make = format!("mkdir -p {0}/c/d && cd {0}/c/d && pwd -P", quoted(&project));
+    assert_eq!(ground.inside(&make).await.ok(), format!("{}/c/d\n", project.display()));
+    ground.only_seen_without("ls ../..").await;
 }
 
 /// SAFE-036, SAFE-213: a link inside the project leads nowhere new.
