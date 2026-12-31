@@ -8,6 +8,7 @@ mod commands;
 mod earlier;
 mod effort;
 mod folder;
+mod hooks;
 mod ideas;
 pub mod look;
 mod news;
@@ -235,8 +236,6 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
-    /// The moment, and what runs then.
-    hooks: Vec<(String, String)>,
     /// The kinds of agents, those of the person and ours.
     kinds: [Vec<(String, String)>; 2],
     is_bare: bool,
@@ -257,20 +256,8 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled {
-        session,
-        session_id,
-        start,
-        scratch,
-        config,
-        model,
-        live,
-        held,
-        skills,
-        hooks,
-        kinds,
-        handles,
-    } = assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
+    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, kinds, handles } =
+        assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -301,7 +288,6 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         commands: commands::of(skills),
         effort,
         start,
-        hooks,
         kinds,
         is_bare: args.bare,
         facts,
@@ -596,7 +582,6 @@ impl Current {
         let about = status::About {
             start: started.start.clone(),
             live: Arc::clone(&started.live),
-            hooks: std::mem::take(&mut started.hooks),
             kinds: std::mem::take(&mut started.kinds),
             is_bare: started.is_bare,
         };

@@ -12,6 +12,7 @@ use similar::TextDiff;
 use tokio::sync::Notify;
 
 use super::{
+    hooks,
     servers::Desk,
     status::{self, About},
 };
@@ -78,9 +79,9 @@ impl Waiting {
         self.ask(|held| status::rows(&held.about, &held.config))
     }
 
-    /// The hooks that count, and what runs at which moment.
-    pub fn hooks(&self) -> Vec<(String, String)> {
-        self.ask(|held| held.about.hooks.clone())
+    /// The hooks as they are now, and which of them can't run.
+    pub fn hooks(&self) -> Vec<tui::HookRow> {
+        self.ask(|held| hooks::rows(&held.about.live.now(), held.about.is_bare))
     }
 
     /// The kinds of agents, those of the person and ours.
@@ -227,7 +228,6 @@ mod tests {
         let about = About {
             start: serde_json::Value::Null,
             live: Arc::clone(&live),
-            hooks: Vec::new(),
             kinds: Default::default(),
             is_bare: false,
         };

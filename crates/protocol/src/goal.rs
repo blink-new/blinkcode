@@ -10,6 +10,9 @@ pub struct Goal {
     pub spent_usd: f64,
     /// All rounds together cost no more than this.
     pub budget_usd: f64,
+    /// The person wrote it. Else it is ours, and named only when it is reached.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_budget: bool,
     /// It pauses then in any case, in milliseconds since 1970.
     pub until: u64,
 }

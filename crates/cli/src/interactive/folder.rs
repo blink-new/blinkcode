@@ -13,8 +13,8 @@ use blinkcode_store::{
     ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary, Store, StoreError,
 };
 use blinkcode_tui::{
-    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SessionReply, SessionWish, SignedIn, Since,
-    ThemeFile, Trusted,
+    Choice, HeldBack, Help, HookRow, Host, Model, Price, ServerOrder, SessionReply, SessionWish, SignedIn,
+    Since, ThemeFile, Trusted,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -191,7 +191,7 @@ impl Host for Folder {
         });
     }
 
-    fn hooks(&self) -> Vec<(String, String)> {
+    fn hooks(&self) -> Vec<HookRow> {
         self.waiting.hooks()
     }
 

@@ -217,6 +217,49 @@ pub(crate) fn find(lines: &[Line], project: &Project, plugin: Option<&Path>, fol
     out
 }
 
+/// The script a line starts with, when there is none. Only what can be told without running anything: a
+/// program named without a folder is somewhere in `PATH`.
+pub(crate) fn missing(
+    line: &Line,
+    project: &Project,
+    plugin: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    // No shell reads arguments, so nobody knows the home folder in them.
+    let home = home.filter(|_| line.args.is_none());
+    let names = home.map(|home| ("HOME".to_owned(), home.display().to_string())).into_iter().collect();
+    let mut finder = Finder { project, plugin, script: None, names, out: Runs::default() };
+    let folder = &project.cwd;
+    let words: Vec<Word> = match &line.args {
+        Some(args) => {
+            std::iter::once(&line.text).chain(args).map(|word| finder.expand(word, folder)).collect()
+        }
+        None => {
+            let first = finder.commands(&line.text, folder, 0, line.powershell).into_iter().next()?;
+            finder.unwrapped(first, line.powershell)
+        }
+    };
+    let program = plain_name(&words.first()?.text);
+    let is_given_one = SHELLS.contains(&program) || INTERPRETERS.contains(&program);
+    let script = words.get(usize::from(is_given_one)).filter(|word| !word.open)?;
+    let is_path = script.text.contains(['/', '\\'])
+        || is_given_one && !script.text.starts_with('-') && Path::new(&script.text).extension().is_some();
+    let path = match (script.text.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => folder.join(&script.text),
+    };
+    let is_gone = || path.metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    (is_path && !script.text.starts_with('-') && is_gone()).then_some(path)
+}
+
+/// `python` for `/usr/bin/python3.12`.
+fn plain_name(program: &str) -> &str {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
+    let plain = name.trim_end_matches(|letter: char| letter.is_ascii_digit() || letter == '.');
+    if plain.is_empty() { name } else { plain }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Word {
     text: String,
@@ -489,10 +532,7 @@ impl Finder<'_> {
             self.unclear(format!("The program `{}…` is known only when it runs.", clean(&first.text)));
             return;
         }
-        let name = first.text.rsplit(['/', '\\']).next().unwrap_or_default();
-        let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
-        let plain = name.trim_end_matches(|letter: char| letter.is_ascii_digit() || letter == '.');
-        let plain = if plain.is_empty() { name } else { plain };
+        let plain = plain_name(&first.text);
         if first.text.contains(['/', '\\']) {
             self.file(&folder.join(&first.text), folder, depth);
         }
@@ -982,6 +1022,48 @@ mod tests {
             path.strip_prefix(&folder.project.root).unwrap().to_string_lossy().replace('\\', "/")
         };
         (runs.files.iter().map(name).collect(), runs.unclear.len())
+    }
+
+    /// Said only when it is sure, because it is read as a mistake of the person.
+    #[test]
+    fn a_script_that_is_not_there_is_named() {
+        let folder = project(&[("x.sh", "echo"), ("home/a b.sh", "echo")]);
+        let root = &folder.project.root;
+        let of = |line: Line| missing(&line, &folder.project, None, Some(&root.join("home")));
+        let line = |text: &str| Line { text: text.into(), ..Line::default() };
+        for (text, gone) in [
+            ("$HOME/gone.sh", "home/gone.sh"),
+            ("~/gone.sh --fast", "home/gone.sh"),
+            ("\"$CLAUDE_PROJECT_DIR\"/dir/gone.sh", "dir/gone.sh"),
+            ("bash gone.sh", "gone.sh"),
+            ("A=1 timeout 5 python3 ./gone.py x.sh", "gone.py"),
+        ] {
+            let gone = gone.split('/').fold(root.clone(), |at, part| at.join(part));
+            assert_eq!(of(line(text)).map(|path| normal(&path)), Some(normal(&gone)), "{text}");
+        }
+        for text in [
+            "./x.sh gone.sh",
+            "\"$HOME/a b.sh\"",
+            "bash x.sh",
+            "gone.sh",
+            "say done",
+            "$WHERE/gone.sh",
+            "bash -c './gone.sh'",
+            "bun run gone",
+            "python3 -m gone.main",
+            "[ -x ./gone.sh ] && ./gone.sh",
+            "cd gone && ./x.sh",
+            "",
+        ] {
+            assert_eq!(of(line(text)), None, "{text}");
+        }
+        let args = |text: &str, args: &[&str]| Line {
+            args: Some(args.iter().map(|arg| (*arg).to_owned()).collect()),
+            ..line(text)
+        };
+        assert_eq!(of(args("${CLAUDE_PROJECT_DIR}/x.sh", &["gone.sh"])), None);
+        assert!(of(args("node", &["${CLAUDE_PROJECT_DIR}/gone.js"])).is_some());
+        assert_eq!(of(args("node", &["${HOME}/gone.js"])), None, "nobody fills that in");
     }
 
     /// The forms in which a line names a file of the project.

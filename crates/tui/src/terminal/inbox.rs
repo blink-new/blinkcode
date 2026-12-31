@@ -19,6 +19,7 @@ use crate::{
     commands::{Choice, CustomCommand, SessionReply},
     connect::Page,
     history::Earlier,
+    hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
     servers::Server,
@@ -92,7 +93,7 @@ pub enum Message {
     Status(Vec<(String, String)>),
     /// For the page of `/usage`.
     Usage(News),
-    Hooks(Vec<(String, String)>),
+    Hooks(Vec<HookRow>),
     Settings(Kept),
     Configured(Result<Configured, String>),
     /// The kinds of agents, those of the person and ours.

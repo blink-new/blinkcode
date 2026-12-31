@@ -17,6 +17,7 @@ use crate::{
     changes::Since,
     commands::{Choice, SessionReply, SessionWish},
     fuzzy,
+    hooks::HookRow,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
     servers::ServerOrder,
@@ -87,8 +88,8 @@ pub trait Host: Send + Sync {
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}
 
-    /// The hooks that count: the moment, and what runs then.
-    fn hooks(&self) -> Vec<(String, String)> {
+    /// The hooks as they are now, for `/hooks`.
+    fn hooks(&self) -> Vec<HookRow> {
         Vec::new()
     }
 
