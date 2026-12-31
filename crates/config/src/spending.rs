@@ -1,8 +1,8 @@
 //! What all sessions of this computer spend, by day and month, and the limits on it.
 //!
-//! The sums are in one small file that every program changes under a lock. The least a call will
-//! cost is written down before it is sent. So no two sessions cross a limit together, and what a
-//! program spent counts also when it was killed in the middle.
+//! The sums are in one small file that every program changes under a lock. What a call costs at
+//! least and at most is written down before it is sent. The limits hold the most while it runs, so no
+//! two sessions cross one together. The least counts when its program was killed in the middle.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -138,7 +138,12 @@ struct Day {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Waiting {
     id: String,
+    /// The least it costs. So much is spent when its program was killed.
     nano: u64,
+    /// The most it can cost, which the limits hold while it runs. Version 0.1.2 doesn't know this, reads the
+    /// book all the same, and leaves it out when it writes.
+    #[serde(default)]
+    most: u64,
     /// Milliseconds since 1970.
     at: i64,
     day: Date,
@@ -164,7 +169,7 @@ impl Book {
         let mut running = 0u64;
         for call in self.waiting.iter().filter(|call| call.day >= first) {
             if (0..STILL_RUNS).contains(&(now - call.at)) {
-                running = running.saturating_add(call.nano);
+                running = running.saturating_add(call.nano.max(call.most));
             } else {
                 all.nano = all.nano.saturating_add(call.nano);
             }
@@ -243,12 +248,17 @@ impl Spending {
         Arc::new(Self { data: data.into(), file: data.join(FILE), clock, turn, told })
     }
 
-    /// Sets aside the least a call will cost, or says why it can't be made. `None` is a call
-    /// whose price nobody knows.
-    pub fn set_aside(self: &Arc<Self>, limits: &[SpendingLimit], least_usd: Option<f64>) -> Room {
+    /// Sets aside the most a call can cost, or says why it can't be made. It costs at least `least_usd`, and
+    /// `None` is one whose price nobody knows. `takes` says how much of the free money it takes.
+    pub fn set_aside(
+        self: &Arc<Self>,
+        limits: &[SpendingLimit],
+        least_usd: Option<f64>,
+        takes: impl FnOnce(f64) -> f64,
+    ) -> Room {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
-        let nano = nano(least_usd.unwrap_or_default());
+        let least = nano(least_usd.unwrap_or_default());
         let now = (self.clock)();
         let at = now.timestamp().as_millisecond();
         let id = format!("{}-{count}-{at}", std::process::id());
@@ -261,16 +271,24 @@ impl Spending {
                 set_by(limit),
             ));
         }
-        let mut room = None;
+        let (mut room, mut most) = (None, least);
         let done = self.change(|book| {
             // What costs nothing crosses no limit.
             if least_usd != Some(0.0)
-                && let Some(answer) = limits.iter().find_map(|limit| in_the_way(book, limit, nano, &now))
+                && let Some(answer) = limits.iter().find_map(|limit| in_the_way(book, limit, least, &now))
             {
                 room = Some(answer);
                 return;
             }
-            book.waiting.push(Waiting { id: id.clone(), nano, at, day: now.date() });
+            if least_usd.is_some() {
+                let free = |limit: &SpendingLimit| {
+                    let (spent, running) = book.since(limit.period.first_day(now.date()), at);
+                    nano(limit.usd).saturating_sub(spent.nano.saturating_add(running))
+                };
+                let free = limits.iter().map(free).min().map_or(f64::INFINITY, usd);
+                most = nano(takes(free)).max(least);
+            }
+            book.waiting.push(Waiting { id: id.clone(), nano: least, most, at, day: now.date() });
         });
         match (done, room) {
             (_, Some(room)) => room,
@@ -278,21 +296,21 @@ impl Spending {
                 Room::No(format!("The limit on spending can't be kept, so nothing is sent: {why}"))
             }
             // Without a limit a broken count is no reason to stop working.
-            _ => Room::Yes(SetAside { spending: Arc::clone(self), id, is_open: true }),
+            _ => {
+                let usd = (!limits.is_empty() && least_usd.is_some()).then(|| usd(most));
+                Room::Yes(SetAside { spending: Arc::clone(self), usd, id, is_open: true })
+            }
         }
     }
 
+    /// Of calls that have ended. What one that runs will cost, nobody knows yet.
     pub fn totals(&self) -> io::Result<Totals> {
         let now = (self.clock)();
         let at = now.timestamp().as_millisecond();
         let book = self.read()?;
-        let (today, running_today) = book.since(now.date(), at);
-        let (month, running) = book.since(now.date().first_of_month(), at);
-        Ok(Totals {
-            today_usd: usd(today.nano + running_today),
-            month_usd: usd(month.nano + running),
-            uncounted: month.uncounted,
-        })
+        let (today, _) = book.since(now.date(), at);
+        let (month, _) = book.since(now.date().first_of_month(), at);
+        Ok(Totals { today_usd: usd(today.nano), month_usd: usd(month.nano), uncounted: month.uncounted })
     }
 
     fn read(&self) -> io::Result<Book> {
@@ -355,6 +373,8 @@ impl Spending {
 /// Money set aside for one call. Dropping it without a price gives it back.
 #[derive(Debug)]
 pub struct SetAside {
+    /// How much it is. `None` when no limit holds, or nobody knows the price.
+    pub usd: Option<f64>,
     spending: Arc<Spending>,
     id: String,
     is_open: bool,
@@ -499,7 +519,7 @@ mod tests {
 
     #[track_caller]
     fn spend(program: &Arc<Spending>, limits: &[SpendingLimit], usd: f64) -> Vec<String> {
-        match program.set_aside(limits, Some(usd)) {
+        match program.set_aside(limits, Some(usd), |_| usd) {
             Room::Yes(aside) => aside.settle(limits, Some(usd)),
             other => panic!("{usd} can't be spent: {other:?}"),
         }
@@ -507,7 +527,7 @@ mod tests {
 
     #[track_caller]
     fn refusal(program: &Arc<Spending>, limits: &[SpendingLimit], usd: f64) -> String {
-        match program.set_aside(limits, Some(usd)) {
+        match program.set_aside(limits, Some(usd), |_| usd) {
             Room::No(why) => why,
             other => panic!("{usd} may be spent: {other:?}"),
         }
@@ -595,22 +615,114 @@ mod tests {
     fn a_call_that_still_runs_is_waited_for() {
         let computer = Computer::at("2026-12-30T15:00");
         let (one, two) = (computer.program(), computer.program());
-        let Room::Yes(first) = one.set_aside(&day(5.0), Some(3.0)) else { panic!() };
-        assert!(matches!(two.set_aside(&day(5.0), Some(3.0)), Room::Wait), "the first may cost less");
+        let Room::Yes(first) = one.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
+        assert!(
+            matches!(two.set_aside(&day(5.0), Some(3.0), |_| 3.0), Room::Wait),
+            "the first may cost less"
+        );
         first.settle(&day(5.0), Some(1.0));
-        let Room::Yes(second) = two.set_aside(&day(5.0), Some(3.0)) else { panic!() };
+        let Room::Yes(second) = two.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
         drop(second);
         assert_eq!(two.totals().unwrap().today_usd, 1.0, "a call that wasn't made gives its money back");
         // One whose program was killed counts with what was set aside, and nobody waits for ever.
-        let Room::Yes(killed) = one.set_aside(&day(5.0), Some(3.0)) else { panic!() };
+        let Room::Yes(killed) = one.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
         std::mem::forget(killed);
-        assert!(matches!(two.set_aside(&day(5.0), Some(2.0)), Room::Wait));
+        assert!(matches!(two.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait));
         computer.set("2026-12-30T15:11");
         refusal(&two, &day(5.0), 2.0);
         computer.set("2027-01-05T15:00");
         spend(&two, &day(5.0), 5.0);
         assert!(two.read().unwrap().waiting.is_empty(), "it is in the sum of its day by now");
         assert_eq!(two.read().unwrap().days[&"2026-12-30".parse().unwrap()].nano, 4_000_000_000);
+    }
+
+    /// What is free for the day, the month and beside calls that run, whichever is least, is what a call may take.
+    #[test]
+    fn a_call_is_told_what_is_free() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let program = computer.program();
+        spend(&program, &[], 4.0);
+        let limits = [limit(Period::Day, 10.0), limit(Period::Month, 9.0)];
+        let half = |free: f64| {
+            assert_eq!(free, 5.0);
+            free / 2.0
+        };
+        let Room::Yes(first) = program.set_aside(&limits, Some(0.5), half) else { panic!() };
+        assert_eq!(first.usd, Some(2.5));
+        let all = |free: f64| {
+            assert_eq!(free, 2.5);
+            free
+        };
+        let Room::Yes(second) = program.set_aside(&limits, Some(0.5), all) else { panic!() };
+        assert!(matches!(program.set_aside(&limits, Some(0.5), |_| 0.5), Room::Wait));
+        assert_eq!(program.totals().unwrap().today_usd, 4.0, "nobody has spent what is only held");
+        first.settle(&limits, Some(2.5));
+        second.settle(&limits, Some(2.5));
+        assert!(refusal(&program, &limits, 0.5).contains("for a month is reached: $9.00"));
+        let Room::Yes(free) =
+            program.set_aside(&[], Some(0.5), |free| if free.is_infinite() { 3.0 } else { 0.0 })
+        else {
+            panic!()
+        };
+        assert_eq!(free.usd, None, "without a limit nothing holds it");
+        assert_eq!(program.read().unwrap().waiting[0].most, 3_000_000_000, "others see what it may cost");
+    }
+
+    /// The provider stops when nobody listens any more: what was held was never spent.
+    #[test]
+    fn a_call_of_a_killed_program_counts_with_the_least() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let program = computer.program();
+        let Room::Yes(killed) = program.set_aside(&day(10.0), Some(0.5), |free| free) else { panic!() };
+        std::mem::forget(killed);
+        assert!(matches!(program.set_aside(&day(10.0), Some(0.5), |_| 0.5), Room::Wait));
+        computer.set("2026-12-30T15:11");
+        assert_eq!(program.totals().unwrap().today_usd, 0.5);
+        let Room::Yes(next) = program.set_aside(&day(10.0), Some(0.5), |free| free) else { panic!() };
+        assert_eq!(next.usd, Some(9.5));
+        next.settle(&day(10.0), Some(1.0));
+        computer.set("2027-01-05T15:00");
+        spend(&program, &day(10.0), 1.0);
+        assert_eq!(program.read().unwrap().days[&"2026-12-30".parse().unwrap()].nano, 1_500_000_000);
+    }
+
+    /// The book as version 0.1.2 knows it.
+    mod v0_1_2 {
+        use super::*;
+
+        #[derive(Serialize, Deserialize)]
+        pub struct Waiting {
+            pub id: String,
+            pub nano: u64,
+            pub at: i64,
+            pub day: Date,
+        }
+
+        #[derive(Serialize, Deserialize)]
+        pub struct Book {
+            #[serde(default)]
+            pub days: BTreeMap<Date, Day>,
+            #[serde(default)]
+            pub waiting: Vec<Waiting>,
+        }
+    }
+
+    /// It can run beside this one: it reads the book, and what it writes back is still right.
+    #[test]
+    fn version_0_1_2_shares_the_book() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let program = computer.program();
+        let Room::Yes(aside) = program.set_aside(&day(10.0), Some(0.5), |_| 3.0) else { panic!() };
+        let file = computer.folder.path().join(FILE);
+        let old: v0_1_2::Book = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(old.waiting[0].nano, 500_000_000, "the least, as it writes it itself");
+        std::fs::write(&file, serde_json::to_string(&old).unwrap()).unwrap();
+        let Room::Yes(beside) = program.set_aside(&day(10.0), Some(0.5), |free| free) else { panic!() };
+        assert_eq!(beside.usd, Some(9.5), "then the limit holds what 0.1.2 holds");
+        drop(beside);
+        aside.settle(&day(10.0), Some(2.0));
+        assert_eq!(program.totals().unwrap().today_usd, 2.0);
+        assert!(program.read().unwrap().waiting.is_empty());
     }
 
     #[test]
@@ -623,7 +735,7 @@ mod tests {
                     let program = computer.program();
                     let mut left = 10;
                     while left > 0 {
-                        match program.set_aside(&day(1.0), Some(0.05)) {
+                        match program.set_aside(&day(1.0), Some(0.05), |_| 0.05) {
                             Room::Yes(aside) => {
                                 aside.settle(&day(1.0), Some(0.05));
                                 made.fetch_add(1, Ordering::Relaxed);
@@ -657,17 +769,19 @@ mod tests {
     fn a_call_without_a_price_is_said_and_not_counted() {
         let computer = Computer::at("2026-12-30T15:00");
         let program = computer.program();
-        let Room::Yes(aside) = program.set_aside(&day(5.0), None) else { panic!() };
+        let Room::Yes(aside) = program.set_aside(&day(5.0), None, |_| 0.0) else { panic!() };
         let said = aside.settle(&day(5.0), None);
         assert_eq!(said, ["Calls whose price nobody knows are not in the limit for a day: 1 so far today."]);
         assert_eq!(program.totals().unwrap().uncounted, 1);
         let company = [SpendingLimit { by_company: Some("managed.json".into()), ..limit(Period::Day, 5.0) }];
-        let Room::No(why) = program.set_aside(&company, None) else { panic!("nobody could keep it") };
+        let Room::No(why) = program.set_aside(&company, None, |_| 0.0) else {
+            panic!("nobody could keep it")
+        };
         assert!(why.contains("Nobody knows the price") && why.contains("managed.json"), "{why}");
         // A model on this computer costs nothing and goes on.
         spend(&program, &day(5.0), 5.0);
-        assert!(matches!(program.set_aside(&day(5.0), Some(0.0)), Room::Yes(_)));
-        assert!(matches!(program.set_aside(&day(5.0), None), Room::No(_)));
+        assert!(matches!(program.set_aside(&day(5.0), Some(0.0), |_| 0.0), Room::Yes(_)));
+        assert!(matches!(program.set_aside(&day(5.0), None, |_| 0.0), Room::No(_)));
     }
 
     /// Half a file is no reason to begin at nothing.
@@ -678,7 +792,7 @@ mod tests {
         std::fs::write(computer.folder.path().join(FILE), r#"{"days": {"2026-12-30": {"na"#).unwrap();
         let why = refusal(&program, &day(5.0), 0.1);
         assert!(why.contains("nothing is sent") && why.contains(FILE), "{why}");
-        let Room::Yes(aside) = program.set_aside(&[], Some(0.1)) else { panic!() };
+        let Room::Yes(aside) = program.set_aside(&[], Some(0.1), |_| 0.1) else { panic!() };
         assert!(aside.settle(&[], Some(0.1)).is_empty());
     }
 }
