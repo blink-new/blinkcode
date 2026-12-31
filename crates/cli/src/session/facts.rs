@@ -132,7 +132,7 @@ pub async fn repository(cwd: &Path, attribution: &Attribution) -> Option<String>
 async fn latest_commits(cwd: &Path) -> Option<String> {
     // Checking signatures would start a program the repository names.
     let log = ["log", "--no-show-signature", "--no-merges", "--format=%s", "-n", "5"];
-    let subjects = run_git(cwd, &log).await?;
+    let subjects = run_git(cwd, &log, git_time()).await?;
     let lines: Vec<String> = subjects
         .lines()
         .map(|line| format!("- {}", line.chars().take(SUBJECT).collect::<String>()))
@@ -143,15 +143,20 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    let filters = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
-    let filters = run_git(cwd, &filters).await.unwrap_or_default();
-    if filters.lines().any(|line| line.starts_with("local") || line.starts_with("worktree")) {
+    if brings_filters(cwd).await {
         // `git status` would run them, and they came with the folder.
-        let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"]).await?;
+        let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
     }
     let status = ["status", "--porcelain=v1", "--branch", "--ignore-submodules=all"];
-    run_git(cwd, &status).await.map(|status| shorten(&status))
+    run_git(cwd, &status, git_time()).await.map(|status| shorten(&status))
+}
+
+/// Whether the repository's own configuration names programs that Git runs on its files.
+pub async fn brings_filters(cwd: &Path) -> bool {
+    let filters = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
+    let filters = run_git(cwd, &filters, git_time()).await.unwrap_or_default();
+    filters.lines().any(|line| line.starts_with("local") || line.starts_with("worktree"))
 }
 
 /// A repository on a slow disk must not hold up the start.
@@ -163,7 +168,7 @@ fn git_time() -> Duration {
 
 /// The configuration of a repository can name programs to run. None of them may run just
 /// because a folder was opened.
-async fn run_git(cwd: &Path, arguments: &[&str]) -> Option<String> {
+pub async fn run_git(cwd: &Path, arguments: &[&str], time: Duration) -> Option<String> {
     let mut command = Command::new("git");
     command
         .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks"])
@@ -176,7 +181,7 @@ async fn run_git(cwd: &Path, arguments: &[&str]) -> Option<String> {
     for name in SECRET_VARIABLES {
         command.env_remove(name);
     }
-    let output = tokio::time::timeout(git_time(), command.output()).await.ok()?.ok()?;
+    let output = tokio::time::timeout(time, command.output()).await.ok()?.ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 

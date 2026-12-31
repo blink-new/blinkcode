@@ -4,10 +4,12 @@
 //! claims success when a clipboard program said so.
 
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+/// A large picture takes the other program a moment.
+const SLOWEST: Duration = Duration::from_secs(10);
 
 /// Many terminals drop longer text without a word.
 const MAX_OSC52: usize = 74_000;
@@ -111,6 +113,130 @@ fn run(program: &str, arguments: &[&str], text: &str) -> bool {
     false
 }
 
+/// What somebody copied.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Taken {
+    Picture(Vec<u8>),
+    Text(String),
+    /// Why there is nothing, in a sentence.
+    Nothing(String),
+}
+
+/// Runs off the drawing thread. A picture goes first: a program that copies one often adds a
+/// text beside it, such as its address.
+pub fn take() -> Taken {
+    let variable = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let (picture, text) = sources(&variable, std::env::consts::OS);
+    for (program, arguments) in picture {
+        if let Some(bytes) = answer(program, arguments).and_then(|bytes| decoded(program, bytes)) {
+            return Taken::Picture(bytes);
+        }
+    }
+    for (program, arguments) in text {
+        let text = answer(program, arguments).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+            return Taken::Text(text.trim_end_matches(['\r', '\n']).to_owned());
+        }
+    }
+    Taken::Nothing(if variable("SSH_CONNECTION") {
+        "The clipboard is on your own computer, out of reach from here. Drag the file in, or name it with @"
+            .into()
+    } else {
+        "There is nothing in the clipboard that can be put in here".into()
+    })
+}
+
+type Program = (&'static str, &'static [&'static str]);
+
+const WINDOWS_PICTURE: &str = "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+     $i = [Windows.Forms.Clipboard]::GetImage(); if ($i) { $m = New-Object IO.MemoryStream; \
+     $i.Save($m, [Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($m.ToArray()) }";
+
+/// Who can say what is in the clipboard: pictures, and text.
+fn sources(variable: &dyn Fn(&str) -> bool, system: &str) -> (Vec<Program>, Vec<Program>) {
+    let is_wayland = variable("WAYLAND_DISPLAY");
+    let is_wsl = variable("WSL_DISTRO_NAME");
+    match system {
+        "macos" => (vec![("osascript", &["-e", "the clipboard as «class PNGf»"])], vec![("pbpaste", &[])]),
+        "windows" => (
+            vec![("powershell.exe", &["-NoProfile", "-STA", "-Command", WINDOWS_PICTURE])],
+            vec![("powershell.exe", &["-NoProfile", "-Command", "Get-Clipboard -Raw"])],
+        ),
+        _ if is_wsl => (
+            vec![("powershell.exe", &["-NoProfile", "-STA", "-Command", WINDOWS_PICTURE])],
+            vec![("powershell.exe", &["-NoProfile", "-Command", "Get-Clipboard -Raw"])],
+        ),
+        _ if is_wayland => (
+            vec![("wl-paste", &["--no-newline", "--type", "image/png"])],
+            vec![("wl-paste", &["--no-newline", "--type", "text"])],
+        ),
+        _ if variable("DISPLAY") => (
+            vec![("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"])],
+            vec![("xclip", &["-selection", "clipboard", "-o"]), ("xsel", &["--clipboard", "--output"])],
+        ),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// Some programs give the bytes themselves, some write them out.
+fn decoded(program: &str, bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let text = || String::from_utf8_lossy(&bytes).trim().to_owned();
+    let bytes = match program {
+        // `«data PNGf89504E47…»`
+        "osascript" => {
+            let text = text();
+            let hex = text.split_once("PNGf")?.1.trim_end_matches('»');
+            (0..hex.len() / 2).map(|at| u8::from_str_radix(hex.get(at * 2..at * 2 + 2)?, 16).ok()).collect()
+        }
+        "powershell.exe" => from_base64(&text()),
+        _ => Some(bytes),
+    };
+    bytes.filter(|bytes| !bytes.is_empty())
+}
+
+fn from_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut number, mut bits) = (0u32, 0);
+    for letter in text.bytes().filter(|letter| *letter != b'=' && !letter.is_ascii_whitespace()) {
+        let value = match letter {
+            b'A'..=b'Z' => letter - b'A',
+            b'a'..=b'z' => letter - b'a' + 26,
+            b'0'..=b'9' => letter - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        (number, bits) = (number << 6 | u32::from(value), bits + 6);
+        if bits >= 8 {
+            bits -= 8;
+            out.push((number >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// What a program says, when it ends well and in time.
+fn answer(program: &str, arguments: &[&str]) -> Option<Vec<u8>> {
+    let mut command = Command::new(program);
+    command.args(arguments).env("LC_CTYPE", "UTF-8");
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let mut output = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = output.read_to_end(&mut bytes);
+        // Nobody waits any more when it took too long.
+        let _ = send.send(read.map(|_| bytes));
+    });
+    let bytes = receive.recv_timeout(SLOWEST);
+    if bytes.is_err() {
+        let _ = child.kill();
+    }
+    let is_good = child.wait().is_ok_and(|status| status.success());
+    bytes.ok()?.ok().filter(|_| is_good)
+}
+
 fn to_file(text: &str) -> Copied {
     let path = std::env::temp_dir().join(format!("blinkcode-copy-{}.txt", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
@@ -145,6 +271,22 @@ pub fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_read_however_the_program_writes_it() {
+        let png = [0x89, b'P', b'N', b'G', 13, 10, 0];
+        let hex: String = png.iter().map(|byte| format!("{byte:02X}")).collect();
+        assert_eq!(decoded("osascript", format!("«data PNGf{hex}»\n").into_bytes()), Some(png.to_vec()));
+        assert_eq!(
+            decoded("powershell.exe", format!("{}\r\n", base64(&png)).into_bytes()),
+            Some(png.to_vec())
+        );
+        assert_eq!(decoded("wl-paste", png.to_vec()), Some(png.to_vec()));
+        for nothing in ["", "missing value"] {
+            assert_eq!(decoded("osascript", nothing.into()), None);
+        }
+        assert_eq!(decoded("powershell.exe", b"\r\n".to_vec()), None);
+    }
 
     fn first(set: &[&str], system: &str) -> Way {
         ways(&|name| set.contains(&name), system)[0]

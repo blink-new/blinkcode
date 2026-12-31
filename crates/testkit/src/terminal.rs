@@ -301,13 +301,14 @@ impl Terminal {
             let mut looked_at = 0;
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
                 let bytes = &buffer[..count];
-                let cursor = {
-                    let mut screen = lock(&screen_in);
-                    screen.take(bytes);
-                    screen.parser.screen().cursor_position()
-                };
                 let found = {
+                    // Both together, so that nobody sees the one without the other.
                     let mut raw = lock(&raw_in);
+                    let cursor = {
+                        let mut screen = lock(&screen_in);
+                        screen.take(bytes);
+                        screen.parser.screen().cursor_position()
+                    };
                     raw.extend_from_slice(bytes);
                     let (found, next) = answers.find(&raw, looked_at, cursor);
                     looked_at = next;
@@ -372,6 +373,25 @@ impl Terminal {
     /// Every byte the program wrote, for tests about flicker and escape codes.
     pub fn raw_output(&self) -> Vec<u8> {
         lock(&self.raw).clone()
+    }
+
+    /// What a person finds when they scroll up: the lines that left the window at its top, and
+    /// then the window.
+    pub fn scrollback(&self) -> String {
+        let mut sight = lock(&self.screen);
+        sight.look();
+        let screen = sight.parser.screen_mut();
+        let cols = screen.size().1.get();
+        screen.set_scrollback(usize::MAX);
+        let above = screen.scrollback();
+        let mut lines: Vec<String> = Vec::new();
+        for offset in (1..=above).rev() {
+            screen.set_scrollback(offset);
+            lines.extend(screen.rows(0, cols).next());
+        }
+        screen.set_scrollback(0);
+        lines.extend(screen.rows(0, cols));
+        lines.iter().map(|line| format!("{}\n", line.trim_end())).collect()
     }
 
     /// Since the start of the program.
