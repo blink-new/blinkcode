@@ -522,3 +522,21 @@ fn the_context_before_the_first_word() {
     person.app.set_servers(vec![server(ServerState::Ready)]);
     assert_eq!(person.sent(), [], "nothing is waited for any more");
 }
+
+/// The word that a server runs can overtake the report that still waits for it. Then the agent looks once more, and
+/// not for ever when it says the same again.
+#[test]
+fn a_server_that_started_before_the_report_was_there_is_counted() {
+    let mut person = Person::new();
+    let server = |state: ServerState| Server { name: "quick".into(), state, ..Server::default() };
+    person.app.set_servers(vec![server(ServerState::Starting)]);
+    run(&mut person, "/context");
+    person.app.set_servers(vec![server(ServerState::Ready)]);
+    assert_eq!(person.sent(), [Command::Context]);
+    let mut report = filling();
+    report["report"]["starting"] = json!(["quick"]);
+    person.sees(None, report.clone());
+    assert_eq!(person.sent(), [Command::Context], "it runs already");
+    person.sees(None, report);
+    assert_eq!(person.sent(), []);
+}

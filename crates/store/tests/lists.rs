@@ -168,13 +168,15 @@ fn a_session_of_commands_alone_is_listed() {
 /// alone. Nothing of it stays, because it holds what was said.
 #[test]
 fn what_an_earlier_version_made_is_made_again() {
-    let place = Place::new();
+    let mut place = Place::new();
     let session = place.store.create(new_in(&place.project)).unwrap();
     add(&session, started(&place.project));
     let id = session.id().clone();
     add(&session, EventBody::OwnStarted { id: "a".into(), command: "make".into() });
     drop(session);
     place.store.refresh_index().unwrap();
+    // Closes the list: Windows removes no file that is open.
+    place.store = Store::open(place.store.data()).unwrap();
     let folder = sessions_folder(place.store.data());
     // As 0.1.2 left both: the event is of no kind that counts, and the list doesn't have the session.
     let offsets = folder.join(format!("{id}.idx"));

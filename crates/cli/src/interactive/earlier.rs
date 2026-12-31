@@ -114,23 +114,34 @@ fn say_where_the_copy_ends(events: &mut Vec<Event>, last: u64, title: &str) {
     events.splice(end..end, [start, note]);
 }
 
-/// The program ended while something waited for the person. Nobody listens to an answer now.
+/// The program ended while something waited for the person. Nobody listens to an answer now. A plan can still be
+/// read, so it stays, as one that nobody approved.
 fn leave_open_requests_out(events: &mut Vec<Event>) {
-    let answered: HashSet<String> = events
-        .iter()
-        .filter_map(|event| match &event.body {
+    let mut answered = HashSet::new();
+    let mut kept = Vec::with_capacity(events.len());
+    // From the end, because each start of the program counts its requests from the beginning.
+    for event in std::mem::take(events).into_iter().rev() {
+        match &event.body {
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. }
-            | EventBody::PlanAnswered { request_id, .. } => Some(request_id.clone()),
-            _ => None,
-        })
-        .collect();
-    events.retain(|event| match &event.body {
-        EventBody::PermissionRequested { request_id, .. }
-        | EventBody::QuestionAsked { request_id, .. }
-        | EventBody::PlanProposed { request_id, .. } => answered.contains(request_id),
-        _ => true,
-    });
+            | EventBody::PlanAnswered { request_id, .. } => drop(answered.insert(request_id.clone())),
+            EventBody::PermissionRequested { request_id, .. }
+            | EventBody::QuestionAsked { request_id, .. }
+                if !answered.remove(request_id) =>
+            {
+                continue;
+            }
+            EventBody::PlanProposed { request_id, .. } if !answered.remove(request_id) => {
+                let (request_id, agent_id) = (request_id.clone(), event.agent_id.clone());
+                let body = EventBody::PlanAnswered { request_id, approved: false, plan: None };
+                kept.push(Event { seq: event.seq, at: event.at, agent_id, body });
+            }
+            _ => {}
+        }
+        kept.push(event);
+    }
+    kept.reverse();
+    *events = kept;
 }
 
 /// A program that is killed writes no end. Without one, its last turn, its agents, its loops and the
@@ -216,6 +227,35 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Killed twice while something waited, with the same numbers of requests: what has no answer of its own is open.
+    #[test]
+    fn what_waited_in_an_earlier_run_is_not_open_for_ever() {
+        let bodies = [
+            json!({"type": "plan_proposed", "request_id": "1", "plan": "first"}),
+            json!({"type": "plan_proposed", "request_id": "1", "plan": "second"}),
+            json!({"type": "plan_answered", "request_id": "1", "approved": true}),
+            json!({"type": "question_asked", "request_id": "2", "questions": []}),
+            json!({"type": "question_asked", "request_id": "2", "questions": []}),
+            json!({"type": "question_answered", "request_id": "2", "answers": []}),
+        ];
+        let mut events: Vec<Event> = bodies
+            .into_iter()
+            .map(|body| Event { seq: 1, at: 1, agent_id: None, body: serde_json::from_value(body).unwrap() })
+            .collect();
+        leave_open_requests_out(&mut events);
+        let left: Vec<String> = events
+            .iter()
+            .map(|event| match &event.body {
+                EventBody::PlanProposed { plan, .. } => plan.clone(),
+                EventBody::PlanAnswered { approved, .. } => format!("approved: {approved}"),
+                EventBody::QuestionAsked { .. } => "asked".into(),
+                EventBody::QuestionAnswered { .. } => "answered".into(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(left, ["first", "approved: false", "second", "approved: true", "asked", "answered"]);
+    }
 
     #[test]
     fn the_beginning_of_an_old_output_says_that_it_is_one() {

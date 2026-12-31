@@ -274,7 +274,10 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     tokio::time::timeout(HANGS, runs).await.expect("the command runs");
     say(&terminal, "and round it");
     // With text right behind it Enter is a line break of a paste, and nothing would be sent.
-    terminal.wait_until("an empty line", |screen| !screen.contains("and round it")).unwrap();
+    let is_sent = |screen: &str| {
+        screen.lines().any(|row| row.contains("and round it") && row.contains("read after this step"))
+    };
+    terminal.wait_until("the message to be sent", is_sent).unwrap();
     terminal.type_text("half a thought").unwrap();
     terminal.wait_for("half a thought").unwrap();
     terminal.press(Key::Escape).unwrap();

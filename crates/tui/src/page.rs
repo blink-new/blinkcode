@@ -7,6 +7,7 @@
 use crate::{
     app::Call,
     changes::Since,
+    composer::Composer,
     look::context::Context,
     markdown::Document,
     quiet::Quiet,
@@ -41,6 +42,8 @@ pub enum About {
     Keys,
     /// All of one call of the conversation.
     Call(Box<Call>),
+    /// The skills of the person, and what is typed to find one.
+    Skills(Composer),
     /// What people change most.
     Settings(Settings),
     /// What fills the conversation.
@@ -178,6 +181,11 @@ impl Page {
             self.scroll = self.scroll.max(end(self.selected).saturating_sub(room)).min(*first);
         }
         self.scroll = self.scroll.min(self.height.saturating_sub(room));
+    }
+
+    /// Something else stands on it now, so it is read from its first row.
+    pub fn begin(&mut self) {
+        (self.scroll, self.selected, self.was_scrolled) = (0, 0, false);
     }
 
     pub fn scroll(&mut self, by: isize) {

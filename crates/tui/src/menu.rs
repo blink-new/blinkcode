@@ -196,9 +196,12 @@ impl Menu {
             };
             let mut line = Line::new(&label, style);
             if !item.detail.is_empty() {
-                line.push(&" ".repeat((widest + 3).saturating_sub(line.width())), TEXT);
-                let room = width.saturating_sub(line.width());
-                line.push(&text::shorten(&text::exact(&item.detail).replace('\n', " "), room), SOFT);
+                let detail = text::exact(&item.detail).replace('\n', " ");
+                // A long name beside it takes no words from one that fits behind its own.
+                let room = width.saturating_sub(text::width(&detail));
+                let column = if line.width() + 3 <= room { room.min(widest + 3) } else { widest + 3 };
+                line.push(&" ".repeat(column.saturating_sub(line.width())), TEXT);
+                line.push(&text::shorten(&detail, width.saturating_sub(line.width())), SOFT);
             }
             rows.push(line);
         }

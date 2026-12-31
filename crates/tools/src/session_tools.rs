@@ -193,7 +193,7 @@ impl Tool for AskUserQuestion {
         let answers = tokio::select! {
             answers = context.session.ask(questions) => answers?,
             () = context.cancel.cancelled() => {
-                return Err(ToolError::Interrupted("The question went unanswered".into()));
+                return Err(ToolError::Failed("Nobody answered the question. Nothing was run.".into()));
             }
         };
         let lines: Vec<String> = asked
@@ -249,9 +249,11 @@ impl Tool for ExitPlanMode {
             return Err(crate::args::refusal(&self.spec, &["`plan` is empty".to_owned()]));
         }
         tokio::select! {
+            // It ends with the turn by itself, and says so to everybody who shows the plan.
+            biased;
             decided = context.session.propose_plan(args.plan) => decided,
             () = context.cancel.cancelled() => {
-                Err(ToolError::Interrupted("No decision was made on the plan".into()))
+                Err(ToolError::Failed("Nobody approved the plan. It was only shown, so nothing was changed.".into()))
             }
         }
     }

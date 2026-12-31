@@ -134,12 +134,19 @@ impl App {
         let before = call.rows.len();
         let is_at_end = page.scroll > 0 && page.scroll + page.room >= page.height;
         let is_behind = is_at_end || call.gap.is_some_and(|gap| page.scroll > gap);
+        // Somebody was quicker than the file, and looked for something in the part that was there.
+        let is_waiting = call.find.is_on() && call.find.row().is_none();
         call.lay(tool, made.width);
+        // The next key can come before the next frame, and has to know how long the page is now.
+        page.height = call.rows.len();
         if is_behind {
             // What stands there is as far from the end as it was.
             page.scroll = (page.scroll + call.rows.len()).saturating_sub(before);
         }
         call.find.start_at(page.scroll);
+        if let Some(row) = call.find.row().filter(|_| is_waiting) {
+            page.show(row);
+        }
     }
 
     /// The call on the page, as long as the conversation has it.
@@ -214,14 +221,21 @@ impl App {
         true
     }
 
-    /// A paste while somebody writes what to look for: on the page of a call, in the conversation, or in the
-    /// earlier prompts. Says whether it went there.
+    /// A paste while somebody writes what to look for: on the page of a call or of the skills, in the
+    /// conversation, or in the earlier prompts. Says whether it went there.
     pub(super) fn paste_in_search(&mut self, text: &str) -> bool {
         let line = text.trim().lines().next().unwrap_or_default();
         let is_free = self.questions.is_empty() && self.page.is_none();
         if let Some(reading) = self.reading.as_mut().filter(|reading| is_free && reading.is_typing) {
             reading.query.type_text(line);
             self.look_for_query();
+            return true;
+        }
+        if let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty())
+            && let About::Skills(filter) = &mut page.about
+        {
+            filter.type_text(line);
+            page.begin();
             return true;
         }
         let looks_back = |menu: &Menu| matches!(menu.kind, Kind::History | Kind::Turn);
