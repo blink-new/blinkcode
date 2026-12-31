@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use blinkcode_config::ModelSettings;
@@ -11,6 +12,7 @@ use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Client, Endpoint};
 use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
+use tokio::{sync::OnceCell, time::timeout};
 
 use super::{Live, company, other_provider};
 use crate::debug_log;
@@ -27,9 +29,23 @@ pub struct Models {
     pub live: Arc<Live>,
     /// The provider of this session. It stays the same until the end.
     pub provider: String,
+    /// Prices were looked for because a limit needed them. Once is enough for a session.
+    pub looked: OnceCell<()>,
 }
 
+/// So long a budget waits for prices that are still on their way.
+const LONGEST_LOOK: Duration = Duration::from_secs(10);
+
+#[async_trait::async_trait]
 impl ModelCatalog for Models {
+    async fn look_for_prices(&self) {
+        let look = || async {
+            // Without an answer the budget is refused, with the reason.
+            timeout(LONGEST_LOOK, self.client.refresh_models()).await.ok();
+        };
+        self.looked.get_or_init(look).await;
+    }
+
     fn learn_window(&self, model: &str, window: u64) {
         let mut learned = self.learned.lock().unwrap_or_else(PoisonError::into_inner);
         learned.insert(model.to_owned(), window);
