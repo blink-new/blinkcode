@@ -6,5 +6,5 @@
     { "name": "Use my own API key", "about": "OpenAI, Anthropic, OpenRouter and others" },
     { "name": "Run a model on this computer", "about": "Start one: ollama run qwen3.5" }
   ],
-  "key": { "below": 1, "hint": "You can paste a key right here. It is never shown." }
+  "key": { "below": 1, "hint": "or paste a key right here. It shows as dots." }
 }

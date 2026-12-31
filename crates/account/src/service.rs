@@ -9,6 +9,8 @@ use url::Url;
 use crate::{AccountError, Credits, Hosts, KeyInfo, KeyKind, Plan, Refusal, Standing, WaitFor, Workspace};
 
 const ANSWER_TIME: Duration = Duration::from_secs(20);
+/// Somebody looks at an empty page meanwhile.
+const REACH_TIME: Duration = Duration::from_secs(6);
 /// The longest pause between two looks at the balance.
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 const LARGEST_ANSWER: usize = 1024 * 1024;
@@ -95,6 +97,14 @@ impl Account {
             }
             every = longer(every);
         }
+    }
+
+    /// Whether the site can be reached, before somebody is sent there. Any answer will do.
+    pub async fn reach(&self) -> Result<(), AccountError> {
+        let address = self.hosts.app("/");
+        let request = self.net.client(address.as_str()).await?.head(address.clone()).timeout(REACH_TIME);
+        let answer = request.send().await;
+        answer.map(drop).map_err(|error| AccountError::Network(self.net.explain(address.as_str(), &error)))
     }
 
     async fn read<T>(

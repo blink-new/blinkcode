@@ -57,7 +57,15 @@ const fn steps(ink: Ink) -> Sign {
 /// The number of a choice, which is also its key.
 pub fn number(at: usize, is_chosen: bool) -> Sign {
     const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
-    let digit = DIGITS.get(at).copied().unwrap_or(" ");
+    digit(DIGITS.get(at).copied().unwrap_or(" "), is_chosen)
+}
+
+/// The tenth choice, where its key is 0.
+pub fn tenth(is_chosen: bool) -> Sign {
+    digit("0", is_chosen)
+}
+
+fn digit(digit: &'static str, is_chosen: bool) -> Sign {
     badge(digit, if is_chosen { tag(Paper::Brand) } else { SOFT })
 }
 

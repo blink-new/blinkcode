@@ -11,8 +11,8 @@ use std::{
 };
 
 use blinkcode_account::{
-    ActiveProfile, Environment, KeyRequest, NoKey, Place, Profiles, ProviderKeyError, SignedIn, WaitFor,
-    choose_key, clean_pasted_key, open_browser,
+    ActiveProfile, Environment, KeyRequest, NoKey, Place, Profiles, ProviderKeyError, SignInKind, SignedIn,
+    WaitFor, choose_key, clean_pasted_key, open_browser,
 };
 use blinkcode_config::{Config, Edit, Level};
 use blinkcode_models::{
@@ -91,7 +91,7 @@ pub fn other_model(is_local: bool, entrance: &Entrance) -> Result<Option<String>
     let runtime = runtime.map_err(|error| error.to_string())?;
     let result = runtime.block_on(async {
         let mut asking = Asking::new(&here, entrance).await?;
-        if is_local { asking.local().await } else { asking.own_key().await }
+        if is_local { asking.local().await } else { asking.own_key(None).await }
     });
     runtime.shutdown_background();
     result.map_err(|failure| failure.words)
@@ -197,8 +197,7 @@ impl<'a> Asking<'a> {
             let model = match self.ask(&page).await? {
                 Did::WentBack => return Ok(None),
                 Did::Chose(Answer::SignIn) => {
-                    self.window = None;
-                    match login::at_the_start(self.here).await {
+                    match self.sign_in().await {
                         Ok(Some(done)) if !is_free(&done) => return Ok(Some(Chosen::Blink)),
                         Ok(Some(done)) => {
                             let who = done.email.clone().unwrap_or_else(|| "Your account".into());
@@ -215,7 +214,7 @@ impl<'a> Asking<'a> {
                     _ => continue,
                 },
                 Did::Chose(Answer::Local) => self.local().await,
-                Did::Chose(_) => self.own_key().await,
+                Did::Chose(_) => self.own_key(None).await,
                 Did::Pasted(key) if whose(key.expose().trim()) == Whose::Blink => {
                     match self.blink_key(key.expose()).await {
                         Ok(()) => return Ok(Some(Chosen::Blink)),
@@ -223,12 +222,57 @@ impl<'a> Asking<'a> {
                     }
                     continue;
                 }
-                Did::Pasted(key) => self.pasted(key.expose()).await,
+                Did::Pasted(key) => match self.pasted(key.expose()).await {
+                    // One stays where the next key goes.
+                    Err(failure) => self.own_key(Some(failure.words)).await,
+                    model => model,
+                },
             };
             match model {
                 Ok(Some(model)) => return Ok(Some(Chosen::Model(model))),
                 Ok(None) => {}
                 Err(failure) => trouble = Some(failure.words),
+            }
+        }
+    }
+
+    /// In the browser, with this page beside it. `None` when the person went back.
+    async fn sign_in(&mut self) -> Result<Option<SignedIn>, Failure> {
+        let here = self.here;
+        self.window()?.show(&page::waiting("Opening your browser …", &[]));
+        // Without a network the browser would show an empty page, and we would wait for nothing.
+        here.account.reach().await?;
+        let place = Place::detect(&here.environment);
+        let sign_in = here.account.sign_in(SignInKind::Workspace, place.patience()).await?;
+        if place != Place::Here || !open_browser(sign_in.address(), &here.environment) {
+            // The address has to be copied to another computer, in one piece, and that only the bare
+            // terminal gives.
+            self.window = None;
+            return login::at_the_start(here).await;
+        }
+        let (address, paste) = (sign_in.address().to_string(), sign_in.paste());
+        let finish = sign_in.finish();
+        tokio::pin!(finish);
+        let mut trouble = None;
+        loop {
+            let page = page::sign_in(&address).with_trouble(trouble.take());
+            let window = Self::opened(&mut self.window, self.entrance)?;
+            let did = tokio::select! {
+                biased;
+                done = &mut finish => {
+                    let done = done?;
+                    login::keep(here, &done)?;
+                    return Ok(Some(done));
+                }
+                did = window.ask(&page) => did,
+            };
+            match did {
+                Did::WentBack => return Ok(None),
+                Did::Pasted(text) => {
+                    window.show(&page::waiting("Asking Blink whether this key works …", &[]));
+                    trouble = paste.submit(text.expose()).await.err().map(|problem| problem.to_string());
+                }
+                Did::Chose(_) => {}
             }
         }
     }
@@ -259,13 +303,18 @@ impl<'a> Asking<'a> {
 
     // ---- A key of one's own ----
 
-    async fn own_key(&mut self) -> Result<Option<String>, Failure> {
+    /// `trouble` is what was wrong with the last one.
+    async fn own_key(&mut self, mut trouble: Option<String>) -> Result<Option<String>, Failure> {
         // One that is set is taken at once: whoever wants another pastes it on the first page.
-        if let [one] = &self.found.variables[..] {
+        if trouble.is_none()
+            && let [one] = &self.found.variables[..]
+        {
             let one = one.clone();
-            return self.variable(&one).await;
+            match self.variable(&one).await {
+                Err(failure) => trouble = Some(failure.words),
+                model => return model,
+            }
         }
-        let mut trouble = None;
         loop {
             let page = page::own_key(&self.found).with_trouble(trouble.take());
             let model = match self.ask(&page).await? {
@@ -362,7 +411,11 @@ impl<'a> Asking<'a> {
         let models = match seen {
             Ok(seen) => seen.models,
             Err(trouble) if matches!(trouble.kind, Kind::NoList) => Vec::new(),
-            Err(trouble) => return Err(Failure::new(trouble.message, Exit::SignIn)),
+            // What the provider says about it often has a part of the key in it.
+            Err(trouble) if trouble.kind == Kind::WrongKey => {
+                return Err(Failure::new(format!("{title} refused this key"), Exit::SignIn));
+            }
+            Err(trouble) => return Err(Failure::new(format!("{title}: {}", trouble.message), Exit::SignIn)),
         };
         let mut names: Vec<String> = models
             .iter()
