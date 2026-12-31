@@ -362,7 +362,7 @@ fn plain_letters(name: &str) -> String {
 
 /// Whether a file by this name holds keys or a login. No import reads these, wherever they are
 /// and whoever wrote it.
-pub(crate) fn holds_login(path: &Path) -> bool {
+pub fn holds_login(path: &Path) -> bool {
     let parts: Vec<String> = path
         .components()
         .filter_map(|part| match part {

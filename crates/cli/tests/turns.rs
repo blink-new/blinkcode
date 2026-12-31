@@ -224,7 +224,7 @@ async fn plan_mode_changes_nothing_and_answers_with_the_plan() {
     assert_eq!((stage.read("a.txt").as_str(), new.exists()), ("one", false));
     let asked = stage.asked();
     assert!(asked[0]["tools"].to_string().contains("ExitPlanMode"));
-    assert!(last_text(&asked[2]).contains("Plan mode changes no file"));
+    assert!(last_text(&asked[2]).contains("nothing is changed while a plan is made. Show your plan"));
 }
 
 /// F-0207: a mistake is named by somebody who hasn't seen the work, and repaired before the

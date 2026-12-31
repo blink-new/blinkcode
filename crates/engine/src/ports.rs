@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Effort, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -305,6 +305,10 @@ pub enum Verdict {
         suggested_rule: Option<String>,
         /// It can destroy something, so a yes should take more than one careless key.
         destructive: bool,
+        /// Who may say yes, at the least.
+        answered_by: AnsweredBy,
+        /// What the call does, worked out by whoever asks, for a judge. Only in the mode `auto`.
+        facts: serde_json::Value,
         /// What applies when the person says yes.
         confinement: Confinement,
     },
@@ -312,6 +316,27 @@ pub enum Verdict {
         /// Told to the model, so it can find another way.
         reason: String,
     },
+}
+
+impl Verdict {
+    /// Whether a yes to this question is a yes to the other one too: the reason is the same, and
+    /// so are who may answer, what is known about the call, and the places it opens. What is hidden
+    /// may have changed, because that opens nothing.
+    pub(crate) fn asks_the_same(&self, other: &Self) -> bool {
+        let question = |verdict: &Self| match verdict {
+            Self::Ask { reason, destructive, answered_by, facts, confinement, .. } => {
+                let opens = match confinement {
+                    Confinement::None => None,
+                    Confinement::Sandbox { writable, readable, unix_sockets, network, .. } => {
+                        Some((writable.clone(), readable.clone(), unix_sockets.clone(), *network))
+                    }
+                };
+                Some((reason.clone(), *destructive, *answered_by, facts.clone(), opens))
+            }
+            _ => None,
+        };
+        matches!(self, Self::Ask { .. }) && question(self) == question(other)
+    }
 }
 
 /// Where recorded events go. The order of the calls is the order of the file.
