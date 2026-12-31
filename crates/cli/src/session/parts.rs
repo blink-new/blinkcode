@@ -9,7 +9,7 @@ use std::{
 use blinkcode_config::{Config, ModelSettings};
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Client, Endpoint};
-use blinkcode_protocol::{Event, EventBody, Message, model::Effort};
+use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
 use super::{company, other_provider};
@@ -107,10 +107,10 @@ impl SessionLog for Log {
         event
     }
 
-    fn conversation_of(&self, agent_id: &str) -> Option<Vec<Message>> {
+    fn conversation_of(&self, agent_id: &str) -> Option<Vec<blinkcode_protocol::Message>> {
         let replay = self.0.reader().and_then(|reader| reader.replay(Some(agent_id))).ok()?;
-        let summary = replay.summary.map(Message::user);
-        let messages: Vec<Message> = summary.into_iter().chain(replay.messages).collect();
+        let summary = replay.summary.map(blinkcode_protocol::Message::user);
+        let messages: Vec<_> = summary.into_iter().chain(replay.messages).collect();
         (!messages.is_empty()).then_some(messages)
     }
 
