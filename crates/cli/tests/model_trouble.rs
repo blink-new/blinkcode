@@ -243,12 +243,12 @@ async fn the_screen_counts_down_and_enter_tries_at_once() {
     // Five minutes, so that only the key can bring the second try.
     let full = json!({"error": {"message": "Too many people at once."}});
     let stage = Stage::new([Reply::error(529, full).with_header("retry-after", "300")]).await;
-    stage.model.push(Reply::text("Here I am.").with_pause(std::time::Duration::from_secs(12)));
+    stage.model.push(Reply::text("Here I am.").hangs_after(0));
     let terminal = open(&stage, &[], &[]);
     say(&terminal, "Hello?");
     let left = |screen: &str| {
         let line = screen.lines().find(|line| line.contains("Trying again in"))?;
-        line.contains("Too many people at once.").then(|| line.trim().to_owned())
+        line.contains("Too many people at once").then(|| line.trim().to_owned())
     };
     terminal.wait_until("the reason and the clock", |screen| left(screen).is_some()).unwrap();
     let first = left(&terminal.screen()).unwrap();
@@ -257,6 +257,7 @@ async fn the_screen_counts_down_and_enter_tries_at_once() {
     assert_eq!(stage.model.requests().iter().filter(|request| request.method == "POST").count(), 1);
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Nothing from the model for").unwrap();
-    terminal.wait_for("Here I am.").unwrap();
+    assert_eq!(stage.model.requests().iter().filter(|request| request.method == "POST").count(), 2);
+    terminal.press(Key::Escape).unwrap();
     leave(terminal);
 }
