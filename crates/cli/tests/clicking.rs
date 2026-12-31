@@ -31,17 +31,17 @@ async fn every_screen_can_be_clicked_through() {
         Reply::tool_calls(&[(id, "Edit", json!({"file_path": path, "old_string": old, "new_string": new}))])
     };
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
 
     // The words of the last row open their lists, and a click takes a row of a list.
-    click(&terminal, "Asks first");
+    click(&terminal, "Ask first");
     terminal.wait_for_marked("default").unwrap();
     click(&terminal, "accept-edits");
-    terminal.wait_for("Edits freely").unwrap();
-    click(&terminal, "Edits freely");
+    terminal.wait_for("Accept edits").unwrap();
+    click(&terminal, "Accept edits");
     terminal.wait_for("accept-edits").unwrap();
     click(&terminal, "default");
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     terminal.type_text("/us").unwrap();
     terminal.wait_for("/usage").unwrap();
     click(&terminal, "/usage");

@@ -279,7 +279,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/model test/other").unwrap();
     terminal.wait_for_marked("test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("other    Asks first").unwrap();
+    terminal.wait_for("other    Ask first").unwrap();
     say(&terminal, "third");
     terminal.wait_for("Three.").unwrap();
     let request = stage.asked().last().unwrap().clone();
@@ -381,7 +381,7 @@ async fn one_yes_covers_the_edits_of_the_session() {
     terminal.type_text("2").unwrap();
     terminal.wait_for("Both are changed.").unwrap();
     assert_eq!(stage.read("a.txt"), "one\n2\n3\nfour\n");
-    terminal.wait_for("Edits freely").unwrap();
+    terminal.wait_for("Accept edits").unwrap();
 }
 
 /// F-0652: what the command is told fits the published schema, and what it prints is shown
@@ -404,7 +404,7 @@ async fn a_status_line_of_ones_own() {
     let terminal = ready(&stage, &[]);
     terminal.wait_for("mine \"turns\":0 #7").unwrap();
     let screen = terminal.wait_for("second row").unwrap();
-    assert!(screen.find("Asks first") < screen.find("mine") && !screen.contains("key!"), "{screen}");
+    assert!(screen.find("Ask first") < screen.find("mine") && !screen.contains("key!"), "{screen}");
     let raw = raw(&terminal);
     assert!(raw.contains("38;5;2") && raw.contains("https://example.com/7"), "its color and its link");
     say(&terminal, "go");

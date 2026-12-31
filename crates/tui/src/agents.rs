@@ -65,6 +65,8 @@ pub struct Agent {
 #[derive(Debug, Default)]
 pub struct Agents {
     all: Vec<Agent>,
+    /// What each has cost, for those who want to see it all the time.
+    pub has_cost: bool,
 }
 
 /// The list while it is on screen.
@@ -191,7 +193,11 @@ impl Agents {
                 body.push((Line::new(group.name(), SOFT), None, None));
                 last = Some(*group);
             }
-            body.push((agent.line(waiting, names, width, now), Some(agent), Some(group.mark())));
+            body.push((
+                agent.line(waiting, names, (width, self.has_cost), now),
+                Some(agent),
+                Some(group.mark()),
+            ));
         }
         if listed.is_empty() {
             body.push((Line::new("No agent fits", SOFT), None, None));
@@ -259,12 +265,12 @@ impl Agent {
         self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started)
     }
 
-    /// Name, what it does or did, how long, what it cost.
+    /// Name, what it does or did, and how long.
     /// `names` is as wide as the longest name on the list, as far as there is room.
-    fn line(&self, waiting: &[String], names: usize, width: usize, now: u64) -> Line {
+    fn line(&self, waiting: &[String], names: usize, (width, has_cost): (usize, bool), now: u64) -> Line {
         let took = self.took(now);
-        let right = if width < 40 {
-            format!(" {}", format::elapsed(took))
+        let right = if width < 40 || !has_cost {
+            format!("{:>7}", format::elapsed(took))
         } else {
             format!("{:>7}  {:>7}", format::elapsed(took), self.meter.spent.text())
         };

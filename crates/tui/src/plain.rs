@@ -212,8 +212,7 @@ impl Plain {
                     TurnOutcome::TurnLimit => "Stopped at the turn limit",
                     TurnOutcome::BudgetLimit => "Stopped at the budget",
                 };
-                let (took, spent) = (format::took(*duration_ms), self.spent.text());
-                self.say(format!("{how} after {took}. {spent} so far. Your turn."));
+                self.say(format!("{how} after {}. Your turn.", format::took(*duration_ms)));
             }
             _ => {}
         }

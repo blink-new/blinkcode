@@ -10,8 +10,8 @@ use crate::{
 
 /// From this share on the conversation is about to be compacted, or the budget to run out.
 const NEARLY_FULL: f64 = 0.85;
-/// With this much room the number of tokens has its name.
-const WITH_NAMES: usize = 34;
+/// With this much room the share of the context has its name.
+const WITH_NAMES: usize = 13;
 
 #[derive(Debug, Clone, Default)]
 pub struct Meter {
@@ -115,42 +115,41 @@ impl Meter {
         if self.share_of_context() >= NEARLY_FULL { WARN.bold() } else { SOFT }
     }
 
-    /// Both where there is little room: `45k/1M · $0.006 of $2.00`.
-    pub fn tight(&self) -> Line {
-        let mut line = Line::default();
-        if self.window > 0 {
-            let used = format!("{}/{}", format::count(self.context), format::count(self.window));
-            line.push(&used, self.context_style());
-            line.push(" · ", SOFT);
+    /// `2% of context`: how full the conversation is, once there is one.
+    fn used(&self, has_name: bool) -> Option<Line> {
+        let percent = (self.share_of_context() * 100.0).ceil();
+        let name = if has_name { " of context" } else { "" };
+        (percent > 0.0).then(|| Line::new(&format!("{percent}%{name}"), self.context_style()))
+    }
+
+    /// Money is on the screen where somebody has set a limit, or wants to see it all the time.
+    fn has_money(&self, has_cost: bool) -> bool {
+        has_cost || self.budget.is_some()
+    }
+
+    /// Everything where there is little room: `2% of context · $0.006 of $2.00`.
+    pub fn tight(&self, has_cost: bool) -> Line {
+        let mut line = self.used(true).unwrap_or_default();
+        if self.has_money(has_cost) {
+            line.push(if line.is_empty() { "" } else { " · " }, SOFT);
+            line.push_line(&self.money(usize::MAX));
         }
-        line.push_line(&self.money(usize::MAX));
         line
     }
 
-    /// Context and money. The last part goes first when there is no room.
-    pub fn line(&self, room: usize) -> Line {
-        let mut parts = vec![self.money(room)];
-        if self.window > 0 {
-            let name = if room >= WITH_NAMES { " context" } else { "" };
-            let used = format!("{} / {}{name}", format::count(self.context), format::count(self.window));
-            parts.push(Line::new(&used, self.context_style()));
+    /// The context, and what was spent of a limit. The context goes first when there is no room.
+    pub fn line(&self, room: usize, has_cost: bool) -> Line {
+        let mut line = self.used(room >= WITH_NAMES).unwrap_or_default();
+        if self.has_money(has_cost) {
+            // Money stands at the edge, where the eye finds it without looking.
+            let money = self.money(room);
+            let has_both = !line.is_empty() && line.width() + 4 + money.width() <= room;
+            line = if has_both { line } else { Line::default() };
+            line.push(if has_both { "    " } else { "" }, TEXT);
+            line.push_line(&money);
         }
-        while parts.len() > 1 && total_width(&parts) > room {
-            parts.pop();
-        }
-        // Money stands at the edge, where the eye finds it without looking.
-        parts.rotate_left(1);
-        let mut line = Line::default();
-        for (index, part) in parts.iter().enumerate() {
-            line.push(if index > 0 { "    " } else { "" }, TEXT);
-            line.push_line(part);
-        }
-        line
+        if line.width() <= room || self.has_money(has_cost) { line } else { Line::default() }
     }
-}
-
-fn total_width(parts: &[Line]) -> usize {
-    parts.iter().map(|part| part.width() + 4).sum::<usize>().saturating_sub(4)
 }
 
 #[cfg(test)]
@@ -166,10 +165,19 @@ mod tests {
 
     #[test]
     fn the_meter_says_what_was_used() {
-        assert_eq!(meter().line(80).text, "38k / 200k context    $0.041 of $2.00");
-        assert_eq!(meter().line(30).text, "38k / 200k    $0.041 of $2.00");
-        assert_eq!(meter().line(15).text, "$0.041 of $2.00");
-        assert_eq!(meter().line(5).text, "$0.041");
+        assert_eq!(meter().line(80, false).text, "20% of context    $0.041 of $2.00");
+        assert_eq!(meter().line(20, false).text, "$0.041 of $2.00");
+        assert_eq!(meter().line(5, false).text, "$0.041");
+        // Without a limit only those see money who want to.
+        let free = Meter { budget: None, ..meter() };
+        assert_eq!(free.line(80, false).text, "20% of context");
+        assert_eq!(free.line(80, true).text, "20% of context    $0.041");
+        assert_eq!(
+            (free.line(5, false).text, free.tight(false).text),
+            ("20%".into(), "20% of context".into())
+        );
+        assert_eq!(Meter { context: 90, ..free }.line(80, false).text, "1% of context");
+        assert_eq!(Meter::default().line(80, false).text, "");
     }
 
     #[test]

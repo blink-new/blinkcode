@@ -172,7 +172,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
             ("accept-edits", "Edits inside the project go through, the rest asks"),
             ("plan", "Reads and thinks, and ends with a plan"),
             ("auto", "Works in the sandbox by itself, asks to leave it"),
-            ("dont-ask", "Never asks, and refuses what no rule allows"),
+            ("dont-ask", "Runs what your rules allow, and refuses the rest"),
         ],
         _ => &[],
     }

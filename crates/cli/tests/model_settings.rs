@@ -198,8 +198,8 @@ async fn a_model_without_a_price_is_not_free() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
     terminal.wait_for("Hi there.").unwrap();
-    terminal.wait_for("no price").unwrap();
-    assert!(!terminal.screen().contains("$0"), "{}", terminal.screen());
+    let screen = terminal.screen();
+    assert!(!screen.contains('$') && !screen.contains("no price"), "it says so when somebody asks: {screen}");
     say(&terminal, "/usage");
     terminal.wait_for("no price in this session").unwrap();
     assert!(!terminal.screen().contains("$0"), "{}", terminal.screen());

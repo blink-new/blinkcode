@@ -1109,6 +1109,10 @@
           "type": "boolean",
           "description": "Show the model's thinking. Ignored in a project's file."
         },
+        "cost": {
+          "type": "boolean",
+          "description": "Show all the time what each answer and the session cost. `/usage` always says it. Ignored in a project's file."
+        },
         "syntaxColors": {
           "type": "boolean",
           "description": "Color code. Ignored in a project's file."

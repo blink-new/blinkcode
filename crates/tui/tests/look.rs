@@ -175,11 +175,36 @@ fn u_after_a_turn_undoes_and_words_stay_whole() {
     }
 }
 
+/// The session with these options and this look, in a window of so many columns.
+fn receipt_with(cols: usize, budget_usd: Option<f64>, cost: bool) -> String {
+    let mut app = App::new(blinkcode_tui::Options { budget_usd, ..Default::default() });
+    app.set_look(blinkcode_tui::Look { cost, ..Default::default() });
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    for line in fs::read_to_string(format!("{folder}/receipt.jsonl")).unwrap().lines() {
+        app.event(serde_json::from_str::<Event>(line).unwrap());
+    }
+    let mut screen = Screen::new(cols, 34);
+    app.settle_for_picture(&mut screen);
+    screen.text()
+}
+
+/// Money is there for whoever set a limit, or wants to see it all the time, and for nobody else.
+#[test]
+fn money_is_on_the_screen_only_where_somebody_wants_it() {
+    for cols in [24, 60, 80, 120] {
+        let shown = receipt_with(cols, None, false);
+        assert!(!shown.contains('$') && !shown.contains("cached"), "{shown}");
+        assert!(cols < 60 || shown.contains("% of context"), "{shown}");
+    }
+    let shown = receipt_with(120, None, true);
+    assert!(shown.contains("this turn") && shown.trim_end().ends_with("$0.006"), "{shown}");
+}
+
 /// Half an amount is a wrong amount, so the model's name gives way to it.
 #[test]
 fn the_money_is_whole_in_every_window() {
     for cols in 24..=120 {
-        let shown = screen("receipt", cols, 34);
+        let shown = receipt_with(cols, Some(2.0), false);
         let last = shown.lines().rev().find(|row| row.contains('$')).unwrap_or_default().trim_end();
         let is_whole = ["$0.006", "$0.006 of $2.00"].iter().any(|amount| last.ends_with(amount));
         assert!(is_whole, "{cols} columns: {last}");

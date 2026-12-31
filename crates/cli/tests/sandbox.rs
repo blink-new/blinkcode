@@ -497,11 +497,11 @@ async fn a_remembered_sandbox_that_is_gone_is_noticed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_shows_the_mode_it_starts_in() {
     let stage = Stage::apart().await;
-    for (args, mode) in [(&[][..], "Edits freely"), (ASKS, "Asks first"), (GO_ON, "No questions")] {
+    for (args, mode) in [(&[][..], "Accept edits"), (ASKS, "Ask first"), (GO_ON, "Full access")] {
         let terminal = open(&stage, args);
         terminal.wait_for(mode).unwrap();
         let drawn = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
-        assert!(mode == "Asks first" || !drawn.contains("Asks first"), "{args:?}");
+        assert!(mode == "Ask first" || !drawn.contains("Ask first"), "{args:?}");
     }
 }
 

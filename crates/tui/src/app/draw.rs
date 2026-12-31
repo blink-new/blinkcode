@@ -297,6 +297,7 @@ impl App {
             agents: self.agents.running(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
             meter,
+            has_cost: self.look.cost,
             can_change: agent.is_none(),
         }
     }
@@ -622,9 +623,6 @@ impl App {
         line.push_line(&command);
         if let Some(since) = since {
             line.push(&format!("    {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
-            if self.tokens_this_turn > 0 && agent.is_none() && own.is_none() {
-                line.push(&format!("    {} tokens written", format::count(self.tokens_this_turn)), SOFT);
-            }
         }
         let mut end = screen.put_line(place.left, row, place.right, &line);
         let back = Key { ctrl: true, ..Key::new(Code::Char('b')) };

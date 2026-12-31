@@ -29,6 +29,8 @@ pub struct Foot<'a> {
     pub agents: usize,
     pub pull_request: Option<&'a PullRequest>,
     pub meter: &'a Meter,
+    /// What was spent, for those who want to see it all the time.
+    pub has_cost: bool,
     /// An agent has its own model, and nothing of it can be changed from here.
     pub can_change: bool,
 }
@@ -47,11 +49,11 @@ impl Foot<'_> {
     }
 
     fn meter(&self, width: usize, room: usize) -> Line {
-        let tight = self.meter.tight();
+        let tight = self.meter.tight(self.has_cost);
         if (ROOM_FOR_ALL..TIGHT).contains(&width) && tight.width() <= room {
             tight
         } else {
-            self.meter.line(room)
+            self.meter.line(room, self.has_cost)
         }
     }
 
@@ -67,7 +69,7 @@ impl Foot<'_> {
         let parts = [
             (1, 0, words(&model, TEXT), list("/model ")),
             (2, 2, self.effort.and_then(|effort| words(effort_name(effort), SOFT)), list("/effort ")),
-            (0, wide, self.mode.and_then(|mode| words(mode_name(mode), mode_style(mode))), list("/mode ")),
+            (0, wide, self.mode.and_then(|mode| words(mode_name(mode), SOFT)), list("/mode ")),
             (
                 3,
                 wide,
@@ -122,21 +124,15 @@ pub fn in_short(pull: &PullRequest) -> (String, Style) {
     (format!("#{}{how}", pull.number), style)
 }
 
+/// The names that people know. None of them is an alarm: the person has chosen it.
 pub fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
-        PermissionMode::Default => "Asks first",
-        PermissionMode::AcceptEdits => "Edits freely",
-        PermissionMode::Plan => "Plans only",
-        PermissionMode::Auto => "Auto",
-        PermissionMode::DontAsk => "Never asks",
-        PermissionMode::Bypass => "No questions",
-    }
-}
-
-fn mode_style(mode: PermissionMode) -> Style {
-    match mode {
-        PermissionMode::Bypass => BAD.bold(),
-        _ => SOFT,
+        PermissionMode::Default => "Ask first",
+        PermissionMode::AcceptEdits => "Accept edits",
+        PermissionMode::Plan => "Plan mode",
+        PermissionMode::Auto => "Auto mode",
+        PermissionMode::DontAsk => "Allowed only",
+        PermissionMode::Bypass => "Full access",
     }
 }
 

@@ -42,7 +42,7 @@ async fn nothing_typed_during_the_start_is_lost() {
     let terminal = open(&stage, person::ASKS, &[]);
     terminal.type_text("fix the bug").unwrap();
     terminal.wait_for_marked("fix the bug").unwrap();
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     assert!(stage.asked().is_empty(), "nothing was sent");
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Done.", "fix the bug");
@@ -301,14 +301,14 @@ async fn the_first_list_of_models_grows() {
 #[tokio::test(flavor = "multi_thread")]
 async fn shift_tab_changes_the_mode() {
     let (stage, terminal) = ready([]).await;
-    for mode in ["Edits freely", "Plans only", "Auto", "Asks first"] {
+    for mode in ["Accept edits", "Plan mode", "Auto mode", "Ask first"] {
         terminal.press(Key::ShiftTab).unwrap();
         terminal.wait_for(mode).unwrap();
     }
     terminal.type_text("/permissions plan").unwrap();
     terminal.wait_for_marked("/permissions plan").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
     drop(stage);
 }
 
@@ -391,7 +391,7 @@ async fn shortcuts_of_ones_own() {
     terminal.send(b"\x1b[O\x1b[I").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(200));
     terminal.press(Key::Ctrl('x')).unwrap();
-    terminal.wait_for("Edits freely").unwrap();
+    terminal.wait_for("Accept edits").unwrap();
 
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
@@ -426,9 +426,9 @@ async fn the_key_files_of_other_agents() {
     std::os::unix::fs::symlink(&claude, &file).unwrap();
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Only Claude Code has this, so its keys do nothing here: chat:fastMode").unwrap();
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     terminal.press(Key::Ctrl('e')).unwrap();
-    terminal.wait_for("Edits freely").unwrap();
+    terminal.wait_for("Accept edits").unwrap();
     terminal.press(Key::Ctrl('x')).unwrap();
     terminal.wait_for("Next: u /usage").unwrap();
     terminal.type_text("u").unwrap();
@@ -446,7 +446,7 @@ async fn the_key_files_of_other_agents() {
     terminal.send(b"\x1b[O\x1b[I").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(200));
     terminal.press(Key::Ctrl('x')).unwrap();
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
 }
 
 /// One black point, as any program would save it.

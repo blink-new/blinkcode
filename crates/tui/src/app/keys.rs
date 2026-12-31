@@ -946,13 +946,26 @@ impl App {
             let once = all.filter(|choice| choice.model.as_ref().is_none_or(|model| seen.insert(&model.id)));
             return once.map(row).collect();
         }
+        let mode = |value: &str| match commands::read(&format!("/{name} {value}")) {
+            Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
+            _ => None,
+        };
         let forbidden = &self.options.forbidden_modes;
         let is_allowed = |value: &str| match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetPermissionMode { mode }) => !forbidden.contains(&mode),
             _ => true,
         };
         let choices = commands::choices(name).iter().filter(|(value, _)| is_allowed(value));
-        choices.map(|(value, detail)| item(value, detail)).collect()
+        choices
+            .map(|(value, detail)| match mode(value) {
+                // By the name that stands in the last line, and found by what is typed as well.
+                Some(name) => {
+                    Item { value: Some((*value).to_owned()), label: name.to_owned(), ..item(value, detail) }
+                        .that_is(value)
+                }
+                None => item(value, detail),
+            })
+            .collect()
     }
 
     pub(super) fn command_name(&self) -> &str {
@@ -1096,7 +1109,9 @@ impl App {
         };
         // Enter right away changes nothing.
         let name = self.command_name();
-        let in_use = is_choice.then(|| all.iter().position(|item| self.is_in_use(name, &item.label)));
+        let in_use = is_choice.then(|| {
+            all.iter().position(|item| self.is_in_use(name, item.value.as_ref().unwrap_or(&item.label)))
+        });
         let more_come = is("model", name) && self.more_models_come;
         if let Some(menu) = &mut self.menu {
             menu.holds(all.len());

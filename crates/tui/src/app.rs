@@ -112,6 +112,8 @@ pub struct Look {
     pub text_width: Option<usize>,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
+    /// What each answer and the session cost stands on the screen all the time.
+    pub cost: bool,
     pub view: View,
 }
 
@@ -244,7 +246,6 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
-    tokens_this_turn: u64,
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
@@ -499,7 +500,6 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
-            tokens_this_turn: 0,
             receipt: None,
             redo: None,
             panel: None,
@@ -563,7 +563,6 @@ impl App {
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
                 self.meter.add(name.as_deref(), &model, usage, cost);
-                self.tokens_this_turn += usage.output;
                 if is_main {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
@@ -717,7 +716,6 @@ impl App {
                 }
                 self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
-                self.tokens_this_turn = 0;
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
@@ -785,6 +783,11 @@ impl App {
             EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
+                if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {
+                    self.say(
+                        "Full access: edits and commands go ahead without asking, also outside the sandbox",
+                    );
+                }
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
             }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
@@ -834,7 +837,8 @@ impl App {
         if let Some(receipt) = self.receipt.take() {
             {
                 let now = self.now;
-                self.transcript_of(None).receipt(receipt, ms, now)
+                let cost = receipt.cost.filter(|_| self.look.cost);
+                self.transcript_of(None).receipt(Receipt { cost, ..receipt }, ms, now)
             };
         }
         self.transcript_of(None).fold_changes();
@@ -1032,6 +1036,7 @@ impl App {
             self.say(&why);
         }
         self.options.still |= look.still;
+        self.agents.has_cost = look.cost;
         self.look = look;
         self.transcript.set_view(self.look.view);
     }
