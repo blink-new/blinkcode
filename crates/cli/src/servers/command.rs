@@ -111,7 +111,7 @@ enum Command {
         #[arg(long, value_name = "NAMES")]
         tools: Option<String>,
     },
-    /// Reset trust for this folder's servers, hooks and commands
+    /// Stop trusting this project
     Reset,
 }
 
@@ -233,7 +233,9 @@ pub fn run(arguments: Arguments) -> Exit {
             }
             Command::Reset => {
                 files.change(|config| config.distrust_project()).map_err(refused)?;
-                out::line("This folder's hooks and servers are off until you trust them again");
+                out::line(
+                    "This project is no longer trusted. Its settings, commands, skills, agents, hooks and servers are off until you trust it again.",
+                );
                 Ok(Exit::Done)
             }
         }
