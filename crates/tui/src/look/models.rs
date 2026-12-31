@@ -150,13 +150,23 @@ impl Page<'_> {
         push_to(&mut line, width - columns.window, &window, style);
         let Some(price) = row.model.and_then(|model| model.price) else { return line };
         for (end, usd) in columns.prices.iter().flatten().zip([price.read, price.cached, price.written]) {
-            push_to(&mut line, width - end, &in_full(usd), style);
+            // Its point stands below that of the others.
+            let price = in_full(usd);
+            let spare = self.digits().saturating_sub(digits(&price));
+            push_to(&mut line, width - end, &format!("{price}{}", " ".repeat(spare)), style);
         }
         if self.tokens > 0 {
             let usd = if row.is_in_use { 0.0 } else { self.to_switch(&price) };
             push_to(&mut line, width - columns.switch, &exactly(usd), style);
         }
         line
+    }
+
+    /// Digits behind the point of the longest price in the table.
+    fn digits(&self) -> usize {
+        let prices = self.rows.iter().filter_map(|row| row.model?.price);
+        let all = prices.flat_map(|price| [price.read, price.cached, price.written]);
+        all.map(|usd| digits(&in_full(usd))).max().unwrap_or(0)
     }
 
     /// Another model has read nothing yet, so all of it is new to it.
@@ -229,6 +239,10 @@ impl Page<'_> {
             return line;
         }
         line.push("  ", SOFT);
+        if self.effort.is_none() {
+            // Nobody chose, and nothing is known of what its maker does then.
+            line.push(" as it wants ", TEXT.bold().on(Paper::Chosen));
+        }
         for level in levels {
             let is_chosen = Some(*level) == self.effort;
             let style = if is_chosen { TEXT.bold().on(Paper::Chosen) } else { SOFT };
@@ -255,6 +269,11 @@ fn in_full(usd: f64) -> String {
         ((usd * unit).round() / unit - usd).abs() < 1e-9
     });
     format!("${usd:.*}", digits.unwrap_or(5) as usize)
+}
+
+/// How many stand behind the point.
+fn digits(price: &str) -> usize {
+    price.split_once('.').map_or(0, |(_, behind)| behind.len())
 }
 
 /// What a change costs is mostly less than a cent.

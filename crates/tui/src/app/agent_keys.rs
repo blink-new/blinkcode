@@ -199,7 +199,12 @@ fn column(agent: &Agent, transcript: &Transcript, waiting: &[String], now: u64) 
     };
     let said = match &agent.ended {
         Some((_, _, said)) if !said.trim().is_empty() => Some(said.clone()),
-        _ => transcript.last_answer().map(|(said, _)| said),
+        // The end of a long thought is what it thinks now. Its task stands above its rows already.
+        _ => transcript.last_answer().map(|(said, _)| said).or_else(|| {
+            transcript
+                .last_thought()
+                .map(|thought| thought.rsplit("\n\n").next().unwrap_or(thought).to_owned())
+        }),
     };
     side::Column {
         id: agent.id.clone(),

@@ -1,5 +1,7 @@
 //! Moments between a person, the main agent and others that work beside it.
 
+#![allow(clippy::unwrap_used, reason = "a test that can't find its rows should fail")]
+
 mod support;
 
 use blinkcode_protocol::Command;
@@ -293,4 +295,33 @@ fn words_behind_an_enter_reach_the_agent_they_were_typed_for() {
     assert!(screen.marks("agent 4") && !screen.contains("agent 3 "), "{screen}");
     assert!(person.press(Code::Enter).contains("Tell agent 4 something"));
     assert!(person.press(Code::Escape).marks("my draft"));
+}
+
+/// Agents that were asked for together start in any order. Side by side they stand as in the conversation, each
+/// with what it thinks and not with its task once more, and the last line names the key that opens them.
+#[test]
+fn agents_stand_side_by_side_as_they_were_asked_for() {
+    let mut person = Person::with_agents(0);
+    person.size = (120, 40);
+    for (id, name) in [("c1", "the parser"), ("c2", "the tests"), ("c3", "the docs")] {
+        let arguments = json!({"description": name, "prompt": "Look at it."}).to_string();
+        let call = json!({"id": id, "name": "Task", "arguments": arguments});
+        person.sees(
+            None,
+            json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": name}),
+        );
+    }
+    for name in ["the docs", "the parser", "the tests"] {
+        person.starts(name, name, "Look at it.");
+    }
+    person.sees(
+        Some("the parser"),
+        json!({"type": "reasoning_delta", "text": "First this.\n\nThe lexer is odd."}),
+    );
+    assert!(person.screen().contains("3 agents (ctrl+t)"), "{}", person.screen());
+    let screen = person.ctrl('t');
+    let names = screen.lines().find(|row| row.contains("the parser") && row.contains("the docs")).unwrap();
+    let at = |name: &str| names.find(name).unwrap();
+    assert!(at("the parser") < at("the tests") && at("the tests") < at("the docs"), "{screen}");
+    assert!(screen.contains("The lexer is odd.") && !screen.contains("First this."), "{screen}");
 }
