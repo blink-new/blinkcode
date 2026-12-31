@@ -767,7 +767,7 @@ impl App {
                 self.say("Still working. Press Esc to stop before you exit.");
             }
             Asked::Session(SessionWish::Fork) if self.transcript.has_not_begun() => {
-                self.say("No answer to copy yet");
+                self.say("Nothing to fork yet");
             }
             Asked::New => self.go(None),
             Asked::Session(wish) => self.effects.push(Effect::Session(wish)),

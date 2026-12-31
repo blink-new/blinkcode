@@ -897,6 +897,8 @@ impl App {
                 if forked_from.is_some() {
                     // What was used until here belongs to the session this one is a copy of.
                     self.meter.begin_anew();
+                    // What a step back had put into the line belongs to that one as well.
+                    self.take_back_what_was_given();
                 }
                 self.transcript_of(None).set_folder(&cwd);
                 (self.folder, self.command_folder) = (cwd, None);

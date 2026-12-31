@@ -238,6 +238,25 @@ fn what_a_later_version_made_is_not_read() {
     assert_eq!(fs::read(&theirs).unwrap(), b"of a later version");
 }
 
+/// A copy says that it is one, and each has a name of its own.
+#[test]
+fn copies_have_names_of_their_own() {
+    let place = Place::new();
+    let id = talk(&place, &place.project, &["fix the login"]);
+    let copy = |of: &SessionId| {
+        let title = place.store.name_of_copy(of).unwrap();
+        let new = NewSession { title: Some(title.clone()), ..new_in(&place.project) };
+        (place.store.fork(of, ForkPoint::End, new).unwrap().id().clone(), title)
+    };
+    let (first, name) = copy(&id);
+    assert_eq!(name, "fix the login (fork)");
+    assert_eq!(copy(&first).1, "fix the login (fork 2)");
+    assert_eq!(copy(&id).1, "fix the login (fork 3)");
+    let long = talk(&place, &place.project, &[&"a long story ".repeat(20)]);
+    let name = copy(&long).1;
+    assert!(name.ends_with("… (fork)") && name.chars().count() < 80, "{name}");
+}
+
 /// STATE-002, STATE-033, STATE-168, STATE-169: the files are the truth.
 #[test]
 fn an_index_that_is_behind_catches_up() {
