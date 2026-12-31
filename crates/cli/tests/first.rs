@@ -254,11 +254,7 @@ async fn a_dead_key_in_the_variable_is_named_and_passed_over() {
     save(&stage, NEW);
     let terminal = open(&stage, &[], &[("BLINK_API_KEY", DEAD), OVER_SSH]);
     terminal.wait_for("Ask for anything").unwrap();
-    terminal
-        .wait_until("the account to be asked", |_| {
-            stage.model.requests().iter().any(|one| one.path.starts_with("/api/v1/ai/credits"))
-        })
-        .unwrap();
+    until_looked(&stage, &terminal);
     refuse_all(&stage);
     stage.model.push(refusal(401, "invalid_api_key"));
     say(&terminal, "count");

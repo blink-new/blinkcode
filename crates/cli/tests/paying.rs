@@ -55,12 +55,6 @@ fn edits_and_then(stage: &Stage, refused: Reply) {
     stage.model.push(refused);
 }
 
-/// The program asks for the account beside its first frames.
-fn until_looked(stage: &Stage, terminal: &Terminal) {
-    let asked = |_: &str| stage.model.requests().iter().any(|one| one.path.starts_with("/api/v1/ai/credits"));
-    terminal.wait_until("the account to be asked", asked).unwrap();
-}
-
 /// The person comes back from the browser of another computer.
 fn finish_in_browser(terminal: &Terminal) {
     terminal.wait_for("Paste here").unwrap();
