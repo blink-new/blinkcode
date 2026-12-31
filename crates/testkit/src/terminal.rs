@@ -10,6 +10,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, native_pty_system};
 
+use crate::HANGS;
+
 pub struct TerminalOptions {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -158,9 +160,6 @@ fn put_to(written: &[u8]) -> Option<(u16, u16)> {
     let (row, col) = code.strip_prefix("\x1b[")?.strip_suffix('H')?.split_once(';')?;
     Some((row.parse().ok()?, col.parse().ok()?))
 }
-
-/// Only catches a hang: CI's machines stand still for seconds now and then.
-const HANGS: Duration = Duration::from_secs(30);
 
 /// A frame of ours begins with this where the terminal can show frames in one piece (mode 2026).
 const BEGIN: &[u8] = b"\x1b[?2026h";
