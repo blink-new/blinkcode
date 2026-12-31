@@ -335,7 +335,8 @@ async fn a_key_changes_things_and_the_draft_waits() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_list_of_models_grows() {
     let stage = Stage::new([]).await;
-    let gate = Arc::new(Barrier::new(2));
+    // The session asks for them and so does the list, and then there is this test.
+    let gate = Arc::new(Barrier::new(3));
     let row = json!({"id": "ours/new-one", "type": "language", "context_window": 300_000,
         "max_tokens": 8_000, "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
     stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})).waits_at(&gate));
@@ -350,22 +351,21 @@ async fn the_first_list_of_models_grows() {
     assert!(!screen.contains("Loading models"), "{screen}");
 }
 
-/// CC-178: on a slow line nobody is told to wait for ever, and the account's models still come.
+/// CC-178: on a bad line nobody is told to wait for ever, and the account's models still come.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_models_of_the_account_may_come_late() {
     let stage = Stage::new([]).await;
-    let gate = Arc::new(Barrier::new(2));
     let row = json!({"id": "ours/new-one", "type": "language", "context_window": 300_000,
         "max_tokens": 8_000, "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
-    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})).waits_at(&gate));
+    stage.model.route("/api/v1/ai/models", Reply::error(503, json!("Later.")));
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     alt(&terminal, 'p');
-    terminal.wait_for("Loading models for your account").unwrap();
-    terminal.wait_until("the end of the waiting", |screen| !screen.contains("Loading models")).unwrap();
+    terminal.wait_for("Choose a model").unwrap();
     terminal.type_text("new-one").unwrap();
     terminal.wait_for("No model fits").unwrap();
-    gate.wait().await;
+    // Nobody has to come back for it: the open page asks again.
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
     terminal.wait_for_marked("ours/new-one").unwrap();
 }
 

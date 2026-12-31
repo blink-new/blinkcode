@@ -107,6 +107,9 @@ async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Pr
     let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
     let provider = connect(cli, config, &named, notes).await?;
     config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
+    if let Some(problem) = provider.client.retention_problem(&provider.model) {
+        return Err(usage(problem));
+    }
     let client = &provider.client;
     // While the rest of the session gets ready and the person still types.
     client.open_early();

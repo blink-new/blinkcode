@@ -282,10 +282,17 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
     for text in ["/model ki", "a model ", ""] {
         let mut app = asked_for(text);
         app.set_models(models(&["a/one"]), false);
-        assert!(!shown(&mut app).contains("200k context"), "{text}");
+        assert!(!shown(&mut app).contains("a/one"), "{text}");
     }
+    // Whoever goes on typing meanwhile gets the list too, and isn't told that nothing fits.
+    let mut app = asked_for("/model th");
+    let screen = shown(&mut app);
+    assert!(screen.contains("Loading models") && !screen.contains("No model fits"), "{screen}");
+    app.set_models(models(&["b/two", "c/three"]), false);
+    let screen = shown(&mut app);
+    assert!(screen.marks("c/three") && !screen.contains("b/two"), "{screen}");
     let mut app = asked_for("/model ");
-    assert!(!shown(&mut app).contains("200k context"));
+    assert!(shown(&mut app).contains("Loading models"));
     // What is known is shown at once, and that it isn't all.
     app.set_models(models(&["b/two", "c/three"]), true);
     let screen = shown(&mut app);

@@ -24,7 +24,6 @@ const fn idle(path: &'static str) -> Idle {
 /// Take one out of here with the change that makes it count. A test compares the list with the code.
 pub const IDLE: &[Idle] = &[
     idle("smallModel"),
-    idle("modelPicker"),
     Idle {
         says: Some("`apiKeyHelper` has no effect in this version. No program is asked for a key."),
         ..idle("apiKeyHelper")

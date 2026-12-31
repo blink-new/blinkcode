@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::holds_a_home;
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, short_names};
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRetention, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{
     ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary, Store, StoreError, open_output,
@@ -25,7 +25,16 @@ use blinkcode_tui::{
 use ignore::WalkBuilder;
 
 use super::{changes, ideas, look, news, paying::Paying, settings, trust::Waiting};
-use crate::{models, out, presence, usage::spent};
+use crate::{
+    headless::args::RunArgs,
+    models, out, presence,
+    session::{
+        BLINK, may_be_shown,
+        offered::{Offered, offered},
+        zero_retention,
+    },
+    usage::spent,
+};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -38,6 +47,7 @@ pub struct Folder {
     path: PathBuf,
     waiting: Waiting,
     paying: Paying,
+    args: RunArgs,
 }
 
 impl Folder {
@@ -49,8 +59,8 @@ impl Folder {
         page.sessions.into_iter().find(|session| session.id.to_string() == id).map(|session| session.title)
     }
 
-    pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
-        Self { path, waiting, paying }
+    pub fn new(path: PathBuf, waiting: Waiting, paying: Paying, args: RunArgs) -> Self {
+        Self { path, waiting, paying, args }
     }
 }
 
@@ -377,30 +387,63 @@ impl Host for Folder {
         self.waiting.trust(which)
     }
 
-    /// The models of the Blink gateway as this program knows them, without asking anybody.
+    /// First those of Blink as this program knows them, at once. Then those of every provider that
+    /// is set up, asked now: Blink's first, and each other one's together.
     fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
         let read = || Catalog::new(&Endpoint::blink().id, cache.clone());
+        let config = look::load(&self.path).ok();
+        let fits = |model: &ModelInfo| {
+            model.tools != Some(false) && config.as_ref().is_none_or(|config| may_be_shown(config, model))
+        };
+        let asks = config.as_ref().is_some_and(|config| zero_retention(config) != ZeroRetention::Off);
+        let wanted = config.as_ref().map_or(&[][..], |config| &config.settings().model_picker);
+        let known = |catalog: &Catalog, used: &[String]| {
+            let models = catalog.list().iter().map(|model| (**model).clone()).filter(fits).collect();
+            chosen(wanted, of_blink(models, asks, used))
+        };
         let mut catalog = read();
-        if catalog.age().is_none() {
-            // In the first session of all, the session fetches them while the person looks around.
-            show(choices(&catalog, &[]), true);
-            let begun = Instant::now();
-            let mut pause = LOOK_AGAIN;
-            while catalog.age().is_none() && begun.elapsed() < LAST_LOOK {
-                std::thread::sleep(pause);
-                if pause == LOOK_AGAIN && begun.elapsed() > FIRST_MODELS {
-                    // Nobody is told to wait any more. On a slow line they still come.
-                    show(choices(&catalog, &used_lately()), false);
-                    pause = LOOK_LATER;
-                }
-                catalog = read();
-            }
-        }
         // Nobody waits for the sessions to be looked through.
-        show(choices(&catalog, &[]), false);
-        show(choices(&catalog, &used_lately()), false);
+        show(known(&catalog, &[]), true);
+        let used = used_lately();
+        let asked = || {
+            let config = config.clone()?;
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            Some(runtime.block_on(offered(&self.args, &config)))
+        };
+        let mut pause = FIRST_PAUSE;
+        loop {
+            let all = asked().unwrap_or_default();
+            // Without an answer of Blink there are still the models the program knows by itself.
+            let has_failed = all.iter().any(|one| one.provider == BLINK && one.problem.is_some());
+            let has_models = all.iter().any(|one| !one.models.is_empty());
+            // Whoever has no key at all keeps the first list, to see what there is.
+            let list = if has_models { chosen(wanted, of_all(all, &used)) } else { known(&catalog, &used) };
+            show(list, false);
+            // On a bad line the one of the account still comes, from here or through the session that fetches it.
+            if (has_models && !has_failed) || catalog.age().is_some() || pause > LAST_PAUSE {
+                return;
+            }
+            std::thread::sleep(pause);
+            pause *= 2;
+            catalog = read();
+        }
     }
+}
+
+fn of_all(all: Vec<Offered>, used: &[String]) -> Vec<Choice> {
+    let mut list = Vec::new();
+    for one in all {
+        if one.provider == BLINK {
+            let models = one.models.into_iter().map(|(_, model)| model).collect();
+            list.extend(of_blink(models, one.asks_behind, used));
+        } else {
+            let place =
+                Place { provider: &one.provider, is_local: one.is_local, asks_behind: one.asks_behind };
+            list.extend(one.models.iter().map(|(name, model)| choice(name, model, &place)));
+        }
+    }
+    list
 }
 
 /// The models of the last sessions, the newest first, each once. In every folder.
@@ -418,12 +461,28 @@ fn used_lately() -> Vec<String> {
     used
 }
 
+/// Only those the person wants to see, in their order. Nobody named any: all of them.
+fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
+    if wanted.is_empty() {
+        return all;
+    }
+    let find =
+        |name: &String| all.iter().find(|one| one.value == *name.strip_prefix("blink:").unwrap_or(name));
+    let mut chosen: Vec<Choice> = wanted.iter().filter_map(find).cloned().collect();
+    for model in chosen.iter_mut().filter_map(|choice| choice.model.as_mut()) {
+        // They chose the order as well, so nothing goes before the others.
+        (model.is_known, model.good_for) = (false, String::new());
+    }
+    chosen
+}
+
 const SESSIONS_TO_LOOK_AT: usize = 20;
 const MOST_USED: usize = 3;
 
 /// First those used lately, then the recommended ones in their order, then all others, the newest first.
-fn choices(catalog: &Catalog, used: &[String]) -> Vec<Choice> {
-    let mut models = catalog.list();
+fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, used: &[String]) -> Vec<Choice> {
+    let blink = Place { provider: BLINK, is_local: false, asks_behind };
+    let choice = |model: &ModelInfo| choice(&model.id, model, &blink);
     let place = |id: &str| RECOMMENDED.iter().position(|(known, _)| *known == id).unwrap_or(usize::MAX);
     // Dearer ones that answer faster, and names that move, such as `~zai/glm-latest`, stand behind the others.
     let is_other_name = |id: &str| id.contains(':') || id.ends_with("-fast") || id.starts_with('~');
@@ -434,7 +493,7 @@ fn choices(catalog: &Catalog, used: &[String]) -> Vec<Choice> {
     });
     // One such as `:batch` answers hours later, and nobody means it here.
     let is_for_later = |id: &str| id.ends_with(":batch") || id.ends_with("-batch");
-    models.retain(|model| model.tools != Some(false) && !is_for_later(&model.id));
+    models.retain(|model| !is_for_later(&model.id));
     // A short name stands there only when its model does.
     let short = short_names().filter_map(|(short, full)| {
         let known = choice(models.iter().find(|model| model.id == full)?);
@@ -454,13 +513,10 @@ fn choices(catalog: &Catalog, used: &[String]) -> Vec<Choice> {
     all
 }
 
-/// So long the screen says that the first list of models is still coming, and so often somebody looks for it.
-/// After that they look less often, and in the end no more: a session asks for the list once and gives up after 20
-/// seconds, and each session on the screen has a search of its own.
-const FIRST_MODELS: Duration = Duration::from_secs(5);
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
-const LOOK_LATER: Duration = Duration::from_secs(2);
-const LAST_LOOK: Duration = Duration::from_secs(2 * 60);
+/// When the first list of the account didn't come at once, somebody asks again after this long, and then after
+/// twice as long each time. Each session on the screen does so for itself.
+const FIRST_PAUSE: Duration = Duration::from_secs(2);
+const LAST_PAUSE: Duration = Duration::from_secs(60);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn said(error: StoreError) -> String {
@@ -519,49 +575,71 @@ fn ago(ms: u64) -> String {
     format!("{count} {what}{} ago", if count == 1 { "" } else { "s" })
 }
 
-/// `1M context   $0.25 in, $1.00 out`
-fn choice(model: &ModelInfo) -> Choice {
+/// Who has a model, for what is said about it.
+struct Place<'a> {
+    provider: &'a str,
+    /// It runs on this computer, where nothing has a price.
+    is_local: bool,
+    /// While `zeroRetention` is on: a gateway that asks the providers behind it.
+    asks_behind: bool,
+}
+
+/// `1M context   $0.25 in, $1.00 out`. The value is what `--model` takes.
+fn choice(value: &str, model: &ModelInfo, place: &Place<'_>) -> Choice {
     let mut detail = Vec::new();
     detail.extend(models::window(model).map(|window| format!("{window} context")));
-    detail.extend(models::price(model));
+    detail.extend(models::price_or_place(model, place.is_local));
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }
+    detail.extend(place.asks_behind.then(|| format!("{NOT_COVERED}; {ASKS}")));
     Choice {
-        value: model.id.clone(),
+        value: value.to_owned(),
         label: None,
         detail: detail.join("   "),
         is_blind: model.images == Some(false),
-        model: Some(facts(model)),
+        model: Some(facts(value, model, place)),
     }
 }
 
-/// What the page to choose a model on says about it.
-fn facts(model: &ModelInfo) -> Model {
+/// The end is cut off where there is no room, so what isn't covered comes first.
+const NOT_COVERED: &str = "the gateway itself isn't covered";
+const ASKS: &str = "asks the providers behind it to keep nothing";
+
+/// What the page to choose a model on says about it. Two providers can call theirs the same, so its id is the
+/// one with the provider.
+fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
     let word = |word: &String| match word.as_str() {
         "none" => Some(Effort::Off),
         word => serde_json::from_value(word.into()).ok(),
     };
     let mut efforts: Vec<Effort> = model.efforts.iter().flatten().filter_map(word).collect();
     efforts.sort_unstable();
-    let price = model.prices.as_ref().map(|Prices { base, .. }| Price {
+    let price = model.prices.as_ref().filter(|_| !place.is_local).map(|Prices { base, .. }| Price {
         read: base.input,
         cached: base.cache_read.unwrap_or(base.input),
         written: base.output,
     });
+    let is_here = place.is_local && models::is_free(model);
     let about = match (model.images, model.pdfs) {
+        _ if place.asks_behind => NOT_COVERED,
+        _ if is_here => "on this computer",
         (Some(true), Some(true)) => "sees pictures and PDFs",
         (Some(true), _) => "sees pictures",
         (Some(false), _) => "sees no pictures",
         (None, _) => "",
     };
+    let is_blink = place.provider == BLINK;
+    let is_elsewhere = !is_blink && !place.is_local;
     Model {
-        name: if model.name.is_empty() { model.id.clone() } else { model.name.clone() },
-        id: model.id.clone(),
+        // Two providers have the same model, so the name of one that isn't Blink's says whose it is.
+        name: if !is_blink || model.name.is_empty() { id.to_owned() } else { model.name.clone() },
+        id: id.to_owned(),
         window: model.context_window,
         price,
         efforts,
         about: about.into(),
+        host: if is_elsewhere { place.provider.to_owned() } else { String::new() },
         unavailable: model.unavailable.clone(),
         ..Model::default()
     }

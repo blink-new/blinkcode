@@ -11,7 +11,6 @@ use std::{
 };
 
 use blinkcode_engine::Session;
-use blinkcode_models::Client;
 use blinkcode_protocol::{
     Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, Receipt, Role, Schedule, ToolCall,
     TurnOutcome, Usage, When,
@@ -25,7 +24,7 @@ use crate::{
     out::{self, error, note},
     plan_credits,
     servers::Servers,
-    session::{self, Assembled, Failure, Held, Live, Request, payer::Payer},
+    session::{self, Assembled, Failure, Held, Live, Request, Switch, payer::Payer},
     streams::{Printer, Signals},
 };
 
@@ -108,7 +107,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         }
         InputFormat::StreamJson => Input::Lines,
     };
-    let Assembled { session, session_id, mut start, scratch, handles, live, .. } =
+    let Assembled { session, session_id, mut start, scratch, live, handles, .. } =
         session::assemble(Request { args: &args, attended: args.attended, has_screen: false, folder: None })
             .await?;
     // Only who reads the first line waits for this answer.
@@ -141,10 +140,10 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         keep_running: false,
         background: handles.background,
         payer: handles.payer,
-        client: handles.client,
         servers: handles.servers,
         session_id,
         start,
+        switch: handles.switch,
         live,
     };
     Ok((session, input, run))
@@ -170,11 +169,11 @@ struct Run {
     background: Background,
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
-    client: Client,
     servers: Option<Servers>,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
+    switch: Switch,
     live: Arc<Live>,
 }
 
@@ -379,8 +378,7 @@ async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer)
         line["isReplay"] = json!(true);
         printer.line(line.to_string()).await;
     }
-    session::look_for_new(&run.client, &order.command).await;
-    session.send(order.command).await;
+    session.send(run.switch.ready(order.command).await).await;
 }
 
 /// `-f` and `-i` name files as `@` does in a prompt, and one that isn't there ends the run.
@@ -701,7 +699,11 @@ async fn finish(
 /// What helps when the account is why the run failed.
 async fn next_step(run: &Run, report: &Report, exit: Exit) -> Option<String> {
     let (kind, ..) = report.error.as_ref().filter(|_| !exit.is_done())?;
-    run.payer.as_ref()?.in_words(*kind).await
+    if !run.switch.is_on_blink() {
+        return None;
+    }
+    let later = run.switch.new_payer();
+    later.as_ref().or(run.payer.as_ref())?.in_words(*kind).await
 }
 
 /// Why the run did not end well, in words.
