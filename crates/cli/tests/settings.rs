@@ -322,6 +322,16 @@ async fn a_refusal_of_the_company_beats_everything() {
     assert_eq!(office.stage.read("a.txt"), "a", "also when the model calls it all the same");
 }
 
+/// A setting that an earlier version knew stops nobody after an update. It is a note, as for any setting without effect.
+#[tokio::test]
+async fn an_old_setting_in_the_companys_file_stops_nothing() {
+    let office = Office::new([Reply::text("Hi.")]).await;
+    office.put("company/managed.json", r#"{"plansDirectory": "plans", "screen": {"tips": false}}"#);
+    let ended = office.run(&["-p", "hi", "--model", MODEL]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Hi.\n"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("`screen.tips` has no effect in this version."), "{}", ended.stderr);
+}
+
 /// F-0192: with a mistake in the company's file nothing starts, and the message says where it is.
 #[tokio::test]
 async fn a_mistake_in_the_companys_file_stops_the_start() {

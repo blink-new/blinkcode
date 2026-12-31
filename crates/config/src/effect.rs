@@ -53,6 +53,24 @@ pub const IDLE: &[Idle] = &[
     Idle { usual: Some("normal"), ..idle("screen.editorMode") },
 ];
 
+/// Settings that an earlier version knew and that never had an effect. They aren't in the schema any more, and a
+/// file that still has one is no mistake: a company's file would stop everybody after an update.
+const RETIRED: &[Idle] = &[
+    idle("plansDirectory"),
+    idle("screen.syntaxColors"),
+    idle("screen.autoScroll"),
+    idle("screen.tips"),
+    idle("screen.workingWords"),
+    idle("screen.turnTime"),
+    idle("screen.suggestions"),
+    idle("screen.timeFormat"),
+    idle("screen.reasoning"),
+];
+
+pub(crate) fn is_retired(path: &str) -> bool {
+    RETIRED.iter().any(|idle| idle.path == path)
+}
+
 impl Idle {
     fn is_set(&self, settings: &Value) -> bool {
         let value = settings.pointer(&format!("/{}", self.path.replace('.', "/")));
@@ -70,7 +88,7 @@ impl Config {
     pub fn idle_settings(&self) -> Vec<&'static Idle> {
         let ours = self.set_for_us();
         let is_ours = |idle: &&Idle| ours.iter().any(|settings| idle.is_set(settings));
-        idle_in(self.settings()).into_iter().filter(is_ours).collect()
+        idle_in(self.settings()).into_iter().chain(RETIRED).filter(is_ours).collect()
     }
 }
 
