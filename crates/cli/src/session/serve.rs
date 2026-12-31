@@ -89,7 +89,8 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
         ));
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
-    let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &notes);
+    let own = extensions::variables(&config, &notes).own;
+    let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &own, &notes);
     hooks.list.retain(|hook| OF_A_CALL.contains(&hook.event.as_str()));
     for hook in &mut hooks.list {
         // There is no model to wake.
