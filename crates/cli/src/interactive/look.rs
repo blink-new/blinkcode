@@ -22,8 +22,14 @@ pub fn of(config: &Config) -> Look {
     Look {
         theme: screen.theme.clone().unwrap_or_default(),
         still: screen.reduced_motion == Some(true),
+        copies_by_key: screen.copy_on_select == Some(false),
         text_width: screen.prose_width.and_then(|width| usize::try_from(width).ok()),
     }
+}
+
+/// The person leaves the mouse to the terminal.
+pub fn is_without_mouse(config: &Config) -> bool {
+    config.settings().screen.mouse == Some(false)
 }
 
 /// The person wants the terminal's own scrollback.
