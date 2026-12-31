@@ -27,12 +27,14 @@
 //! small write. Call the rest from `spawn_blocking`.
 
 mod changes;
+mod cleaning;
 mod database;
 mod error;
 mod export;
 pub mod foreign;
 mod fsio;
 mod index;
+mod live;
 mod meta;
 mod project;
 mod session;
@@ -44,12 +46,14 @@ pub use changes::{
     RewindPlan, RewindReport, RewindScope, TextFormat, Uncovered, UncoveredReason, copy_project,
     open_folders,
 };
+pub use cleaning::{CleanReport, CleanRules};
 pub use error::{Result, StoreError};
 pub use export::{ExportFormat, ExportOptions};
 pub use index::{IndexState, ListQuery, Page, SearchHit, SearchQuery, SessionSummary};
+pub use live::{LiveList, LiveSession, SessionState, WaitsFor};
 pub use project::{Project, ProjectId};
 pub use session::{
     Appended, BrokenLine, EventKind, ForkPoint, LongText, NewSession, OutputFile, Prompt, Record, RecordBody,
     Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter, Spent,
 };
-pub use store::{CleanReport, CleanRules, Store};
+pub use store::{Fork, Store};

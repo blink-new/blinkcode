@@ -34,12 +34,17 @@ pub struct Replay {
     pub plan: Option<String>,
     /// A goal that was not reached yet.
     pub goal: Option<Goal>,
-    /// Prompts that were still to come by themselves.
+    /// Prompts that were still to come by themselves. A fork has only its own: the others come in
+    /// the session they were planned in, and would come twice.
     pub schedules: Vec<Schedule>,
     /// The last one chosen. Going back in the conversation does not change it back.
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub permission_mode: Option<PermissionMode>,
+    /// The person named the mode; it wasn't just the usual one.
+    pub mode_was_chosen: bool,
+    /// Whose model it is, when it isn't one of the Blink gateway.
+    pub provider: Option<String>,
     pub cwd: Option<PathBuf>,
     /// The highest turn number so far.
     pub turn: u64,
@@ -125,6 +130,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                 standing.push((at, body.clone()));
             }
             if is_own {
+                state.follow_schedules(record.known());
                 state.follow_swarm(reader, record);
             }
         }
@@ -250,6 +256,17 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     Ok(state)
 }
 
+/// The prompts that were still to come by themselves, without reading the conversation.
+pub(crate) fn planned(reader: &SessionReader) -> Result<Vec<Schedule>> {
+    let mut state = Replay::default();
+    for at in (0..reader.len()).filter(|&at| reader.kind(at) == Some(EventKind::State)) {
+        for record in reader.records(at..at + 1)?.iter().filter(|one| one.seq > reader.header().copied()) {
+            state.follow_schedules(record.known());
+        }
+    }
+    Ok(state.schedules)
+}
+
 /// What holds until something else takes its place, however long ago it was said.
 fn stands(body: &EventBody) -> bool {
     matches!(
@@ -297,6 +314,17 @@ fn answer_every_call(
 }
 
 impl Replay {
+    fn follow_schedules(&mut self, body: Option<&EventBody>) {
+        match body {
+            Some(EventBody::Scheduled { schedule }) => {
+                self.schedules.retain(|known| known.id != schedule.id);
+                self.schedules.push(schedule.clone());
+            }
+            Some(EventBody::Unscheduled { id, .. }) => self.schedules.retain(|known| known.id != *id),
+            _ => {}
+        }
+    }
+
     /// A swarm is state and not conversation: going back in the conversation doesn't undo it.
     fn follow_swarm(&mut self, reader: &SessionReader, record: Record) {
         let is_step = matches!(record.known(), Some(EventBody::Swarm(_)));
@@ -337,27 +365,34 @@ impl Replay {
                 spent.usage += *usage;
                 spent.usd += cost.map_or(0.0, |c: Cost| c.usd);
             }
-            Some(EventBody::SessionStarted { cwd, model, permission_mode, .. }) if ours => {
+            Some(EventBody::SessionStarted {
+                cwd,
+                model,
+                permission_mode,
+                mode_was_chosen,
+                effort,
+                provider,
+                ..
+            }) if ours => {
+                (self.effort, self.provider) = (*effort, provider.clone());
+                self.mode_was_chosen = *mode_was_chosen;
                 self.cwd = Some(cwd.into());
                 self.model = Some(model.clone());
                 self.permission_mode = Some(*permission_mode);
             }
             Some(EventBody::AgentStarted { .. }) => self.agents += 1,
-            Some(EventBody::Scheduled { schedule }) => {
-                self.schedules.retain(|known| known.id != schedule.id);
-                self.schedules.push(schedule.clone());
-            }
             Some(EventBody::Goal { goal }) => self.goal = Some(goal.clone()),
             Some(EventBody::GoalEnded { goal, end, .. }) => {
                 let is_over = matches!(end, GoalEnd::Reached | GoalEnd::Impossible);
                 self.goal = (!is_over).then(|| goal.clone());
             }
-            Some(EventBody::Unscheduled { id, .. }) => self.schedules.retain(|known| known.id != *id),
             Some(EventBody::FolderChanged { folder }) if ours => self.folder = Some(folder.clone()),
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),
-            Some(EventBody::PermissionModeChanged { mode }) if ours => self.permission_mode = Some(*mode),
+            Some(EventBody::PermissionModeChanged { mode }) if ours => {
+                (self.permission_mode, self.mode_was_chosen) = (Some(*mode), true);
+            }
             _ => {}
         }
     }

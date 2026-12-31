@@ -9,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use crate::{
@@ -20,6 +20,9 @@ use crate::{
     meta, project,
     session::{self, Builder, Header, Imported, Lock, Origin, Paths},
 };
+
+/// How long a search waits for another program that reads all sessions for the first time.
+const LONGEST_READING: Duration = Duration::from_secs(60);
 
 /// All sessions of this person. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -44,7 +47,7 @@ impl Store {
         &self.data
     }
 
-    fn sessions(&self) -> PathBuf {
+    pub(crate) fn sessions(&self) -> PathBuf {
         self.data.join("sessions")
     }
 
@@ -73,7 +76,7 @@ impl Store {
     }
 
     /// The files of a session, in whatever project it is.
-    fn locate(&self, id: &SessionId) -> Result<Paths> {
+    pub(crate) fn locate(&self, id: &SessionId) -> Result<Paths> {
         let place = |project: &ProjectId| Paths::new(self.sessions().join(project.as_str()), id.clone());
         // The index knows where to look first, and is not believed without looking.
         let first = self.index.project_of(id).map(|project| place(&project));
@@ -82,6 +85,25 @@ impl Store {
             .chain(project::folders(&self.sessions()).iter().map(place))
             .find(|paths| fs::symlink_metadata(paths.log()).is_ok_and(|meta| meta.is_file()))
             .ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
+    }
+
+    pub(crate) fn has_forks(&self, id: &SessionId) -> bool {
+        self.index.has_forks(id)
+    }
+
+    /// The copies that were made of a session, the last used first.
+    pub fn forks(&self, id: &SessionId) -> Result<Vec<Fork>> {
+        let query = ListQuery { forked_from: Some(id.clone()), limit: 200, ..ListQuery::default() };
+        let forks = self.list(&query)?.sessions.into_iter().map(|session| {
+            let origin = self.read(&session.id).ok().and_then(|reader| reader.header().forked_from.clone());
+            Fork { at: origin.map_or(0, |origin| origin.seq), session }
+        });
+        Ok(forks.collect())
+    }
+
+    /// One session as lists show it.
+    pub fn summary(&self, id: &SessionId) -> Result<SessionSummary> {
+        self.index.summary(&self.locate(id)?).ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
     }
 
     fn change(&self, id: &SessionId, change: impl FnOnce(&mut meta::Meta)) -> Result<()> {
@@ -315,7 +337,7 @@ impl Store {
     pub fn erase_project(&self, project: &ProjectId) -> Result<()> {
         let all = self.sessions_of(project);
         for id in &all {
-            drop(Lock::take(&self.locate(id)?.lock())?);
+            drop(Lock::take_after_a_moment(&self.locate(id)?.lock())?);
         }
         for id in &all {
             self.erase(id)?;
@@ -331,85 +353,17 @@ impl Store {
 
     /// Bring a deleted session back.
     pub fn undelete(&self, id: &SessionId) -> Result<()> {
-        self.change(id, |meta| meta.deleted_at = None)
+        self.change(id, |meta| (meta.deleted_at, meta.brought_back_at) = (None, Some(fsio::now_ms())))
     }
 
     /// Remove a session's files now. There is no way back.
     pub fn erase(&self, id: &SessionId) -> Result<()> {
         let paths = self.locate(id)?;
-        let _ours = Lock::take(&paths.lock())?;
+        let _ours = Lock::take_after_a_moment(&paths.lock())?;
         session::remove(&paths, Some(&self.index))?;
         // An open file can't be removed on Windows; `clean` takes the empty lock later.
         let _ = fs::remove_file(paths.lock());
         Ok(())
-    }
-
-    /// Remove what is past its time. Run it in the background after the first frame. Does
-    /// nothing when the clock has jumped since the last time.
-    pub fn clean(&self, rules: &CleanRules) -> Result<CleanReport> {
-        let mut report = CleanReport::default();
-        let now = fsio::now_ms();
-        if !rules.dry_run && self.clock_jumped(now) {
-            return Ok(report);
-        }
-        for project in project::folders(&self.sessions()) {
-            let dir = self.sessions().join(project.as_str());
-            for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let Ok(name) = entry.file_name().into_string() else { continue };
-                let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
-                let age = modified.and_then(|t| t.elapsed().ok()).unwrap_or_default();
-                let Some(id) = name.strip_suffix(".jsonl").and_then(|id| id.parse::<SessionId>().ok()) else {
-                    let old = age > Duration::from_secs(24 * 60 * 60);
-                    if !rules.dry_run && old && self.is_left_over(&dir, &name) {
-                        let _ = fs::remove_file(entry.path()).or_else(|_| fs::remove_dir_all(entry.path()));
-                    }
-                    continue;
-                };
-                let paths = Paths::new(dir.clone(), id.clone());
-                let deleted =
-                    meta::read(&paths).deleted_at.map(|at| Duration::from_millis(now.saturating_sub(at)));
-                if deleted.is_some_and(|since| since > rules.keep_deleted) {
-                    let bytes = paths.size();
-                    // One that is open somewhere stays until next time.
-                    if rules.dry_run || self.erase(&id).is_ok() {
-                        report.erased.push(id);
-                        report.bytes += bytes;
-                    }
-                } else if deleted.is_none() && rules.delete_unused_after.is_some_and(|limit| age > limit) {
-                    if !rules.dry_run {
-                        self.delete(&id)?;
-                    }
-                    report.deleted.push(id);
-                }
-            }
-        }
-        report.erased.sort();
-        report.deleted.sort();
-        Ok(report)
-    }
-
-    /// Whether more time seems to have passed since the last cleaning than is believable, or
-    /// less than none. A clock that is wrong by a year must not delete anything. After a long
-    /// holiday this only puts it off until the next time.
-    fn clock_jumped(&self, now: u64) -> bool {
-        const BELIEVABLE: u64 = 14 * 24 * 60 * 60 * 1000;
-        let path = self.sessions().join(".cleaned");
-        let last = fs::read_to_string(&path).ok().and_then(|text| text.trim().parse::<u64>().ok());
-        // Not being able to write it down is no reason not to clean.
-        let _ = fsio::replace(&path, now.to_string().as_bytes());
-        last.is_some_and(|last| now < last || now - last > BELIEVABLE)
-    }
-
-    /// Whether a file is what a crash left of a session that is gone.
-    fn is_left_over(&self, dir: &Path, name: &str) -> bool {
-        if name.starts_with('.') {
-            return name.ends_with(".tmp");
-        }
-        let Some((id, ending)) = name.split_once('.') else { return false };
-        let Ok(id) = id.parse::<SessionId>() else { return false };
-        ["meta.json", "big", "idx", "lock", "out"].contains(&ending)
-            && !Paths::new(dir.into(), id.clone()).log().exists()
-            && (ending != "out" || !self.index.has_forks(&id))
     }
 
     pub fn list(&self, query: &ListQuery) -> Result<Page> {
@@ -417,13 +371,23 @@ impl Store {
         self.index.list(query)
     }
 
-    /// Sessions with these words in a title, a prompt or an answer, newest match first.
+    /// Sessions with these words in a title, a prompt or an answer, newest match first. The first
+    /// search of all waits until every session was read: to find nothing before that would be a lie.
     pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
-        self.build_index_if_missing();
+        let start = Instant::now();
+        while matches!(self.index.state(), IndexState::Building { .. }) {
+            // It returns at once when another program does the reading.
+            if self.index.refresh().is_err() || start.elapsed() > LONGEST_READING {
+                break;
+            }
+            if matches!(self.index.state(), IndexState::Building { .. }) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         self.index.search(query)
     }
 
-    /// Lists and search work without waiting for it.
+    /// Lists work without waiting for it.
     fn build_index_if_missing(&self) {
         let missing = matches!(self.index.state(), IndexState::Building { .. });
         if !missing || self.building.swap(true, SeqCst) {
@@ -441,7 +405,7 @@ impl Store {
     }
 
     /// Bring the index up to date with the files, or make it again. Run it in the
-    /// background after the first frame; lists and search work meanwhile.
+    /// background after the first frame; lists work meanwhile.
     pub fn refresh_index(&self) -> Result<()> {
         self.index.refresh()
     }
@@ -503,12 +467,6 @@ impl Store {
         let project = session.paths().dir().file_name().unwrap_or_default();
         ChangeJournal::open(self.data.join("changes").join(project), session.clone(), roots, limits)
     }
-
-    /// Forget changes past their limits, and those of sessions that are gone. Returns the
-    /// bytes that are free now. Run it in the background.
-    pub fn clean_changes(&self, journal: &ChangeJournal) -> Result<u64> {
-        journal.clean(&|id| id.parse().is_ok_and(|id| self.locate(&id).is_ok()))
-    }
 }
 
 /// What is in a folder. One that isn't there is empty.
@@ -563,31 +521,10 @@ fn copy_events(
     Ok(())
 }
 
-#[derive(Debug, Clone)]
-pub struct CleanRules {
-    /// How long a deleted session can be brought back.
-    pub keep_deleted: Duration,
-    /// Delete sessions nobody used for this long. `None`, the default, keeps them all.
-    pub delete_unused_after: Option<Duration>,
-    /// Only say what would go.
-    pub dry_run: bool,
-}
-
-impl Default for CleanRules {
-    fn default() -> Self {
-        Self {
-            keep_deleted: Duration::from_secs(30 * 24 * 60 * 60),
-            delete_unused_after: None,
-            dry_run: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CleanReport {
-    /// Files removed for good.
-    pub erased: Vec<SessionId>,
-    /// Newly deleted because nobody used them; they can be brought back.
-    pub deleted: Vec<SessionId>,
-    pub bytes: u64,
+/// A copy of a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fork {
+    pub session: SessionSummary,
+    /// The last event of the original that it has.
+    pub at: u64,
 }

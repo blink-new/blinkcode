@@ -399,6 +399,10 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::Session(wish) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
+                    }
                     Effect::Changes(since) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -653,6 +657,10 @@ impl Window<'_> {
                 }
                 Message::Held(held) => {
                     app.hold(held);
+                    self.is_dirty = true;
+                }
+                Message::Session(reply) => {
+                    app.session_replied(reply);
                     self.is_dirty = true;
                 }
                 Message::Trusted(result) => {

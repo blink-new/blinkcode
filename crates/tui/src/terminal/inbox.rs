@@ -16,7 +16,7 @@ use crate::{
     app::Look,
     attach::Dropped,
     changes::Since,
-    commands::{Choice, CustomCommand},
+    commands::{Choice, CustomCommand, SessionReply},
     history::Earlier,
     own_theme::ThemeFile,
     payer::Help,
@@ -89,6 +89,8 @@ pub enum Message {
     Money(Result<(), String>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
+    /// What came of something about the session as a whole.
+    Session(Result<SessionReply, String>),
     Copied {
         what: String,
         how: Copied,

@@ -5,7 +5,7 @@ use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
 use crate::{
     ask::Done,
-    commands::{Asked, BUILTINS},
+    commands::{Asked, BUILTINS, SessionWish},
     history::Earlier,
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
@@ -609,13 +609,13 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
-            Asked::Switch(_) if self.turn.is_some() || !self.own.is_empty() => {
+            Asked::New | Asked::Session(SessionWish::Open(_) | SessionWish::Fork)
+                if self.turn.is_some() || !self.own.is_empty() =>
+            {
                 self.say("It is still working. Esc stops it, and then you can go");
             }
-            Asked::Switch(session) => {
-                self.commands.push(Command::Shutdown);
-                self.effects.push(Effect::Switch(session));
-            }
+            Asked::New => self.go(None),
+            Asked::Session(wish) => self.effects.push(Effect::Session(wish)),
             Asked::Line(words) if words.is_empty() => self.type_command("/statusline "),
             Asked::Line(words) => self.change_line(words),
             Asked::Theme(name) => match self.theme_named(&name) {
@@ -659,6 +659,10 @@ impl App {
                 }),
                 None => self.say("Nothing was undone, so there is nothing to return to"),
             },
+            Asked::Rewind if self.transcript.prompts().next().is_none() => {
+                self.say("There is no prompt to go back to yet");
+            }
+            Asked::Rewind => self.open_prompts(),
             Asked::Agents => self.open_agents(),
             Asked::Trust if self.held.things.is_empty() => {
                 self.say("This project brings nothing that waits for a yes")
@@ -986,7 +990,8 @@ impl App {
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
             Some(found) if !query.is_empty() => found,
-            _ => (0..all.len().min(if is_choice { usize::MAX } else { RESULTS })).collect(),
+            _ => (0..all.len().min(if is_choice || kind == Kind::Turn { usize::MAX } else { RESULTS }))
+                .collect(),
         };
         // Enter right away changes nothing.
         let name = self.command_name();

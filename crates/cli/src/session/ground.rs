@@ -7,11 +7,11 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Paths};
+use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Level, Paths};
 use blinkcode_models::Profile;
 
 use super::{
-    Failure, Live, Notes, Request,
+    Before, Failure, Live, Notes, Request,
     provider::{Provider, connect},
     saved::{Saved, open_session},
     settings::{Loaded, load, load_config},
@@ -64,8 +64,21 @@ impl<'a> Ground<'a> {
         if let Some(mode) = cli.mode() {
             config.may_use_mode(mode).map_err(usage)?;
         }
-        let provider = who_answers(cli, &config, &notes).await?;
-        let saved = open_session(cli, &config.paths().data, cwd.clone())?;
+        let data = config.paths().data.clone();
+        let open = || open_session(cli, &data, cwd.clone(), has_screen);
+        // One that goes on says which model it had. A new one leaves no file when nobody answers.
+        let earlier = (cli.resume.is_some() || cli.continue_last).then(open).transpose()?;
+        let before = earlier.as_ref().and_then(|saved| saved.before.as_ref());
+        let provider = match who_answers(cli, &config, before, &notes).await {
+            Err(failure) => {
+                if let Some(copy) = earlier.filter(|saved| cli.fork_session || saved.is_copy) {
+                    copy.writer.discard().ok();
+                }
+                return Err(failure);
+            }
+            Ok(provider) => provider,
+        };
+        let saved = earlier.map_or_else(open, Ok)?;
         let waits = [config.held_back(), found.held_back(), instructions.held_back()].concat();
         let outputs = saved.writer.output_folder();
         let roots = roots(&config, &cwd);
@@ -99,11 +112,29 @@ impl<'a> Ground<'a> {
     }
 }
 
-async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Provider, Failure> {
+async fn who_answers(
+    cli: &RunArgs,
+    config: &Config,
+    before: Option<&Before>,
+    notes: &Notes,
+) -> Result<Provider, Failure> {
     let settings = config.settings();
     let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
-    let provider = connect(cli, config, &named, notes).await?;
-    config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
+    // What the company set beats what a session had.
+    let is_company = config.origin("model").is_some_and(|origin| origin.level == Level::Company);
+    let earlier =
+        before.filter(|_| cli.model.is_none() && !is_company).and_then(|before| before.model(config));
+    let provider = match earlier.filter(|earlier| *earlier != named) {
+        None => reach(cli, config, &named, notes).await?,
+        Some(earlier) => match reach(cli, config, &earlier, notes).await {
+            Ok(provider) => provider,
+            Err(failure) => {
+                let provider = reach(cli, config, &named, notes).await?;
+                notes.add(format!("Not {earlier} as before, but {named}: {}", failure.message));
+                provider
+            }
+        },
+    };
     let client = &provider.client;
     let has_limit = settings.budget.session_usd.is_some() || !config.spending_limits().is_empty();
     if has_limit && client.model(&provider.model).prices.is_none() {
@@ -112,6 +143,12 @@ async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Pr
     } else {
         client.keep_models_fresh(MODELS_FRESH);
     }
+    Ok(provider)
+}
+
+async fn reach(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
+    let provider = connect(cli, config, named, notes).await?;
+    config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
     Ok(provider)
 }
 

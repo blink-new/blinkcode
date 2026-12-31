@@ -399,10 +399,12 @@ impl Plain {
                 }
                 Asked::Copy
                 | Asked::Redo
+                | Asked::Rewind
                 | Asked::Plan
                 | Asked::Agents
                 | Asked::Trust
-                | Asked::Switch(_)
+                | Asked::New
+                | Asked::Session(_)
                 | Asked::Theme(_)
                 | Asked::Status
                 | Asked::Changes(_)

@@ -10,11 +10,13 @@ use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_protocol::ErrorKind;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Help, Host, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
+use blinkcode_tui::{
+    Choice, Help, Host, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted,
+};
 use ignore::WalkBuilder;
 
 use super::{changes, look, paying::Paying, trust::Waiting};
-use crate::{models, presence};
+use crate::{models, presence, sessions};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -32,16 +34,21 @@ impl Folder {
 
     /// `~/code/orders`
     pub fn name(&self) -> String {
-        let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
-        match home.and_then(|home| Some(self.path.strip_prefix(home).ok()?.to_path_buf())) {
-            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-            Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-            None => self.path.display().to_string(),
-        }
+        name_of(&self.path)
     }
 
     pub fn branch(&self) -> Option<String> {
         branch(&self.path)
+    }
+}
+
+/// A folder as people write it, with `~` for the home folder.
+pub fn name_of(path: &Path) -> String {
+    let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
+    match home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
     }
 }
 
@@ -107,6 +114,10 @@ impl Host for Folder {
         };
         // A list that can't be read is an empty one, and the session goes on.
         find().unwrap_or_default()
+    }
+
+    fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
+        sessions::fulfil(wish, self.waiting.session_id().as_deref(), &self.path)
     }
 
     fn changes(&self, since: &Since) -> Result<String, String> {
@@ -233,7 +244,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }
 }
 
-fn ago(ms: u64) -> String {
+pub fn ago(ms: u64) -> String {
     let minutes = ms / 60_000;
     let (count, what) = match minutes {
         0 => return "just now".into(),

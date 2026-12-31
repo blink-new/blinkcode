@@ -11,6 +11,7 @@ mod folder;
 mod look;
 mod own_line;
 mod paying;
+mod place;
 mod preview;
 mod servers;
 mod status;
@@ -34,6 +35,7 @@ use blinkcode_tui::{App, CustomCommand, Ended, Inbox, Look, Options, Setup, end_
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
+pub use folder::{ago, branch};
 use paying::Paying;
 use serde_json::Value;
 use servers::Desk;
@@ -48,7 +50,7 @@ use crate::{
     headless::{args::RunArgs, stdin::read_pipe},
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, Held, Live, Request, assemble, payer::Payer},
+    session::{Assembled, Cleaning, Failure, Held, Live, Request, assemble, payer::Payer},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -97,13 +99,17 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     let mut goes_on = false;
     loop {
+        place::settle(&args);
         match one_session(&args, screen, &wanted, waits.take(), std::mem::take(&mut goes_on)) {
             Next::Leave(exit) => return exit,
             Next::Elsewhere { session, model, draft, waits_for_answer } => {
                 args.model = model.or(args.model);
-                args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
-                (args.continue_last, args.fork_session) = (false, false);
+                // A copy in which nothing was said is gone, and the one it was made of opens again.
+                if session.is_some() {
+                    args.resume = session;
+                    (args.continue_last, args.fork_session) = (false, false);
+                }
                 goes_on = waits_for_answer && args.resume.is_some();
                 waits = Some(draft).filter(|text| !text.is_empty());
             }
@@ -187,6 +193,9 @@ fn make_folder_of(file: &std::path::Path) -> bool {
     file.parent().is_some_and(|folder| std::fs::create_dir_all(folder).is_ok())
 }
 
+const IN_A_COPY: &str = "This session is open in another window. What you say here goes on in a copy, and the \
+                         other window doesn't see it.";
+
 /// A session, and what the screen shows before its first event.
 struct Started {
     session: Arc<Session>,
@@ -213,6 +222,9 @@ struct Started {
     /// The commands of the session.
     background: Background,
     writer: SessionWriter,
+    /// A copy that goes again when nothing was done in it.
+    is_copy: bool,
+    cleaning: Option<Cleaning>,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -240,6 +252,9 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         facts.event(event);
     }
     before.extend(notes.into_iter().map(notice));
+    if handles.is_copy {
+        before.push(notice(IN_A_COPY.into()));
+    }
     Ok(Started {
         session: Arc::new(session),
         live,
@@ -258,6 +273,8 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         servers: handles.servers,
         background: handles.background,
         writer: handles.writer,
+        is_copy: handles.is_copy,
+        cleaning: handles.cleaning,
         _scratch: scratch,
     })
 }
@@ -393,6 +410,16 @@ async fn relay(
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
+    if let Some(cleaning) = now.started.cleaning.take() {
+        let told = inbox.clone();
+        tokio::spawn(async move {
+            if let Ok(Some(announcement)) = cleaning.begin().await {
+                told.send(notice(announcement.words.clone()));
+                // Else it is said again at the next start.
+                let _ = announcement.was_said();
+            }
+        });
+    }
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let mut is_leaving = false;
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
@@ -434,6 +461,7 @@ async fn relay(
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
                 now.was_used |= matches!(command, Command::Prompt { .. });
+                now.started.is_copy &= changes_nothing(&command);
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
@@ -463,7 +491,28 @@ async fn relay(
     inbox.close();
     // The program would end before this does, and leave a session nobody asked for.
     takeover.withdraw().await;
-    Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used) }
+    let Started { id, is_copy, writer, .. } = now.started;
+    if is_copy {
+        tokio::task::spawn_blocking(move || writer.discard()).await.ok();
+    }
+    Over { exit: Exit::Done, again: id.filter(|_| now.was_used && !is_copy) }
+}
+
+/// After these alone nobody misses the session. A new one is on the other side: it counts as work.
+fn changes_nothing(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Shutdown
+            | Command::Interrupt
+            | Command::Usage
+            | Command::Context
+            | Command::SetModel { .. }
+            | Command::SetEffort { .. }
+            | Command::SetPermissionMode { .. }
+            | Command::PlanRewind { .. }
+            | Command::ShowTakeover { .. }
+            | Command::DeclineTakeover { .. }
+    )
 }
 
 /// The session on the screen.

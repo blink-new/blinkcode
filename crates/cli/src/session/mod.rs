@@ -6,8 +6,10 @@
 //! nothing in this file changes for it.
 
 mod around;
+mod before;
 mod cash_desk;
 mod changes;
+mod cleaning;
 pub mod company;
 mod draft;
 mod extensions;
@@ -45,7 +47,9 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
+use before::Before;
 pub use cash_desk::in_words as spent_in_words;
+pub use cleaning::Cleaning;
 use draft::{Draft, Handles};
 pub use facts::{needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;

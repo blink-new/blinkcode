@@ -63,6 +63,9 @@ impl Stage {
             cwd: "/work".into(),
             model: "m".into(),
             permission_mode: PermissionMode::Default,
+            mode_was_chosen: false,
+            effort: None,
+            provider: None,
             version: "1".into(),
             forked_from: None,
         });

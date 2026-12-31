@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Read, Write},
+    io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -18,13 +18,16 @@ use blinkcode_protocol::{
 use blinkcode_tools::{Background, LeftRunning};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 
 use crate::{
     exit::Exit,
     out::{error, note},
     plan_credits,
-    session::{self, Assembled, Failure, Held, Live, Request, payer::Payer},
+    session::{self, Assembled, Cleaning, Failure, Held, Live, Request, payer::Payer},
 };
 
 pub mod args;
@@ -135,6 +138,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         keep_running: false,
         background: handles.background,
         payer: handles.payer,
+        cleaning: handles.cleaning,
         session_id,
         start,
         live,
@@ -162,6 +166,7 @@ struct Run {
     background: Background,
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
+    cleaning: Option<Cleaning>,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
@@ -197,8 +202,9 @@ async fn run(session: Session, input: Input, run: Run) -> Exit {
     exit
 }
 
-async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -> Exit {
+async fn work(session: Session, input: Input, mut run: Run, signals: &mut Signals) -> Exit {
     let mut printer = Printer::start();
+    let cleaning = run.cleaning.take().map(Cleaning::begin);
     let mut report = Report::default();
     let began = Instant::now();
     if run.format == OutputFormat::StreamJson {
@@ -215,6 +221,16 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
         exit = Exit::Findings;
     }
     finish(&session, &run, &report, exit, began.elapsed(), &mut printer).await;
+    // Nobody waits for it. What it had to say is said the next time then.
+    if let Some(cleaning) = cleaning.filter(JoinHandle::is_finished)
+        && let Ok(Some(announcement)) = cleaning.await
+    {
+        note(&announcement.words);
+        // In a script nobody may have read it, so nothing goes because of it.
+        if std::io::stderr().is_terminal() {
+            let _ = announcement.was_said();
+        }
+    }
     if printer.close().await { exit } else { Exit::ReaderGone }
 }
 

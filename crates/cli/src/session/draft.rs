@@ -9,13 +9,13 @@ use blinkcode_engine::{
 };
 use blinkcode_models::Client;
 use blinkcode_protocol::{Effort, Masker, RuleScope};
-use blinkcode_store::{ChangeLimits, SessionWriter};
+use blinkcode_store::SessionWriter;
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
 use super::{
-    Failure, Ground, around, cash_desk, extensions, facts, failed,
-    files::ProjectFiles,
+    Cleaning, Failure, Ground, around, before, cash_desk, extensions, facts, failed,
+    files::{ProjectFiles, change_limits},
     own_models,
     parts::{Log, Models},
     payer::Payer,
@@ -54,6 +54,10 @@ pub struct Handles {
     pub background: Background,
     /// The session's file, for a session that nobody wants after all.
     pub writer: SessionWriter,
+    /// It is a copy, only because the session itself is open in another program.
+    pub is_copy: bool,
+    /// To be begun once the person sees something.
+    pub cleaning: Option<Cleaning>,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
@@ -69,7 +73,8 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     swarm::add(ground, draft);
     prompt::add(ground, draft)?;
     around::add(ground, draft);
-    // Last, because it tells what all others brought.
+    // Last, because they tell what all others brought.
+    before::add(ground, draft);
     start::add(ground, draft);
     Ok(())
 }
@@ -80,8 +85,9 @@ impl Draft {
         let client = provider.client.clone();
         let journal = saved
             .store
-            .journal(&saved.writer, ground.roots.clone(), ChangeLimits::default())
+            .journal(&saved.writer, ground.roots.clone(), change_limits(&settings.sessions))
             .map_err(failed)?;
+        journal.leave_out_held(Arc::new(blinkcode_sandbox::is_placeholder));
         let parts = Parts::new(
             Arc::new(client.clone()),
             Arc::new(Models {
@@ -104,8 +110,11 @@ impl Draft {
         let mut options =
             SessionOptions::new(ground.session_id(), ground.cwd.clone(), provider.model.clone());
         // Only what somebody chose for this session. The rest depends on the model, which can change.
-        let effort = ground.cli.effort.and(settings.effort);
+        let had = saved.before.as_ref().filter(|_| ground.cli.model.is_none());
+        let had = had.and_then(|had| had.effort(&ground.config));
+        let effort = ground.cli.effort.and(settings.effort).or(had);
         options.effort = effort;
+        options.provider = (provider.name != "blink").then(|| provider.name.clone());
         options.retry = RetryPolicy::with_a_person(ground.attended);
         options.limits = Limits {
             turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
@@ -140,6 +149,8 @@ impl Draft {
                 held_by: None,
                 background,
                 writer: saved.writer.clone(),
+                is_copy: saved.is_copy,
+                cleaning: Cleaning::new(saved, &settings.sessions),
             },
         })
     }

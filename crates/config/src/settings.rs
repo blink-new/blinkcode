@@ -452,7 +452,7 @@ settings! {
 
     /// How saved sessions are kept.
     pub struct Sessions {
-        /// Days until an unused session is deleted. Empty keeps them all.
+        /// Days until a session nobody used is deleted, if it has no name. Empty or 0 keeps them all.
         keep_days "keepDays": Option<u64> = Replace, Person;
         /// Save what files were like, so that changes can be undone.
         undo "undo": Option<bool> = Replace, Person;

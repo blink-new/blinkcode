@@ -6,8 +6,8 @@ use blinkcode_engine::{Opening, Resume, Spent};
 use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
 use tempfile::TempDir;
 
-use super::{Failure, failed, usage};
-use crate::headless::args::RunArgs;
+use super::{Before, Failure, failed, usage};
+use crate::{headless::args::RunArgs, sessions};
 
 pub struct Saved {
     pub store: Store,
@@ -15,9 +15,14 @@ pub struct Saved {
     /// Holds the whole store when the person wants no session file.
     pub scratch: Option<TempDir>,
     pub resume: Option<Resume>,
+    /// What the session had that goes on.
+    pub before: Option<Before>,
+    /// The session is open in another program, so this one goes on in a copy that nobody asked for.
+    pub is_copy: bool,
 }
 
-pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, Failure> {
+/// With a screen, a session that is open elsewhere is there to read, and goes on in a copy.
+pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, has_screen: bool) -> Result<Saved, Failure> {
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
@@ -25,32 +30,51 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
             .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
         let store = Store::open(scratch.path()).map_err(failed)?;
         let writer = store.create(new).map_err(failed)?;
-        return Ok(Saved { store, writer, scratch: Some(scratch), resume: None });
+        return Ok(Saved {
+            store,
+            writer,
+            scratch: Some(scratch),
+            resume: None,
+            before: None,
+            is_copy: false,
+        });
     }
     let store = Store::open(data).map_err(failed)?;
     let project = store.project(&cwd).map_err(failed)?;
     let earlier = if let Some(text) = &cli.resume {
-        // A whole id needs no search.
-        let exact = text.parse::<SessionId>().ok().filter(|id| store.read(id).is_ok());
-        Some(exact.map_or_else(|| store.find(text, Some(&project.id)), Ok).map_err(failed)?)
+        Some(sessions::find(&store, text, &cwd).map_err(|(exit, message)| Failure { exit, message })?)
     } else if cli.continue_last {
         let last = store.latest(&project.id).map_err(failed)?;
         Some(last.ok_or_else(|| usage("There is no session in this folder to continue."))?.id)
     } else {
         None
     };
+    let mut is_copy = false;
     let writer = match &earlier {
         None => store.create(new),
         Some(earlier) if cli.fork_session => store.fork(earlier, ForkPoint::End, new),
-        Some(earlier) => store.resume(earlier),
+        Some(earlier) => match store.resume(earlier) {
+            Err(StoreError::InUse { .. }) if has_screen => {
+                is_copy = true;
+                store.fork(earlier, ForkPoint::End, new)
+            }
+            other => other,
+        },
     }
-    .map_err(failed)?;
-    let resume = earlier.map(|_| replay(&writer)).transpose().map_err(failed)?;
-    Ok(Saved { store, writer, scratch: None, resume })
+    .map_err(|error| match error {
+        StoreError::InUse { .. } => usage(format!("{error}. With --fork-session it goes on in a copy.")),
+        error => failed(error),
+    })?;
+    let replay = earlier.map(|_| writer.reader()?.replay(None)).transpose().map_err(failed)?;
+    let before = replay.as_ref().map(Before::of);
+    Ok(Saved { store, writer, scratch: None, resume: replay.map(resume), before, is_copy })
 }
 
 pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
-    let replay: Replay = writer.reader()?.replay(None)?;
+    Ok(resume(writer.reader()?.replay(None)?))
+}
+
+fn resume(replay: Replay) -> Resume {
     let mut messages = replay.messages;
     if let Some(start) = replay.summary {
         messages.insert(0, blinkcode_protocol::Message::user(start));
@@ -61,7 +85,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usd += of_model.usd;
     }
     let needs_opening = !Opening::is_in(&messages);
-    Ok(Resume {
+    Resume {
         messages,
         todos: replay.todos,
         plan: replay.plan,
@@ -74,7 +98,8 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         goal: replay.goal,
         swarm: replay.swarm,
         needs_opening,
-    })
+        is_changed: false,
+    }
 }
 
 /// Commands may write to the temporary folder, also those of another session. So this is in the part of it

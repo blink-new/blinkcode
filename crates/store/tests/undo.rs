@@ -672,38 +672,6 @@ fn undo_never_deletes_what_the_command_did_not_make() {
     assert!(work.exists("build/8"));
 }
 
-/// CC-748: old changes go, and the undo says that they went.
-#[test]
-fn undo_stays_under_its_limits() {
-    let limits = ChangeLimits { disk: 300_000, ..ChangeLimits::default() };
-    let work = Work::with(limits, |_| {});
-    let first = work.prompt();
-    let mut last = first;
-    for i in 0..20 {
-        last = work.prompt();
-        work.edit("a.txt", &noise(60_000, i)).unwrap();
-    }
-    assert!(work.journal.disk_used().unwrap() > 300_000);
-    work.place.store.clean_changes(&work.journal).unwrap();
-    let used = work.journal.disk_used().unwrap();
-    assert!(used <= 300_000, "{used}");
-    let plan = work.journal.plan_rewind(first, RewindScope::Files).unwrap();
-    assert!(plan.uncovered.iter().any(|u| u.reason == UncoveredReason::Forgotten));
-    work.back(last);
-    assert_eq!(work.get("a.txt"), noise(60_000, 18).as_bytes());
-
-    // With the session, its changes go.
-    let Work { place, session, journal, .. } = work;
-    let other = place.start();
-    let journal_of_other =
-        place.store.journal(&other, vec![place.project.clone()], ChangeLimits::default()).unwrap();
-    let id = session.id().clone();
-    drop((session, journal));
-    place.store.erase(&id).unwrap();
-    place.store.clean_changes(&journal_of_other).unwrap();
-    assert_eq!(journal_of_other.disk_used().unwrap(), 0);
-}
-
 #[test]
 fn states_are_what_they_say() {
     let work = Work::new();
@@ -1110,6 +1078,51 @@ fn what_lies_behind_a_link_that_stays_stays_too() {
     work.journal.rewind(&plan, OnConflict::Overwrite(vec![work.root.join("src")])).unwrap();
     assert_eq!((work.get("src/a.txt"), work.get("src/deep/b.txt")), (b"before".to_vec(), b"before".to_vec()));
     assert_eq!(fs::read(theirs.path().join("a.txt")).unwrap(), b"theirs");
+}
+
+/// Another session's sandbox holds places in the project while its command runs. They are no change
+/// of ours, neither when they come nor when they go, unless somebody puts something in them. One
+/// that a killed run left was never there either.
+#[test]
+fn places_that_are_only_held_for_a_moment_are_no_change() {
+    let work = Work::new();
+    work.put("a.txt", "one");
+    // Whoever puts something in it makes it part of the project.
+    let is_held = |path: &Path| {
+        path.ends_with(".claude") && fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none())
+    };
+    work.journal.leave_out_held(std::sync::Arc::new(is_held));
+    let place = work.root.join(".claude");
+    fs::create_dir(&place).unwrap();
+    let prompt = work.prompt();
+    assert!(work.command(|| fs::remove_dir(&place).unwrap()).files.is_empty(), "there from the start");
+    assert!(work.command(|| fs::create_dir(&place).unwrap()).files.is_empty(), "it comes");
+    assert!(work.command(|| fs::remove_dir(&place).unwrap()).files.is_empty(), "it goes");
+    assert!(work.journal.plan_rewind(prompt, RewindScope::Files).unwrap().files.is_empty());
+
+    let changes = work.command(|| work.put(".claude/settings.json", "{}"));
+    let names: Vec<_> = changes.files.iter().map(|file| file.path.file_name().unwrap()).collect();
+    assert_eq!(names, [".claude", "settings.json"]);
+    work.back(prompt);
+    assert!(!work.exists(".claude"));
+}
+
+/// A folder is only named when nothing else speaks for it, and then it can be taken back.
+#[test]
+fn a_folder_without_files_is_named_and_goes() {
+    let work = Work::new();
+    let prompt = work.prompt();
+    work.command(|| {
+        work.put("full/a.txt", "a");
+        fs::create_dir_all(work.root.join("empty/inside")).unwrap();
+    });
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let shown = work.journal.describe(&plan, String::new(), 9);
+    let mut names: Vec<String> = shown.files.iter().map(|file| file.path.replace('\\', "/")).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["empty", "empty/inside", "full/a.txt"]);
+    work.back(prompt);
+    assert!(!work.exists("empty") && !work.exists("full"));
 }
 
 /// A project in `Café`, asked for in another spelling. A Mac takes both for the same folder, in

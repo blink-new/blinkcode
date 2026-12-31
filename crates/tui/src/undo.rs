@@ -26,7 +26,11 @@ pub fn rows(
     let choices = choices(plan);
     // What stays and what is lost is always shown; the files that go back share the rest.
     let exceptions = exceptions(plan, width);
-    let asked = 4 + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len();
+    let asked = 4
+        + usize::from(plan.prompts.is_some())
+        + exceptions.len()
+        + usize::from(!exceptions.is_empty())
+        + choices.len();
     // Air is the first thing to go in a low window: one row is for the files.
     let has_air = asked < height;
     let air = |out: &mut Vec<Line>| {
@@ -39,6 +43,13 @@ pub fn rows(
     out.push(Line::new(&text::shorten(&format!("Back to before “{prompt}"), width.saturating_sub(1)), SOFT));
     if let Some(line) = out.last_mut() {
         line.push("”", SOFT);
+    }
+    if let Some(prompts) = plan.prompts.filter(|_| has_air) {
+        let what = match prompts {
+            1 => "that prompt and its answer".to_owned(),
+            all => format!("{all} prompts and their answers"),
+        };
+        out.push(Line::new(&format!("The conversation loses {what}"), SOFT));
     }
     air(&mut out);
 
@@ -209,6 +220,7 @@ mod tests {
         RewindPlan {
             files: (0..count).map(file).collect(),
             file_count: count as u64,
+            prompts: Some(3),
             ..RewindPlan::default()
         }
     }

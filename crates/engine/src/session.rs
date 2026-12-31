@@ -56,9 +56,13 @@ pub struct SessionOptions {
     pub conversation: Option<String>,
     pub cwd: PathBuf,
     pub model: String,
+    /// Whose model it is, when it isn't one of the Blink gateway. Only for the session file.
+    pub provider: Option<String>,
     /// `None` leaves the choice to the model's own default.
     pub effort: Option<Effort>,
     pub permission_mode: PermissionMode,
+    /// The person named this mode, now or in the session that goes on. Only for the session file.
+    pub mode_was_chosen: bool,
     /// The mode was chosen before everything was known. When this gives a sentence for the
     /// person, the session goes back to asking first, unless they have changed the mode by then.
     pub second_look: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
@@ -102,8 +106,10 @@ impl SessionOptions {
             session_id,
             cwd,
             model,
+            provider: None,
             effort: None,
             permission_mode: PermissionMode::Default,
+            mode_was_chosen: false,
             second_look: None,
             system_prompt: String::new(),
             opening: None,
@@ -165,6 +171,8 @@ pub struct Resume {
     /// It was held in another program, so its model has not read `opening`. It goes in front of
     /// the next prompt.
     pub needs_opening: bool,
+    /// Another model, mode or folder than before, so the session file is told again.
+    pub is_changed: bool,
     /// Prompts that were still to come by themselves.
     pub schedules: Vec<Schedule>,
     /// A goal that was not reached yet. It goes on when the person says so.
@@ -233,7 +241,7 @@ impl Session {
             last_request: AtomicU64::new(0),
             parts,
         });
-        if resume.is_none() {
+        if resume.as_ref().is_none_or(|resume| resume.is_changed) {
             shared.outbox.emit(
                 None,
                 EventBody::SessionStarted {
@@ -241,6 +249,9 @@ impl Session {
                     cwd: options.cwd.display().to_string(),
                     model: options.model.clone(),
                     permission_mode: options.permission_mode,
+                    mode_was_chosen: options.mode_was_chosen,
+                    effort: options.effort,
+                    provider: options.provider,
                     version: options.version,
                     forked_from: None,
                 },
@@ -433,7 +444,9 @@ impl Desk {
             tokio::select! {
                 order = self.received.recv() => match order {
                     None | Some(Order::Command(Command::Shutdown)) => break,
-                    Some(Order::Command(command @ (Command::PlanRewind { .. } | Command::Rewind { .. }))) => {
+                    Some(Order::Command(
+                        command @ (Command::PlanRewind { .. } | Command::Rewind { .. }),
+                    )) => {
                         self.rewind(command).await;
                     }
                     Some(Order::Command(command)) => self.handle(command),

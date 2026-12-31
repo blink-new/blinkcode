@@ -46,9 +46,10 @@ mod tests {
 
     use crate::{changes::Db, index::Index};
 
-    /// Eight at a time, each with a connection of its own, as programs that start together.
+    /// Eight at a time, each with a connection of its own, as programs that start together. Without
+    /// the lock, the first round failed each time it was tried.
     fn at_once(open: impl Fn(&std::path::Path) -> Result<(), String> + Sync) {
-        for round in 0..100 {
+        for round in 0..10 {
             let place = tempfile::tempdir().unwrap();
             let start = Barrier::new(8);
             std::thread::scope(|scope| {

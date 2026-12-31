@@ -22,6 +22,9 @@ pub(crate) struct Meta {
     /// When it was deleted. The files stay for 30 days.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<u64>,
+    /// When the person brought it back after it was deleted, which counts as using it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brought_back_at: Option<u64>,
     /// Written by a newer version, and kept.
     #[serde(flatten)]
     pub other: Map<String, Value>,

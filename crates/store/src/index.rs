@@ -61,6 +61,8 @@ pub struct ListQuery {
     pub archived: bool,
     /// List what can still be brought back instead.
     pub deleted: bool,
+    /// Only copies of this session.
+    pub forked_from: Option<SessionId>,
     /// 0 means 50.
     pub limit: usize,
     /// [`Page::next`] of the page before.
@@ -376,6 +378,14 @@ impl Index {
         Ok(())
     }
 
+    /// One session, from here or else from its file.
+    pub fn summary(&self, paths: &Paths) -> Option<SessionSummary> {
+        let known = self.known(paths.id()).ok().flatten();
+        // Only what was added since the index was written is read.
+        let now = read_session(paths, known.as_ref()).map(|read| read.summary);
+        now.or(known.map(|known| known.summary))
+    }
+
     /// Reading takes time, and nobody is kept out of a session for it. So what was read counts only when
     /// the session is still there with the same names, and that is asked while nobody else can write here.
     /// Whoever removes a session or changes its names does that to the files first and comes here after it:
@@ -511,6 +521,9 @@ impl Index {
                 add("used <= ?", Box::new(number(used)));
                 add(&format!("(used < {} OR key < ?)", number(used)), Box::new(number(key)));
             }
+            if let Some(id) = &query.forked_from {
+                add("forked_from = ?", Box::new(id.to_string()));
+            }
             wanted.push(if query.deleted { "deleted IS NOT NULL" } else { "deleted IS NULL" }.into());
             if !query.deleted {
                 wanted.push(format!("archived = {}", i64::from(query.archived)));
@@ -557,6 +570,7 @@ impl Index {
                 && summary.deleted_at.is_some() == query.deleted
                 && (query.deleted || summary.archived == query.archived)
                 && query.tag.as_ref().is_none_or(|tag| summary.tags.contains(tag))
+                && query.forked_from.as_ref().is_none_or(|id| summary.forked_from.as_ref() == Some(id))
                 && query.title.as_ref().is_none_or(|part| title.contains(&part.to_lowercase()));
             if wanted {
                 page.sessions.push(summary.shown());
@@ -1068,8 +1082,12 @@ mod tests {
     fn what_was_read_before_a_change_is_not_stored_after_it() {
         let place = tempfile::tempdir().unwrap();
         let store = Store::open(place.path().join("data")).unwrap();
+        let folder = place.path().join("data/sessions");
+        // Without the folder there is no index yet, and lists would come from the files.
+        fs::create_dir_all(&folder).unwrap();
         store.refresh_index().unwrap();
-        let index = Index::new(place.path().join("data/sessions"));
+        assert_eq!(store.index_state(), IndexState::Ready);
+        let index = Index::new(folder);
         let titles = |query: &ListQuery| {
             let page = store.list(query).unwrap().sessions;
             page.into_iter().map(|session| session.title).collect::<Vec<_>>()

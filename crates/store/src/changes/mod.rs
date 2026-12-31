@@ -13,9 +13,10 @@ mod walk;
 
 #[cfg(test)]
 pub(crate) use db::Db;
+pub(crate) use db::Standing;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -26,11 +27,11 @@ use blinkcode_api::{FileChange, FileJournal, ToolError};
 use blinkcode_protocol::report;
 use serde::{Deserialize, Serialize};
 
-use self::core::Core;
 pub(crate) use self::place::{open_file, put_new_file, read_some};
 pub use self::project_copy::{Fingerprint, ProjectCopy, copy_project, open_folders};
 pub use self::text::{Encoding, LineEnd, TextFormat};
-use crate::{Result, SessionWriter};
+use self::{core::Core, repository::Repository};
+use crate::{Result, SessionWriter, StoreError, fsio, session::Lock};
 
 /// What no undo can reach, to be said wherever undo is offered.
 pub const BEYOND_UNDO: [&str; 4] = [
@@ -39,6 +40,42 @@ pub const BEYOND_UNDO: [&str; 4] = [
     "what Git did: commits, also those that were pushed",
     "files outside the project",
 ];
+
+/// Trims the history of one project, a step at a time. Whoever saves or changes something there
+/// meanwhile waits for one step at most, and when somebody is at it already, it is left alone.
+pub(crate) fn clean(dir: &Path, limits: &ChangeLimits, standing: &dyn Fn(&str) -> Standing) -> Result<u64> {
+    if !db::is_there(dir) {
+        return Ok(0);
+    }
+    let mut db = db::Db::open(dir)?;
+    let before = fsio::now_ms().saturating_sub(limits.age.as_millis() as u64);
+    let mut freed = 0;
+    loop {
+        // A look at the project and an edit both save contents before they say whose they are.
+        let locks = ["look.lock", "change.lock"].map(|name| Lock::take(&dir.join(name)));
+        if locks.iter().any(|lock| matches!(lock, Err(StoreError::InUse { .. }))) {
+            return Ok(freed);
+        }
+        match db.trim(limits.disk, before, standing)? {
+            Some(bytes) => {
+                freed += bytes;
+                // Else somebody who waits would hardly ever be next.
+                drop(locks);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None => {
+                db.drop_stray_clones()?;
+                // The copy of Git's folder is only there for changes that can still be undone.
+                if db.is_empty()?
+                    && let Ok(_alone) = Lock::take(&dir.join("git.lock"))
+                {
+                    Repository::new(Path::new(""), dir.join("git")).forget(limits.age);
+                }
+                return Ok(freed);
+            }
+        }
+    }
+}
 
 /// Every change to a file goes through here: reads are remembered, old contents are saved,
 /// and what shell commands changed is found out.
@@ -147,6 +184,12 @@ impl ChangeJournal {
         self.core.allow(self.agent.as_deref(), call_id, paths);
     }
 
+    /// Other programs of ours can hold places in the project for a moment, and those are nobody's
+    /// changes. `is_held` knows them. It is asked about everything new that a look finds.
+    pub fn leave_out_held(&self, is_held: Arc<dyn Fn(&Path) -> bool + Send + Sync>) {
+        self.core.leave_out_held(is_held);
+    }
+
     /// Save the project as it is, so that the first command doesn't have to wait. Run it in
     /// the background after the first frame. [`baseline`](Self::baseline) says how far it is.
     pub fn prepare(&self) -> Result<()> {
@@ -224,14 +267,15 @@ impl ChangeJournal {
             _ => None,
         };
         let shown = |path: &Path| self.core.name(path);
+        let is_folder = |state: &FileState| matches!(state, FileState::Folder { .. });
+        let single = plan.files.iter().filter(|file| !is_folder(&file.before) && !is_folder(&file.after));
+        let holds: HashSet<&Path> = single.flat_map(|file| file.path.ancestors().skip(1)).collect();
         let files = plan
             .files
             .iter()
-            // A folder comes back with its files. One whose rights changed stands for itself.
-            .filter(|file| {
-                !matches!(file.after, FileState::Folder { .. })
-                    || matches!(file.before, FileState::Folder { .. })
-            })
+            // A folder comes back with its files, and goes with them. One without any, or whose
+            // rights changed, stands for itself.
+            .filter(|file| is_folder(&file.before) == is_folder(&file.after) || !holds.contains(&*file.path))
             .filter(|file| !plan.conflicts.iter().any(|conflict| conflict.path == file.path))
             .collect::<Vec<_>>();
         let repository = plan.repository.iter().map(|path| report::FileRewind {
@@ -243,6 +287,7 @@ impl ChangeJournal {
         report::RewindPlan {
             to_event: plan.to_event,
             prompt,
+            prompts: None,
             file_count: (files.len() + repository.len()) as u64,
             files: repository
                 .chain(files.iter().map(|file| {
@@ -280,10 +325,6 @@ impl ChangeJournal {
     /// Bytes on disk that are only there for undo in this project.
     pub fn disk_used(&self) -> Result<u64> {
         self.core.disk_used()
-    }
-
-    pub(crate) fn clean(&self, session_exists: &dyn Fn(&str) -> bool) -> Result<u64> {
-        self.core.clean(session_exists)
     }
 }
 
@@ -378,7 +419,9 @@ impl std::fmt::Display for UncoveredReason {
             Self::Busy => "it kept changing while it was saved",
             Self::NoSpace => "no space left for undo",
             Self::NotReady => "the project was not saved yet",
-            Self::Forgotten => "older changes were cleaned up",
+            Self::Forgotten => {
+                "older changes were forgotten, for their age or because the undo history was full"
+            }
             Self::OnlyOnline => "its content is only online",
         })
     }

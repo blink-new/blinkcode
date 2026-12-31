@@ -56,7 +56,7 @@ mod words;
 
 pub use app::{App, Effect, Look, Options, Sight};
 pub use changes::Since;
-pub use commands::{Choice, CustomCommand};
+pub use commands::{Choice, CustomCommand, SessionReply, SessionWish};
 pub use format::{count, dollars, elapsed};
 pub use history::{Earlier, count as count_prompts, forget as forget_prompts};
 pub use input::{Code, Input, Key, Mouse, MouseKind};

@@ -7,13 +7,14 @@ use std::{
 };
 
 use blinkcode_api::FileJournal;
+use blinkcode_config::Sessions;
 use blinkcode_engine::{Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    ChangeJournal, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
+    ChangeJournal, ChangeLimits, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
 };
 use similar::TextDiff;
 
@@ -25,6 +26,13 @@ const FIRST_LOOK: Duration = Duration::from_secs(10);
 
 /// What a reviewer gets to read, in bytes.
 const LONGEST_DIFF: usize = 120_000;
+
+/// What the settings say about undo.
+pub fn change_limits(sessions: &Sessions) -> ChangeLimits {
+    let usual = ChangeLimits::default();
+    let disk = sessions.undo_megabytes.map_or(usual.disk, |megabytes| megabytes.saturating_mul(1 << 20));
+    ChangeLimits { disk, ..usual }
+}
 
 /// How many files a plan lists.
 const SHOWN: usize = 200;
@@ -127,9 +135,11 @@ impl Files for ProjectFiles {
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
         let to_event = to_event.ok_or("There is nothing to take back.")?;
         // Redo goes to an event that is no prompt.
-        let prompt = prompts.into_iter().find(|prompt| prompt.seq == to_event);
+        let at = prompts.iter().position(|prompt| prompt.seq == to_event);
+        let text = at.map(|at| prompts[at].text.clone()).unwrap_or_default();
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
-        Ok(self.journal.describe(&plan, prompt.map(|prompt| prompt.text).unwrap_or_default(), SHOWN))
+        let plan = self.journal.describe(&plan, text, SHOWN);
+        Ok(report::RewindPlan { prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {

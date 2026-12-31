@@ -52,6 +52,11 @@ pub struct Menu {
 }
 
 impl Item {
+    /// The same item in a newer list has the same one.
+    pub fn id(&self) -> &str {
+        self.value.as_deref().unwrap_or(&self.label)
+    }
+
     pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
         Self { label: label.into(), value: None, detail: detail.into(), wants_more: false }
     }
@@ -113,10 +118,10 @@ impl Menu {
 
     /// New results. A mark that was moved stays on its item, wherever that is now.
     pub fn show(&mut self, items: Vec<Item>, is_new_query: bool) {
-        let marked = self.marked().filter(|_| self.has_moved && !is_new_query).map(|item| item.label.clone());
+        let marked =
+            self.marked().filter(|_| self.has_moved && !is_new_query).map(|item| item.id().to_owned());
         self.items = items;
-        self.selected =
-            marked.and_then(|label| self.items.iter().position(|item| item.label == label)).unwrap_or(0);
+        self.selected = marked.and_then(|id| self.items.iter().position(|item| item.id() == id)).unwrap_or(0);
         self.has_moved &= !is_new_query;
         self.is_searching = false;
     }

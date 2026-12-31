@@ -22,8 +22,8 @@ pub(crate) use line::{Header, Imported, Origin};
 pub(crate) use lock::Lock;
 pub(crate) use reader::Paths;
 pub use reader::SessionReader;
-pub(crate) use replay::visible;
 pub use replay::{Replay, Spent};
+pub(crate) use replay::{planned, visible};
 pub(crate) use writer::remove;
 pub use writer::{Appended, OutputFile, SaveProblem, SessionWriter};
 

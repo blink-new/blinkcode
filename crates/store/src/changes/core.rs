@@ -21,14 +21,17 @@ use rusqlite::params;
 use super::{
     BaselineState, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, Conflict, ContentId, FileState,
     OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
-    db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
+    db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved, Standing},
     hand,
     place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
     repository::Repository,
     text::keep_format,
     walk::{self, Found, threads},
 };
-use crate::{Result, SessionWriter, StoreError, fsio, project, session::Lock};
+use crate::{
+    Result, SessionWriter, StoreError, fsio, project,
+    session::{Lock, Paths},
+};
 
 /// A larger file is cloned where the disk can do that. A smaller one is read faster.
 const WORTH_A_CLONE: u64 = 64 * 1024;
@@ -60,9 +63,18 @@ pub(crate) struct Core {
     changing: Mutex<()>,
     no_clones: AtomicBool,
     repository: Mutex<Repository>,
+    /// Tells the places that programs of ours only hold for a moment.
+    is_held: Mutex<Option<IsHeld>>,
     /// Forces the files of the last undo to the disk.
     syncing: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
+
+/// What only holds a place is a folder or a file below this size.
+const SMALL: u64 = 1024;
+
+/// Places in the project that aren't part of it, such as those a sandbox puts there for as long as
+/// a command runs.
+pub type IsHeld = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 impl Drop for Core {
     fn drop(&mut self) {
@@ -122,6 +134,7 @@ impl Core {
             changing: Mutex::new(()),
             no_clones: AtomicBool::new(false),
             repository: Mutex::new(repository),
+            is_held: Mutex::default(),
             syncing: Mutex::new(None),
         };
         core.recover()?;
@@ -131,6 +144,10 @@ impl Core {
     pub fn set_roots(&self, roots: Vec<PathBuf>) -> Result<()> {
         *self.roots.write().unwrap_or_else(PoisonError::into_inner) = real_roots(roots)?;
         Ok(())
+    }
+
+    pub fn leave_out_held(&self, is_held: IsHeld) {
+        *locked(&self.is_held) = Some(is_held);
     }
 
     fn roots(&self) -> Vec<PathBuf> {
@@ -216,6 +233,23 @@ impl Core {
         }
     }
 
+    /// Before a command, when the history is nearly full: the oldest changes go, those of sessions that
+    /// are open now after all others.
+    fn make_room(&self, db: &mut Db) -> Result<()> {
+        let enough = self.limits.disk / 10 * 7;
+        while db.trim(enough, 0, &|session| self.standing(session))?.is_some() {}
+        while db.trim(enough, 0, &|_| Standing::Closed)?.is_some() {}
+        Ok(())
+    }
+
+    /// The sessions of a project lie side by side.
+    fn standing(&self, session: &str) -> Standing {
+        let is_open = session
+            .parse()
+            .is_ok_and(|id| Lock::is_held(&Paths::new(self.session.paths().dir().to_owned(), id).lock()));
+        if is_open { Standing::Open } else { Standing::Closed }
+    }
+
     fn look_with(
         &self,
         catalog: &mut Option<Catalog>,
@@ -226,7 +260,7 @@ impl Core {
         let first = {
             let mut db = locked(&self.db);
             if db.stored()? > self.limits.disk / 10 * 9 {
-                db.clean(self.limits.disk / 10 * 7, 0, &|_| true)?;
+                self.make_room(&mut db)?;
             }
             let generation = db.fact("generation")?;
             if catalog.as_ref().is_none_or(|c| c.generation != generation) {
@@ -267,9 +301,17 @@ impl Core {
             .collect();
         let mut seen: HashSet<String> = HashSet::with_capacity(walked.found.len());
         let mut to_look: Vec<(String, Found)> = Vec::new();
+        let is_held = locked(&self.is_held).clone();
         for found in walked.found {
             let name = self.name(&found.path);
             let same = catalog.files.get(&name).is_some_and(|known| known.stat.same(&found.stat));
+            // Also at the first look: a killed run can have left one, and the next command would
+            // seem to remove it.
+            let may_be_held =
+                !same && (found.kind == Kind::Folder || found.kind == Kind::File && found.stat.size < SMALL);
+            if may_be_held && is_held.as_ref().is_some_and(|is_held| is_held(&found.path)) {
+                continue;
+            }
             // Reading again what had no room before would make every command slow.
             let hopeless = catalog.left_out.get(&name).filter(|(reason, at)| {
                 matches!(reason, UncoveredReason::NoSpace | UncoveredReason::TooLarge)
@@ -362,6 +404,17 @@ impl Core {
                 let folder = one.path.parent().map(|parent| self.name(parent)).unwrap_or_default();
                 let all_known =
                     catalog.files.contains_key(&folder) && !catalog.left_out.contains_key(&folder);
+                // A place that was held during the walk can be gone by now, and its mark with it.
+                let is_gone = || {
+                    matches!(
+                        file.kept.state,
+                        FileState::Folder { .. } | FileState::File { bytes: ..SMALL, .. }
+                    ) && fs::symlink_metadata(&one.path)
+                        .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+                };
+                if (all_known || made.contains(&folder)) && is_gone() {
+                    continue;
+                }
                 if all_known || made.contains(&folder) {
                     made.insert(one.name.clone());
                     differences.push((one.name.clone(), Kept::ABSENT, file.kept.clone()));
@@ -1548,20 +1601,6 @@ impl Core {
 
     pub fn disk_used(&self) -> Result<u64> {
         locked(&self.db).stored()
-    }
-
-    pub fn clean(&self, session_exists: &dyn Fn(&str) -> bool) -> Result<u64> {
-        let _alone = Lock::wait(&self.dir.join("look.lock"))?;
-        let mut db = locked(&self.db);
-        db.drop_stray_clones()?;
-        let before = fsio::now_ms().saturating_sub(self.limits.age.as_millis() as u64);
-        let freed = db.clean(self.limits.disk, before, session_exists)?;
-        let left: i64 = db.db.query_row("SELECT COUNT(*) FROM changes", [], |row| row.get(0))?;
-        if left == 0 {
-            let _alone = Lock::wait(&self.dir.join("git.lock"))?;
-            locked(&self.repository).forget(self.limits.age);
-        }
-        Ok(freed)
     }
 }
 
