@@ -114,7 +114,7 @@ async fn every_screen_can_be_clicked_through() {
     say(&terminal, "start one");
     terminal.wait_for("waiting waiting").unwrap();
     click(&terminal, "1 agent");
-    terminal.wait_for("Type to filter").unwrap();
+    terminal.wait_for("ctrl+x stop this agent").unwrap();
     click(&terminal, "the parser");
     terminal.wait_for("Tell the parser something").unwrap();
     terminal.wait_for("looking looking").unwrap();
