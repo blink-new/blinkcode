@@ -14,7 +14,9 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'blinkcode-measure-'))
 const place = (name) => path.join(home, 'node_modules/@blinkdotnew', name)
 for (const [file, to] of [[packed, `blinkcode-${system}`], [main, 'blinkcode']]) {
   fs.mkdirSync(place(to), { recursive: true })
-  execFileSync('tar', ['-xzf', path.join(folder, file), '-C', place(to), '--strip-components=1'])
+  // By its input: the tar of Git for Windows takes `D:` for the name of a computer.
+  const input = fs.readFileSync(path.join(folder, file))
+  execFileSync('tar', ['-xz', '-f', '-', '--strip-components=1'], { cwd: place(to), input })
 }
 const program = path.join(place(`blinkcode-${system}`), `bin/blinkcode${isWindows ? '.exe' : ''}`)
 const starter = path.join(place('blinkcode'), 'bin/blinkcode')
