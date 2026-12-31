@@ -29,6 +29,8 @@ pub(crate) struct Pursuit {
     pub purse: Arc<Meter>,
     /// The turn that runs is a round of it.
     pub is_running: bool,
+    /// The moment it was set. What was checked before was checked for something else.
+    pub since: u64,
     was_doubted: bool,
     still: u32,
 }
@@ -46,7 +48,7 @@ pub(crate) enum After {
 }
 
 impl Pursuit {
-    pub fn read(words: &str) -> Result<Self, String> {
+    pub fn read(words: &str, since: u64) -> Result<Self, String> {
         let (ends, text) = Ends::read(words)?;
         if text.is_empty() {
             return Err("What is the goal? Such as: /goal for 2h max $3 all tests pass".into());
@@ -56,20 +58,21 @@ impl Pursuit {
                 "A goal may have {LONGEST} characters. Write the details to a file and name the file in the goal."
             ));
         }
-        Ok(Self::new(Goal {
+        let goal = Goal {
             text: text.to_owned(),
             rounds: 0,
             spent_usd: 0.0,
             budget_usd: ends.usd.unwrap_or(BUDGET_USD),
             until: now() + ends.after.unwrap_or(LASTS) * 1_000,
-        }))
+        };
+        Ok(Self { since, ..Self::new(goal) })
     }
 
     pub fn new(goal: Goal) -> Self {
         let limits = Limits { usd: Some(goal.budget_usd), ..Limits::default() };
         let spent = Spent { usd: goal.spent_usd, ..Spent::default() };
         let purse = Meter::new(limits, spent);
-        Self { goal, purse, is_running: false, was_doubted: false, still: 0 }
+        Self { goal, purse, is_running: false, since: 0, was_doubted: false, still: 0 }
     }
 
     /// The person wants it to go on. A limit that was met is given once more.
@@ -131,7 +134,7 @@ impl Pursuit {
                 }
                 (None, true) => {
                     self.was_doubted = true;
-                    "You say it is reached, but no command has shown it since the last change. Run the check that \
+                    "You say it is reached, but no command has shown it since the goal was set and since the last change. Run the check that \
                      shows it. If no command can, say how the person can see it, and end with the same line again."
                         .to_owned()
                 }
@@ -149,6 +152,15 @@ impl Pursuit {
             return end(GoalEnd::Limit, "its time is over");
         }
         After::Round(self.round(&more))
+    }
+}
+
+/// What the person wants with a goal, in the words of other agents too. As a goal those would start paid work.
+pub(crate) fn wish(words: &str) -> &str {
+    match words.to_lowercase().as_str() {
+        "stop" | "clear" | "off" | "cancel" | "none" | "reset" | "pause" | "end" => "stop",
+        "go on" | "go" | "resume" | "continue" => "go on",
+        _ => words,
     }
 }
 
@@ -206,7 +218,7 @@ mod tests {
     /// AGENT-269, AGENT-272: only an exit code counts, and the goal goes along word for word.
     #[test]
     fn it_goes_on_until_a_command_shows_it() {
-        let mut goal = Pursuit::read("for 2h max $3 all tests pass, also on Windows").unwrap();
+        let mut goal = Pursuit::read("for 2h max $3 all tests pass, also on Windows", 0).unwrap();
         assert_eq!((goal.goal.budget_usd, goal.goal.text.as_str()), (3.0, "all tests pass, also on Windows"));
         assert!(goal.round("").contains("GOAL: impossible"));
         let done = TurnOutcome::Done;
@@ -224,7 +236,7 @@ mod tests {
 
     #[test]
     fn what_no_command_shows_is_said_so() {
-        let mut goal = Pursuit::read("the text is friendly").unwrap();
+        let mut goal = Pursuit::read("the text is friendly", 0).unwrap();
         let next = words(goal.after(TurnOutcome::Done, "GOAL: reached", &standing(&[], &[], true)));
         assert!(next.contains("no command has shown it"), "{next}");
         let (how, why, proved) =
@@ -235,11 +247,11 @@ mod tests {
 
     #[test]
     fn it_ends_when_nobody_could_or_nothing_moves() {
-        let mut goal = Pursuit::read("square the circle").unwrap();
+        let mut goal = Pursuit::read("square the circle", 0).unwrap();
         let (how, why, _) =
             end(goal.after(TurnOutcome::Done, "Nobody can.\nGOAL: impossible", &standing(&[], &[], true)));
         assert_eq!((how, why.as_str()), (GoalEnd::Impossible, "Nobody can."));
-        let mut still = Pursuit::read("wait").unwrap();
+        let mut still = Pursuit::read("wait", 0).unwrap();
         for _ in 0..2 {
             words(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], false)));
         }
@@ -257,7 +269,7 @@ mod tests {
     /// AGENT-270
     #[test]
     fn a_goal_that_is_too_long_or_empty_is_refused() {
-        assert!(Pursuit::read(&"x".repeat(300_000)).is_err());
-        assert!(Pursuit::read("for 2h").is_err() && Pursuit::read(" ").is_err());
+        assert!(Pursuit::read(&"x".repeat(300_000), 0).is_err());
+        assert!(Pursuit::read("for 2h", 0).is_err() && Pursuit::read(" ", 0).is_err());
     }
 }

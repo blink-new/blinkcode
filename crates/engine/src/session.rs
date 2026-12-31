@@ -749,7 +749,7 @@ impl Desk {
 
     fn hear_goal(&mut self, words: &str) {
         let is_running = self.goal.as_ref().is_some_and(|goal| goal.is_running);
-        match (words, &mut self.goal) {
+        match (goal::wish(words), &mut self.goal) {
             ("" | "stop" | "go on", None) => self.say("There is no goal. Set one: /goal all tests pass"),
             ("", Some(goal)) => {
                 let goal = goal.goal.clone();
@@ -769,7 +769,7 @@ impl Desk {
             (_, Some(_)) if !self.goal_rests => {
                 self.say("There is a goal already. End it first: /goal stop");
             }
-            (words, _) => match Pursuit::read(words) {
+            (words, _) => match Pursuit::read(words, self.host.shared.evidence.now()) {
                 Err(problem) => self.say(&problem),
                 Ok(goal) => {
                     (self.goal, self.goal_rests) = (Some(goal), false);
@@ -802,10 +802,21 @@ impl Desk {
     fn after_goal_round(&mut self, outcome: TurnOutcome, answer: &str) -> Option<String> {
         let goal = self.goal.as_mut().filter(|_| !self.goal_rests)?;
         if !goal.is_running {
-            // The person asked for something in between, and the goal goes on after it.
-            return (outcome == TurnOutcome::Done).then(|| goal.round(""));
+            // The person asked for something in between, and the goal goes on after it. When that didn't come to
+            // its end, neither does the goal go on by itself.
+            let (end, reason) = match outcome {
+                TurnOutcome::Done => return Some(goal.round("")),
+                TurnOutcome::Interrupted => (GoalEnd::Stopped, "you stopped it"),
+                TurnOutcome::Failed => (GoalEnd::Failed, "the turn before its next round failed"),
+                TurnOutcome::TurnLimit | TurnOutcome::BudgetLimit => {
+                    (GoalEnd::Limit, "the turn before its next round reached a limit")
+                }
+            };
+            self.end_goal(end, reason.into(), false);
+            return None;
         }
-        let after = goal.after(outcome, answer, &self.host.shared.evidence.standing());
+        let now_known = self.host.shared.evidence.standing_since(goal.since);
+        let after = goal.after(outcome, answer, &now_known);
         match after {
             After::Round(words) => {
                 let goal = goal.goal.clone();

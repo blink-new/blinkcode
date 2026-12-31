@@ -172,10 +172,15 @@ impl Evidence {
 
     /// What the checks say about the work as it is now.
     pub fn standing(&self) -> Standing {
+        self.standing_since(0)
+    }
+
+    /// The same, by checks that began after this moment.
+    pub fn standing_since(&self, began: u64) -> Standing {
         let state = lock(&self.0);
         let of = |passed: bool| {
-            let checks =
-                state.checks.iter().filter(|check| check.is_proof() && (check.exit_code == 0) == passed);
+            let checks = state.checks.iter().filter(|check| check.began > began);
+            let checks = checks.filter(|check| check.is_proof() && (check.exit_code == 0) == passed);
             checks.map(|check| short(&check.command)).collect()
         };
         Standing { passed: of(true), failed: of(false), got_on: state.got_on }
