@@ -2,7 +2,7 @@
 
 use std::{cmp::Reverse, collections::HashSet};
 
-use super::*;
+use super::{prompts::Sent, *};
 use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
 use crate::{
@@ -627,6 +627,7 @@ impl App {
         if parts.is_empty() {
             return self.say("Add text or choose a model that accepts images");
         }
+        self.sent.push(Sent { parts: parts.clone(), waits: self.turn.is_some() });
         self.commands.push(Command::Prompt { parts });
     }
 

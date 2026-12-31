@@ -434,3 +434,30 @@ async fn ctrl_b_lets_the_turn_go_on_without_a_command() {
     terminal.wait_until("nothing to stop", |screen| !screen.contains("esc stop")).unwrap();
     std::fs::write(stage.project.path().join("go"), "").unwrap();
 }
+
+/// 2A1: a follow-up that is sent while a command runs stands there at once, and once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follow_up_is_seen_while_a_command_runs() {
+    let wait = "until [ -e go ]; do sleep 0.02; done; echo it came";
+    let stage = Stage::new([
+        Reply::tool_calls(&[("b", "Bash", json!({"command": wait}))]),
+        Reply::text("Both are done."),
+    ])
+    .await;
+    let terminal = open(&stage, &["--permission-mode", "default", "--allowed-tools", "Bash"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("Run         until").unwrap();
+    say(&terminal, "and look at the docs");
+    let is_sent = |screen: &str| {
+        let row = screen.lines().find(|row| row.contains("and look at the docs"));
+        row.is_some_and(|row| row.contains("Sent  ") && row.trim_end().ends_with("read after this step"))
+    };
+    terminal.wait_until("the follow-up to stand over the prompt", is_sent).unwrap();
+    std::fs::write(stage.project.path().join("go"), "").unwrap();
+    let screen = terminal.wait_for("Both are done.").unwrap();
+    assert_eq!(screen.matches("and look at the docs").count(), 1, "{screen}");
+    assert!(!screen.contains("Sent  "), "{screen}");
+    assert!(stage.asked().pop().unwrap()["messages"].to_string().contains("and look at the docs"));
+}

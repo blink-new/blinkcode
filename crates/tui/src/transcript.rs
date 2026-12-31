@@ -1623,7 +1623,7 @@ impl Body {
 }
 
 /// The parts of a prompt that the person wrote, without those the program puts beside them.
-fn own_parts(parts: &[Part]) -> Vec<&Part> {
+pub(crate) fn own_parts(parts: &[Part]) -> Vec<&Part> {
     let is_ours = |part: &&Part| match part {
         Part::Text { text } => PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)),
         _ => false,

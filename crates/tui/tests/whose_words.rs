@@ -252,3 +252,55 @@ fn another_session_never_interrupts_what_was_begun_since() {
     person.app.session_replied(Ok(SessionReply::Go("ses_2".into())));
     assert_eq!(person.sent(), [Command::Shutdown]);
 }
+
+/// 2A1: what goes out while the agent works stands over the prompt until the model has read it, and then in the
+/// conversation. It is never lost, and never there twice.
+#[test]
+fn what_was_sent_is_seen_until_it_is_read() {
+    let read = |texts: &[&str]| {
+        let parts: Vec<_> = texts.iter().map(|text| json!({"type": "text", "text": text})).collect();
+        json!({"type": "message_added", "message": {"role": "user", "parts": parts}})
+    };
+    let row = |screen: &str, words: &str| screen.lines().find(|row| row.contains(words)).unwrap().to_owned();
+    let mut person = Person::with_agents(1);
+    let send = |person: &mut Person, words: &str| {
+        person.types(words);
+        person.press(Code::Enter)
+    };
+    let screen = send(&mut person, "also the docs");
+    let waits = row(&screen, "also the docs");
+    assert!(waits.contains("Sent  ") && waits.trim_end().ends_with("read after this step"), "{screen}");
+    send(&mut person, "and the docs again");
+    person.types("then the tests");
+    let screen = person.press(Code::Tab);
+    let at = |words: &str| screen.lines().position(|row| row.contains(words)).unwrap();
+    assert!(at("also the docs") < at("the docs again") && at("the docs again") < at("Next  "), "{screen}");
+    assert!(!goes_to_agent(&mut person).contains("Sent  "), "{}", person.screen());
+    person.press(Code::Escape);
+
+    // The first one was read, and the second came a moment too late for that.
+    person.sees(None, read(&["also the docs"]));
+    let screen = person.screen();
+    assert_eq!(screen.matches("also the docs").count(), 1, "{screen}");
+    assert!(!row(&screen, "also the docs").contains("Sent") && row(&screen, "docs again").contains("Sent"));
+    // A hook says something beside it, and the program has taken an unseen letter out of it.
+    person.sees(
+        None,
+        read(&["<program-note>\nFrom a hook of the person: hm\n</program-note>", "and the docs, again"]),
+    );
+    let screen = person.screen();
+    assert!(!screen.contains("Sent  ") && screen.contains("and the docs, again"), "{screen}");
+    // Taking back is only for what is still here.
+    assert!(person.press(Code::Up).marks("then the tests"));
+    person.ctrl('u');
+
+    send(&mut person, "one more thing");
+    let part = json!({"type": "text", "text": "one more thing"});
+    person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]]}));
+    let screen = ends(&mut person, "interrupted");
+    assert!(screen.marks("one more thing") && !screen.contains("Sent  "), "{screen}");
+    // Nobody waits for the first words of a turn.
+    assert!(!person.press(Code::Enter).contains("Sent  "), "{}", person.screen());
+    person.sees(None, json!({"type": "turn_started", "turn": 2}));
+    assert!(!person.screen().contains("Sent  "), "{}", person.screen());
+}

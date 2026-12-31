@@ -207,6 +207,8 @@ pub struct App {
     /// one waits in `parked`, together with its prompt.
     shown_agent: Option<String>,
     parked: (Transcript, Prompt),
+    /// What the model hasn't read yet.
+    sent: Vec<prompts::Sent>,
     /// Prompts for after this turn. They are here until then, so they can still be changed. This and the rest of
     /// what is in [`Prompt`] belong to the conversation on the screen.
     queue: Vec<Composer>,
@@ -568,6 +570,7 @@ impl App {
             agent_list: None,
             shown_agent: None,
             parked: Default::default(),
+            sent: Vec::new(),
             queue: Vec::new(),
             draft: Composer::default(),
             commands: Vec::new(),
@@ -931,9 +934,11 @@ impl App {
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => {
                 self.take_back_what_was_given();
+                self.was_read(&message);
                 self.transcript_of(None).message(&message, now);
             }
             EventBody::PromptsReturned { prompts } => {
+                self.was_returned(&prompts);
                 let mut back = Composer::default();
                 for prompt in prompts {
                     if !back.is_empty() {
@@ -1155,6 +1160,8 @@ impl App {
         if outcome == TurnOutcome::Done && !was_stopped && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
             self.send_parts(next.take());
+            // The turn it begins is the next one, and that comes at once.
+            self.sent.iter_mut().for_each(|sent| sent.waits = false);
         } else {
             self.take_back_queue();
         }
