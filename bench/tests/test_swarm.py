@@ -146,6 +146,9 @@ def test_nothing_is_paid_without_being_told_to(tmp_path, capsys):
     swarm.main(["--out", str(tmp_path / "run")])
     told = capsys.readouterr().out
     assert "90 trials" in told and "Nothing was run" in told and not (tmp_path / "run").exists()
+    few = ["--arms", "swarm", "one-worker", "--tasks", "money", "charts", "caches", "--repeats", "1"]
+    swarm.main(["--out", str(tmp_path / "run"), *few])
+    assert "6 trials" in capsys.readouterr().out
     for wrong in (["--spend"], ["--spend", "--limit", "5", "--hours", "1"], ["--spend", "--scripted"]):
         with pytest.raises(SystemExit):
             swarm.parse(["--out", "x", *wrong])

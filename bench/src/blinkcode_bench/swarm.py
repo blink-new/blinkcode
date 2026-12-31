@@ -281,6 +281,7 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    parser.add_argument("--arms", nargs="+", choices=[SWARM, ONE_WORKER, LEAD_ALONE], help="only these")
     parser.add_argument("--lead", default=prove.MODEL, help="plans and reviews; a name in prices.toml")
     parser.add_argument("--worker", default=prove.MODEL, help="does the parts; a name in prices.toml")
     parser.add_argument("--effort", default="high", help="of the workers' model")
@@ -331,7 +332,7 @@ def describe(options: argparse.Namespace, chosen: Sequence[Arm], tasks: Sequence
 def main(arguments: Sequence[str] | None = None) -> None:
     options = parse(arguments)
     tasks = [task for task in swarm_tasks.tasks() if not options.tasks or task.name in options.tasks]
-    chosen = arms(options.lead, options.worker)
+    chosen = [arm for arm in arms(options.lead, options.worker) if not options.arms or arm.key in options.arms]
     planned = trials.plan(chosen, tasks, options.repeats)
     waiting = still_to_run(options.out, planned)
     if not (options.spend or options.scripted):
@@ -351,9 +352,11 @@ def main(arguments: Sequence[str] | None = None) -> None:
         sys.exit(f"Stopped: {halted}. The same command goes on from here.")
     ledger = trials.Ledger(options.out / "trials.jsonl")
     rows = [line for ended in ledger.ended.values() for line in ended]
-    if options.tasks:
+    if options.tasks or options.arms:
+        # A look at a few trials. The terms are for all jobs and all arms.
+        shown = ("arm", "task", "repeat", "outcome", "why", "agent_seconds", "cost_usd", "calls")
         for row in rows:
-            print(json.dumps({key: row.get(key) for key in ("arm", "task", "outcome", "why", "calls")}))
+            print(json.dumps({key: row.get(key) for key in shown}))
     else:
         errors = errors_met(read_log(options.out / "calls.jsonl"))
         print(table(measure(rows, tasks, options.repeats), chosen, errors))
