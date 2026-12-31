@@ -115,23 +115,7 @@ async fn an_answer_is_copied_as_markdown() {
     terminal.type_text("/copy").unwrap();
     terminal.wait_for("› /copy").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_until("the clipboard", |_| raw(&terminal).contains("\x1b]52;c;")).unwrap();
-    let raw = raw(&terminal);
-    let code = &raw[raw.find("\x1b]52;c;").unwrap() + 7..];
-    let code = &code[..code.find(['\x07', '\x1b']).unwrap()];
-    assert_eq!(decoded(code).trim_end(), answer.trim_end());
-}
-
-fn decoded(base64: &str) -> String {
-    const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bits: String = base64
-        .chars()
-        .filter_map(|letter| LETTERS.find(letter))
-        .map(|value| format!("{value:06b}"))
-        .collect();
-    let bytes: Vec<u8> =
-        (0..bits.len() / 8).map(|at| u8::from_str_radix(&bits[at * 8..at * 8 + 8], 2).unwrap()).collect();
-    String::from_utf8(bytes).unwrap()
+    assert_eq!(copied(&terminal).trim_end(), answer.trim_end());
 }
 
 /// F-0622
