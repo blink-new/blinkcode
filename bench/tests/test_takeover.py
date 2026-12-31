@@ -48,6 +48,9 @@ def play(_, request: wire.Request) -> script.Turn:
             lambda tools: script.shell_call(tools, "cat prices.py"),
             lambda tools: script.shell_call(tools, "python3 test_prices.py"),
         ]
+    if began and not any(tool.name == "Write" for tool in request.tools):
+        # The agent that looks at the change afterwards has only tools that read.
+        return script.Turn(wire.Answer(text="Nothing to repair.\nVERDICT: ok"), None)
     call = calls[done](request.tools) if done < len(calls) else None
     words = "" if call else LAST_WORDS
     answer = wire.Answer(text=words, call=call, input_tokens=9000, output_tokens=30)
@@ -100,7 +103,7 @@ def job_of(program: run.Program, ours: run.Program, url: str) -> tuple[dict, dic
         "ours": ["/opt/blinkcode", *(fill(word) for word in ours.args)],
         "ours_env": {**common, **ours.env},
         "cwd": run.PROJECT, "uid": 4242, "server": url, "prompt": TASK, "start_limit": 30,
-        "files": FILES, "last_words": LAST_WORDS,
+        "files": FILES, "goes_on": GOES_ON,
     }  # fmt: skip
     files = {name: fill(text) for name, text in {**ours.files, **program.files}.items()}
     if settings := files.get(".claude/settings.json"):
@@ -148,6 +151,24 @@ async def taken_over(program: run.Program, ours: run.Program) -> tuple[dict, lis
         await server.stop()
 
 
+def what_happened(result: dict, records: list[dict]) -> str:
+    """Both screens as they stood at the end, and every request with its last items."""
+    lines = [str(result.get("failed", result.get("test")))]
+    for who in ("theirs", "ours"):
+        if who in result:
+            lines += [f"---- {who}", result[who].screen_at()]
+    for record in records:
+        since = record["at"] - result.get("began_at", record["at"])
+        answered = record.get("answered_at")
+        took = f"{answered - record['at']:.2f} s" if answered else "no answer"
+        body = record.get("body") or {}
+        items = body.get("messages") or body.get("input") or []
+        last = json.dumps(items[-2:])[-1500:]
+        asked = f"{since:8.2f} s  {record.get('path')}  {record.get('scene')!r}"
+        lines += [f"{asked}  {took}  {record.get('error', '')}", f"    {last}"]
+    return "\n".join(lines)
+
+
 @pytest.mark.real
 @pytest.mark.parametrize("name", ["claude-code", "codex", "opencode"])
 def test_a_job_that_another_program_left_is_finished(name, monkeypatch):
@@ -159,9 +180,10 @@ def test_a_job_that_another_program_left_is_finished(name, monkeypatch):
     run.build(ours)
     run.build(program)
     result, records = asyncio.run(taken_over(program, ours))
-    shown = {who: result[who].screen_at() for who in ("theirs", "ours") if who in result}
-    assert "failed" not in result, (result["failed"], shown)
-    assert result["test"] == "ok", (result["test"], shown)
+    if "failed" in result or result["test"] != "ok":
+        # An assertion would cut both screens short.
+        pytest.fail(what_happened(result, records), pytrace=False)
+    assert LAST_WORDS in result["ours"].screen_at(), what_happened(result, records)
     assert result["their_files"] > 0 and result["changed"] == []
 
     asked = [

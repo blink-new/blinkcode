@@ -2,6 +2,10 @@
 
 use std::ops::Range;
 
+/// Variables that hold a Blink key. Take them out of the environment of every command that runs
+/// for the model, and of every other program we start.
+pub const SECRET_VARIABLES: [&str; 3] = ["BLINK_API_KEY", "BLINK_PROJECT_KEY", "BLINKCODE_API_KEY"];
+
 /// Starts of well-known keys, and how long the whole thing is at least.
 const STARTS: &[(&str, usize)] = &[
     ("sk-", 16),
