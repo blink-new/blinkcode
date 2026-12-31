@@ -79,6 +79,8 @@ fn trust_shows_what_would_run() {
         for code in "/trust".chars().map(Code::Char).chain([Code::Enter]) {
             app.input(Input::Key(Key::new(code)));
         }
+        assert!(app.take_effects().contains(&Effect::Held), "what waits may have changed since the start");
+        app.ask_for_trust(None);
         let mut screen = Screen::new(80, 30);
         app.settle_for_picture(&mut screen);
         (app, screen.text())

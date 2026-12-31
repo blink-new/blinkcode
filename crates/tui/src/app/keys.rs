@@ -660,10 +660,7 @@ impl App {
                 None => self.say("Nothing was undone, so there is nothing to return to"),
             },
             Asked::Agents => self.open_agents(),
-            Asked::Trust if self.held.things.is_empty() => {
-                self.say("This project brings nothing that waits for a yes")
-            }
-            Asked::Trust => self.open(What::Trust(trust::Question::new(self.held.clone()))),
+            Asked::Trust => self.effects.push(Effect::Held),
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
             Asked::Login => self.effects.push(Effect::SignIn),

@@ -183,15 +183,18 @@ impl Surroundings for Around {
         };
         let notes = Notes::new(true);
         for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
-            notes.speak_up(format!(
-                "{} {} is new or changed. It is off until you say yes to it.",
-                held.kind, held.name
-            ));
+            let what = format!("{} {}", held.kind, held.name);
+            self.live.waits_for_a_yes(what.clone(), held.sum(), &what);
+        }
+        for held in before.held_back() {
+            if !now.held_back().iter().any(|now| (&now.kind, &now.name) == (&held.kind, &held.name)) {
+                self.live.waits_no_more(&format!("{} {}", held.kind, held.name));
+            }
         }
         let hooks = |config: &Config, notes: &Notes| {
             let net = Net::new(blinkcode_net::Settings::from_env());
             // Only the list counts from now on. The variables stay those of the start.
-            extensions::hooks(config, &self.found, &self.cwd, net, false, &Vec::new(), notes)
+            extensions::hooks(config, &self.found, &self.cwd, net, false, &Vec::new(), (notes, &self.live))
         };
         let said_before = Notes::new(true);
         hooks(&before, &said_before);

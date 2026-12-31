@@ -184,6 +184,12 @@ impl Config {
             .then_some(new))
     }
 
+    /// Reads everything again, also when no settings file is new: a script that a hook runs may have
+    /// changed, which is found only by reading it.
+    pub fn look_again(&self) -> Result<Self, PolicyError> {
+        Loader::new(self.options.clone(), Some(self)).load()
+    }
+
     /// The same options in another folder, for `/cd`.
     pub fn move_to(&self, cwd: impl Into<PathBuf>) -> Result<Self, PolicyError> {
         let mut options = self.options.clone();
