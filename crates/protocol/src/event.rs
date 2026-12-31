@@ -220,13 +220,16 @@ pub enum EventBody {
     /// far is void: the next one starts from the beginning.
     Retrying {
         attempt: u32,
-        /// 0 while the computer has no network: that counts as no attempt.
+        /// 0 when nobody can say, as without a network: that counts as no attempt.
         max_attempts: u32,
         delay_ms: u64,
         reason: String,
         /// The HTTP status, when the provider answered with one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<u16>,
+        /// This computer has no network, so nothing was sent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        offline: bool,
     },
     /// The next call waits: a running one holds the rest of what may be spent in a day or a month. The reason is for
     /// the person, and absent once the waiting is over.
@@ -411,6 +414,8 @@ pub enum ErrorKind {
     Refused,
     BadRequest,
     Unavailable,
+    /// This computer has no network. Nothing was sent, and an empty prompt sends it again.
+    Offline,
     /// The model said nothing, more than once.
     EmptyAnswer,
     /// The session could not be saved.
@@ -421,7 +426,10 @@ pub enum ErrorKind {
 impl ErrorKind {
     /// Whether sending the same thing again later can work.
     pub fn may_pass(self) -> bool {
-        matches!(self, Self::RateLimited | Self::Unavailable | Self::EmptyAnswer | Self::Storage)
+        matches!(
+            self,
+            Self::RateLimited | Self::Unavailable | Self::Offline | Self::EmptyAnswer | Self::Storage
+        )
     }
 }
 

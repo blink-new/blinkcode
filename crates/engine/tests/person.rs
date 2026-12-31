@@ -428,6 +428,38 @@ async fn work_goes_on_when_the_network_is_back() {
     assert_eq!(told, 12, "four times as often as a call is tried here");
 }
 
+/// 3N1: somebody sits there, so it ends soon and says so, and an empty prompt sends the same once more. Whoever
+/// works on a goal, or where nobody can answer, goes on looking for a network.
+#[tokio::test]
+async fn whoever_waits_without_a_network_can_send_it_again() {
+    let offline =
+        || refuse(blinkcode_api::ModelError::Offline { message: "This computer is offline".into() });
+    let stage = |attended| {
+        let mut stage = Stage::new((0..12).map(|_| offline()).chain([say("Back again.")]));
+        stage.attended = attended;
+        stage.retry.offline_with_a_person = std::time::Duration::from_millis(5);
+        stage
+    };
+    let watched = stage(true);
+    let session = watched.start();
+    session.send(prompt_of("hello")).await;
+    let mut ended = until_turn_ends(&session).await;
+    let error = ended.iter().find_map(|event| match &event.body {
+        EventBody::Error { kind: ErrorKind::Offline, message, .. } => Some(message.clone()),
+        _ => None,
+    });
+    assert_eq!(error.as_deref(), Some("This computer is offline. When it is back, “go on” is enough."));
+    while outcome(&ended) == TurnOutcome::Failed {
+        session.send(Command::Prompt { parts: Vec::new() }).await;
+        ended = until_turn_ends(&session).await;
+    }
+    assert_eq!(messages(&ended).last().unwrap().plain_text(), "Back again.");
+    let requests = watched.requests();
+    assert!(requests.iter().all(|request| *request == requests[0]), "nothing was said twice");
+
+    assert_eq!(outcome(&stage(false).play("go").await), TurnOutcome::Done);
+}
+
 /// MODEL-245, MODEL-248, MODEL-021
 #[tokio::test]
 async fn when_retries_end_the_words_are_kept_and_can_be_sent_again() {
@@ -442,7 +474,7 @@ async fn when_retries_end_the_words_are_kept_and_can_be_sent_again() {
         EventBody::Error { kind: ErrorKind::Unavailable, message, .. } => Some(message.clone()),
         _ => None,
     });
-    assert_eq!(error.as_deref(), Some("the network failed It was sent 4 times."));
+    assert_eq!(error.as_deref(), Some("the network failed. It was sent 4 times."));
     assert_eq!(messages(&events).last().unwrap().plain_text(), "Half an");
     session.send(Command::Prompt { parts: Vec::new() }).await;
     until_turn_ends(&session).await;

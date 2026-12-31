@@ -4,9 +4,13 @@
 
 mod support;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
-use support::*;
+use support::{person::*, *};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
 
 const STREAM: [&str; 2] = ["--output-format", "stream-json"];
 
@@ -273,4 +277,36 @@ async fn a_server_here_that_was_not_started_is_named_at_once() {
     let ended = run(&["--fallback-model", MODEL]).await;
     assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "From the other one."), "{}", ended.stderr);
     assert!(!ended.stderr.contains("Trying again"), "{}", ended.stderr);
+}
+
+/// 3N6: the start page says that Ollama isn't running, before anybody has asked in vain, and no longer as soon as
+/// it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_page_says_that_a_server_here_is_not_running() {
+    let stage = Stage::new([]).await;
+    // No system gives such a port to a connection of its own, so nobody else is there meanwhile.
+    let port = 20_000 + std::process::id() % 10_000;
+    let place = format!("127.0.0.1:{port}");
+    let terminal = open(&stage, &["--model", "ollama:qwen3.5"], &[("OLLAMA_HOST", &place)]);
+    terminal
+        .wait_until("the start page with the line", |screen| {
+            is_idle(screen) && screen.contains(&format!("Ollama isn't running at http://{place}"))
+        })
+        .unwrap();
+    wait_for_words(&terminal, "Start it with `ollama serve`, or open the app.");
+
+    let server = TcpListener::bind(&place).await.unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = server.accept().await {
+            if stream.read(&mut [0; 4_096]).await.is_ok_and(|read| read == 0) {
+                continue;
+            }
+            let body = r#"{"data": [{"id": "qwen3.5"}]}"#;
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+            let answer = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            stream.write_all(answer.as_bytes()).await.ok();
+        }
+    });
+    terminal.wait_until("the line to go", |screen| !screen.contains("isn't running")).unwrap();
+    assert_eq!(leave(terminal), 0);
 }

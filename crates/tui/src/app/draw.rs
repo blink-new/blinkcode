@@ -214,11 +214,15 @@ impl App {
         }
         let place = self.start_place(screen);
         let head = Head::largest(&place, screen.rows());
-        let notes: Vec<Line> = if self.transcript.is_empty() {
+        let mut notes: Vec<Line> = if self.transcript.is_empty() {
             Vec::new()
         } else {
             self.transcript.view(place.width, MOST_NOTES + 1).iter().map(|row| row.line.clone()).collect()
         };
+        if let Some(words) = &self.server_down {
+            let none = Line::default();
+            wrap(&Line::new(&text::prose(words), SOFT), place.width, &none, &none, &mut notes);
+        }
         if notes.len() > MOST_NOTES || self.transcript.is_scrolled() {
             // They matter more than a name in large letters.
             return false;
@@ -938,7 +942,8 @@ impl App {
             let wait = format::elapsed((retry.at.saturating_sub(self.now) + 999).max(1_000));
             let count =
                 if retry.of > 0 { format!(", {} of {}", retry.attempt, retry.of) } else { String::new() };
-            return (format!("Trying again in {wait}{count}"), None);
+            let why = if retry.is_offline { "Offline. " } else { "" };
+            return (format!("{why}Trying again in {wait}{count}"), None);
         }
         if turn.is_stopping {
             return ("Stopping".to_owned(), Some(turn.since));

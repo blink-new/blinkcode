@@ -229,7 +229,14 @@ struct Retry {
     times: u32,
     /// The reason stands in the conversation.
     is_told: bool,
+    /// The first one of these.
+    since: u64,
+    is_offline: bool,
 }
+
+/// So long nobody is told more about a missing network than the row over the prompt says. A person's turn is
+/// over by then.
+const QUIET_MS: u64 = 60_000;
 
 /// Whoever waits this long wants to know why.
 const LONG_WAIT_MS: u64 = 5_000;
@@ -261,6 +268,12 @@ pub struct App {
     parked: (Transcript, Prompt),
     /// What the model hasn't read yet.
     sent: Vec<prompts::Sent>,
+    /// What came back into the line because there was no network.
+    again: Option<Words>,
+    /// The turn is ending for that reason.
+    is_offline: bool,
+    /// The server on this computer that has the model isn't running.
+    server_down: Option<String>,
     /// Prompts for after this turn. They are here until then, so they can still be changed. This and the rest of
     /// what is in [`Prompt`] belong to the conversation on the screen.
     queue: Vec<Composer>,
@@ -641,6 +654,9 @@ impl App {
             shown_agent: None,
             parked: Default::default(),
             sent: Vec::new(),
+            again: None,
+            is_offline: false,
+            server_down: None,
             queue: Vec::new(),
             draft: Composer::default(),
             commands: Vec::new(),
@@ -1085,16 +1101,17 @@ impl App {
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
-            EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
+            EventBody::Retrying { attempt, max_attempts, delay_ms, reason, offline, .. } => {
                 self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
                     let before = turn.retry.take();
-                    let (times, is_told) =
-                        before.map_or((1, false), |retry| (retry.times + 1, retry.is_told));
-                    let at = now + delay_ms;
-                    turn.retry = Some(Retry { attempt, of: max_attempts, at, reason, times, is_told });
+                    let (times, is_told, since) =
+                        before.map_or((1, false, now), |retry| (retry.times + 1, retry.is_told, retry.since));
+                    let (at, of, is_offline) = (now + delay_ms, max_attempts, offline);
+                    turn.retry = Some(Retry { attempt, of, at, reason, times, is_told, since, is_offline });
                     // Two quick tries are nothing to speak of.
-                    if times > 2 || delay_ms >= LONG_WAIT_MS {
+                    let is_long = times > 2 || delay_ms >= LONG_WAIT_MS;
+                    if if offline { now - since >= QUIET_MS } else { is_long } {
                         self.tell_why_it_waits();
                     }
                 }
@@ -1147,6 +1164,12 @@ impl App {
             // Without a word it is one of an earlier program, and that was said at the start.
             EventBody::BackgroundFinished { note, .. } if !note.is_empty() => {
                 self.transcript_of(None).note(&note, SOFT);
+            }
+            // The end of the turn says it, together with what to do.
+            EventBody::Error { kind: ErrorKind::Offline, .. } if !self.goals.is_round() => {
+                self.note_error(ErrorKind::Offline, None);
+                self.transcript_of(None).end_live(now);
+                self.is_offline = true;
             }
             EventBody::Error { kind, message, url } => {
                 self.note_error(kind, url.as_deref());
@@ -1238,6 +1261,7 @@ impl App {
                 };
                 self.transcript_of(None).note(&format!("Stopped after {took}{go_on}"), WARN);
             }
+            TurnOutcome::Failed if std::mem::take(&mut self.is_offline) => self.ask_again(),
             TurnOutcome::Failed => self.transcript_of(None).note(&format!("Failed after {took}"), BAD),
             TurnOutcome::TurnLimit => self.transcript_of(None).note("Stopped at the turn limit", WARN),
             TurnOutcome::BudgetLimit => self.transcript_of(None).note("Stopped at the budget", WARN),
@@ -1420,6 +1444,16 @@ impl App {
     }
 
     /// The start page says this in the place of that number, and where to go: `/mcp`.
+    /// The server on this computer that has the model isn't running, and this is what to do. `None` as soon as it
+    /// runs. A turn that needs it says so itself.
+    pub fn server_down(&mut self, words: Option<String>) {
+        let has_begun = self.is_inline || !self.transcript_of(None).has_not_begun();
+        match words {
+            Some(words) if has_begun && self.turn.is_none() => self.transcript_of(None).note(&words, SOFT),
+            words => self.server_down = words.filter(|_| !has_begun),
+        }
+    }
+
     pub fn others_have(&mut self, what: String, place: &'static str) {
         self.others_have = Some((what, place));
     }

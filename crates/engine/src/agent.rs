@@ -1028,6 +1028,7 @@ impl Agent {
                 }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     self.ask_for_quiet(&error);
+                    failures.is_watched = self.host.id.is_none() && shared.is_watched();
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
                         Next::Wait(delay) => {
                             // Listening before the event: whoever reads it may answer at once.
@@ -1042,6 +1043,7 @@ impl Agent {
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
                                 status: error.status(),
+                                offline: matches!(error, ModelError::Offline { .. }),
                             });
                             if !wait(delay, asked, cancel).await {
                                 return Err(Stop::Interrupted);
@@ -1299,6 +1301,7 @@ impl Agent {
             delay_ms: delay.as_millis() as u64,
             reason: "The model gave no answer.".into(),
             status: None,
+            offline: false,
         });
         if thought {
             self.notes.push(
@@ -1370,7 +1373,11 @@ fn is_json(text: &str) -> bool {
 
 fn failed(error: ModelError, more: Option<String>) -> Stop {
     let message = match more {
-        Some(more) => format!("{error} {more}"),
+        Some(more) => {
+            let said = error.to_string();
+            let end = if said.ends_with(['.', '!', '?']) { "" } else { "." };
+            format!("{said}{end} {more}")
+        }
         None => error.to_string(),
     };
     let (kind, url) = match error {
@@ -1380,9 +1387,8 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
         ModelError::ContextTooLong { .. } => (ErrorKind::ContextTooLong, None),
         ModelError::Refused { .. } => (ErrorKind::Refused, None),
         ModelError::BadRequest { .. } => (ErrorKind::BadRequest, None),
-        ModelError::Unavailable { .. } | ModelError::Offline { .. } | ModelError::NotRunning { .. } => {
-            (ErrorKind::Unavailable, None)
-        }
+        ModelError::Unavailable { .. } | ModelError::NotRunning { .. } => (ErrorKind::Unavailable, None),
+        ModelError::Offline { .. } => (ErrorKind::Offline, None),
     };
     Stop::Failed { kind, message, url }
 }
