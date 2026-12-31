@@ -389,6 +389,7 @@ mod told_of_focus {
 
     use super::*;
 
+    #[cfg(unix)]
     const COLOR_QUESTION: &str = "\x1b]11;?";
     const FOCUS_REPORTS: &str = "\x1b[?1004h";
 
@@ -414,7 +415,10 @@ mod told_of_focus {
         let played = play("first-start", &[], light().telling_focus());
         played.terminal.wait_for("Ask for anything").unwrap();
         let written = once_quiet(&played.terminal, Duration::from_secs(2));
-        assert_eq!(written.matches(FOCUS_REPORTS).count(), 1, "asked for once, at the start");
+        let asked = written.matches(FOCUS_REPORTS).count();
+        // The console of Windows stands in between, and asks for them once itself.
+        let most = if cfg!(windows) { 2 } else { 1 };
+        assert!((1..=most).contains(&asked), "asked for once, at the start, and not {asked} times");
     }
 
     /// TUI-351, TUI-259
@@ -432,7 +436,9 @@ mod told_of_focus {
         assert_ne!(played.commands(2)[1]["request_id"], "p1");
     }
 
-    /// TUI-351, TUI-207
+    /// TUI-351, TUI-207. The console of Windows stands between the program and the terminal of the test, and
+    /// doesn't hand on the question for the color.
+    #[cfg(unix)]
     #[test]
     fn a_window_that_comes_back_is_asked_once() {
         let played = play("first-start", &[], light().telling_focus());
