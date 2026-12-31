@@ -121,7 +121,7 @@ impl Server {
             }
             ServerState::Ready => ("starts when used".to_owned(), SOFT),
             ServerState::Blocked(_) => ("not allowed".to_owned(), WARN),
-            ServerState::Starting => ("starts".to_owned(), SOFT),
+            ServerState::Starting => ("starting…".to_owned(), SOFT),
             ServerState::Off => ("off".to_owned(), SOFT),
             ServerState::NeedsSignIn => ("needs a sign-in".to_owned(), WARN),
             ServerState::Failed(_) => ("doesn't work".to_owned(), BAD),
