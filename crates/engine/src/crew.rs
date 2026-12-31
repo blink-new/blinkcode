@@ -223,10 +223,18 @@ impl Member {
     }
 }
 
+/// The answer to a call that started an agent nobody waits for.
+fn goes_on(text: String) -> ToolOutput {
+    let display = json!({"words": "It works in the background.", "summary": "in the background"});
+    ToolOutput { display: Some(display), ..ToolOutput::text(text) }
+}
+
 /// What came of an agent's work.
 struct Report {
     /// For the model that asked.
     text: String,
+    /// The same for the person: what came of it, and nothing on how to go on with the agent.
+    shown: String,
     outcome: TurnOutcome,
     /// The last answer of the agent, as it is.
     words: String,
@@ -241,7 +249,8 @@ impl Report {
 
     fn failed(text: String) -> Self {
         let error = Some(text.clone());
-        Self { text, outcome: TurnOutcome::Failed, words: String::new(), error, by_person: false }
+        let shown = text.clone();
+        Self { text, shown, outcome: TurnOutcome::Failed, words: String::new(), error, by_person: false }
     }
 }
 
@@ -432,10 +441,11 @@ impl AgentHost {
         if background {
             let (host, name) = (Arc::clone(self), id.clone());
             self.leave_behind(&id, &request.description, async move { host.run_member(&name, None).await });
-            return Ok(ToolOutput::text(format!(
+            let text = format!(
                 "Agent {id} works in the background. You are told when it is done. Don't wait for it by asking; go \
                  on with other work, or end your answer."
-            )));
+            );
+            return Ok(goes_on(text));
         }
         let turn = lock(&self.turn).clone();
         // It ends with the turn, or with its call, for as long as somebody waits for it.
@@ -452,14 +462,20 @@ impl AgentHost {
             () = switches.stopped(self.id.as_deref(), call) => { tie.cancel(); work.await }
             () = self.shared.crew.sent_behind(&id, switches.sent_behind(self.id.as_deref(), call)) => {
                 self.leave_behind(&id, &request.description, work);
-                return Ok(ToolOutput::text(format!(
+                let text = format!(
                     "Agent {id} is not done. The person sent it to the background, where it goes on. You are told \
                      when it is done. Don't wait for it by asking; go on with other work, or end your answer."
-                )));
+                );
+                return Ok(goes_on(text));
             }
         };
         self.tell_finished(&id, &report);
-        if report.ok() { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
+        let mut display = json!({"words": report.shown});
+        if report.outcome == TurnOutcome::Interrupted {
+            display["summary"] = "stopped".into();
+        }
+        let is_error = !report.ok();
+        Ok(ToolOutput { is_error, display: Some(display), ..ToolOutput::text(report.text) })
     }
 
     /// Nobody waits for this agent any more. Its report wakes the one who started it.
@@ -854,7 +870,7 @@ impl AgentHost {
     }
 
     fn tell_finished(&self, id: &str, report: &Report) {
-        self.tell_end(id, report.ok(), &report.text);
+        self.tell_end(id, report.ok(), &report.shown);
     }
 
     fn tell_end(&self, id: &str, ok: bool, words: &str) {
@@ -926,22 +942,25 @@ impl AgentHost {
             TurnOutcome::Failed => "failed",
         };
         let mut text = format!("Agent {id} {state}. {used}");
+        let mut shown = if outcome == TurnOutcome::Done { String::new() } else { format!("It {state}.") };
         if let Some(error) = agent.last_error.as_ref().filter(|_| outcome == TurnOutcome::Failed) {
             text.push_str(&format!(" The reason: {error}"));
+            shown.push_str(&format!(" {error}"));
         }
         let words = agent.history.last_answer();
         if words.trim().is_empty() {
             text.push_str(" It gave no report.");
+            shown.push_str(" It gave no report.");
         } else {
-            text.push_str(&format!(
-                "\n\n<agent-report id=\"{id}\">\n{}\n</agent-report>",
-                self.fit_report(id, &words)
-            ));
+            let report = self.fit_report(id, &words);
+            text.push_str(&format!("\n\n<agent-report id=\"{id}\">\n{report}\n</agent-report>"));
+            shown.push_str(&format!("\n\n{report}"));
         }
+        let shown = shown.trim().to_owned();
         let why = if outcome == TurnOutcome::Done { "ask it more" } else { "go on with it" };
         text.push_str(&format!("\n\nTo {why}, call Task with `resume` set to {id}. It remembers its work."));
         let error = agent.last_error.clone().filter(|_| outcome == TurnOutcome::Failed);
-        Report { text, outcome, words, error, by_person }
+        Report { text, shown, outcome, words, error, by_person }
     }
 
     /// Cuts a very long report in the middle, and takes the meaning out of our own marks in it.

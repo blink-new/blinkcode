@@ -52,7 +52,7 @@ impl Body {
                     out.push(Line::new(&images, SOFT).with_fill(BAND));
                 }
                 out[first].sign = Some(signs::SAID);
-                for told in told.iter().filter(|_| *open) {
+                for told in told.iter().filter(|_| *open && all) {
                     out.push(Line::new("Told the model:", SOFT));
                     let indent = Line::new("  ", TEXT);
                     for line in text::prose(told).split('\n') {

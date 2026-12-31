@@ -137,7 +137,8 @@ pub enum Body {
         /// Where it came from elsewhere, in bytes.
         brought: Vec<Range<usize>>,
         images: usize,
-        /// What the program told the model with it and after it. Shown when the person opens it.
+        /// What the program told the model with it and after it. Shown when the person opens it in the view
+        /// with all details: between the program and the model there is nothing for anybody else.
         told: Vec<String>,
         open: bool,
     },
@@ -681,6 +682,16 @@ impl Transcript {
     }
 
     pub fn tool_finished(&mut self, call_id: &str, result: &ToolResult, ms: u64, display: Option<&Value>) {
+        let told = display.and_then(|display| display.get("told")?.as_u64()).unwrap_or(0) as usize;
+        let (content, told) = result.content.split_at(result.content.len().saturating_sub(told));
+        let result = &ToolResult { content: content.to_vec(), ..result.clone() };
+        if !told.is_empty() {
+            let words = told.iter().filter_map(|content| match content {
+                ToolContent::Text { text } => Some(without_marks(text)),
+                ToolContent::Image { .. } => None,
+            });
+            self.tell(words.collect());
+        }
         if let Some(item) = self.tool(call_id)
             && let Body::Tool(tool) = &mut item.body
         {
@@ -1116,7 +1127,6 @@ impl Transcript {
         match body {
             Body::Prompt { open, .. } if calls.is_some() => {
                 *is_unfolded = !*is_unfolded;
-                // All that the turn hides, so also what the model was told with it.
                 (*open, *rows) = (*is_unfolded, None);
                 self.fold();
                 return true;
@@ -1130,7 +1140,7 @@ impl Transcript {
                     _ => !tool.is_open(all),
                 });
             }
-            Body::Prompt { told, open, .. } if !told.is_empty() => *open = !*open,
+            Body::Prompt { told, open, .. } if all && !told.is_empty() => *open = !*open,
             Body::Thinking { open, .. } => *open = Some(!open.unwrap_or(all)),
             Body::Receipt { receipt, open, .. } if receipt::hides(receipt) => {
                 *open = Some(!open.unwrap_or(all));
@@ -1167,7 +1177,9 @@ impl Transcript {
     pub fn holds(&self, item: usize, wanted: &str) -> bool {
         self.items.get(item).is_some_and(|item| match &item.body {
             Body::Prompt { text, told, .. } => {
-                search::contains(text, wanted) || told.iter().any(|told| search::contains(told, wanted))
+                let is_shown = self.view == View::Verbose;
+                search::contains(text, wanted)
+                    || is_shown && told.iter().any(|told| search::contains(told, wanted))
             }
             Body::Thinking { text, .. } | Body::Note { text, .. } => search::contains(text, wanted),
             Body::Answer(document) => search::contains(document.source(), wanted),
@@ -1491,10 +1503,15 @@ fn is_note(part: &Part) -> bool {
 /// What the program told the model by itself.
 fn told(parts: &[Part]) -> Vec<String> {
     let notes = parts.iter().filter(|part| is_note(part)).filter_map(|part| match part {
-        Part::Text { text } => Some(text.trim_start_matches(PROGRAM_NOTE)),
+        Part::Text { text } => Some(without_marks(text)),
         _ => None,
     });
-    notes.map(|text| text.trim().trim_end_matches("</program-note>").trim().to_owned()).collect()
+    notes.collect()
+}
+
+fn without_marks(text: &str) -> String {
+    let text = text.trim_start_matches(PROGRAM_NOTE).trim();
+    text.trim_end_matches("</program-note>").trim().to_owned()
 }
 
 impl Tool {
@@ -1536,6 +1553,8 @@ impl Tool {
             .collect::<Vec<_>>()
             .join("\n");
         let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
+        // What the model reads there also says how it goes on, and that is nothing for a person.
+        let output = shown("words").map_or(output, str::to_owned);
         self.result = match shown("summary") {
             Some(summary) => {
                 let is_new = summary.starts_with('+') && !summary.contains(' ');
@@ -1777,6 +1796,8 @@ mod tests {
         assert!(!shown.contains("Told the model") && !shown.contains("The hook said no"), "{shown}");
         assert_eq!(transcript.told().collect::<Vec<_>>(), ["The hook said no\nand more"; 2]);
         let last = transcript.items.len() - 1;
+        assert!(!transcript.holds(last, "hook said") && !transcript.toggle(last), "nothing to open");
+        transcript.set_view(View::Verbose);
         assert!(transcript.holds(last, "hook said") && transcript.toggle(last));
         let opened = text(&mut transcript);
         assert_eq!(
@@ -1785,7 +1806,7 @@ mod tests {
             "{opened}"
         );
         assert!(shown.contains("\ngo on\n") && !shown.contains("program-note"), "{shown}");
-        // A view that leaves out the calls opens both with one key.
+        // A view that leaves out the calls opens them with the same key.
         let call =
             ToolCall { id: "c".into(), name: "Read".into(), arguments: r#"{"file_path":"c.rs"}"#.into() };
         transcript.tool_started(&call, &Access::None, "", 0);
@@ -1795,11 +1816,8 @@ mod tests {
         for is_open in [true, false] {
             assert!(transcript.toggle(last));
             let shown = text(&mut transcript);
-            assert_eq!(
-                (shown.contains("Told the model"), shown.contains("c.rs")),
-                (is_open, is_open),
-                "{shown}"
-            );
+            assert_eq!(shown.contains("c.rs"), is_open, "{shown}");
+            assert!(!shown.contains("Told the model"), "{shown}");
         }
         transcript.set_view(View::Normal);
         assert!(!shown.contains("Be careful"), "{shown}");

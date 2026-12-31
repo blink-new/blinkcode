@@ -236,11 +236,13 @@ impl AgentHost {
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         lock(&self.touched).wrote(&written, !result.is_error);
         let after = self.after_call(&ready, &result, took, &cancel).await;
+        let of_the_tool = if after.updated_output.is_some() { 1 } else { result.content.len() };
         if !result.is_error {
             self.tell_instructions(&touched, &mut result).await;
         }
         add_words(&mut result, before.context, after);
-        self.finish(&id, result, took, display)
+        let told = result.content.len().saturating_sub(of_the_tool);
+        self.finish(&id, result, took, with_told(display, told))
     }
 
     /// Instructions of a folder count from the moment work gets there. They go into the result,
@@ -615,6 +617,16 @@ impl Ready {
         let call = ToolCall { arguments: input.to_string(), ..self.call.clone() };
         Ok(Self { call, tool: Arc::clone(&self.tool), only_reads: self.tool.runs_in_parallel(&input), input })
     }
+}
+
+/// Says how many texts at the end of a result are ours for the model, so that the screen can leave them out.
+fn with_told(display: Option<Value>, told: usize) -> Option<Value> {
+    if told == 0 {
+        return display;
+    }
+    let mut display = display.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    display["told"] = told.into();
+    Some(display)
 }
 
 /// Adds what hooks said about a call to its result.

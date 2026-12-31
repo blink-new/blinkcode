@@ -134,13 +134,16 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
         "the model hears it"
     );
 
-    // The details key opens what the model was told with the prompt.
+    // What the model was told with the prompt is there for whoever wants all details.
+    say(terminal, "/view verbose");
     terminal.press(Key::Ctrl('o')).unwrap();
     go_up_to(terminal, "hello");
     terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("Told the model:").unwrap();
     assert!(screen.contains("shared-memory"), "{screen}");
     terminal.press(Key::Escape).unwrap();
+    say(terminal, "/view normal");
+    terminal.wait_until("it to be gone", |screen| !screen.contains("Told the model:")).unwrap();
 
     say(terminal, "/hooks");
     let screen = terminal.wait_for("What the model was told beside your words").unwrap();

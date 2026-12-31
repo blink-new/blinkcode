@@ -156,7 +156,8 @@ async fn an_agent_without_an_answer_ends_with_the_keys_and_when_it_is_not_needed
     terminal.press(Key::Ctrl('x')).unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("One was stopped.").unwrap();
-    terminal.wait_until("it to be gone", is_alone).unwrap();
+    let screen = terminal.wait_until("it to be gone", is_alone).unwrap();
+    assert!(screen.contains("stopped by the person") && !screen.contains("resume"), "{screen}");
 
     for reply in [job(), silent(), Reply::text("All were stopped.")] {
         stage.model.push(reply);
