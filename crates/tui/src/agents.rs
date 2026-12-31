@@ -6,7 +6,7 @@ use crate::{
     look::signs::{self, Sign},
     meter::Meter,
     search,
-    style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT, WARN},
+    style::{SOFT, Style, TEXT, WARN},
     text::{self, Line},
     transcript::{Doing, Transcript},
 };
@@ -102,6 +102,11 @@ impl Agents {
 
     pub fn find(&self, id: &str) -> Option<&Agent> {
         self.all.iter().rev().find(|agent| agent.id == id)
+    }
+
+    /// Those that are at work.
+    pub fn at_work(&self) -> impl Iterator<Item = &str> {
+        self.all.iter().filter(|agent| agent.ended.is_none()).map(|agent| agent.id.as_str())
     }
 
     pub fn running(&self) -> usize {

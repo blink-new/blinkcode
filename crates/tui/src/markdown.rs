@@ -11,7 +11,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, CowStr, Event, LinkType, Options,
 use crate::{
     code::{self, Language, Open},
     look::{frame, signs},
-    style::{FAINT, GOOD, Ink, Paper, SOFT, Style, TEXT},
+    style::{FAINT, Ink, Paper, SOFT, Style, TEXT},
     text::{self, Line, wrap},
 };
 

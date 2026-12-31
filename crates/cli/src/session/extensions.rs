@@ -256,7 +256,7 @@ fn environment() -> Variables {
 
 /// Whether the person or the company wrote it. The agent can't have changed what it leads to
 /// without a question.
-fn is_own(level: Level) -> bool {
+pub fn is_own(level: Level) -> bool {
     matches!(level, Level::User | Level::Environment | Level::CommandLine | Level::Company)
 }
 

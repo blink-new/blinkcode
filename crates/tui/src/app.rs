@@ -28,12 +28,12 @@ use crate::{
     attach::{self, Dropped},
     changes::{self, Since},
     commands::{self, CustomCommand},
-    composer::Composer,
+    composer::{Composer, Kept},
     diff::Diff,
     format, fuzzy,
     input::{Code, Input, Key},
-    look::{frame::Place, signs},
-    menu::{self, Menu},
+    look::{foot, frame::Place, signs},
+    menu::Menu,
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
     plan::Plan,
@@ -43,12 +43,12 @@ use crate::{
     servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
-    style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
+    style::{BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{Doing, Point, Transcript},
+    transcript::{Doing, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
     words::Words,
@@ -109,6 +109,17 @@ pub struct Look {
     pub text_width: Option<usize>,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
+    pub view: View,
+}
+
+/// The pull request of the branch, with its checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub passed: usize,
+    pub failed: usize,
+    pub running: usize,
 }
 
 #[derive(Debug)]
@@ -177,6 +188,10 @@ pub struct App {
     panels: u64,
     /// How many notices.
     notices: u64,
+    /// Until then the same key stops all agents.
+    stopping_all_until: u64,
+    /// The steps of the work stand above the prompt.
+    shows_steps: bool,
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
@@ -208,8 +223,9 @@ pub struct App {
     rekeying: Option<&'static str>,
     /// `u` was pressed for undo. When letters follow it was the beginning of a word.
     asked_with_u: bool,
-    /// Drafts put aside for later, the newest last.
-    aside: Vec<Composer>,
+    pull_request: Option<PullRequest>,
+    /// Drafts put aside for later with the names of their files, the newest last.
+    aside: Vec<(String, Composer)>,
     /// A second Esc until then does more.
     escaping_until: u64,
     /// The mode that was asked for last, until the engine says which one holds.
@@ -272,6 +288,13 @@ pub enum Effect {
         words: Words,
         is_own: bool,
     },
+    /// Keep a prompt that was put aside, under this name.
+    KeepDraft {
+        name: String,
+        draft: Kept,
+    },
+    /// It was taken back.
+    DropDraft(String),
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
     Edit(String),
     /// Tell somebody who looks elsewhere.
@@ -410,6 +433,8 @@ impl App {
             asked_for_older: false,
             panels: 0,
             notices: 0,
+            stopping_all_until: 0,
+            shows_steps: false,
             models: Vec::new(),
             more_models_come: false,
             held: HeldBack::default(),
@@ -429,6 +454,7 @@ impl App {
             shortcuts: Shortcuts::default(),
             rekeying: None,
             asked_with_u: false,
+            pull_request: None,
             aside: Vec::new(),
             escaping_until: 0,
             wanted_mode: None,
@@ -665,7 +691,8 @@ impl App {
                     self.draft.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
                 }
                 if let Some(command) = command {
-                    self.aside.push(std::mem::replace(&mut self.draft, command));
+                    let waited = std::mem::replace(&mut self.draft, command);
+                    self.keep_aside(waited);
                     self.say(
                         "What waited was not sent and is put aside. ctrl+s on an empty prompt brings it back",
                     );
@@ -933,6 +960,11 @@ impl App {
         }
         self.options.still |= look.still;
         self.look = look;
+        self.transcript.set_view(self.look.view);
+    }
+
+    pub fn set_pull_request(&mut self, pull: Option<PullRequest>) {
+        self.pull_request = pull;
     }
 
     /// What the person's own status command printed. Nothing takes its lines away.
@@ -954,6 +986,9 @@ impl App {
         self.servers = servers;
         if self.is_choosing_server() {
             self.list_again();
+        } else if self.menu.is_none() {
+            // They come a moment after the start, and somebody may be waiting.
+            self.offer_what_follows("mcp");
         }
         let Some(panel) = &mut self.panel else { return };
         let What::Server(shown, _) = &mut panel.what else { return };
@@ -1035,8 +1070,8 @@ impl App {
         row("Folder", &self.options.folder);
         row("Branch", self.options.branch.as_deref().unwrap_or(""));
         row("Model", &self.model);
-        row("Thinking", self.effort.map_or("", draw::effort_name));
-        row("Mode", draw::mode_name(self.mode));
+        row("Thinking", self.effort.map_or("", foot::effort_name));
+        row("Mode", foot::mode_name(self.mode));
         more.iter().for_each(|(name, value)| row(name, value));
         self.transcript.page(&page);
     }

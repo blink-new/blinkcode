@@ -140,19 +140,19 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    if brings_filters(cwd, git_time()).await {
-        // `git status` would run them, and they came with the folder.
+    if needs_trust(cwd, git_time()).await {
+        // `git status` would run what came with the folder, or name files that didn't.
         let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
     }
     run_git(cwd, &git::STATUS, git_time()).await.map(|status| shorten(&status))
 }
 
-/// Whether the repository's own settings name programs that Git runs on its files. A yes also when
+/// Whether Git may look at the files here only when the person trusts the folder. A yes also when
 /// nobody can tell.
-pub async fn brings_filters(cwd: &Path, time: Duration) -> bool {
+pub async fn needs_trust(cwd: &Path, time: Duration) -> bool {
     let cwd = cwd.to_owned();
-    spawn_blocking(move || git::brings_programs(&cwd, time)).await.unwrap_or(true)
+    spawn_blocking(move || git::needs_trust(&cwd, time)).await.unwrap_or(true)
 }
 
 /// A repository on a slow disk must not hold up the start.
@@ -196,6 +196,16 @@ mod tests {
         let text = shorten(&format!("## main\n{many}"));
         assert!(text.starts_with("branch main, changed:\n M file0\n") && text.ends_with("… and 30 more"));
     }
+
+    /// On every system: else people would miss the state of all their repositories.
+    #[tokio::test]
+    async fn an_ordinary_repository_is_looked_at() {
+        let folder = tempfile::tempdir().unwrap();
+        let done = std::process::Command::new("git").args(["init", "-q"]).current_dir(folder.path()).status();
+        assert!(done.unwrap().success());
+        assert!(!needs_trust(folder.path(), Duration::from_secs(60)).await);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn opening_a_folder_runs_nothing_that_came_with_it() {

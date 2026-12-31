@@ -8,7 +8,7 @@ use crate::{
     input::{Code, Key},
     look::signs,
     question::Panel,
-    style::{GOOD, SOFT, TEXT},
+    style::{SOFT, TEXT},
     text::{self, Line},
 };
 

@@ -9,7 +9,7 @@ use crate::{
     input::{Code, Key},
     look::signs,
     question::{Asker, Panel},
-    style::{GOOD, SOFT, TEXT, WARN},
+    style::{SOFT, TEXT, WARN},
     text::{self, Line, wrap},
 };
 

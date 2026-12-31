@@ -9,7 +9,7 @@ use crate::{
     choices::{self, Choice},
     format,
     look::frame,
-    style::{ACCENT, SOFT, TEXT, WARN},
+    style::{SOFT, TEXT, WARN},
     text::{self, Line, wrap},
 };
 

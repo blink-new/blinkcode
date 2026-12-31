@@ -11,7 +11,7 @@ use crate::{
     },
     question::fold,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
-    text::{self, Line, wrap},
+    text::{self, Line},
     trust::{Held, HeldFile},
 };
 

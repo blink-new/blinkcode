@@ -23,7 +23,7 @@ use crate::{
     look::frame,
     plan::Plan,
     quiet::Quiet,
-    style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
+    style::{Paper, SOFT, TEXT, WARN},
     text::{self, Line, wrap},
 };
 

@@ -1,13 +1,21 @@
 //! From the state to a frame.
 
+use blinkcode_protocol::event::{Todo, TodoStatus};
+
 use super::*;
 use crate::{
     areas::Hit,
-    look::frame::{self, ledger, put_sign},
+    look::{
+        conversation::{self, Reader},
+        foot::Foot,
+        frame::{self, ledger, put_sign},
+        rows::step_rows,
+        signs::VERBS,
+        start::Start,
+    },
     quiet::QUIET_MS,
-    search,
-    style::{GOOD, Ink, OWN, Paper},
-    transcript::{MOMENT_MS, Moment, Row, counted, one_line},
+    style::{Ink, OWN},
+    transcript::one_line,
 };
 
 impl App {
@@ -31,8 +39,8 @@ impl App {
         let rows = transcript.take_settled(place.width, works, is_over);
         let screen = (!rows.is_empty()).then(|| {
             let mut screen = Screen::new(cols, rows.len());
-            let view = View { now: self.now, still: true, marked: None, wanted: "", selected: None };
-            draw_conversation(&mut screen, &place, 0, &rows, &view);
+            let view = Reader { now: self.now, still: true, marked: None, wanted: "", selected: None };
+            conversation::draw(&mut screen, &place, 0, &rows, &view);
             screen
         });
         self.transcript = transcript;
@@ -64,17 +72,17 @@ impl App {
             Some(Panel { what: What::Undo(plan), selected, .. }) => {
                 let height = bottom.saturating_sub(5);
                 let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
-                draw_rows(screen, &place, bottom, rows, (*selected, count))
+                frame::card(screen, &place, bottom, rows, (*selected, count))
             }
             Some(Panel { what: What::Trust(question), selected, .. }) => {
                 let height = bottom.saturating_sub(5);
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
-                draw_rows(screen, &place, bottom, rows, (*selected, count))
+                frame::card(screen, &place, bottom, rows, (*selected, count))
             }
             Some(Panel { what: What::Server(server, scroll), selected, .. }) => {
                 let height = bottom.saturating_sub(5);
                 let rows = server.rows(*selected, *scroll, self.panel_is_armed(), place.width, height);
-                draw_rows(screen, &place, bottom, rows, (*selected, count))
+                frame::card(screen, &place, bottom, rows, (*selected, count))
             }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
@@ -85,6 +93,7 @@ impl App {
         if !self.queue.is_empty() {
             bottom = self.draw_queue(screen, &place, bottom.saturating_sub(1));
         }
+        bottom = self.draw_steps(screen, &place, bottom);
         bottom = self.draw_now(screen, &place, bottom);
         self.draw_transcript(screen, &place, bottom);
         self.draw_menu(screen, &place, above_rule);
@@ -111,52 +120,18 @@ impl App {
         // Whoever looks at an agent wants to know what that one runs on and used.
         let agent = self.agent_in_view();
         let (meter, model) = agent.map_or((&self.meter, &self.model), |agent| (&agent.meter, &agent.model));
-        let effort = self.effort.filter(|_| agent.is_none());
-        // Better nothing than a mode that turns out to be another.
-        let mode = if self.mode_is_known { mode_name(self.mode) } else { "" };
-        let mut left = Line::new(mode, mode_style(self.mode));
-        // An amount that is cut off is a wrong amount, so all others make room for it.
-        let most = place.width.saturating_sub(meter.line(0).width() + 3);
-        let model = text::exact(model.rsplit('/').next().unwrap_or(model));
-        left.push("   ", TEXT);
-        left.push(&text::shorten(&model, most.saturating_sub(left.width())), TEXT);
-        let agents = self.agents.running();
-        let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
-        let effort = effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
-        let model_width = left.width() - text::width(mode) - 3;
-        let (mut effort_name, mut agents_at) = (String::new(), None);
-        let walls = if self.has_no_sandbox { "no sandbox".to_owned() } else { String::new() };
-        let parts = [("", effort, SOFT, 0), ("   ", walls, SOFT, 1), ("   ", agents, TEXT, 2)];
-        for (gap, words, style, which) in parts {
-            if words.is_empty() || left.width() + gap.len() + words.len() > most {
-                continue;
-            }
-            left.push(gap, TEXT);
-            let from = left.width();
-            left.push(&words, style);
-            match which {
-                0 => effort_name = words,
-                2 => agents_at = Some(from..left.width()),
-                _ => {}
-            }
-        }
-        let room = place.width.saturating_sub(left.width() + 3);
-        let right = meter.line(room);
-        let end = screen.put_line(place.left, row, place.right, &left);
-        let mode = text::width(mode);
-        let model = mode + 3..mode + 3 + model_width;
-        let mut parts = vec![(0..mode, Hit::List("/mode ")), (model.clone(), Hit::List("/model "))];
-        parts.extend(
-            (!effort_name.is_empty())
-                .then(|| (model.end + 1..model.end + effort_name.len(), Hit::List("/effort "))),
-        );
-        parts.extend(agents_at.map(|cols| (cols, Hit::Agents)));
-        // An agent has its own model, and nothing of it can be changed from here.
-        for (cols, hit) in parts.into_iter().filter(|(_, hit)| agent.is_none() || *hit == Hit::Agents) {
-            screen.areas.push(Area::new(row, place.left + cols.start..place.left + cols.end, hit));
-        }
-        let start = (place.right.saturating_sub(right.width())).max(end + 1);
-        screen.put_line(start, row, place.right, &right);
+        let foot = Foot {
+            // Better nothing than a mode that turns out to be another.
+            mode: self.mode_is_known.then_some(self.mode),
+            model: model.rsplit('/').next().unwrap_or(model),
+            effort: self.effort.filter(|_| agent.is_none()),
+            has_no_sandbox: self.has_no_sandbox,
+            agents: self.agents.running(),
+            pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
+            meter,
+            can_change: agent.is_none(),
+        };
+        foot.draw(screen, place, row);
         row
     }
 
@@ -197,6 +172,33 @@ impl App {
             }
         }
         row
+    }
+
+    /// All steps, or in a small window one row with how far it is.
+    fn draw_steps(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let steps = self.transcript.steps();
+        if !self.shows_steps || steps.is_empty() || bottom < 8 {
+            return bottom;
+        }
+        let mut rows = Vec::new();
+        steps.iter().for_each(|step| step_rows(step, place.width, &mut rows));
+        if rows.len() > bottom / 3 {
+            let is = |status: TodoStatus| move |step: &&Todo| step.status == status;
+            let done = steps.iter().filter(is(TodoStatus::Done)).count();
+            let now = steps.iter().find(is(TodoStatus::InProgress));
+            let mut row = Line::new(&format!("{done} of {} done", steps.len()), SOFT);
+            if let Some(now) = now.or_else(|| steps.iter().find(is(TodoStatus::Pending))) {
+                let room = place.width.saturating_sub(row.width() + 3);
+                row.push("   ", TEXT);
+                row.push(&text::shorten(&text::prose(&now.text).replace('\n', " "), room), TEXT);
+            }
+            rows = vec![row];
+        }
+        let top = bottom - 1 - rows.len();
+        for (at, row) in rows.iter().enumerate() {
+            screen.put_line(place.left, top + at, place.right, row);
+        }
+        top
     }
 
     fn draw_prompt(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
@@ -474,7 +476,7 @@ impl App {
             let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
             let top = height.saturating_sub(rows.len());
             put_sign(screen, place, top, signs::OURS);
-            draw_rows(screen, place, height + 1, (rows, mark), (*selected, 3));
+            frame::card(screen, place, height + 1, (rows, mark), (*selected, 3));
             return;
         }
         let mut is_welcome = self.transcript.has_not_begun();
@@ -489,7 +491,7 @@ impl App {
         }
         self.places.transcript.1 = height;
         let is_scrolled = self.transcript.is_scrolled();
-        let mut view = View {
+        let mut view = Reader {
             now: self.now,
             still: self.options.still,
             marked: self.reading.as_ref().map(|reading| reading.item),
@@ -504,207 +506,25 @@ impl App {
         view.selected = self.selecting.marked(&self.places, is_scrolled);
         // With no room left above the notes, they matter more.
         is_welcome &= top > 8;
-        draw_conversation(screen, place, top, &rows, &view);
+        conversation::draw(screen, place, top, &rows, &view);
         if is_welcome {
             self.draw_welcome(screen, place, top - 1);
         }
     }
 
-    /// The first thing a person sees: what this is, where it is, and what it may do.
     fn draw_welcome(&self, screen: &mut Screen, place: &Place, height: usize) {
-        let mut title = Line::new("Blink Code", TEXT.bold());
-        title.push(&format!("   {}", env!("CARGO_PKG_VERSION")), SOFT);
-        let mut rows = vec![title];
-        let mut place_line = Line::new(&text::exact(&self.options.folder), TEXT);
-        if let Some(branch) = &self.options.branch {
-            place_line.push("   ", TEXT);
-            place_line.push(&text::exact(branch), SOFT);
-        }
-        rows.push(place_line);
-        rows.push(Line::default());
-        let mut fact = |name: &str, value: &str, note: Option<&str>| {
-            let mut line = Line::new(&text::exact(value), TEXT);
-            if let Some(note) = note {
-                line.push("   ", TEXT);
-                line.push(&text::exact(note), SOFT);
-            }
-            frame::fact(name, SOFT, &line, place.width, &mut rows);
+        let options = &self.options;
+        let is_held = !self.held.things.is_empty();
+        let start = Start {
+            folder: &options.folder,
+            branch: options.branch.as_deref(),
+            model: self.model.rsplit('/').next().unwrap_or(&self.model),
+            price: options.price.as_deref(),
+            safety: options.safety.as_deref(),
+            held: is_held.then(|| trust::notice(&self.held)),
+            can_undo: options.can_undo,
+            ideas: &options.ideas,
         };
-        let model = self.model.rsplit('/').next().unwrap_or(&self.model);
-        fact("Model", model, self.options.price.as_deref());
-        if let Some(safety) = &self.options.safety {
-            fact("Sandbox", safety, None);
-        }
-        if !self.held.things.is_empty() {
-            fact("Trust", &trust::notice(&self.held), None);
-        }
-        if self.options.can_undo {
-            fact("Undo", "/undo takes back changes to files, also those a command made", None);
-        }
-        for (index, idea) in self.options.ideas.iter().enumerate() {
-            fact(if index == 0 { "Try" } else { "" }, idea, None);
-        }
-        rows.push(Line::default());
-        rows.push(Line::new("Screen reader? Start with --plain", SOFT));
-        let top = height.saturating_sub(rows.len());
-        for (at, line) in rows.iter().take(height).enumerate() {
-            screen.put_line(place.left, top + at, place.right, line);
-        }
-        put_sign(screen, place, top, signs::OURS);
-    }
-}
-
-/// How the conversation is looked at.
-struct View<'a> {
-    now: u64,
-    still: bool,
-    /// The block that is marked, and the word that is searched for.
-    marked: Option<usize>,
-    wanted: &'a str,
-    /// Text marked with the mouse, both ends included.
-    selected: Option<(Point, Point)>,
-}
-
-fn draw_conversation(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], view: &View<'_>) {
-    let mut has_mark = false;
-    for (at, row) in rows.iter().enumerate() {
-        if row.is_prompt {
-            put_sign(screen, place, top + at, signs::PROMPT);
-        }
-        screen.put_line(place.left, top + at, place.right, row.line);
-        if view.marked == Some(row.item) && row.line.width() > 0 {
-            // Of a block that begins above the window, the first row that can be seen.
-            let is_mark = !std::mem::replace(&mut has_mark, true);
-            put_sign(screen, place, top + at, if is_mark { signs::READING } else { signs::NONE });
-        }
-        for (from, to) in find_words(&row.line.text, view.wanted) {
-            let paper = if view.marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
-            screen.highlight(place.left + from, top + at, place.left + to, paper);
-        }
-        if let Some(cols) = &row.undo {
-            let cols = place.left + cols.start..place.left + cols.end;
-            screen.areas.push(Area::new(top + at, cols, Hit::Undo));
-        }
-        if let Some((from, to)) = view.selected {
-            let here = (row.item, row.row);
-            let start = if here == (from.item, from.row) { from.col } else { 0 };
-            let start = start.max(text::width(&row.line.text[..row.line.skip.min(row.line.text.len())]));
-            let end = if here == (to.item, to.row) { to.col + 1 } else { usize::MAX };
-            let end = end.min(row.line.width());
-            if (from.item, from.row) <= here && here <= (to.item, to.row) && start < end {
-                screen.highlight(place.left + start, top + at, place.left + end, Paper::Selected);
-            }
-        }
-        if let Some(moment) = row.moment.filter(|_| !view.still) {
-            draw_moment(screen, place, top + at, moment, view.now);
-        }
-        if let Some(since) = row.since {
-            let clock = format::elapsed(view.now.saturating_sub(since));
-            let col = place.right.saturating_sub(clock.len());
-            screen.put(col, top + at, place.right, &clock, SOFT);
-        }
-    }
-}
-
-/// The columns of a word in a row.
-fn find_words(line: &str, wanted: &str) -> Vec<(usize, usize)> {
-    if wanted.is_empty() || !search::contains(line, wanted) {
-        return Vec::new();
-    }
-    let ranges = search::fold(line).find(wanted);
-    let column = |at: usize| text::width(&line[..at.min(line.len())]);
-    ranges.into_iter().map(|(from, to)| (column(from), column(to))).collect()
-}
-
-/// Drawn over the finished row, so that without motion, or after it, the row is simply there.
-fn draw_moment(screen: &mut Screen, place: &Place, row: usize, moment: Moment, now: u64) {
-    match moment {
-        Moment::Proved { since } if now.saturating_sub(since) < MOMENT_MS => {
-            let light = place.width / 6;
-            let head = eased(now - since) * (place.width + light) / 1_000;
-            // Behind the light the line is green, before it still grey.
-            screen.put(
-                place.left + head.min(place.width),
-                row,
-                place.right,
-                &signs::LINE.repeat(place.width),
-                FAINT,
-            );
-            let from = place.left + head.saturating_sub(light);
-            let to = place.left + head.min(place.width);
-            screen.put(from.min(to), row, to, &signs::HEAVY_LINE.repeat(light), GOOD);
-        }
-        Moment::Counted { count, since } if now.saturating_sub(since) < MOMENT_MS => {
-            let so_far = count * eased(now - since) as u64 / 1_000;
-            let mut line = Line::new(
-                &format!("{:>1$}", format::thousands(so_far), format::thousands(count).len()),
-                TEXT.bold(),
-            );
-            let whole = counted(count);
-            line.push_line(&whole.slice(format::thousands(count).len(), whole.text.len()));
-            screen.put_line(place.left, row, place.right, &line);
-        }
-        _ => {}
-    }
-}
-
-/// From 0 to 1,000: quick at first, slow at the end.
-fn eased(ms: u64) -> usize {
-    let left = MOMENT_MS.saturating_sub(ms) as f64 / MOMENT_MS as f64;
-    ((1.0 - left.powi(3)) * 1_000.0) as usize
-}
-
-/// Draw rows that end one row above `bottom`, with the mark beside one of them.
-/// Rows with choices at their end, of which number `selected` of `count` carries the mark.
-fn draw_rows(
-    screen: &mut Screen,
-    place: &Place,
-    bottom: usize,
-    (rows, mark): (Vec<Line>, usize),
-    (selected, count): (usize, usize),
-) -> usize {
-    let top = bottom.saturating_sub(rows.len() + 1);
-    let skipped = (rows.len() + 1).saturating_sub(bottom);
-    for (at, line) in rows.iter().skip(skipped).enumerate() {
-        screen.put_line(place.left, top + at, place.right, line);
-    }
-    if let Some(mark) = mark.checked_sub(skipped) {
-        put_sign(screen, place, top + mark, signs::CHOSEN);
-    }
-    for choice in 0..count {
-        if let Some(row) = (top + mark + choice).checked_sub(selected + skipped) {
-            screen.areas.push(Area::new(row, place.mark..place.right, Hit::Choice(choice)));
-        }
-    }
-    top
-}
-
-pub(super) fn mode_name(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Default => "Asks first",
-        PermissionMode::AcceptEdits => "Edits freely",
-        PermissionMode::Plan => "Plans only",
-        PermissionMode::Auto => "Auto",
-        PermissionMode::DontAsk => "Never asks",
-        PermissionMode::Bypass => "No questions",
-    }
-}
-
-fn mode_style(mode: PermissionMode) -> Style {
-    match mode {
-        PermissionMode::Bypass => BAD.bold(),
-        _ => SOFT,
-    }
-}
-
-pub(super) fn effort_name(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Off => "no thinking",
-        Effort::Minimal => "minimal",
-        Effort::Low => "low",
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::Xhigh => "extra high",
-        Effort::Max => "max",
+        start.draw(screen, place, height);
     }
 }

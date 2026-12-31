@@ -1,8 +1,9 @@
 //! The pieces that all views are put together from: the columns, a row that says what was done, a row of
 //! facts, and a line across.
 
-use super::signs::{HEAVY_LINE, LINE, MARGIN, NARROW, SMALL_MARGIN, Sign, VERBS};
+use super::signs::{CHOSEN, HEAVY_LINE, LINE, MARGIN, NARROW, SMALL_MARGIN, Sign, VERBS};
 use crate::{
+    areas::{Area, Hit},
     screen::Screen,
     style::{FAINT, Style, TEXT},
     text::{self, Line, wrap},
@@ -78,4 +79,29 @@ pub fn gauge(full: usize, width: usize, style: Style) -> Line {
     let mut line = Line::new(&HEAVY_LINE.repeat(full), style);
     line.push(&LINE.repeat(width - full), FAINT);
     line
+}
+
+/// A card that asks something: its rows end one row above `bottom`, with choices at their end. `mark` is the
+/// row of choice number `selected` of `count`. Gives the row it begins in.
+pub fn card(
+    screen: &mut Screen,
+    place: &Place,
+    bottom: usize,
+    (rows, mark): (Vec<Line>, usize),
+    (selected, count): (usize, usize),
+) -> usize {
+    let top = bottom.saturating_sub(rows.len() + 1);
+    let skipped = (rows.len() + 1).saturating_sub(bottom);
+    for (at, line) in rows.iter().skip(skipped).enumerate() {
+        screen.put_line(place.left, top + at, place.right, line);
+    }
+    if let Some(mark) = mark.checked_sub(skipped) {
+        put_sign(screen, place, top + mark, CHOSEN);
+    }
+    for choice in 0..count {
+        if let Some(row) = (top + mark + choice).checked_sub(selected + skipped) {
+            screen.areas.push(Area::new(row, place.mark..place.right, Hit::Choice(choice)));
+        }
+    }
+    top
 }
