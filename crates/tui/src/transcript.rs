@@ -233,7 +233,7 @@ pub struct Row<'a> {
     /// The item it belongs to, which row of it this is, blank ones before it included.
     pub item: usize,
     pub row: usize,
-    /// Where `u undo` stands, while that is what the key does.
+    /// Where `/undo` stands, while a click on it takes something back.
     pub undo: Option<std::ops::Range<usize>>,
     pub moment: Option<Moment>,
 }
