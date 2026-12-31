@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Effort};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{App, Code, Input, Mouse, MouseKind, Options};
+use blinkcode_tui::{App, Code, Effect, Input, Mouse, MouseKind, Options};
 use serde_json::json;
 use support::*;
 
@@ -426,4 +426,21 @@ fn the_context_fits_every_window() {
         person.screen();
         person.press(Code::Char('d'));
     }
+}
+
+/// Where no browser opens, the address is what somebody needs. It stands on the page, on both sides of it.
+#[test]
+fn the_address_for_money_can_be_read() {
+    use blinkcode_tui::usage::{Account, News};
+    let page = "https://cloud.example/ai/balance?workspace=wrk_1";
+    let mut person = Person::new();
+    person.types("/usage");
+    person.press(Code::Enter);
+    let account = Account { credits_left: Some(74.0), page: Some(page.into()), ..Account::default() };
+    person.app.learn_usage(News::Account(Some(account)));
+    assert!(!person.screen().contains(page), "it was not asked for: {}", person.screen());
+    assert!(person.press(Code::Char('a')).contains(page), "{}", person.screen());
+    assert!(person.press(Code::Char('d')).contains(page), "{}", person.screen());
+    let opened = person.app.take_effects().into_iter().any(|effect| effect == Effect::Open(page.into()));
+    assert!(opened, "a browser is asked for all the same");
 }

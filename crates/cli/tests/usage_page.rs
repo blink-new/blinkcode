@@ -74,6 +74,49 @@ async fn usage_shows_what_is_left_in_credits() {
     assert!(!screen.contains("Servers"), "there are none: {screen}");
 }
 
+/// The balance pays before the credits, but these paid for the session: money was added since, or there was too
+/// little for a call. The page says who paid, and who pays next.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_says_who_paid_and_who_pays_next() {
+    let stage = Stage::new([]).await;
+    stage.model.route("/api/v1/plan", Reply::json(json!({"plan": max()})));
+    let credits = json!({"data": {"remaining": 18.16, "plan_credits": 970}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(credits));
+    let terminal = open(&stage, ASKS, &[]);
+    ask(&stage, &terminal);
+    say(&terminal, "/usage");
+    let screen = terminal.wait_for("AI balance").unwrap();
+    for words in
+        ["0.1 credits from your plan   1 prompt", "$18.16   pays next while it lasts, then your plan credits"]
+    {
+        assert!(screen.contains(words), "{words}: {screen}");
+    }
+}
+
+/// What was spent has one place, `/usage`. A limit on this computer is another thing, and `/status` says of what.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_two_sums_have_the_same_words() {
+    let stage = Stage::new([]).await;
+    has_plan(&stage, max());
+    let details = |words: &str| {
+        let terminal = open(&stage, ASKS, &[]);
+        terminal.wait_for("Ask first").unwrap();
+        say(&terminal, "/status");
+        terminal.wait_for("Acme, BLINK_API_KEY").unwrap();
+        terminal.type_text("d").unwrap();
+        let screen = terminal.wait_for(words).unwrap();
+        assert_eq!(leave(terminal), 0);
+        screen
+    };
+    let screen = details("Trust");
+    assert!(!screen.contains("today") && !screen.contains("Spent"), "{screen}");
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, r#"{"budget": {"dayUsd": 5}}"#).unwrap();
+    let screen = details("of $5.00 today");
+    assert!(screen.contains("$0.00 of $5.00 today, $0.00 this month, on this computer"), "{screen}");
+}
+
 /// An older service doesn't know the limit, so nothing is said about it.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_the_account_does_not_say_is_left_out() {

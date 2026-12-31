@@ -76,5 +76,5 @@ pub fn in_words(config: &Config) -> String {
     if spent.uncounted > 0 {
         said.push_str(&format!(", plus {} calls with unknown prices", spent.uncounted));
     }
-    said
+    said + ", on this computer"
 }
