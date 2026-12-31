@@ -13,6 +13,7 @@ mod facts;
 mod files;
 mod ground;
 mod live;
+mod main_folder;
 mod notes;
 pub mod offered;
 mod outputs;
@@ -31,9 +32,12 @@ mod tools;
 mod trial;
 mod walls;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
 
-use blinkcode_config::{Config, HeldBack};
+use blinkcode_config::{Config, HeldBack, Paths};
 use blinkcode_engine::Session;
 use blinkcode_store::StoreError;
 use serde_json::Value;
@@ -112,6 +116,13 @@ pub struct Assembled {
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
     pub handles: Handles,
+}
+
+/// The settings that a session in this folder would have.
+pub fn settings_at(cli: &RunArgs, folder: &Path) -> Result<Config, Failure> {
+    let paths = Paths::from_env().map_err(usage)?;
+    // The session says itself what is wrong with them.
+    settings::load_config(cli, paths, folder.to_owned(), &Notes::new(true))
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is

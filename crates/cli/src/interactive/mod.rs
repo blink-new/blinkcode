@@ -75,6 +75,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
             Next::Session(session) => {
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
+                args.began.clear();
                 (args.continue_last, args.fork_session) = (false, false);
             }
         }
@@ -124,7 +125,7 @@ fn one_session(
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
     let plain = plain.then(|| forbidden.to_vec());
-    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
+    show(app, &setup, &inbox, plain, first, args.in_worktree, start(args.clone(), waiting))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -191,6 +192,7 @@ fn show(
     inbox: &Inbox,
     plain: Option<Vec<PermissionMode>>,
     first: Option<String>,
+    in_worktree: bool,
     start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
 ) -> Next {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
@@ -232,7 +234,8 @@ fn show(
         )),
     }
     if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left))) {
-        out::note(&format!("To go on: blinkcode --resume {id}"));
+        let there = if in_worktree { "--worktree " } else { "" };
+        out::note(&format!("To go on: blinkcode {there}--resume {id}"));
     }
     Next::Leave(match ended {
         Ok(Ended::Switched(session)) => return Next::Session(session),

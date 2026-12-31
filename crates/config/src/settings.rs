@@ -425,6 +425,9 @@ settings! {
         link "link": Vec<String> = Join, Trusted;
         /// Check out only these folders.
         only "only": Vec<String> = Join, Trusted;
+        /// Where they are made: a folder of yours, which gets one for each project. Without it that
+        /// is beside the project, in `<project>-worktrees`.
+        folder "folder": Option<String> = Replace, Person;
     }
 
     /// How the screen looks and behaves.

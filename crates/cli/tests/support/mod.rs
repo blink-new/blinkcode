@@ -211,11 +211,30 @@ impl Talk {
         while self.lines.next_line().await.unwrap().is_some() {}
     }
 
-    /// Reads until the main agent has an event of this kind.
-    pub async fn until(&mut self, kind: &str) -> Value {
+    /// Reads until an event of this kind comes, whichever agent it is of.
+    pub async fn until_any(&mut self, kind: &str) -> Value {
+        let mut last = String::new();
         let read = async {
             while let Some(line) = self.lines.next_line().await.unwrap() {
                 let event: Value = serde_json::from_str(&line).unwrap();
+                last = line;
+                if event["type"] == kind {
+                    return event;
+                }
+            }
+            panic!("the program ended before {kind}");
+        };
+        let came = tokio::time::timeout(HANGS, read).await;
+        came.unwrap_or_else(|_| panic!("no {kind} came, and this was the last: {last}"))
+    }
+
+    /// Reads until the main agent has an event of this kind.
+    pub async fn until(&mut self, kind: &str) -> Value {
+        let mut last = String::new();
+        let read = async {
+            while let Some(line) = self.lines.next_line().await.unwrap() {
+                let event: Value = serde_json::from_str(&line).unwrap();
+                last = line;
                 // The turns of an agent are its own business.
                 if event["type"] == kind && (event["agent_id"].is_null() || kind.starts_with("agent_")) {
                     return event;
@@ -224,7 +243,8 @@ impl Talk {
             }
             panic!("the program ended before {kind}");
         };
-        tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("no {kind} came"))
+        let came = tokio::time::timeout(HANGS, read).await;
+        came.unwrap_or_else(|_| panic!("no {kind} came, and this was the last: {last}"))
     }
 }
 

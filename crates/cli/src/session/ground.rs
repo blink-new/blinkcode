@@ -55,6 +55,7 @@ impl<'a> Ground<'a> {
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
         let Request { args: cli, attended, has_screen } = request;
         let notes = Notes::new(has_screen);
+        cli.began.iter().for_each(|text| notes.add(text));
         let cwd =
             std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
         let paths = Paths::from_env().map_err(usage)?;
