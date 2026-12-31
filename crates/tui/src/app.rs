@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_protocol::{
     Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
-    Takeover, event::TurnOutcome,
+    Takeover, event::TurnOutcome, report::FileCount,
 };
 use serde::Deserialize;
 
@@ -249,6 +249,10 @@ pub struct App {
     /// `u` was pressed for undo. When letters follow it was the beginning of a word.
     asked_with_u: bool,
     pull_request: Option<PullRequest>,
+    /// What isn't committed in the folder. Nothing where Git can't tell.
+    in_folder: Option<FileCount>,
+    /// The last turn changed files, and nobody has looked at the folder since.
+    is_counting: bool,
     /// The session stands in the terminal's own scrollback.
     is_inline: bool,
     /// Drafts put aside for later with the names of their files, the newest last.
@@ -530,6 +534,8 @@ impl App {
             rekeying: None,
             asked_with_u: false,
             pull_request: None,
+            in_folder: None,
+            is_counting: false,
             is_inline: false,
             aside: Vec::new(),
             escaping_until: 0,
@@ -892,6 +898,7 @@ impl App {
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
         if let Some(receipt) = self.receipt.take() {
+            self.is_counting = receipt.files != FileCount::default();
             {
                 let now = self.now;
                 let cost = receipt.cost.filter(|_| self.look.cost);
@@ -1130,6 +1137,13 @@ impl App {
 
     pub fn set_pull_request(&mut self, pull: Option<PullRequest>) {
         self.pull_request = pull;
+    }
+
+    /// Says whether anything looks different now.
+    pub fn set_in_folder(&mut self, files: Option<FileCount>) -> bool {
+        let before = (self.in_folder, self.is_counting);
+        (self.in_folder, self.is_counting) = (files, false);
+        before != (files, false)
     }
 
     /// What the person's own status command printed. Nothing takes its lines away.

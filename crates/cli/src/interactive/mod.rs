@@ -466,6 +466,9 @@ async fn relay(
                         if now.started.facts.event(&event) {
                             now.tell.send_replace(now.started.facts.clone());
                         }
+                        if now.changing.event(&event.body) {
+                            now.changed.send_replace(());
+                        }
                         if let Some((request_id, path, change)) = preview::of(&event.body).await {
                             inbox.preview(request_id, path, change);
                         }
@@ -529,6 +532,9 @@ struct Current {
     was_used: bool,
     /// The facts for the person's own status line.
     tell: watch::Sender<own_line::Facts>,
+    /// Rings when files may have changed.
+    changed: watch::Sender<()>,
+    changing: changes::Changing,
 }
 
 impl Current {
@@ -563,8 +569,13 @@ impl Current {
         }
         let (tell, told) = watch::channel(started.facts.clone());
         let folder = started.facts.folder().to_owned();
-        tokio::spawn(pull_request::keep(folder, told.clone(), inbox.clone()));
+        tokio::spawn(pull_request::keep(folder.clone(), told.clone(), inbox.clone()));
+        let (changed, rings) = watch::channel(());
+        tokio::spawn(changes::keep(folder, rings, inbox.clone()));
+        if was_used {
+            changed.send_replace(());
+        }
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
-        Self { started, was_used, tell }
+        Self { started, was_used, tell, changed, changing: changes::Changing::default() }
     }
 }
