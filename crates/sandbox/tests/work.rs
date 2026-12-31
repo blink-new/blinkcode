@@ -7,7 +7,7 @@
 mod support;
 
 use blinkcode_api::CommandRunner;
-use support::{Ground, has};
+use support::{Ground, LONG, finish_within, has};
 
 const GIT: &str = "git init -q -b main . && git config user.name Ada && git config user.email ada@example.com \
                    && echo one > file && git add file && git commit -q -m first";
@@ -127,8 +127,9 @@ async fn gradle_builds_and_leaves_no_daemon() {
     let version = "gradle/wrapper/dists/gradle-8-bin/abc";
     support::write(&ground.home.join(version).join("gradle-8-bin.zip.ok"), "");
     let fetched = format!("ls $GRADLE_USER_HOME/{}", version.trim_start_matches("gradle/"));
-    let done =
-        ground.inside(&format!("{fetched} && gradle -q small && cat built && gradle --status")).await.ok();
+    let gradle = format!("{fetched} && gradle -q small && cat built && gradle --status");
+    // It starts Java three times, and unpacks itself into a new folder.
+    let done = finish_within(4 * LONG, ground.start(&gradle, ground.sandbox()).await).await.ok();
     assert!(done.contains("gradle-8-bin.zip.ok"), "{done}");
     assert!(done.contains("their settings") && done.contains("yes"), "{done}");
     assert!(done.contains("No Gradle daemons are running"), "{done}");
