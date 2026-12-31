@@ -29,7 +29,7 @@ enum Target {
 pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<String, String> {
     let git = Git { folder, is_trusted };
     if git.run(&["rev-parse", "--is-inside-work-tree"]).await.is_err() {
-        return Err("There is nothing to review: this folder is not in a Git repository.".into());
+        return Err("This folder isn't in a Git repository. Run the review in a repository.".into());
     }
     let (target, words) = git.understand(asked).await?;
     let (task, change) = match &target {
@@ -51,17 +51,13 @@ pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<S
     };
     if change.trim().is_empty() {
         return Err(match target {
-            Target::Uncommitted => {
-                "There is nothing to review: nothing changed since the last commit. `/review main` compares \
+            Target::Uncommitted => "No changes since the last commit. Use `/review main` to compare \
                  this branch with main."
-                    .into()
-            }
+                .into(),
             Target::Against(base) => {
-                format!("There is nothing to review: this branch has nothing that {base} doesn't have.")
+                format!("No changes to review against {base}")
             }
-            Target::Commit(_) | Target::PullRequest(_) => {
-                "There is nothing to review: it changes no file.".into()
-            }
+            Target::Commit(_) | Target::PullRequest(_) => "No file changes to review".into(),
         });
     }
     let task = if task.trim().is_empty() {
@@ -232,7 +228,7 @@ async fn output(program: &str, command: std::process::Command) -> Result<String,
     let output = match tokio::time::timeout(PATIENCE, command.output()).await {
         Ok(Ok(output)) => output,
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("The program {program} is needed for this, and it is not installed."));
+            return Err(format!("Missing program: {program}. Install it and try again."));
         }
         Ok(Err(error)) => return Err(format!("{program} can't be started: {error}")),
         Err(_) => return Err(format!("{program} gave no answer for {} seconds.", PATIENCE.as_secs())),

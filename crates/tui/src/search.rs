@@ -57,6 +57,18 @@ pub fn contains(text: &str, query: &str) -> bool {
         || (query.contains(' ') && folded.split_whitespace().collect::<Vec<_>>().join(" ").contains(query))
 }
 
+/// How often `query` stands in `text`, read as [`contains`] reads it.
+pub fn count(text: &str, query: &str) -> usize {
+    if query.is_empty() || !contains(text, query) {
+        return 0;
+    }
+    let folded = fold(text).text;
+    if query.contains(' ') {
+        return folded.split_whitespace().collect::<Vec<_>>().join(" ").matches(query).count();
+    }
+    folded.matches(query).count()
+}
+
 fn find_ascii(text: &[u8], query: &[u8]) -> bool {
     let Some((first, rest)) = query.split_first() else { return true };
     let mut at = 0;

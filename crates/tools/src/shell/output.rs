@@ -27,9 +27,20 @@ pub struct Output {
     tail: VecDeque<String>,
     tail_bytes: usize,
     left_out_bytes: u64,
+    /// As they were printed, and not as they were folded.
     left_out_lines: u64,
+    /// Lines that a fold in `tail` stands for beside its own, and where it ends in all that went there.
+    folded: VecDeque<(u64, u64)>,
     folder: Folder,
     file: WholeFile,
+}
+
+/// Where the middle is missing in a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gap {
+    pub lines: u64,
+    /// The first byte behind the sign that says so.
+    pub end: usize,
 }
 
 impl Output {
@@ -43,6 +54,7 @@ impl Output {
             tail_bytes: 0,
             left_out_bytes: 0,
             left_out_lines: 0,
+            folded: VecDeque::new(),
             folder: Folder::default(),
             file: WholeFile {
                 path,
@@ -74,31 +86,40 @@ impl Output {
         self.keep(piece);
     }
 
-    /// Everything so far, as the model should see it. More may follow.
-    pub fn text(&mut self) -> String {
+    /// Everything so far, as the model should see it, and what is missing in it. More may follow.
+    pub fn text(&mut self) -> (String, Option<Gap>) {
         self.settle();
         let mut text = self.head.clone();
+        let mut tail: String = self.tail.iter().map(String::as_str).collect();
+        let mut gap = None;
         if self.left_out_bytes > 0 {
+            let mut lines = self.left_out_lines;
+            if let Some(at) = tail.find('\n').filter(|at| *at < 500) {
+                tail.drain(..=at);
+                // The rest of a line whose beginning is missing, with all that it stands for.
+                let end = self.left_out_bytes + at as u64 + 1;
+                lines += 1 + self
+                    .folded
+                    .iter()
+                    .filter(|(fold, _)| *fold <= end)
+                    .map(|(_, more)| more)
+                    .sum::<u64>();
+            }
             let start = text.rfind('\n').filter(|at| text.len() - at < 500).map_or(text.len(), |at| at + 1);
             text.truncate(start);
             text.push_str(&format!(
                 "\n[… {} lines, {} left out. {} …]\n\n",
-                self.left_out_lines,
+                lines,
                 size(self.left_out_bytes),
                 self.file.note()
             ));
-        }
-        let mut tail: String = self.tail.iter().map(String::as_str).collect();
-        if self.left_out_bytes > 0
-            && let Some(at) = tail.find('\n').filter(|at| *at < 500)
-        {
-            tail.drain(..=at);
+            gap = Some(Gap { lines, end: text.len() });
         }
         text.push_str(&tail);
         if self.left_out_bytes == 0 && self.folder.steps > 0 {
             text.push_str(&format!("[{} progress lines folded. {}]\n", self.folder.steps, self.file.note()));
         }
-        text
+        (text, gap)
     }
 
     /// Write the file from now on, also while everything fits.
@@ -106,6 +127,11 @@ impl Output {
         if matches!(self.file.state, FileState::Waiting) {
             self.file.open();
         }
+    }
+
+    /// How much of what was printed is in the file, and whether that is all of it.
+    pub fn saved(&self) -> (u64, bool) {
+        (self.file.bytes, self.file.stopped.is_none())
     }
 
     pub fn file(&self) -> Option<&Path> {
@@ -149,6 +175,24 @@ impl Output {
             }
             more => self.keep(&format!("[the line above {more} more times]\n")),
         }
+        let shown = match held.repeats {
+            0 => 1,
+            _ if held.line.trim().is_empty() => 1,
+            _ => 2,
+        };
+        let more = (1 + held.repeats + held.steps).saturating_sub(shown);
+        if more > 0 && self.head_full {
+            self.folded.push_back((self.left_out_bytes + self.tail_bytes as u64, more));
+            self.count_folded();
+        }
+    }
+
+    /// What a fold stands for is missing as soon as the fold itself is.
+    fn count_folded(&mut self) {
+        while let Some((_, more)) = self.folded.front().filter(|(end, _)| *end <= self.left_out_bytes) {
+            self.left_out_lines += more;
+            self.folded.pop_front();
+        }
     }
 
     fn keep(&mut self, mut text: &str) {
@@ -175,6 +219,7 @@ impl Output {
             self.left_out_bytes += dropped.len() as u64;
             self.left_out_lines += dropped.matches('\n').count() as u64;
         }
+        self.count_folded();
     }
 }
 
@@ -263,7 +308,7 @@ impl WholeFile {
                     )
                 }
             },
-            FileState::Failed(reason) => format!("The whole output could not be saved: {reason}"),
+            FileState::Failed(reason) => format!("Couldn't save the full output: {reason}"),
         }
     }
 }
@@ -306,6 +351,8 @@ struct Held {
     /// The line without its numbers and bars, when it shows progress.
     shape: Option<String>,
     repeats: u64,
+    /// Steps of a progress display that this line stands for.
+    steps: u64,
 }
 
 impl Folder {
@@ -323,10 +370,13 @@ impl Folder {
             && held.shape == shape
         {
             line.clone_into(&mut held.line);
-            self.steps += 1;
+            // Those that were equal are steps like the others now.
+            let more = 1 + std::mem::take(&mut held.repeats);
+            self.steps += more;
+            held.steps += more;
             return None;
         }
-        self.held.replace(Held { line: line.to_owned(), shape, repeats: 0 })
+        self.held.replace(Held { line: line.to_owned(), shape, repeats: 0, steps: 0 })
     }
 }
 
@@ -362,9 +412,9 @@ mod tests {
         let (folder, mut output) = output(300);
         output.line("one");
         output.line("two");
-        assert_eq!(output.text(), "one\ntwo\n");
+        assert_eq!(output.text().0, "one\ntwo\n");
         output.line("three");
-        assert_eq!(output.text(), "one\ntwo\nthree\n");
+        assert_eq!(output.text().0, "one\ntwo\nthree\n");
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 
@@ -375,7 +425,7 @@ mod tests {
         for n in 0..200_000 {
             output.line(&format!("line {n}"));
         }
-        let text = output.text();
+        let text = output.text().0;
         assert!(text.len() < 30_500, "{}", text.len());
         assert!(text.starts_with("line 0\n") && text.ends_with("line 199999\n"));
         let gap = text.find("[…").unwrap();
@@ -386,7 +436,37 @@ mod tests {
         assert!(text.contains(output.file().unwrap().to_str().unwrap()));
         let shown = text.lines().filter(|l| l.starts_with("line ")).count();
         let left_out: usize = text.split("[… ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
-        assert!(shown + left_out <= 200_001 && shown + left_out > 199_990, "{shown} + {left_out}");
+        assert_eq!(shown + left_out, 200_000);
+        let gap = output.text().1.unwrap();
+        assert_eq!(
+            (gap.lines, text[gap.end..].lines().count()),
+            (left_out as u64, shown - text[..gap.end].lines().filter(|l| l.starts_with("line ")).count())
+        );
+    }
+
+    /// What was folded counts as it was printed, wherever the middle begins and ends.
+    #[test]
+    fn folded_lines_that_are_missing_are_counted_too() {
+        let (_folder, mut output) = output(3_000);
+        for n in 0..2_000 {
+            for _ in 0..=n % 5 {
+                output.line(&format!("row {n}"));
+            }
+            if n % 7 == 0 {
+                (0..10).for_each(|part| output.line(&format!("Loading {part}0% of {n}")));
+            }
+        }
+        let (text, gap) = output.text();
+        let seen: u64 = text
+            .lines()
+            .map(|line| match line.strip_prefix("[the line above ") {
+                Some(more) => more.split(' ').next().unwrap().parse::<u64>().unwrap(),
+                None if line.starts_with("Loading") => 10,
+                None => u64::from(line.starts_with("row ")),
+            })
+            .sum();
+        let printed = 2_000 * 3 + 286 * 10;
+        assert_eq!(seen + gap.unwrap().lines, printed, "{text}");
     }
 
     #[test]
@@ -395,7 +475,7 @@ mod tests {
         for _ in 0..100 {
             output.piece(&"é".repeat(5_000));
         }
-        let text = output.text();
+        let text = output.text().0;
         assert!(text.len() < 3_300);
         output.flush();
         assert_eq!(std::fs::metadata(output.file().unwrap()).unwrap().len(), 1_000_000);
@@ -414,7 +494,7 @@ mod tests {
         for n in 0..20 {
             output.line(&format!("{n}%"));
         }
-        let text = output.text();
+        let text = output.text().0;
         assert!(
             text.contains(
                 "start\nDownloading 100% of 12.100MB\nretrying\n[the line above 49 more times]\n0%\n1%\n"
@@ -438,7 +518,7 @@ mod tests {
         output.line(&"x".repeat(100));
         output.flush();
         let file = output.file().unwrap().to_owned();
-        assert!(output.text().contains(file.to_str().unwrap()), "the name it really has is told");
+        assert!(output.text().0.contains(file.to_str().unwrap()), "the name it really has is told");
         assert_eq!(std::fs::read_to_string(&precious).unwrap(), "mine");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{}\n", "x".repeat(100)));
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
@@ -454,8 +534,8 @@ mod tests {
         for n in 0..1000 {
             output.line(&format!("line {n}"));
         }
-        let text = output.text();
-        assert!(text.contains("could not be saved") && text.ends_with("line 999\n"));
+        let text = output.text().0;
+        assert!(text.contains("Couldn't save the full output") && text.ends_with("line 999\n"));
         assert!(output.file().is_none());
     }
 }

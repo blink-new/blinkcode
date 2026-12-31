@@ -15,7 +15,9 @@ use std::{
 use crate::{
     ChangeJournal, ChangeLimits, ExportOptions, ForkPoint, IndexState, ListQuery, NewSession, Page, Project,
     ProjectId, Result, SearchHit, SearchQuery, SessionId, SessionReader, SessionSummary, SessionWriter,
-    StoreError, export, fsio,
+    StoreError,
+    changes::belongs::{Histories, Root},
+    export, fsio,
     index::Index,
     meta, project,
     session::{self, Builder, Header, Imported, Lock, Origin, Paths},
@@ -178,7 +180,7 @@ impl Store {
             };
             let ids = names.into_iter().filter_map(move |entry| {
                 let id: SessionId = entry.file_name().to_str()?.strip_suffix(".jsonl")?.parse().ok()?;
-                let changed = entry.metadata().and_then(|meta| meta.modified());
+                let changed = fsio::metadata_now(&entry).and_then(|meta| meta.modified());
                 let wanted = changed.map_or(true, |changed| changed >= since);
                 wanted.then(|| Ok((project.clone(), Paths::new(folder.clone(), id))))
             });
@@ -239,6 +241,35 @@ impl Store {
         Err(StoreError::NoSuchSession(text.into()))
     }
 
+    /// One session as lists show it.
+    pub fn summary(&self, id: &SessionId) -> Result<SessionSummary> {
+        self.index.summary(&self.locate(id)?).ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
+    }
+
+    /// What a copy of this session is called: `the refund bug (fork)`, or `(fork 2)` when there is one.
+    pub fn name_of_copy(&self, id: &SessionId) -> Result<String> {
+        const LONGEST: usize = 60;
+        let title = self.summary(id)?.title;
+        let is_number = |text: &str| text.chars().all(|c| c.is_ascii_digit() || c == ' ');
+        let first = title
+            .rsplit_once(" (fork")
+            .filter(|(_, rest)| rest.strip_suffix(')').is_some_and(is_number))
+            .map_or(title.as_str(), |(first, _)| first);
+        let mut name: String = first.chars().take(LONGEST).collect();
+        if name.len() < first.len() {
+            name.push('…');
+        }
+        let taken = |name: &str| {
+            let query = ListQuery { title: Some(name.to_owned()), ..ListQuery::default() };
+            self.list(&query).is_ok_and(|page| page.sessions.iter().any(|one| one.title == name))
+        };
+        let numbered = |number: u32| match number {
+            1 => format!("{name} (fork)"),
+            _ => format!("{name} (fork {number})"),
+        };
+        Ok((1..100).map(numbered).find(|name| !taken(name)).unwrap_or_else(|| numbered(1)))
+    }
+
     /// Copy a session up to a point into a new one, which this program then holds. Works
     /// while another program writes the original, and never changes it.
     pub fn fork(&self, id: &SessionId, at: ForkPoint, new: NewSession) -> Result<SessionWriter> {
@@ -255,9 +286,18 @@ impl Store {
         let seq = count.checked_sub(1).and_then(|last| reader.seq(last)).unwrap_or(0);
         header.forked_from = Some(Origin { id: id.clone(), seq });
         fsio::private_dir(to.dir()).map_err(StoreError::io(to.dir()))?;
+        // Two copies can be made under one id at the same moment. The second finds the first one here.
+        let taken = || StoreError::SessionExists(to.id().to_string());
+        let lock = Lock::take(&to.lock()).map_err(|error| match error {
+            StoreError::InUse { .. } => taken(),
+            error => error,
+        })?;
+        if to.log().exists() {
+            return Err(taken());
+        }
         copy_long_texts(&from, &to)?;
         copy_events(&from, &reader, count, &header, &to)?;
-        self.resume_at(to)
+        SessionWriter::resume_locked(to, Ok(lock), Some(Arc::clone(&self.index)))
     }
 
     /// Give a session a name of up to 200 characters. An empty one takes the name away.
@@ -306,8 +346,17 @@ impl Store {
         self.folders_of(project).into_iter().filter(|folder| folder.exists()).collect()
     }
 
-    fn folders_of(&self, project: &ProjectId) -> [PathBuf; 2] {
-        [self.sessions().join(project.as_str()), self.data.join("changes").join(project.as_str())]
+    fn folders_of(&self, project: &ProjectId) -> Vec<PathBuf> {
+        let changes = self.data.join("changes");
+        let mut all = vec![self.sessions().join(project.as_str()), changes.join(project.as_str())];
+        // `app-3f9a2c1b.2` is of another folder that was in the same place.
+        let more = format!("{}.", project.as_str());
+        let others = fs::read_dir(changes).into_iter().flatten().flatten().map(|entry| entry.path());
+        let is_more = |path: &PathBuf| {
+            path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&more))
+        };
+        all.extend(others.filter(is_more));
+        all
     }
 
     /// Remove every session of a project and what undo knows about it, now and for good. A session
@@ -356,7 +405,7 @@ impl Store {
             let dir = self.sessions().join(project.as_str());
             for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
                 let Ok(name) = entry.file_name().into_string() else { continue };
-                let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+                let modified = fsio::metadata_now(&entry).and_then(|meta| meta.modified()).ok();
                 let age = modified.and_then(|t| t.elapsed().ok()).unwrap_or_default();
                 let Some(id) = name.strip_suffix(".jsonl").and_then(|id| id.parse::<SessionId>().ok()) else {
                     let old = age > Duration::from_secs(24 * 60 * 60);
@@ -498,10 +547,25 @@ impl Store {
         &self,
         session: &SessionWriter,
         roots: Vec<PathBuf>,
-        limits: ChangeLimits,
+        mut limits: ChangeLimits,
     ) -> Result<ChangeJournal> {
-        let project = session.paths().dir().file_name().unwrap_or_default();
-        ChangeJournal::open(self.data.join("changes").join(project), session.clone(), roots, limits)
+        limits.own.push(self.data.clone());
+        let first = roots.first().ok_or_else(|| StoreError::Changes("no project folder".into()))?;
+        let real = project::real(first).map_err(StoreError::io(first))?;
+        let usual = session.paths().dir().file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let histories = Histories {
+            all: &self.data.join("changes"),
+            root: &Root::new(real.clone()),
+            was_here: &|name| project::was_at(&self.sessions(), name, &real),
+        };
+        let here = || {
+            let project = self.project(&real)?;
+            // So that the history is found with its project, also when no session ever begins here.
+            project::remember(&self.sessions(), &project)?;
+            Ok(project.id.as_str().to_owned())
+        };
+        let history = histories.of(session.id().as_str(), &usual, here)?;
+        ChangeJournal::open(history, session.clone(), roots, limits)
     }
 
     /// Forget changes past their limits, and those of sessions that are gone. Returns the

@@ -29,7 +29,7 @@ fn world() -> World {
     world.write("home/.blinkcode/settings.json", hooks(&["echo ours"]).to_string());
     world.write(
         "home/.mcp.json",
-        json!({"mcpServers": {"notes": {"command": "sh", "args": ["bin/own.sh"]}}}).to_string(),
+        json!({"mcpServers": {"notes": {"command": "sh", "args": ["./bin/own.sh"]}}}).to_string(),
     );
     for script in [".claude/hooks/guard.sh", "bin/own.sh", "bin/line.sh", ".agents/skills/mail/check.sh"] {
         world.write(&format!("home/{script}"), "exit 0\n");

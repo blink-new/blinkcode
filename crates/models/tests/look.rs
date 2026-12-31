@@ -164,7 +164,16 @@ async fn a_wrong_key_and_a_missing_one_are_told_apart() {
     let wrong = host.look("/v1", true, None).await.unwrap_err();
     let missing = host.look("/v1", false, None).await.unwrap_err();
     assert_eq!((&wrong.kind, &missing.kind), (&Kind::WrongKey, &Kind::NeedsKey));
-    assert!(!wrong.message.contains(KEY) && wrong.message.contains("doesn't take this key"), "{wrong}");
+    assert!(!wrong.message.contains(KEY) && wrong.message.contains("rejected this key"), "{wrong}");
+}
+
+/// Google answers a wrong key with 400, as others answer a request that isn't whole.
+#[tokio::test]
+async fn a_wrong_key_is_known_by_its_words_where_the_number_says_something_else() {
+    let says = json!({"error": {"code": 400, "message": "Please pass a valid API key"}}).to_string();
+    let host = Host::start(vec![("GET /v1/models", 400, says)], None).await;
+    let wrong = host.look("/v1", true, None).await.unwrap_err();
+    assert!(wrong.kind == Kind::WrongKey && wrong.message.contains("rejected this key"), "{wrong}");
 }
 
 /// A list for everybody, and forms that want a key: it is the key, and not the address.
@@ -174,7 +183,7 @@ async fn a_list_for_everybody_says_nothing_about_the_key() {
     for typed in ["", "/v1"] {
         let host = Host::start_as(answers(), Some("bearer another"), true).await;
         let wrong = host.look(typed, true, None).await.unwrap_err();
-        assert!(wrong.kind == Kind::WrongKey && wrong.message.contains("doesn't take this key"), "{wrong}");
+        assert!(wrong.kind == Kind::WrongKey && wrong.message.contains("rejected this key"), "{wrong}");
         assert_eq!(host.look(typed, false, None).await.unwrap_err().kind, Kind::NeedsKey);
         // The right header for the key is found at the forms then.
         let host = Host::start_as(answers(), Some("x-api-key: sk-test"), true).await;
@@ -251,7 +260,7 @@ async fn a_server_that_speaks_another_form_than_was_said() {
     let host = Host::start(answers, None).await;
     let seen = host.look("/v1", false, Some(Format::Chat)).await.unwrap();
     assert_eq!(kinds(&seen), [Kind::OtherForm { speaks: vec![Format::Messages] }]);
-    assert_eq!(seen.notes[0].message, "It speaks Messages, and not Chat Completions.");
+    assert_eq!(seen.notes[0].message, "This server supports Messages instead of Chat Completions");
     assert!(host.look("/v1", false, Some(Format::Messages)).await.unwrap().notes.is_empty());
 }
 
@@ -313,10 +322,9 @@ async fn a_redirect_ends_the_look() {
 
 #[tokio::test]
 async fn nobody_there_and_no_such_name() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let trouble = look(&format!("localhost:{port}"), true, None).await.unwrap_err();
+    // Nobody is at port 9. One that was just closed can be given to the caller itself, who then reads its own
+    // request as the answer.
+    let trouble = look("localhost:9", true, None).await.unwrap_err();
     assert_eq!(trouble.kind, Kind::NobodyThere, "{trouble}");
     let trouble = look("https://nobody.invalid", true, None).await.unwrap_err();
     // The machine that runs this may have no network.

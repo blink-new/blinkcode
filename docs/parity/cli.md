@@ -8,7 +8,7 @@ How to read this list: [parity.md](../parity.md).
 |---|---|---|---|---|
 | F-0018 | Start a session in this folder by typing `blinkcode`, or in another one with `-C <folder>` | The prompt appears, and a file the agent writes lands in the folder that was named | core | CC-001 CX-008 OC-001 |
 | F-0019 | Give the first prompt on the command line: `blinkcode "fix the tests"` | The request holds that text without a key press, with invisible characters taken out | core | CC-002 CX-001 |
-| F-0020 | `--version` and `--help` answer at once, without network, sign-in or files | Both exit 0 in an empty home folder with the network cut off | core | CC-083 |
+| F-0020 | `--version`, `--help`, `help` and `help <command>` answer at once, without network, sign-in or files | Both exit 0 in an empty home folder with the network cut off | core | CC-083 |
 | F-0021 | A mistyped command names the one that was meant and starts nothing | `blinkcode udpate` names `update`, exits with the code for wrong usage and sends no request | common | CC-007 |
 | F-0022 | Complete commands and options in bash, zsh, fish and PowerShell with `blinkcode completion <shell>` | In a real zsh, `blinkcode upd` and Tab become `blinkcode update`, and each other shell loads its script without an error | common | CX-035 OC-006 |
 | F-0023 | Choose the model for one run with `--model`, without changing any settings file | With a different model in the flag, the variable and the settings, the request has the flag's, and the settings file is byte for byte the same | core | CC-033 CX-002 |

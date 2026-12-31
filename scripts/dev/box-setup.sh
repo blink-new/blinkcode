@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Prepares a fresh cloud Linux box for building and testing Blink Code.
-# Removes every login first: a tested agent must never find an account to act on.
+# NEVER FOR YOUR OWN COMPUTER: it removes every login first, because a tested agent must never find an account to act on.
 set -euo pipefail
+
+if [ ! -f /etc/throwaway-machine ]; then
+  echo "box-setup.sh deletes every login on the machine it runs on: ~/.ssh, ~/.aws, ~/.kube, ~/.config/gh, ~/.claude, ~/.codex, the cookies and passwords of all browsers, and more." >&2
+  echo "Nothing was changed, because this machine isn't marked as one to throw away; only for such a machine, mark it with: sudo touch /etc/throwaway-machine" >&2
+  exit 1
+fi
 
 pkill -f '[c]hrome' || true
 rm -rf ~/.config/gh ~/.git-credentials ~/.netrc ~/.npmrc ~/.aws ~/.azure ~/.kube ~/.docker \
   ~/.config/gcloud ~/.vercel ~/.local/share/com.vercel.cli ~/.config/com.vercel.cli ~/.config/blink \
   ~/.claude ~/.claude.json ~/.codex ~/.gemini ~/.config/opencode ~/.local/share/opencode \
   ~/.config/google-chrome ~/.config/chromium ~/.config/op ~/.ssh
+"$(dirname "$0")/no-browser-logins.sh"
 git config --global --unset-all credential.helper || true
 git config --global --remove-section 'credential.https://github.com' 2>/dev/null || true
 git config --global --remove-section 'credential.https://gist.github.com' 2>/dev/null || true
@@ -29,4 +36,5 @@ for tool in gh vercel npm; do
     echo "refusing: $tool is signed in for the tester user" >&2; exit 1
   fi
 done
+"$(dirname "$0")/no-browser-logins.sh" --look
 echo "ready: $(cargo --version), $(cargo nextest --version | head -1)"

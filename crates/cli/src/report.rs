@@ -45,7 +45,7 @@ fn report(arguments: &Arguments) -> Result<Exit, Failure> {
         out::note("Nothing was sent. `--save <file>` writes it to a file.");
         return Ok(Exit::Done);
     }
-    out::note("This is all of it. You can still change it on the page, and it is public once you send it.");
+    out::note("You can edit this report before submitting it. Once submitted, it's public.");
     if !out::ask("Open the page with this filled in? [y/N] ")? {
         out::note("Nothing was sent.");
         return Ok(Exit::Done);

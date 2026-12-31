@@ -69,7 +69,12 @@ mod tests {
 
     #[test]
     fn a_receipt_says_what_is_proved_and_what_is_not() {
-        let check = |command: &str, exit_code| Check { command: command.into(), exit_code, summary: None };
+        let check = |command: &str, exit_code| Check {
+            command: command.into(),
+            exit_code,
+            summary: None,
+            duration_ms: None,
+        };
         let receipt = Receipt {
             checks: vec![check("cargo test\n  --all", 0), check("cargo clippy\u{1b}[2J", 101)],
             unproved: vec!["The build is clean".into()],
@@ -77,7 +82,7 @@ mod tests {
             not_reviewed: None,
             files: FileCount { changed: 2, created: 1, lines_added: 5, ..FileCount::default() },
             usage: Usage { input: 100, cache_read: 84, ..Usage::default() },
-            cost: Some(Cost { usd: 0.1234, reported: true }),
+            cost: Some(Cost::reported(0.1234)),
         };
         assert_eq!(
             lines(&receipt),

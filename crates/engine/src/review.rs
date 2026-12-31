@@ -6,6 +6,7 @@ use std::sync::Arc;
 use blinkcode_protocol::{PermissionMode, TurnOutcome, report::Review};
 
 use crate::{
+    asides::WITHIN,
     crew::{AgentDefinition, Order, defang},
     host::AgentHost,
     lock,
@@ -41,8 +42,6 @@ pub struct ReviewOptions {
     pub when: ReviewWhen,
     /// The model that reviews. Absent, it is the one that did the work.
     pub model: Option<String>,
-    /// No fresh agent: the one that did the work looks at it once more. For measuring.
-    pub by_itself: bool,
 }
 
 /// What came of a review.
@@ -100,7 +99,7 @@ impl AgentHost {
             format!(
                 "A reviewer who has not seen how you worked compared the change with the task and says:\n\
                  <agent-report>\n{}\n</agent-report>\nCheck each point yourself. Repair what is right, and check \
-                 again that it works. For what is wrong, say why in one sentence. Then give your whole final \
+                 again that it works. For what is wrong, say why in one sentence. {WITHIN} Then give your whole final \
                  answer again.",
                 defang(done.words.trim())
             )
@@ -112,22 +111,6 @@ impl AgentHost {
 /// What a receipt says when a reviewer came to no end.
 pub(crate) fn nothing_found() -> String {
     format!("Nothing found in {STEPS} steps")
-}
-
-/// For the one who did the work, in place of a reviewer: all of the change at once, and what the
-/// checks said.
-pub(crate) fn look_again(change: &str, checks: &str) -> String {
-    let checks = if checks.is_empty() { "Nothing was run after the last change." } else { checks };
-    format!(
-        "Before your work counts, look at it once more, like somebody who hasn't seen how you worked. This is all \
-         that you changed, and what the checks said after it:\n<change>\n{}\n</change>\n<checks>\n{}\n</checks>\n\
-         Compare it with the task. Find what is really wrong: a part of the task that isn't done, an input or a state \
-         with which it fails, something that worked before and doesn't now. The checks passed without such a case, so \
-         they don't show it. Look at the code around it and try the cases you doubt. Repair what is wrong and check \
-         again. Then give your whole final answer again; when nothing was wrong, the same as before.",
-        defang(change),
-        defang(checks)
-    )
 }
 
 /// The agent that reviews: it reads and checks, and changes nothing.

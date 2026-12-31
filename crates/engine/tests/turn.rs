@@ -5,7 +5,7 @@ mod support;
 use blinkcode_api::{ModelError, ToolOutput};
 use blinkcode_engine::{Limits, ModelInfo};
 use blinkcode_protocol::{
-    Command, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, TurnOutcome,
+    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, TurnOutcome, Usage,
 };
 use support::*;
 
@@ -320,9 +320,49 @@ async fn the_money_limit_stops_before_it_is_crossed() {
 async fn the_token_limit_stops_the_run() {
     let again = |n: u32| call(&[("a", "Read", &format!("{{\"n\":{n}}}"))]);
     let mut stage = Stage::new((0..10).map(again)).with(FakeTool::echo("Read"));
-    stage.limits = Limits { tokens: Some(2_000), ..Limits::default() };
+    stage.limits = Limits { tokens: Some(5_000), ..Limits::default() };
     assert_eq!(outcome(&stage.play("go").await), TurnOutcome::BudgetLimit);
+    // Each uses 1,100. After two of them an answer worth its tokens has no room beside what is read.
     assert_eq!(stage.requests().len(), 2);
+}
+
+/// MODEL-257, F-0056: with three cents left a model that can write 8,000 tokens is asked for the 3,000 they pay
+/// for. When less than a useful answer is left, the end says why.
+#[tokio::test]
+async fn an_answer_is_never_longer_than_the_money_reaches() {
+    let read = call(&[("a", "Read", "{}")]).costs(0.015);
+    let mut stage = Stage::new([read, say("never")]).with(FakeTool::echo("Read"));
+    stage.info.price = Some(blinkcode_engine::Price { input: 0.0, cached_input: 0.0, output: 10.0 });
+    stage.limits = Limits { usd: Some(0.03), ..Limits::default() };
+    let events = stage.play("go").await;
+    let asked: Vec<_> = stage.requests().iter().map(|request| request.max_output_tokens).collect();
+    assert_eq!(asked, [Some(3_000)]);
+    assert_eq!(outcome(&events), TurnOutcome::BudgetLimit);
+    let said = |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("limit of $0.03 is reached"));
+    assert_eq!(count(&events, said), 1);
+
+    let mut stage = Stage::new([say("hi")]);
+    stage.limits = Limits { usd: Some(100.0), ..Limits::default() };
+    stage.play("go").await;
+    assert_eq!(stage.requests()[0].max_output_tokens, Some(8_000), "far from the limit nothing is shorter");
+}
+
+/// What the last answer showed to be in the cache counts as cached, and nothing else does.
+#[tokio::test]
+async fn reading_counts_in_full_until_an_answer_shows_the_cache() {
+    let read = |n: u32, cache_read: u64| {
+        let usage = Usage { input: 20_000, cache_read, output: 100, ..Usage::default() };
+        let cost = Some(Cost::reported(0.01));
+        call(&[("a", "Read", &format!("{{\"n\":{n}}}"))]).with_usage(usage, cost)
+    };
+    // 20,000 tokens cost two cents uncached and a fifth of a cent cached; the answer at least one.
+    for (cache_read, calls) in [(0, 1), (19_000, 2)] {
+        let mut stage = Stage::new([read(1, cache_read), read(2, cache_read), say("never")]);
+        stage = stage.with(FakeTool::echo("Read"));
+        stage.limits = Limits { usd: Some(0.032), ..Limits::default() };
+        assert_eq!(outcome(&stage.play("go").await), TurnOutcome::BudgetLimit);
+        assert_eq!(stage.requests().len(), calls, "{cache_read}");
+    }
 }
 
 /// MODEL-267

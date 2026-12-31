@@ -139,6 +139,9 @@ pub enum EventBody {
     /// A goal was set, or one more round of it has ended.
     Goal {
         goal: Goal,
+        /// The person has just set it. Undo goes back to here, and never to one of its rounds.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        begins: bool,
     },
     /// The work on it doesn't go on by itself.
     GoalEnded {
@@ -198,6 +201,9 @@ pub enum EventBody {
         /// What the model gets to read, cut like the output of its own commands.
         output: String,
         duration_ms: u64,
+        /// For the screen only, as in `ToolFinished`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<Value>,
     },
     /// What of the call before this was there because of a skill or a server.
     Carried {
@@ -211,6 +217,7 @@ pub enum EventBody {
     /// far is void: the next one starts from the beginning.
     Retrying {
         attempt: u32,
+        /// 0 while the computer has no network: that counts as no attempt.
         max_attempts: u32,
         delay_ms: u64,
         reason: String,
@@ -293,6 +300,9 @@ pub enum EventBody {
         /// It was at work when the session ended, and nobody has read that yet.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cut_off: bool,
+        /// Somebody stopped it. That it isn't done is no mistake then.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     /// A step of the swarm. [`Swarm`](crate::Swarm) is made from them.
     Swarm(SwarmStep),
@@ -518,7 +528,12 @@ mod tests {
     #[test]
     fn a_receipt_survives_the_session_file() {
         let receipt = Receipt {
-            checks: vec![Check { command: "make test".into(), exit_code: 0, summary: None }],
+            checks: vec![Check {
+                command: "make test".into(),
+                exit_code: 0,
+                summary: None,
+                duration_ms: None,
+            }],
             unproved: vec!["the Windows build".into()],
             ..Receipt::default()
         };

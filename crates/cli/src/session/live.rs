@@ -11,7 +11,7 @@ use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::PermissionMode;
 
 use super::Note;
-use crate::out;
+use crate::{out, servers::Offer};
 
 /// Shared by all that ask what holds in a session.
 pub struct Live {
@@ -20,25 +20,48 @@ pub struct Live {
     state: Mutex<State>,
 }
 
+/// What the very first start names in the place of a number: what other programs have for us.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Headline {
+    pub what: String,
+    /// Where to go.
+    pub place: &'static str,
+}
+
+impl Headline {
+    /// Programs whose settings can be imported, and the servers of all.
+    pub fn new(settings: &[&'static str], servers: Option<&Offer>) -> Option<Self> {
+        let mut tools = servers.map(|offer| offer.tools.clone()).unwrap_or_default();
+        tools.extend(settings.iter().filter(|tool| !servers.is_some_and(|offer| offer.tools.contains(tool))));
+        let what = match (settings, servers) {
+            ([], None) => return None,
+            ([], Some(offer)) => offer.counted(),
+            (_, None) => "settings".to_owned(),
+            (_, Some(offer)) => format!("settings and {}", offer.counted()),
+        };
+        // It is one row, also in a window of 80 columns.
+        let from = match &tools[..] {
+            [one, _, _, ..] => format!("{one} and {} more", tools.len() - 1),
+            few => few.join(" and "),
+        };
+        let place = if settings.is_empty() { "/mcp" } else { "/doctor" };
+        Some(Self { what: format!("Found {what} from {from}"), place })
+    }
+}
+
 struct State {
     config: Arc<Config>,
     /// What the person should hear about, and has not yet.
     news: Vec<String>,
-    /// Notes about the person's own files and settings.
-    set_up: Vec<Waiting>,
-    /// The line that counts them was shown.
-    was_counted: bool,
-    /// The person has just saved a file, so they want to hear about it.
-    was_saved: bool,
+    headline: Option<Headline>,
+    /// Notes about the person's own files and settings, each once.
+    set_up: Vec<String>,
+    /// Without a screen nobody can ask for them, so they are news, too.
+    tells_all: bool,
     /// What waits for a yes and was told, with the sum of its content. A hook would say it at each call.
     asked: HashMap<String, String>,
     /// The company's rules can't be read any more. Nothing goes through unasked until they can.
     broken: Option<String>,
-}
-
-struct Waiting {
-    text: String,
-    is_counted: bool,
 }
 
 impl State {
@@ -52,17 +75,17 @@ impl State {
             let is_it = |note: &Note| out::short(&note.text) == text;
             before.iter().any(is_it) && !now.iter().any(is_it)
         };
-        self.set_up.retain(|note| !is_mended(&note.text));
+        self.set_up.retain(|note| !is_mended(note));
         now.into_iter().filter(|note| !before.contains(note)).for_each(|note| self.take(note));
-        self.was_saved = true;
     }
 
     fn take(&mut self, note: Note) {
         let text = out::short(&note.text);
         if note.speaks_up {
             self.news.push(text);
-        } else if !self.set_up.iter().any(|known| known.text == text) {
-            self.set_up.push(Waiting { text, is_counted: false });
+        } else if !self.set_up.contains(&text) {
+            self.news.extend(self.tells_all.then(|| text.clone()));
+            self.set_up.push(text);
         }
     }
 }
@@ -72,9 +95,9 @@ impl Live {
         let state = State {
             config: Arc::new(config),
             news: Vec::new(),
+            headline: None,
             set_up: Vec::new(),
-            was_counted: false,
-            was_saved: false,
+            tells_all: !has_screen,
             asked: HashMap::new(),
             broken: None,
         };
@@ -144,14 +167,11 @@ impl Live {
     /// Something of the project changed, so it is off until the person says yes. Told once for each
     /// change: `sum` is another one then.
     pub fn waits_for_a_yes(&self, thing: String, sum: String, what: &str) {
-        let how = if self.has_screen {
-            "/trust shows it and asks you"
-        } else {
-            "Look at it, and start again with --trust"
-        };
+        let how =
+            if self.has_screen { "Review it with /trust" } else { "Review it and restart with --trust" };
         let mut state = self.state();
         if state.asked.insert(thing, sum.clone()) != Some(sum) {
-            state.news.push(out::short(&format!("{what} is new or changed, so it is off. {how}.")));
+            state.news.push(out::short(&format!("{what} is new or changed, so it's off. {how}.")));
         }
     }
 
@@ -173,35 +193,29 @@ impl Live {
         self.has_screen
     }
 
-    /// What came in since the last time. On a screen the notes about the set-up are one line, once
-    /// in a session and again when the person has saved a file that brings new ones.
+    /// What came in since the last time. On a screen the notes about the set-up aren't among it: the
+    /// start page says how many there are.
     pub fn news(&self) -> Vec<String> {
-        let mut state = self.state();
-        let mut news = std::mem::take(&mut state.news);
-        let was_saved = std::mem::take(&mut state.was_saved);
-        if self.has_screen && state.was_counted && !was_saved {
-            return news;
-        }
-        let new: Vec<_> = state.set_up.iter_mut().filter(|note| !note.is_counted).collect();
-        let count = new.len();
-        let texts = new.into_iter().map(|note| {
-            note.is_counted = true;
-            note.text.clone()
-        });
-        let texts: Vec<String> = texts.collect();
-        if !self.has_screen {
-            news.extend(texts);
-        } else if count > 0 {
-            state.was_counted = true;
-            let notes = if count == 1 { "note" } else { "notes" };
-            news.push(format!("{count} {notes} about your set-up · /doctor"));
-        }
-        news
+        std::mem::take(&mut self.state().news)
     }
 
     /// Every note about the set-up, for somebody who asks.
     pub fn set_up(&self) -> Vec<String> {
-        self.state().set_up.iter().map(|note| note.text.clone()).collect()
+        self.state().set_up.clone()
+    }
+
+    /// The very first start names this in the place of their number.
+    pub fn begin_with(&self, headline: Headline) {
+        self.state().headline = Some(headline);
+    }
+
+    pub fn take_headline(&self) -> Option<Headline> {
+        self.state().headline.take()
+    }
+
+    /// How many of them there are.
+    pub fn count_of_notes(&self) -> usize {
+        self.state().set_up.len()
     }
 }
 
@@ -239,7 +253,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn notes_about_the_set_up_are_one_line_and_come_again_only_after_a_change() {
+    fn the_first_start_names_what_others_have_in_one_row() {
+        let offer = |tools: &[&'static str]| Offer { count: 15, tools: tools.to_vec() };
+        let line = |settings: &[&'static str], servers: Option<Offer>| {
+            Headline::new(settings, servers.as_ref()).map(|line| format!("{} · {}", line.what, line.place))
+        };
+        assert_eq!(line(&[], None), None);
+        let servers = line(&[], Some(offer(&["Claude Code"]))).unwrap();
+        assert_eq!(servers, "Found 15 MCP servers from Claude Code · /mcp");
+        assert_eq!(line(&["Codex"], None).unwrap(), "Found settings from Codex · /doctor");
+        let all =
+            line(&["OpenCode", "Codex"], Some(offer(&["Claude Code", "Codex", "Cursor", "Gemini CLI"])));
+        assert_eq!(all.unwrap(), "Found settings and 15 MCP servers from Claude Code and 4 more · /doctor");
+    }
+
+    #[test]
+    fn notes_about_the_set_up_wait_until_somebody_asks() {
         let folder = tempfile::tempdir().unwrap();
         let at = |name: &str| folder.path().join(name);
         for name in ["config", "data", "home", "project"] {
@@ -252,22 +281,23 @@ mod tests {
             home: Some(at("home")),
             managed: Vec::new(),
         };
-        let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap(), true);
+        let config = Config::load(Options::new(paths, at("project"))).unwrap();
+        let to_nobody = Live::new(config.clone(), false);
+        ["a", "a"].iter().for_each(|text| to_nobody.take(Note { text: (*text).into(), speaks_up: false }));
+        assert!(to_nobody.news() == ["a"] && to_nobody.news().is_empty(), "each once");
+        let live = Live::new(config, true);
         let one = |text: &str| assert!(live.keeps(text));
-        assert!(live.news().is_empty());
         one("a");
         one("a");
         one("b");
         live.tell("This is off.".into());
-        assert_eq!(live.news(), ["This is off.", "2 notes about your set-up · /doctor"]);
-        one("c");
-        assert!(live.news().is_empty(), "once is enough");
-        assert_eq!(live.set_up(), ["a", "b", "c"]);
+        assert_eq!(live.news(), ["This is off."]);
+        assert_eq!((live.count_of_notes(), live.set_up()), (2, vec!["a".to_owned(), "b".to_owned()]));
 
         let ask = |sum: &str| live.waits_for_a_yes("hook a".into(), sum.into(), "a.sh");
         ask("1");
         ask("1");
-        assert_eq!(live.news(), ["a.sh is new or changed, so it is off. /trust shows it and asks you."]);
+        assert_eq!(live.news(), ["a.sh is new or changed, so it's off. Review it with /trust."]);
         ask("2");
         assert_eq!(live.news().len(), 1, "it changed again before the yes");
         live.waits_no_more("hook a");
@@ -277,11 +307,10 @@ mod tests {
         let file = at("config/settings.json");
         std::fs::write(&file, r#"{"modle": "x"}"#).unwrap();
         live.now();
-        assert_eq!(live.news(), ["2 notes about your set-up · /doctor"], "c was never counted");
-        assert!(live.set_up()[3].contains("Did you mean `model`?"));
+        assert!(live.news().is_empty() && live.set_up()[2].contains("Did you mean `model`?"));
         std::fs::write(&file, "{ }").unwrap();
         live.now();
-        assert_eq!((live.news().len(), live.set_up().len()), (0, 3), "it is mended");
+        assert_eq!((live.news().len(), live.set_up().len()), (0, 2), "it is mended");
         std::fs::write(&file, r#"{"permissions": {"dny": 1}, "sandbox": {"what": 1}}"#).unwrap();
         live.now();
         assert!(live.news().iter().any(|text| text.contains("`what` isn't a setting")), "it speaks up");

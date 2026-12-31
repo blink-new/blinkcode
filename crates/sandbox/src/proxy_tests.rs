@@ -129,12 +129,13 @@ async fn only_allowed_hosts_can_be_reached() {
     assert_eq!(ask("--proxytunnel http://allowed.test/").await, (0, "hello from allowed.test\n".into()));
     assert_eq!(session.runner.take_refused_hosts(), [""; 0]);
 
+    let refusal = "The sandbox doesn't allow refused.test. Ask the person to allow this domain.";
     let (_, said) = ask("http://refused.test/").await;
-    assert!(said.contains("doesn't allow refused.test"), "{said}");
+    assert!(said.contains(refusal), "{said}");
     let (code, said) = ask("--proxytunnel http://refused.test/").await;
     assert!(code != 0 && said.contains("403"), "{said}");
     let (_, said) = ask("-L http://allowed.test/on").await;
-    assert!(said.contains("doesn't allow refused.test"), "{said}");
+    assert!(said.contains(refusal), "{said}");
     // The name in the address counts, not the one in a header.
     let (_, said) = ask("-H 'Host: refused.test' http://allowed.test/").await;
     assert_eq!(said, "hello from allowed.test\n");
@@ -571,7 +572,10 @@ async fn a_star_opens_nothing_inside_a_company() {
     let ask = async |host: &str| session.run(&format!("{CURL} http://{host}/"), Some(true)).await;
     for host in ["intranet", "git.corp", "db.internal"] {
         let (_, said) = ask(host).await;
-        assert!(said.contains("not a name of the internet"), "{host}: {said}");
+        let refusal = format!(
+            "`*` allows only public domains, and {host} isn't one. Ask the person to allow this domain."
+        );
+        assert!(said.contains(&refusal), "{host}: {said}");
     }
     assert_eq!(*heard.lock().unwrap(), [""; 0]);
     assert_eq!(session.runner.take_refused_hosts(), ["db.internal", "git.corp", "intranet"]);
@@ -730,7 +734,8 @@ async fn a_command_with_hosts_of_its_own_reaches_those_and_no_others() {
         (&[], "allowed.test"),
     ] {
         let (reached, said) = reaches(only, host).await;
-        assert!(!reached && said.contains("not one of the hosts that this command may reach"), "{said}");
+        assert!(!reached && said.contains("This command isn't allowed to connect to"), "{said}");
+        assert!(!said.contains("Ask the person to allow this domain"), "{said}");
     }
     assert!(reaches(&["*.allowed.test"], "below.allowed.test").await.0);
     assert_eq!(session.runner.take_refused_hosts(), [""; 0], "a yes for the session would change nothing");

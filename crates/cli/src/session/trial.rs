@@ -71,7 +71,7 @@ impl Trial {
         let runner = self.runner();
         let look = async move {
             let why = tokio::task::spawn_blocking(move || runner.why_unconfined()).await.ok()??;
-            Some(format!("{why} You are asked about edits too from now on."))
+            Some(format!("{why} Edits now need approval too."))
         };
         self.worked.then(|| Box::pin(look) as SecondLook)
     }

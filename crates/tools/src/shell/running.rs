@@ -22,7 +22,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{
     clean::{Cleaner, Found},
-    output::Output,
+    output::{Gap, Output},
 };
 use crate::tool::{floor, lock};
 
@@ -210,17 +210,22 @@ impl Running {
         self.heard.subscribe()
     }
 
-    /// The whole output so far, limited.
-    pub fn text(&self) -> String {
-        let mut text = lock(&self.output).text();
+    /// The whole output so far, limited, and what is missing in it.
+    pub fn text(&self) -> (String, Option<Gap>) {
+        let (mut text, gap) = lock(&self.output).text();
         text.push_str(&lock(&self.facts).open_line);
-        text
+        (text, gap)
     }
 
     pub fn file(&self) -> Option<PathBuf> {
         let mut output = lock(&self.output);
         output.flush();
         output.file().map(Path::to_owned)
+    }
+
+    /// How many bytes that file has, and whether they are all there were.
+    pub fn saved(&self) -> (u64, bool) {
+        lock(&self.output).saved()
     }
 
     /// What came since the last call, and whether its start is missing.
@@ -522,7 +527,7 @@ impl Driver {
         if let Some(command) = &mut self.command
             && let Err(error) = command.stop(GRACE).await
         {
-            lock(&self.running.output).line(&format!("[could not be stopped: {error}]"));
+            lock(&self.running.output).line(&format!("[couldn't stop the command: {error}]"));
         }
     }
 

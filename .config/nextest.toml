@@ -1,3 +1,12 @@
+# There is one clipboard on a Mac for everybody, so the tests that read and write it take turns.
+[test-groups]
+clipboard = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(the_clipboard_of_a_mac_is_read_as_it_is) | test(the_clipboard_is_out_of_reach)'
+platform = 'cfg(target_os = "macos")'
+test-group = 'clipboard'
+
 # The merge queue tests with this profile, and only the queue: one shaky test there costs everybody
 # behind it a round. A pull request still fails with it, so that somebody repairs it.
 [profile.queue]

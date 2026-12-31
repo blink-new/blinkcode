@@ -21,20 +21,20 @@ pub(crate) struct OAuthHttp {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Refused {
-    #[error("{0} is not https")]
+    #[error("{0} doesn't use HTTPS")]
     NotHttps(String),
     #[error(
-        "{0} is an address inside a private network. If your company's sign-in is there, set \
-         `oauth.allowPrivateAddresses` for this server"
+        "{0} is inside a private network. If your company's sign-in is there, set \
+         `oauth.allowPrivateAddresses` for this server."
     )]
     Private(String),
-    #[error("it wants to send us on to {0}, which is another server")]
+    #[error("Sign-in tried to redirect to another server ({0})")]
     OtherHost(String),
-    #[error("it sends us in circles")]
+    #[error("Sign-in redirects in a loop")]
     Circles,
-    #[error("its answer is too large")]
+    #[error("The sign-in response is too large")]
     TooLarge,
-    #[error("it did not answer within {} s", TIMEOUT.as_secs())]
+    #[error("No response after {} s", TIMEOUT.as_secs())]
     Late,
     #[error("{0}")]
     Net(String),

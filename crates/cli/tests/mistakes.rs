@@ -8,7 +8,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::*;
 
@@ -166,7 +166,7 @@ async fn the_screen_goes_on_after_a_mistake_in_an_agent() {
     stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": "a.txt"}))]));
     stage.model.push(Reply::text("The agent broke off."));
     let terminal = person::open(&stage, &[], &[("BLINKCODE_BREAK", "check@a1")]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     person::say(&terminal, "read it");
     terminal.wait_for("The agent broke off.").unwrap();
     terminal.wait_for("a mistake in Blink Code").unwrap();

@@ -16,10 +16,10 @@ use crate::{account::Failure, exit::Exit, out};
 
 #[derive(clap::Args)]
 pub struct Arguments {
-    /// The folder of the project. Without one it is the folder you are in. It may be gone already
+    /// Choose the project folder, even if you've deleted it. Defaults to the current folder.
     #[arg(value_name = "FOLDER")]
     project: Option<PathBuf>,
-    /// Only show what would go
+    /// Preview what would be deleted
     #[arg(long)]
     dry_run: bool,
     /// Delete without asking
@@ -79,7 +79,7 @@ fn purge(arguments: &Arguments) -> Result<Exit, Failure> {
         let words = format!("Not everything was deleted.{trouble}\nThis is still there:{left}");
         return Err(Failure::new(words, Exit::Failed));
     }
-    out::line("Deleted, and looked again: nothing of it is left.");
+    out::line("Deleted. Checked again: none of the listed data is left.");
     Ok(Exit::Done)
 }
 
@@ -167,7 +167,7 @@ impl Saved {
         }
         let config = Config::load(Options::new(self.paths.clone(), &self.main))?;
         if config.trust().is_kept() {
-            list.push("Your yes to what the project may run".into());
+            list.push("Saved trust for this project".into());
         }
         Ok(list)
     }

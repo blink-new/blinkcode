@@ -217,6 +217,49 @@ pub(crate) fn find(lines: &[Line], project: &Project, plugin: Option<&Path>, fol
     out
 }
 
+/// The script a line starts with, when there is none. Only what can be told without running anything: a
+/// program named without a folder is somewhere in `PATH`.
+pub(crate) fn missing(
+    line: &Line,
+    project: &Project,
+    plugin: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    // No shell reads arguments, so nobody knows the home folder in them.
+    let home = home.filter(|_| line.args.is_none());
+    let names = home.map(|home| ("HOME".to_owned(), home.display().to_string())).into_iter().collect();
+    let mut finder = Finder { project, plugin, script: None, names, out: Runs::default() };
+    let folder = &project.cwd;
+    let words: Vec<Word> = match &line.args {
+        Some(args) => {
+            std::iter::once(&line.text).chain(args).map(|word| finder.expand(word, folder)).collect()
+        }
+        None => {
+            let first = finder.commands(&line.text, folder, 0, line.powershell).into_iter().next()?;
+            finder.unwrapped(first, line.powershell)
+        }
+    };
+    let program = plain_name(&words.first()?.text);
+    let is_given_one = SHELLS.contains(&program) || INTERPRETERS.contains(&program);
+    let script = words.get(usize::from(is_given_one)).filter(|word| !word.open)?;
+    let is_path = script.text.contains(['/', '\\'])
+        || is_given_one && !script.text.starts_with('-') && Path::new(&script.text).extension().is_some();
+    let path = match (script.text.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => folder.join(&script.text),
+    };
+    let is_gone = || path.metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    (is_path && !script.text.starts_with('-') && is_gone()).then_some(path)
+}
+
+/// `python` for `/usr/bin/python3.12`.
+fn plain_name(program: &str) -> &str {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
+    let plain = name.trim_end_matches(|letter: char| letter.is_ascii_digit() || letter == '.');
+    if plain.is_empty() { name } else { plain }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Word {
     text: String,
@@ -242,7 +285,7 @@ impl Finder<'_> {
     /// Reads a line, or a whole script, as a shell would.
     fn shell(&mut self, text: &str, folder: &Path, depth: usize, powershell: bool) {
         if depth > DEEPEST {
-            self.unclear("The scripts start each other too many times to follow.".into());
+            self.unclear("These scripts call each other too many times to check them all".into());
             return;
         }
         let mut folder = folder.to_owned();
@@ -252,7 +295,7 @@ impl Finder<'_> {
             if matches!(first.text.as_str(), "cd" | "pushd" | "Set-Location") {
                 match words.iter().skip(1).find(|word| !word.text.starts_with('-')) {
                     Some(to) if !to.open => folder = normal(&folder.join(&to.text)),
-                    _ => self.unclear("It changes to a folder that is known only when it runs.".into()),
+                    _ => self.unclear("The destination folder isn't known until the command runs".into()),
                 }
                 continue;
             }
@@ -486,13 +529,13 @@ impl Finder<'_> {
     fn program(&mut self, words: &[Word], folder: &Path, depth: usize) {
         let Some(first) = words.first() else { return };
         if first.open {
-            self.unclear(format!("The program `{}…` is known only when it runs.", clean(&first.text)));
+            self.unclear(format!(
+                "The full program name `{}…` isn't known until the command runs",
+                clean(&first.text)
+            ));
             return;
         }
-        let name = first.text.rsplit(['/', '\\']).next().unwrap_or_default();
-        let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
-        let plain = name.trim_end_matches(|letter: char| letter.is_ascii_digit() || letter == '.');
-        let plain = if plain.is_empty() { name } else { plain };
+        let plain = plain_name(&first.text);
         if first.text.contains(['/', '\\']) {
             self.file(&folder.join(&first.text), folder, depth);
         }
@@ -526,7 +569,7 @@ impl Finder<'_> {
             {
                 self.file(&folder.join(&pair[1].text), folder, depth);
             }
-            self.unclear(format!("`{plain}` can run any code of the project or of its packages."));
+            self.unclear(format!("`{plain}` can run any code from this project or its packages"));
         }
     }
 
@@ -542,7 +585,7 @@ impl Finder<'_> {
         if let Some(at) = args.iter().position(inline) {
             let rest = if name == "eval" { args } else { &args[at + 1..] };
             if rest.iter().any(|arg| arg.open) {
-                self.unclear("Part of what the shell gets is known only when it runs.".into());
+                self.unclear("Some shell input isn't known until the command runs".into());
             }
             let text = rest.iter().map(|arg| arg.text.as_str());
             let text = if matches!(name, "cmd" | "eval") || powershell {
@@ -556,11 +599,11 @@ impl Finder<'_> {
         let option = |arg: &&Word| !arg.text.starts_with('-') && !arg.text.starts_with('+');
         match args.iter().find(option) {
             Some(script) if script.open => {
-                self.unclear("Which script it runs is known only when it runs.".into())
+                self.unclear("The script name isn't known until the command runs".into())
             }
             Some(script) => self.file(&folder.join(&script.text), folder, depth),
             None if !args.is_empty() || matches!(name, "sh" | "bash" | "zsh") => {
-                self.unclear("The shell runs what it is given on its input.".into());
+                self.unclear("The shell runs commands from standard input".into());
             }
             None => {}
         }
@@ -575,7 +618,7 @@ impl Finder<'_> {
             if name == "python" && text == "-m" {
                 match next {
                     Some(module) if !module.open => self.python_module(&module.text, folder, depth),
-                    _ => self.unclear("Which module it runs is known only when it runs.".into()),
+                    _ => self.unclear("The module name isn't known until the command runs".into()),
                 }
                 return;
             }
@@ -614,13 +657,13 @@ impl Finder<'_> {
                     ["deno.json", "deno.jsonc"]
                         .iter()
                         .for_each(|file| self.file(&folder.join(file), folder, depth));
-                    self.unclear("`deno task` runs what the project's deno.json names.".into());
+                    self.unclear("`deno task` runs tasks defined in the project's deno.json".into());
                     return;
                 }
                 continue;
             }
             if arg.open {
-                self.unclear("Which script it runs is known only when it runs.".into());
+                self.unclear("The script name isn't known until the command runs".into());
             } else {
                 self.file_or_import(text, folder, depth);
             }
@@ -635,7 +678,7 @@ impl Finder<'_> {
         ours.iter().for_each(|file| self.file(file, folder, depth));
         if let Some((_, usual)) = RUNNERS.iter().find(|(known, _)| *known == module) {
             usual.iter().for_each(|file| self.file(&folder.join(file), folder, depth));
-            self.unclear(format!("`{module}` can run any code of the project or of its packages."));
+            self.unclear(format!("`{module}` can run any code from this project or its packages"));
         }
     }
 
@@ -662,15 +705,11 @@ impl Finder<'_> {
             "test" | "t" | "tst" => Some(Word { text: "test".into(), open: false }),
             "start" | "stop" | "restart" => words.first().cloned(),
             "exec" | "x" | "dlx" | "create" | "init" => {
-                self.unclear(format!(
-                    "`{name} {first}` runs a program of a package, which may come from the network."
-                ));
+                self.unclear(format!("`{name} {first}` runs a program from a package it may download"));
                 return true;
             }
             "install" | "i" | "ci" | "add" | "update" | "rebuild" => {
-                self.unclear(format!(
-                    "`{name} {first}` runs what the project's packages do when they are installed."
-                ));
+                self.unclear(format!("`{name} {first}` runs install scripts from the project's packages"));
                 None
             }
             // `bun x.ts` runs a file; `yarn lint` runs a script.
@@ -689,7 +728,7 @@ impl Finder<'_> {
         self.take(&package);
         let Some(script) = script else { return true };
         if script.open {
-            self.unclear("Which script of package.json it runs is known only when it runs.".into());
+            self.unclear("The script name in package.json isn't known until the command runs".into());
             return true;
         }
         let text = files::read(&package, SEARCHED)
@@ -706,12 +745,12 @@ impl Finder<'_> {
                 self.shell(line, &place, depth + 1, false);
                 let program = line.split_whitespace().next().unwrap_or_default();
                 if place.join("node_modules/.bin").join(program).exists() {
-                    self.unclear(format!("`{}` comes from the project's packages.", clean(program)));
+                    self.unclear(format!("`{}` comes from the project's packages", clean(program)));
                 }
             }
         }
         if !found {
-            self.unclear(format!("package.json has no script `{}`.", clean(&script.text)));
+            self.unclear(format!("package.json has no script named `{}`", clean(&script.text)));
         }
         true
     }
@@ -798,7 +837,7 @@ impl Finder<'_> {
     /// Takes a file, and reads it for what it starts in turn.
     fn file(&mut self, path: &Path, folder: &Path, depth: usize) {
         if self.out.files.len() >= MOST_FILES || depth > DEEPEST {
-            self.unclear("It starts more files than can be followed.".into());
+            self.unclear("This command runs more files than Blink Code can check".into());
             return;
         }
         if !self.take(path) {
@@ -809,7 +848,7 @@ impl Finder<'_> {
         if inside.iter().any(|part| is_dependency(&part.to_string_lossy())) {
             let name = clean(&inside.display().to_string());
             self.unclear(format!(
-                "{name} belongs to the project's packages. Their other files are not checked."
+                "{name} comes from the project's packages. Blink Code doesn't check the other files in those packages."
             ));
             return;
         }
@@ -982,6 +1021,48 @@ mod tests {
             path.strip_prefix(&folder.project.root).unwrap().to_string_lossy().replace('\\', "/")
         };
         (runs.files.iter().map(name).collect(), runs.unclear.len())
+    }
+
+    /// Said only when it is sure, because it is read as a mistake of the person.
+    #[test]
+    fn a_script_that_is_not_there_is_named() {
+        let folder = project(&[("x.sh", "echo"), ("home/a b.sh", "echo")]);
+        let root = &folder.project.root;
+        let of = |line: Line| missing(&line, &folder.project, None, Some(&root.join("home")));
+        let line = |text: &str| Line { text: text.into(), ..Line::default() };
+        for (text, gone) in [
+            ("$HOME/gone.sh", "home/gone.sh"),
+            ("~/gone.sh --fast", "home/gone.sh"),
+            ("\"$CLAUDE_PROJECT_DIR\"/dir/gone.sh", "dir/gone.sh"),
+            ("bash gone.sh", "gone.sh"),
+            ("A=1 timeout 5 python3 ./gone.py x.sh", "gone.py"),
+        ] {
+            let gone = gone.split('/').fold(root.clone(), |at, part| at.join(part));
+            assert_eq!(of(line(text)).map(|path| normal(&path)), Some(normal(&gone)), "{text}");
+        }
+        for text in [
+            "./x.sh gone.sh",
+            "\"$HOME/a b.sh\"",
+            "bash x.sh",
+            "gone.sh",
+            "say done",
+            "$WHERE/gone.sh",
+            "bash -c './gone.sh'",
+            "bun run gone",
+            "python3 -m gone.main",
+            "[ -x ./gone.sh ] && ./gone.sh",
+            "cd gone && ./x.sh",
+            "",
+        ] {
+            assert_eq!(of(line(text)), None, "{text}");
+        }
+        let args = |text: &str, args: &[&str]| Line {
+            args: Some(args.iter().map(|arg| (*arg).to_owned()).collect()),
+            ..line(text)
+        };
+        assert_eq!(of(args("${CLAUDE_PROJECT_DIR}/x.sh", &["gone.sh"])), None);
+        assert!(of(args("node", &["${CLAUDE_PROJECT_DIR}/gone.js"])).is_some());
+        assert_eq!(of(args("node", &["${HOME}/gone.js"])), None, "nobody fills that in");
     }
 
     /// The forms in which a line names a file of the project.

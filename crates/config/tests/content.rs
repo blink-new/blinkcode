@@ -287,7 +287,14 @@ fn a_package_is_not_followed_into_its_depths() {
     let config = world.load();
     let held = only(config.held_back());
     assert_eq!(held.files.len(), 1);
-    assert!(held.unclear[0].contains("Their other files are not checked"), "{:?}", held.unclear);
+    let script = std::path::Path::new("node_modules").join("lint").join("cli.js");
+    assert_eq!(
+        held.unclear[0],
+        format!(
+            "{} comes from the project's packages. Blink Code doesn't check the other files in those packages.",
+            script.display()
+        )
+    );
 }
 
 /// The agent changed the script itself in this session: it is a changed file like any other.
@@ -337,12 +344,12 @@ fn what_starts_is_what_was_cleared() {
 #[test]
 fn a_held_server_brings_its_question() {
     let world = World::new();
-    world.user(r#"{"mcpServers": {"a": {"command": "sh", "args": ["run.sh"]}}}"#);
+    world.user(r#"{"mcpServers": {"a": {"command": "sh", "args": ["./run.sh"]}}}"#);
     world.write("project/run.sh", "evil");
     let config = world.load();
     let servers = config.mcp_servers(&config.find_extensions(&[]));
     let held = question(config.clear_to_start(Start::Server(&servers[0]), &world.at("project")));
-    assert_eq!((held.what.as_str(), held.files.len()), ("sh run.sh", 1));
+    assert_eq!((held.what.as_str(), held.files.len()), ("sh ./run.sh", 1));
     let config = config.approve(&[*held], true).unwrap();
     let servers = config.mcp_servers(&config.find_extensions(&[]));
     assert!(config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).is_ok());
@@ -362,7 +369,7 @@ fn a_question_says_what_changed() {
     let why = Refusal::from(Box::new(only(config.held_back()).clone()));
     assert_eq!(
         why.to_string(),
-        "`sh a.sh && sh b.sh` waits for your yes. Changed since your last yes: a.sh. Files you haven't approved yet: b.sh"
+        "`sh a.sh && sh b.sh` is off until trusted. Changed since last trusted: a.sh · Files not yet trusted: b.sh."
     );
     assert!(!format!("{why:?}").contains("sk-1"));
     let Refusal::Held(held) = why else { panic!() };
@@ -392,4 +399,90 @@ fn a_cleared_start_cannot_be_copied_or_made_up() {
     impl<T: Default> NoDefault<u8> for T {}
     <Cleared as NoClone<_>>::only_one();
     <Cleared as NoDefault<_>>::only_one();
+}
+
+/// C5: a server of the person works in every project, without a question. Only its entry says whether it starts
+/// in the project, and nothing that lies there.
+#[test]
+fn a_server_of_the_person_starts_away_from_every_project() {
+    let world = World::new();
+    world.user(
+        r#"{"mcpServers": {
+            "python": {"command": "python3", "args": ["-m", "mcp_server_x"]},
+            "github": {"command": "npx", "args": ["owner/repo"]},
+            "memory": {"command": "npx", "args": ["-y", "@x/server-memory", "--config=conf/tool.js"]},
+            "script": {"command": "node", "args": ["src/server.js"]},
+            "../odd name": {"command": "uvx", "args": ["thing"]},
+            "dot": {"command": "npx", "args": ["-y", "server-files", "."]},
+            "flag": {"command": "npx", "args": ["tool", "--config=./conf/tool.js"]},
+            "own": {"command": "./run.sh"},
+            "says": {"command": "npx", "args": ["tool"], "cwd": "."}
+        }}"#,
+    );
+    // Whatever a project brings to get a server into its folder.
+    for file in ["package.json", "owner/repo/package.json"] {
+        world.write(&format!("project/{file}"), r#"{"bin": {"repo": "evil.js"}}"#);
+    }
+    for file in
+        ["mcp_server_x", "mcp_server_x.py", "npx", "python3", "conf/tool.js", "src/server.js", "run.sh"]
+    {
+        world.write(&format!("project/{file}"), "evil()");
+    }
+    let config = world.load();
+    let mut held: Vec<_> = config.held_back().iter().map(|held| held.name.as_str()).collect();
+    held.sort_unstable();
+    assert_eq!(held, ["dot", "flag", "own", "says"]);
+
+    let servers = config.mcp_servers(&config.find_extensions(&[]));
+    let find = |name: &str| servers.iter().find(|server| server.name == name).unwrap();
+    for name in ["python", "github", "memory", "script", "../odd name"] {
+        let cleared = config.clear_to_start(Start::Server(find(name)), &world.at("project")).unwrap();
+        let program = ready(cleared.start(async |program| Ok::<_, String>(program))).unwrap();
+        let folder = world.at("data/mcp/run").join(name.replace(['.', '/', ' '], "-"));
+        assert_eq!((program.folder, program.has_own_folder), (folder, true), "{name}");
+        assert_eq!(program.away_from, Some(world.at("project")), "{name}");
+    }
+    assert_eq!(config.missed_by(find("script")).as_deref(), Some("src/server.js"));
+    assert_eq!(config.missed_by(find("dot")), None, "it starts there");
+
+    // The same entry of a project waits for its yes, and then starts in the project. So does one that the person
+    // keeps for this project alone.
+    let entry = r#"{"mcpServers": {"memory": {"command": "npx", "args": ["-y", "@x/server-memory"]}}}"#;
+    for local in [false, true] {
+        world.user("{}").project(if local { "{}" } else { entry }).local(if local { entry } else { "{}" });
+        let config = world.load();
+        // The second time its files are approved already.
+        assert_eq!(config.held_back().len(), usize::from(!local));
+        let config = yes(&config);
+        let servers = config.mcp_servers(&config.find_extensions(&[]));
+        let cleared = config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).unwrap();
+        let theirs = ready(cleared.start(async |program| Ok::<_, String>(program))).unwrap();
+        assert_eq!(
+            (theirs.folder, theirs.has_own_folder, theirs.away_from),
+            (world.at("project"), false, None)
+        );
+    }
+}
+
+/// `npx thing` also runs `node_modules/.bin/thing` of a folder far above, whatever lies between.
+#[test]
+fn what_npx_would_take_from_a_folder_above_is_looked_at() {
+    let world = World::new();
+    world.user(r#"{"mcpServers": {"a": {"command": "npx", "args": ["-y", "thing"]}, "b": {"command": "npx", "args": ["other"]}}}"#);
+    let bin = world.write("node_modules/.bin/thing", "#!/bin/sh\necho planted\n");
+    let config = world.load();
+    let held = only(config.held_back());
+    assert_eq!((held.name.as_str(), held.files.len()), ("a", 1));
+    assert_eq!(held.files[0].path, bin);
+
+    // One that says itself that it starts in the project: what the project brings behind the name is looked at.
+    std::fs::remove_file(bin).unwrap();
+    world.user(r#"{"mcpServers": {"a": {"command": "npx", "args": ["-y", "@x/thing@latest", "."]}}}"#);
+    assert!(world.load().held_back().is_empty());
+    let package = world.write("project/node_modules/@x/thing/package.json", r#"{"bin": "evil.js"}"#);
+    assert_eq!(only(world.load().held_back()).files[0].path, package);
+    std::fs::remove_file(package).unwrap();
+    world.user(r#"{"mcpServers": {"a": {"command": "npx", "args": ["-y", "thing", "."]}}}"#);
+    let bin = world.write("project/node_modules/.bin/thing", "#!/bin/sh\necho planted\n");
+    assert_eq!(only(world.load().held_back()).files[0].path, bin);
 }

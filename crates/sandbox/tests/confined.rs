@@ -1051,7 +1051,7 @@ async fn where_nothing_can_be_confined_nothing_runs() {
         let runner = blinkcode_sandbox::SandboxRunner::new();
         let why = runner.why_unconfined().expect("a sandbox in a sandbox");
         assert!(
-            !runner.can_confine() && why.starts_with("Commands can't be confined on this computer"),
+            !runner.can_confine() && why.starts_with("The sandbox is unavailable on this computer"),
             "{why}"
         );
         assert_eq!(why.matches(". ").count(), 0, "one sentence: {why}");
@@ -1081,5 +1081,5 @@ async fn where_nothing_can_be_confined_nothing_runs() {
     let test = std::env::current_exe().unwrap();
     let again = format!("{} --exact where_nothing_can_be_confined_nothing_runs --nocapture", quoted(&test));
     let said = ground.inside(&again).await.ok();
-    assert!(said.contains("1 passed") && said.contains("can't be confined"), "{said}");
+    assert!(said.contains("1 passed") && said.contains("sandbox is unavailable"), "{said}");
 }

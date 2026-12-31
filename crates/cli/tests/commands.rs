@@ -3,6 +3,8 @@
 
 use std::process::{Command, Output};
 
+use blinkcode_testkit::{Terminal, TerminalOptions};
+
 /// Nothing is inherited, so a test never finds a real home or a real login.
 fn blinkcode(arguments: &[&str]) -> Output {
     let home = tempfile::tempdir().unwrap();
@@ -44,4 +46,36 @@ fn help_names_the_program() {
     let output = blinkcode(&["--help"]);
     assert!(output.status.success());
     assert!(text(&output.stdout).contains("Usage: blinkcode"), "{}", text(&output.stdout));
+    let help = text(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("Stop this run before it costs more than this, including subagents"), "{help}");
+    assert!(help.contains("Stop this run after this many tokens, input and output together"), "{help}");
+}
+
+/// 2N11: `-h` is one screen in the usual window, and the terminal breaks no word, however narrow it is.
+#[test]
+fn the_short_help_is_one_screen_and_breaks_no_word() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().display().to_string();
+    for (cols, rows) in [(80, 24), (60, 40)] {
+        let mut terminal = Terminal::start(TerminalOptions {
+            program: env!("CARGO_BIN_EXE_blinkcode").into(),
+            args: vec!["-h".into()],
+            cwd: home.path().into(),
+            env: ["HOME", "USERPROFILE"].map(|name| (name.to_owned(), folder.clone())).into(),
+            rows,
+            cols,
+        })
+        .unwrap();
+        let screen = terminal.wait_for("blinkcode --help shows all").unwrap();
+        assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+        let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        for all in [
+            "An open-source coding agent for your terminal",
+            "blinkcode \"fix the failing test\"",
+            "--continue Continue the most recent session in this folder",
+            "doctor Check your installation, settings, network and sign-in",
+        ] {
+            assert!(words.contains(all), "{cols}: {all}: {screen}");
+        }
+    }
 }

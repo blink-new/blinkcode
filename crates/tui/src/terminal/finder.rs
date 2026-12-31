@@ -13,22 +13,35 @@ use blinkcode_protocol::ErrorKind;
 
 use super::inbox::{Inbox, Message};
 use crate::{
+    all_output::AllOutput,
     app::RESULTS,
     changes::Since,
-    commands::Choice,
+    commands::{Choice, SessionReply, SessionWish},
     fuzzy,
+    hooks::HookRow,
+    names,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
-    servers::ServerOrder,
+    servers::{MoreServers, OtherServer, ServerOrder},
+    settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
+    usage::News,
 };
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
     /// The files of the project, folders ending in `/`, as paths a person would type. Hand
-    /// them over in pieces, and stop when `found` returns false.
-    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+    /// them over in pieces, and stop when `found` returns false. Gives back those that somebody
+    /// has worked on lately, the newest first.
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) -> Vec<String> {
         found(Vec::new());
+        Vec::new()
+    }
+
+    /// What lies right in this folder, whose name ends in `/`, for somebody who typed it. Empty where
+    /// [`Self::files`] has told of it already: only a home folder is never gone through.
+    fn inside(&self, _folder: &str) -> Vec<String> {
+        Vec::new()
     }
 
     /// The models to choose from, and what to say about each. Asked once, after the first frame.
@@ -40,6 +53,11 @@ pub trait Host: Send + Sync {
     /// Earlier sessions with these words in them, the last used first. Its value names a session.
     fn sessions(&self, _query: &str) -> Vec<Choice> {
         Vec::new()
+    }
+
+    /// Something about the session on the screen as a whole. The error is for the person.
+    fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
+        Err("There are no sessions here".into())
     }
 
     /// Show these parts in the line under the prompt, from now on.
@@ -63,17 +81,42 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Tell who pays and what the account says, and with `days` what was spent in the last ones. Each part as
+    /// soon as it is known. It may wait for the network.
+    fn usage(&self, _days: bool, _tell: &(dyn Fn(News) + Sync)) {}
+
+    /// The settings of the page, as the files have them now.
+    fn settings(&self) -> Kept {
+        Kept::default()
+    }
+
+    /// Write `key=value` to the person's own file, or say why not.
+    fn configure(&self, _change: &str) -> Result<Configured, String> {
+        Err("There are no settings here".into())
+    }
+
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}
 
-    /// The hooks that count: the moment, and what runs then.
-    fn hooks(&self) -> Vec<(String, String)> {
+    /// The hooks as they are now, for `/hooks`.
+    fn hooks(&self) -> Vec<HookRow> {
         Vec::new()
     }
 
-    /// What changed in the folder, as Git writes it. Never asked about a turn.
-    fn changes(&self, _since: &Since) -> Result<String, String> {
-        Err("There is no repository here".into())
+    /// The kinds of agents with what they are for: those of the person, and those that are always there.
+    fn kinds(&self) -> [Vec<(String, String)>; 2] {
+        Default::default()
+    }
+
+    /// All that a command printed, from its file and without keys. The error says what is wrong with the file, as in
+    /// `is gone`.
+    fn output(&self, _file: &str) -> Result<AllOutput, String> {
+        Err("can't be read here".into())
+    }
+
+    /// What changed in the folder, as Git writes it. `None` without Git. Never asked about a turn.
+    fn changes(&self, _since: &Since) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     /// The file with the person's own keys. Empty when there is none.
@@ -88,6 +131,18 @@ pub trait Host: Send + Sync {
 
     /// Do this with a server of the session. Says what came of it.
     fn server(&self, _name: &str, _order: ServerOrder) -> Result<String, String> {
+        Err("There are no servers here".into())
+    }
+
+    /// The servers of other tools, and some to begin with. Reads files and never the network. Ask again
+    /// whenever the page opens.
+    fn more_servers(&self) -> MoreServers {
+        MoreServers::default()
+    }
+
+    /// Take these, as the person saw them: one that has changed since is refused by its name. Says what
+    /// came of it, in both cases.
+    fn take_servers(&self, _which: &[OtherServer]) -> Result<String, String> {
         Err("There are no servers here".into())
     }
 
@@ -136,6 +191,16 @@ pub trait Host: Send + Sync {
         Err("There is no other model here".into())
     }
 
+    /// What the empty prompt can suggest at the start. It may take a moment.
+    fn idea(&self) -> Option<String> {
+        None
+    }
+
+    /// For `/changelog`, in Markdown.
+    fn changelog(&self) -> String {
+        String::new()
+    }
+
     /// What of the project waits for a yes right now. `None` when nothing new is known.
     fn held(&self) -> Option<HeldBack> {
         None
@@ -169,6 +234,9 @@ struct Shared {
 #[derive(Default)]
 struct Files {
     pieces: Vec<Arc<Vec<String>>>,
+    /// Those that are offered only to somebody who asks for them.
+    others: Vec<Arc<Vec<String>>>,
+    lately: Vec<String>,
     is_reading: bool,
     read_at: Option<Instant>,
 }
@@ -195,9 +263,10 @@ impl Finder {
         }
         // With nothing read yet, the reader gives the first answer.
         if files.read_at.is_some() || !files.pieces.is_empty() {
-            let (inbox, shared) = (self.inbox.clone(), Arc::clone(&self.shared));
+            let (host, inbox, shared) =
+                (Arc::clone(&self.host), self.inbox.clone(), Arc::clone(&self.shared));
             drop(files);
-            spawn(move || shared.search(&inbox, true));
+            spawn(move || shared.search(&*host, &inbox, true));
         }
     }
 }
@@ -209,32 +278,78 @@ fn spawn(work: impl FnOnce() + Send + 'static) {
 
 fn read(host: &dyn Host, inbox: &Inbox, shared: &Shared) {
     let is_first_time = lock(&shared.files).read_at.is_none();
-    let mut pieces = Vec::new();
+    let (mut pieces, mut others) = (Vec::new(), Vec::new());
     let mut searched = Instant::now();
-    host.files(&mut |found| {
-        pieces.push(Arc::new(found));
+    let lately = host.files(&mut |found| {
+        let (usual, asked): (Vec<_>, Vec<_>) = found.into_iter().partition(|name| names::is_usual(name));
+        pieces.push(Arc::new(usual));
+        others.push(Arc::new(asked));
         if is_first_time && searched.elapsed() > AGAIN {
-            lock(&shared.files).pieces.clone_from(&pieces);
-            shared.search(inbox, false);
+            let mut files = lock(&shared.files);
+            files.pieces.clone_from(&pieces);
+            files.others.clone_from(&others);
+            drop(files);
+            shared.search(host, inbox, false);
             searched = Instant::now();
         }
         true
     });
-    {
-        let mut files = lock(&shared.files);
-        (files.pieces, files.is_reading, files.read_at) = (pieces, false, Some(Instant::now()));
-    }
-    shared.search(inbox, false);
+    *lock(&shared.files) = Files { pieces, others, lately, is_reading: false, read_at: Some(Instant::now()) };
+    shared.search(host, inbox, false);
 }
 
 impl Shared {
-    fn search(&self, inbox: &Inbox, is_first: bool) {
+    fn search(&self, host: &dyn Host, inbox: &Inbox, is_first: bool) {
         let asked = self.asked.load(Ordering::SeqCst);
         let query = lock(&self.query).clone();
-        let pieces = lock(&self.files).pieces.clone();
-        let files = || pieces.iter().flat_map(|piece| piece.iter().map(String::as_str));
+        let (mut pieces, others, lately) = {
+            let files = lock(&self.files);
+            (files.pieces.clone(), files.others.clone(), files.lately.clone())
+        };
         let is_stale = || self.asked.load(Ordering::SeqCst) != asked;
-        let Some(found) = fuzzy::best(&query, files(), RESULTS, is_stale) else { return };
+        if query.is_empty() {
+            let all = pieces.iter().flat_map(|piece| piece.iter().map(String::as_str));
+            let Some(files) = names::in_order(&lately, all, RESULTS, is_stale) else { return };
+            return inbox.system(Message::Found { asked, files, is_first });
+        }
+        let folder = query.rfind('/').map(|end| host.inside(&query[..=end]));
+        let mut inside = folder.unwrap_or_default();
+        inside.retain(|name| names::is_usual(name) || names::is_asked_for(name, &query));
+        if query.ends_with('/') && !inside.is_empty() {
+            let all = inside.iter().map(String::as_str);
+            let Some(files) = names::in_order(&[], all, RESULTS, is_stale) else { return };
+            return inbox.system(Message::Found { asked, files, is_first });
+        }
+        pieces.push(Arc::new(inside));
+        let usual = pieces.len();
+        pieces.extend(others);
+        // A dot alone means the names that begin with one, right there.
+        if let Some(folder) = query.strip_suffix('.').filter(|to| to.is_empty() || to.ends_with('/')) {
+            let begins = |name: &&str| name.strip_prefix(folder).is_some_and(|rest| rest.starts_with('.'));
+            let is_offered = |name: &&str| names::is_usual(name) || names::is_asked_for(name, &query);
+            let all = pieces.iter().flat_map(|piece| piece.iter().map(String::as_str));
+            let all = all.filter(|name| begins(name) && is_offered(name));
+            let Some(files) = names::in_order(&[], all, RESULTS, is_stale) else { return };
+            if !files.is_empty() {
+                return inbox.system(Message::Found { asked, files, is_first });
+            }
+        }
+        let find = |only_dots: bool| {
+            let files = pieces.iter().enumerate().flat_map(|(piece, names)| {
+                // Nothing fits an empty name, and each keeps its number.
+                let (is_usual, query) = (piece < usual, &query);
+                let offered = move |name: &String| {
+                    (is_usual || names::is_asked_for(name, query)) && (!only_dots || names::has_dot(name))
+                };
+                names.iter().map(move |name| if offered(name) { name.as_str() } else { "" })
+            });
+            fuzzy::best(&query, files, RESULTS, is_stale)
+        };
+        // With more after the dot they go first, too. Else it is the end of a name, such as `.ts`.
+        let dots = if names::has_dot(&query) { find(true) } else { Some(Vec::new()) };
+        let Some(found) = dots.and_then(|dots| if dots.is_empty() { find(false) } else { Some(dots) }) else {
+            return;
+        };
         let mut starts = Vec::new();
         let mut start = 0;
         for piece in &pieces {
@@ -257,11 +372,12 @@ mod tests {
     struct Slow;
 
     impl Host for Slow {
-        fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+        fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) -> Vec<String> {
             for piece in 0..20 {
                 thread::sleep(Duration::from_millis(10));
                 found((0..1_000).map(|n| format!("p{piece}/f{n}.rs")).collect());
             }
+            Vec::new()
         }
     }
 

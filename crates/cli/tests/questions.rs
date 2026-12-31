@@ -4,7 +4,10 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{has_begun, has_choice, is_chosen},
+};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -18,10 +21,10 @@ async fn asked(questions: Value) -> (Stage, Terminal) {
     let ask = Reply::tool_calls(&[("q", "AskUserQuestion", json!({"questions": questions}))]);
     let stage = Stage::new([ask, Reply::text("Thank you.")]).await;
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
     // The mark is there once a key counts.
-    terminal.wait_for("› 1").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 ")).unwrap();
     (stage, terminal)
 }
 
@@ -46,7 +49,7 @@ async fn one_question_is_answered_with_a_number_with_several_or_in_words() {
             }
             _ => {
                 terminal.type_text("neither of them").unwrap();
-                terminal.wait_for("4  neither of them").unwrap();
+                terminal.wait_until("the choice", |screen| has_choice(screen, "4 neither of them")).unwrap();
                 terminal.press(Key::Enter).unwrap();
             }
         }
@@ -67,7 +70,7 @@ async fn several_questions_are_one_form() {
     ]);
     let (stage, terminal) = asked(questions).await;
     terminal.wait_for("○ database   ○ style   ○ tests   Send").unwrap();
-    terminal.wait_for("› 1").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 ")).unwrap();
     terminal.press(Key::Right).unwrap();
     terminal.wait_for("Which style?").unwrap();
     terminal.type_text("2").unwrap();
@@ -85,14 +88,14 @@ async fn several_questions_are_one_form() {
         terminal.wait_for(part).unwrap();
     }
     // The first one once more, and another answer.
-    terminal.wait_for("› 4").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "4 ")).unwrap();
     for _ in 0..3 {
         terminal.press(Key::Left).unwrap();
     }
     terminal.wait_for("○ SQLite").unwrap();
     terminal.type_text("2").unwrap();
     terminal.wait_for("SQLite").unwrap();
-    terminal.wait_for("› 4  Send these answers").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "4   Send these answers")).unwrap();
     assert_eq!(stage.asked().len(), 1, "nothing went out before");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Thank you.").unwrap();
@@ -111,11 +114,11 @@ async fn esc_sends_none_of_the_answers() {
         question("style", &["Round", "Square"], false)
     ]);
     let (stage, terminal) = asked(questions).await;
-    terminal.wait_for("› 1").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 ")).unwrap();
     terminal.type_text("1").unwrap();
     terminal.wait_for("Which style?").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("esc again sends none of these answers").unwrap();
+    terminal.wait_for("esc again discard answers").unwrap();
     assert_eq!(stage.asked().len(), 1);
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("Thank you.").unwrap();

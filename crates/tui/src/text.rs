@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::style::Style;
+use crate::{look::signs::Sign, style::Style};
 
 pub const TAB_WIDTH: usize = 4;
 
@@ -286,6 +286,8 @@ pub struct Line {
     pub wrapped: Option<usize>,
     /// Fills the row to its right edge.
     pub fill: Style,
+    /// What stands at the left edge beside it.
+    pub sign: Option<Sign>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -335,9 +337,12 @@ impl Line {
         width(&self.text)
     }
 
-    pub fn with_fill(mut self, fill: Style) -> Self {
-        self.fill = fill;
-        self
+    pub fn with_fill(self, fill: Style) -> Self {
+        Self { fill, ..self }
+    }
+
+    pub fn with_sign(self, sign: Sign) -> Self {
+        Self { sign: Some(sign), ..self }
     }
 
     /// The bytes `from..to` as a line of their own.
@@ -356,7 +361,7 @@ impl Line {
 
     /// Change the look of the bytes `from..to`.
     pub fn restyle(&mut self, from: usize, to: usize, change: impl Fn(Style) -> Style) {
-        let mut out = Self { skip: self.skip, wrapped: self.wrapped, fill: self.fill, ..Self::default() };
+        let mut out = Self { text: String::new(), runs: Vec::new(), ..self.clone() };
         let mut start = 0;
         for run in &self.runs {
             let cuts = [start, from.clamp(start, run.end), to.clamp(start, run.end), run.end];
@@ -392,7 +397,8 @@ pub fn wrap(line: &Line, width: usize, first: &Line, rest: &Line, out: &mut Vec<
     loop {
         let room = width.saturating_sub(prefix.width()).max(1);
         let (end, next) = break_at(&line.text, start, room);
-        let mut row = Line { fill: line.fill, ..Line::default() };
+        let sign = line.sign.filter(|_| start == 0);
+        let mut row = Line { fill: line.fill, sign, ..Line::default() };
         row.push_line(prefix);
         row.skip = row.text.len();
         row.push_line(&line.slice(start, end));

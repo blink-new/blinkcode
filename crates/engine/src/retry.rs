@@ -66,6 +66,9 @@ const DEAR_USD: f64 = 1.0;
 /// "In zero seconds" is taken at its word this often in a row. Whoever goes on saying it is only busy.
 const AT_ONCE: u32 = 3;
 
+/// A server on this computer that was just started, or is starting again, is there after this.
+const STARTS: Duration = Duration::from_secs(1);
+
 /// Without a network we look for one at least this often.
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
 
@@ -83,6 +86,10 @@ pub(crate) struct Failures {
     dear: u32,
     /// Since when there is no network, and how often that was seen.
     offline: Option<(SystemTime, u32)>,
+    /// The last thing was that a server on this computer isn't running.
+    not_running: bool,
+    /// How many tries the person was told there are.
+    told: Option<u32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -108,6 +115,11 @@ impl Failures {
             return self.wait_for_network(policy);
         }
         self.offline = None;
+        if let ModelError::NotRunning { .. } = error {
+            let was_told = std::mem::replace(&mut self.not_running, true);
+            return if was_told { Next::GiveUp(None) } else { Next::Wait(STARTS) };
+        }
+        self.not_running = false;
         if let Some(late) = lasted.filter(|lasted| *lasted >= LATE) {
             self.cuts.push(late);
             if let Some(after) = self.same_cut() {
@@ -157,17 +169,32 @@ impl Failures {
         policy.at_least.saturating_sub(self.since.map_or(Duration::ZERO, |since| since.elapsed()))
     }
 
-    /// About how many attempts there will be at most, for the screen.
-    pub fn most(&self, policy: &RetryPolicy) -> u32 {
-        let more = self.left(policy).as_secs().div_ceil(policy.longest_wait.as_secs().max(1));
-        policy.attempts.max(self.count + u32::try_from(more).unwrap_or(u32::MAX))
+    /// How many tries there are at most, for the screen, or 0 when nobody can say. It gets smaller where the
+    /// waits are long, and never larger.
+    pub fn most(&mut self, policy: &RetryPolicy) -> u32 {
+        let left = self.left(policy);
+        // As if each wait from here on were the shortest it can be.
+        let (mut covered, mut more) = (Duration::ZERO, 0);
+        while covered < left && more < 1_000 {
+            covered += self.doubled(policy, self.waits + more) / 2;
+            more += 1;
+        }
+        let most = policy.attempts.max(self.count + more.saturating_sub(1));
+        let most = most.min(*self.told.get_or_insert(most));
+        self.told = Some(most);
+        // Who says "at once" again and again gets more tries than that.
+        if self.count > most { 0 } else { most }
+    }
+
+    /// Our own wait for the first time, the second and so on.
+    fn doubled(&self, policy: &RetryPolicy, times: u32) -> Duration {
+        policy.first_wait.saturating_mul(1 << times.saturating_sub(1).min(20)).min(policy.longest_wait)
     }
 
     /// Spread out, so that two hundred agents refused in the same moment don't come back in
     /// the same moment.
     fn wait(&self, policy: &RetryPolicy, asked: Option<Duration>) -> Duration {
-        let doubled =
-            policy.first_wait.saturating_mul(1 << (self.waits - 1).min(20)).min(policy.longest_wait);
+        let doubled = self.doubled(policy, self.waits);
         match asked {
             None => doubled / 2 + doubled.mul_f64(random()),
             Some(asked) => {
@@ -246,6 +273,18 @@ mod tests {
         assert_eq!((failures.count, failures.offline), (1, None));
     }
 
+    /// One more try after a moment, and then the person hears what to start.
+    #[test]
+    fn a_server_that_is_not_running_is_tried_once_more() {
+        let gone = ModelError::NotRunning { message: "Ollama isn't running.".into() };
+        let mut failures = Failures::default();
+        let mut next = |error: &ModelError| failures.next(&RetryPolicy::default(), error, None, 0.0);
+        assert_eq!([next(&gone), next(&gone)], [Next::Wait(STARTS), Next::GiveUp(None)]);
+        // It was there in between.
+        assert!(matches!(next(&busy(None)), Next::Wait(_)));
+        assert_eq!(next(&gone), Next::Wait(STARTS));
+    }
+
     /// MODEL-240, MODEL-243, MODEL-245
     #[test]
     fn waits_grow_and_end_after_ten() {
@@ -288,12 +327,34 @@ mod tests {
                 let Next::Wait(wait) = failures.next(&policy, &busy(second), None, 0.0) else {
                     panic!("it gave up after {waited:?}");
                 };
-                waited += wait;
                 times += 1;
-                failures.since = Instant::now().checked_sub(waited);
                 assert!(failures.most(&policy) >= times);
+                waited += wait;
+                failures.since = Instant::now().checked_sub(waited);
             }
             assert!(waited < policy.at_least + Duration::from_secs(120) && times < 40, "{waited:?} {times}");
+        }
+    }
+
+    /// Quick refusals use up tries and hardly any time. "1 of 11, 2 of 12, 3 of 13" has no end for whoever reads
+    /// it.
+    #[test]
+    fn the_number_of_tries_to_come_never_grows() {
+        for (attended, asked) in
+            [(true, None), (false, None), (true, Some(1)), (false, Some(0)), (false, Some(1))]
+        {
+            let policy = RetryPolicy::with_a_person(attended);
+            let (mut failures, mut waited, mut told) = (Failures::default(), Duration::ZERO, Vec::new());
+            while let Next::Wait(wait) =
+                failures.next(&policy, &busy(asked.map(Duration::from_secs)), None, 0.0)
+            {
+                told.push((failures.count, failures.most(&policy)));
+                waited += wait;
+                failures.since = Instant::now().checked_sub(waited);
+            }
+            assert!(told[0].1 >= policy.attempts, "{told:?}");
+            assert!(told.is_sorted_by(|(_, before), (_, after)| before >= after), "{told:?}");
+            assert!(told.iter().all(|(count, most)| *most == 0 || count <= most), "{told:?}");
         }
     }
 

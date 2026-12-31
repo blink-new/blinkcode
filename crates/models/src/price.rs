@@ -33,13 +33,14 @@ pub struct Tier {
 }
 
 impl Prices {
+    /// What holds for a request with so many tokens.
+    pub fn for_input(&self, input: u64) -> Rates {
+        let tiers = self.tiers.iter().filter(|tier| input >= tier.min_input);
+        tiers.max_by_key(|tier| tier.min_input).map_or(self.base, |tier| tier.rates)
+    }
+
     pub fn cost(&self, usage: &Usage) -> Cost {
-        let rates = self
-            .tiers
-            .iter()
-            .filter(|tier| usage.input >= tier.min_input)
-            .max_by_key(|tier| tier.min_input)
-            .map_or(self.base, |tier| tier.rates);
+        let rates = self.for_input(usage.input);
         // A server can claim more cached tokens than input. That must not make a call cheaper.
         let cache_read = usage.cache_read.min(usage.input);
         let cache_write = usage.cache_write.min(usage.input - cache_read);
@@ -48,7 +49,7 @@ impl Prices {
             + cache_read as f64 * rates.cache_read.unwrap_or(rates.input)
             + cache_write as f64 * rates.cache_write.unwrap_or(rates.input)
             + usage.output as f64 * rates.output;
-        Cost { usd: millionths / 1e6, reported: false }
+        Cost::estimated(millionths / 1e6)
     }
 
     /// The least a request can cost before a word is answered, for checking a budget. It counts

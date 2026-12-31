@@ -75,9 +75,8 @@ fn shell(line: &str) -> Vec<String> {
 /// Why a provider of the settings can't be used at all.
 pub fn complaint(config: &Config, name: &str) -> Option<String> {
     let is_there = config.settings().providers.contains_key(name);
-    (is_there && other_provider(config, name).is_none()).then(|| {
-        format!("The provider `{name}` in the settings has no `baseUrl`, so nobody knows where it is.")
-    })
+    (is_there && other_provider(config, name).is_none())
+        .then(|| format!("Missing provider URL for `{name}`. Set `baseUrl` in your provider settings."))
 }
 
 /// What a person wrote about their providers and this version doesn't do, one line each.

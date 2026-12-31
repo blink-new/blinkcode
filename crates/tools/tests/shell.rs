@@ -431,6 +431,24 @@ async fn errors_stay_between_the_lines_they_belong_to() {
     }
 }
 
+/// The screen says how many lines it doesn't show, so it is told how many are missing.
+#[tokio::test]
+async fn a_long_output_tells_how_much_was_printed() {
+    let bench = Bench::new();
+    let output = bench.call("Bash", json!({"command": "seq 1 20000; exit 3"})).await.unwrap();
+    let (display, text) = (output.display.clone().unwrap(), support::text(&output));
+    let (missing, after) =
+        (display["left_out"]["lines"].as_u64().unwrap(), display["left_out"]["after"].as_u64().unwrap());
+    let numbers = text.lines().filter(|line| line.parse::<u32>().is_ok()).count() as u64;
+    assert_eq!(numbers + missing, 20_000);
+    let end: Vec<&str> = text.trim_end().lines().rev().take(after as usize).collect();
+    assert_eq!(end[..2], ["[exit code 3]", "20000"]);
+    assert!(end.iter().skip(1).all(|line| line.parse::<u32>().is_ok()), "{:?}", end.last());
+    assert!(display["file"].as_str().is_some_and(|file| text.contains(file)), "{display}");
+    let short = bench.call("Bash", json!({"command": "echo a"})).await.unwrap();
+    assert_eq!(short.display.unwrap().get("left_out"), None);
+}
+
 /// Our data folder is hidden from commands. The outputs of this session are open to the next
 /// command and to Read, and what lies beside them is not.
 #[tokio::test]

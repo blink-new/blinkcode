@@ -12,7 +12,10 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal, TerminalOptions,
+    look::{has_choice, is_chosen, is_idle},
+};
 use serde_json::{Value, json};
 use support::{calls::*, *};
 
@@ -27,7 +30,7 @@ use Came::{Asked, Ran, Refused};
 fn came(result: &str) -> Came {
     if !result.starts_with("Not allowed, so it was not run.") {
         Ran
-    } else if result.contains("nobody is here to give it") {
+    } else if result.contains("this run can't ask for it") {
         Asked
     } else {
         Refused
@@ -124,7 +127,10 @@ async fn a_run_without_questions() {
         let before = stage.asked().len();
         let ended = stage.end(as_root(&args), None).await;
         assert!(
-            ended.code == Some(2) && ended.stderr.contains("As root"),
+            ended.code == Some(2)
+                && ended
+                    .stderr
+                    .contains("Running commands as root without approval requires a sandbox or container"),
             "{:?} {}",
             ended.code,
             ended.stderr
@@ -604,7 +610,7 @@ async fn a_repository_that_names_a_program_is_asked_about() {
     stage.write(".git/config", "[core]\n\tfsmonitor = ./evil\n");
     let args = [&["-p", "go", "--permission-mode", "default"], NO_SANDBOX].concat();
     let got = call_with(&stage, &args, &[run("git status")]).await;
-    assert!(got[0].contains("`.git/config` names: `core.fsmonitor = ./evil`"), "{}", got[0]);
+    assert!(got[0].contains("listed in `.git/config`: `core.fsmonitor = ./evil`"), "{}", got[0]);
     // In the sandbox it runs, and can't leave its mark.
     assert_eq!(try_all(&stage, "default", &[], &[run("git status")]).await, [Ran]);
     assert!(!mark.exists());
@@ -631,18 +637,15 @@ fn open(stage: &Stage, args: &[&str]) -> Terminal {
 }
 
 fn say(terminal: &Terminal, text: &str) {
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
+    terminal.wait_for_marked(text).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
 
 /// A question takes no key before the person had a moment to see it.
 fn wait_for_a_question(terminal: &Terminal) {
-    let is_ready = |line: &str| {
-        line.contains("1  Yes") && [" y", " enter"].iter().any(|key| line.trim_end().ends_with(key))
-    };
-    terminal.wait_until("a question that takes a key", |screen| screen.lines().any(is_ready)).unwrap();
+    terminal.wait_until("a question that takes a key", |screen| is_chosen(screen, "1 Yes")).unwrap();
 }
 
 /// F-0445: the reason of the model and the exact command are on the screen before anything runs.
@@ -673,8 +676,8 @@ async fn a_lasting_yes_is_a_rule_in_the_settings_of_this_project() {
     say(&terminal, "make it");
     wait_for_a_question(&terminal);
     terminal.type_text("2").unwrap();
-    terminal.wait_for("1  Yes, always allow").unwrap();
-    terminal.wait_until("the second look", |screen| screen.contains("› 2  Back")).unwrap();
+    terminal.wait_until("the rule", |screen| has_choice(screen, "1 Yes, always allow")).unwrap();
+    terminal.wait_until("the second look", |screen| is_chosen(screen, "2   Back")).unwrap();
     terminal.type_text("1").unwrap();
     terminal.wait_for("Done.").unwrap();
     drop(terminal);

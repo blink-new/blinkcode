@@ -4,6 +4,7 @@
 
 mod support;
 
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Effect, Input, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
@@ -37,9 +38,9 @@ fn a_click_into_the_window_only_brings_it_to_the_front() {
     person.waits(5_000);
     person.app.input(Input::Focus(false));
     person.app.input(Input::Focus(true));
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     person.waits(50);
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     person.waits(5_000);
     assert_eq!(person.sent(), []);
 }
@@ -49,22 +50,41 @@ fn a_click_into_the_window_only_brings_it_to_the_front() {
 fn a_yes_needs_a_second_thought() {
     let mut person = Person::with_agents(0);
     person.asks(None, "p", "make");
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     assert_eq!(person.sent(), [], "nobody has read it yet");
     person.waits(2_000);
     for _ in 0..5 {
-        click(&mut person, "Yes, this once");
+        click(&mut person, "Yes, run it once");
         person.waits(60);
     }
     assert_eq!(person.sent(), [], "one gesture");
     person.waits(2_000);
     click(&mut person, "No");
     person.waits(2_000);
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     assert_eq!(person.sent(), [], "a click on something else in between");
     person.waits(2_000);
-    click(&mut person, "Yes, this once");
+    click(&mut person, "Yes, run it once");
     assert_eq!(person.sent(), allowed("p"));
+}
+
+/// "Click it once more" is true only when the answer is still under the pointer, in every window.
+#[test]
+fn an_answer_stays_where_it_was_clicked() {
+    for size in [(90, 40), (90, 24), (60, 14), (40, 12)] {
+        let mut person = Person::with_agents(0);
+        person.size = size;
+        person.asks(None, "p", "make");
+        person.screen();
+        person.waits(2_000);
+        let at = place(&mut person, "Yes, run it once");
+        for _ in 0..2 {
+            event(&mut person, MouseKind::Press, at);
+            event(&mut person, MouseKind::Release, at);
+            person.waits(1_000);
+        }
+        assert_eq!(person.sent(), allowed("p"), "{size:?}");
+    }
 }
 
 /// What a click would act on is seen before it, and a key takes that away.
@@ -94,13 +114,13 @@ fn a_click_goes_to_what_is_on_top() {
     let mut person = Person::with_agents(3);
     person.ctrl('t');
     click(&mut person, "agent 2");
-    assert!(person.screen().contains("Tell agent 2 something"));
+    assert!(person.screen().contains("Message agent 2"));
     person.sees(Some("a2"), json!({"type": "text_delta", "text": "looking looking"}));
-    click(&mut person, "esc goes back");
-    assert!(!person.screen().contains("Tell agent 2 something"), "{}", person.screen());
+    click(&mut person, "esc back");
+    assert!(!person.screen().contains("Message agent 2"), "{}", person.screen());
     person.types("/us");
     click(&mut person, "/usage");
-    assert!(person.screen().contains("in this session"));
+    assert!(person.screen().contains("This session"));
     assert_eq!(person.sent(), []);
 }
 
@@ -130,10 +150,29 @@ fn hints_can_be_clicked() {
     person.sees(None, json!({"type": "plan_proposed", "request_id": "p", "plan": plan}));
     person.screen();
     person.waits(1_000);
-    assert!(!person.screen().contains("Step 20"));
+    assert!(!person.screen().contains("Step 12"));
     click(&mut person, "enter reads on");
     click(&mut person, "enter reads on");
-    assert!(person.screen().contains("Step 20"), "{}", person.screen());
+    assert!(person.screen().contains("Step 12"), "{}", person.screen());
     click(&mut person, "ctrl+g opens it");
     assert!(person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Edit(_))));
+}
+
+/// What is being written has nothing to do with a command that is clicked. It stays, and none of it
+/// gets among the earlier prompts.
+#[test]
+fn a_clicked_command_leaves_the_draft_alone() {
+    let mut person = Person::with_agents(0);
+    let files = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 1, "lines_removed": 0});
+    let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+    let receipt = json!({"checks": [], "unproved": [], "files": files.clone(), "usage": usage});
+    person.sees(None, json!({"type": "turn_receipt", "turn": 1, "receipt": receipt}));
+    person.turn_ends();
+    person.app.set_in_folder(serde_json::from_value(files).unwrap());
+    person.app.take_effects();
+    person.types("not yet sent");
+    click(&mut person, "/diff");
+    let effects = person.app.take_effects();
+    assert!(matches!(effects[..], [Effect::Changes(_)]), "{effects:?}");
+    assert!(person.screen().marks("not yet sent"), "{}", person.screen());
 }

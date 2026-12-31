@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "only tests use this")]
 
 use blinkcode_protocol::{Command, Event};
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Answer, App, Code, Effect, Help, Input, Key, Options, Screen, SignedIn};
 
 const MINUTE: u64 = 60_000;
@@ -65,7 +66,7 @@ fn the_draft_waits_behind_the_panel() {
     assert_eq!(app.take_effects(), [Effect::SignIn]);
     app.signed_in(Ok(Some(SignedIn::Same)));
     assert_eq!(app.take_commands(), [goes_on()]);
-    assert!(draw(&mut app).contains("› half a thought"));
+    assert!(draw(&mut app).marks("half a thought"));
 }
 
 /// A key that was on its way to the prompt decides nothing.
@@ -78,7 +79,7 @@ fn a_key_that_comes_with_the_panel_does_not_count() {
     press(&mut app, Code::Enter);
     assert_eq!(app.take_effects(), [], "no browser opens");
     press(&mut app, Code::Char('a'));
-    assert!(draw(&mut app).contains("› a"), "the word goes where it was meant to go");
+    assert!(draw(&mut app).marks("a"), "the word goes where it was meant to go");
 }
 
 #[test]
@@ -131,12 +132,12 @@ fn a_trouble_at_the_start_keeps_what_is_written() {
     assert_eq!((app.take_effects().len(), app.take_commands().len()), (0, 0));
     app.trouble(help("The sign-in no longer works.", Answer::SignIn));
     let screen = ready(&mut app, 3_000);
-    assert!(screen.contains("Use my own key") && screen.contains("on this computer"), "{screen}");
+    assert!(screen.contains("Use my own API key") && screen.contains("on this computer"), "{screen}");
     press(&mut app, Code::Enter);
     assert_eq!(app.take_effects(), [Effect::SignIn]);
     app.signed_in(Ok(Some(SignedIn::Same)));
     assert_eq!(app.take_commands(), []);
-    assert!(draw(&mut app).contains("› half a thought"));
+    assert!(draw(&mut app).marks("half a thought"));
 }
 
 /// The service was away for a moment. When it answers again, the prompt goes out by itself.

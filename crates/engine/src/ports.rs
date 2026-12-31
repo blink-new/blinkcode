@@ -43,8 +43,9 @@ pub struct Parts {
 /// The money of all sessions of this computer, with the limits on it. Every call may take as long
 /// as the disk does.
 pub trait Till: Send + Sync {
-    /// Sets aside the least a call will cost. `None` is a call whose price nobody knows.
-    fn set_aside(&self, least_usd: Option<f64>) -> Room;
+    /// Sets aside the most a call can cost. It costs at least `least_usd`, and `None` is one whose price nobody
+    /// knows. `takes` says how much of the money that is free it takes.
+    fn set_aside(&self, least_usd: Option<f64>, takes: &dyn Fn(f64) -> f64) -> Room;
 }
 
 /// Whether a call may be made.
@@ -58,6 +59,9 @@ pub enum Room {
 
 /// Money of the [`Till`] for one call. Dropping it gives it back.
 pub trait FromTill: Send + Sync {
+    /// How much it is. `None` when no limit holds.
+    fn usd(&self) -> Option<f64>;
+
     /// Counts the finished call. Returns lines the person should read now.
     fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String>;
 }
@@ -94,6 +98,12 @@ impl Parts {
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// The most that a request of this size can cost: a long one may be dearer, and so may be what the provider puts
+    /// into its cache.
+    fn dearest(&self, model: &str, _input: u64) -> Option<Price> {
+        self.info(model).price
+    }
 
     /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
     /// is in the next [`info`](Self::info).
@@ -168,6 +178,12 @@ pub trait Files: Send + Sync {
         command: &str,
         does: Does,
     ) -> Option<Box<dyn Watch>>;
+
+    /// The person runs a command of their own that may change files, beside whatever the agent does.
+    fn person_begins(&self) {}
+
+    /// It has ended, or `goes_on` in the background.
+    fn person_ends(&self, _goes_on: bool) {}
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
@@ -271,6 +287,11 @@ pub trait Servers: Send + Sync {
     /// The tools for one agent, whose model reads this many tokens at once.
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;
 
+    /// The names of those that are still starting.
+    fn starting(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Reads what a prompt named with `@server:address`. `None` when no server has that name.
     async fn read(&self, _mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
         None
@@ -322,6 +343,12 @@ pub trait Watch: Send {
     /// How many of them the command changed, or `None` when nobody can say in time. Called when it has ended,
     /// however it ended.
     fn finish(self: Box<Self>) -> Option<usize>;
+
+    /// The same for a command that goes on in the background: what it has changed until now. The watch stays,
+    /// and is finished when the command ends.
+    fn goes_on(&mut self, _began_there: bool) -> Option<usize> {
+        None
+    }
 }
 
 /// What is known about a command before it runs.

@@ -41,7 +41,7 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
     let value = BASE64_STANDARD.encode(value);
     let line = format!("add-generic-password -U -s {} -a {} -w {value}\n", quoted(SERVICE), quoted(name));
     if line.len() > LONGEST_LINE || line.matches('\n').count() != 1 {
-        return Err("it is too long for the keychain".into());
+        return Err("too long for the keychain".into());
     }
     let ended = run(&["-i"], &line)?;
     // It ends well even when the line inside it failed, so only a look says whether it is there.
@@ -103,7 +103,7 @@ fn wait(child: &mut Child) -> Result<Option<i32>, String> {
             // Gone already, or it can't be ended: either way nobody waits for it any longer.
             let _ = child.kill();
             let _ = child.wait();
-            return Err("it did not answer".into());
+            return Err("no response".into());
         }
         std::thread::sleep(Duration::from_millis(5));
     }

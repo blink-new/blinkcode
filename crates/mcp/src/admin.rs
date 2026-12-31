@@ -6,7 +6,11 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
-use crate::{Error, Scope, ServerConfig, ServerEntry, Settings};
+use crate::{
+    Error, Kept, Keys, Scope, ServerConfig, ServerEntry, Settings,
+    find_keys::{has_keys, replace_keys},
+    keys::has_references,
+};
 
 /// The arguments of `blinkcode mcp add`. Can't be printed, because its values are often keys.
 #[derive(Clone, Default)]
@@ -23,34 +27,144 @@ pub struct NewServer {
     pub callback_port: Option<u16>,
 }
 
-/// Add a server and say which file it went to. Fails when the scope already has that name.
-pub fn add(settings: &dyn Settings, scope: Scope, name: &str, server: &NewServer) -> Result<PathBuf, Error> {
-    add_json(settings, scope, name, &definition(server)?)
+/// Where a new server went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Added {
+    pub file: PathBuf,
+    /// Where its keys are, when somebody wrote one out. The file holds only a reference.
+    pub kept: Option<Kept>,
+}
+
+/// Add a server. Fails when the scope already has that name.
+pub async fn add(
+    settings: &dyn Settings,
+    keys: &Keys,
+    scope: Scope,
+    name: &str,
+    server: &NewServer,
+) -> Result<Added, Error> {
+    add_json(settings, keys, scope, name, &definition(server)?).await
 }
 
 /// The same with an entry in the form of `.mcp.json`.
-pub fn add_json(settings: &dyn Settings, scope: Scope, name: &str, entry: &Value) -> Result<PathBuf, Error> {
+pub async fn add_json(
+    settings: &dyn Settings,
+    keys: &Keys,
+    scope: Scope,
+    name: &str,
+    entry: &Value,
+) -> Result<Added, Error> {
     check_name(name)?;
     check_scope(scope)?;
     ServerConfig::parse(name, entry)?;
     if settings.servers().iter().any(|other| other.scope == scope && other.name == name) {
         return Err(Error::Invalid(format!(
-            "there is already an MCP server named {name:?} there. Remove it first with `blinkcode mcp remove {name}`"
+            "An MCP server named {name:?} already exists. Remove it first with `blinkcode mcp remove {name}`."
         )));
     }
-    let file = settings.write_server(scope, name, Some(entry))?;
+    if has_references(entry) {
+        return Err(Error::Invalid(
+            "This key reference belongs to another server entry. Provide the key itself or use an environment variable.".into(),
+        ));
+    }
+    if scope == Scope::Project && has_keys(entry) {
+        return Err(Error::Invalid(format!(
+            "This entry contains a key, and the file is shared with everyone on the project. Store the key in an \
+             environment variable and use its name here.\n  {}",
+            line_with_variables(name, entry)
+        )));
+    }
+    let (entry, kept) = match keys.keep(name, entry).await? {
+        Some((entry, kept)) => (entry, Some(kept)),
+        None => (entry.clone(), None),
+    };
+    let written = settings.write_server(scope, name, Some(&entry));
+    let file = match written {
+        Ok(file) => file,
+        Err(error) => {
+            // Nothing refers to it.
+            keys.forget(scope, &entry).await.ok();
+            return Err(error);
+        }
+    };
     // The person has just written it, so they needn't be asked about it.
-    let entry =
-        ServerEntry { name: name.to_owned(), scope, definition: entry.clone(), file: None, approved: false };
+    let entry = ServerEntry { name: name.to_owned(), scope, definition: entry, file: None, approved: false };
     settings.change_choices(&mut |choices| {
         choices.refused_servers.remove(name);
         choices.approved_servers.insert(name.to_owned(), entry.fingerprint());
     })?;
-    Ok(file)
+    Ok(Added { file, kept })
 }
 
-/// Remove a server. Without a scope the name must be in one place only.
-pub fn remove(settings: &dyn Settings, scope: Option<Scope>, name: &str) -> Result<PathBuf, Error> {
+/// The command that adds this server for the project, with `${NAME}` for each key.
+fn line_with_variables(name: &str, entry: &Value) -> String {
+    let own: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
+    let mut count = 0;
+    let entry = replace_keys(entry, &mut |variable, _| match variable {
+        Some(variable) => format!("${{{variable}}}"),
+        None => {
+            count += 1;
+            if count == 1 { format!("${{{own}_KEY}}") } else { format!("${{{own}_KEY_{count}}}") }
+        }
+    });
+    let start = "blinkcode mcp add";
+    let texts = |field: &str| -> Vec<(String, String)> {
+        let pairs = entry[field].as_object().into_iter().flatten();
+        pairs
+            .map(|(name, value)| (name.clone(), value.as_str().map_or(value.to_string(), str::to_owned)))
+            .collect()
+    };
+    let known = ["type", "command", "args", "env", "url", "headers"];
+    let is_simple = entry.as_object().is_some_and(|entry| entry.keys().all(|key| known.contains(&&**key)));
+    let mut words: Vec<String> = Vec::new();
+    match (entry["url"].as_str(), entry["command"].as_str()) {
+        (Some(url), _) if is_simple => {
+            if entry["type"] == "sse" {
+                words.push("--transport sse".into());
+            }
+            words.push(name.into());
+            words.push(in_quotes(url));
+            words.extend(
+                texts("headers")
+                    .iter()
+                    .map(|(name, value)| format!("--header {}", in_quotes(&format!("{name}: {value}")))),
+            );
+        }
+        (None, Some(command)) if is_simple => {
+            words.push(name.into());
+            words.extend(
+                texts("env")
+                    .iter()
+                    .map(|(name, value)| format!("--env {}", in_quotes(&format!("{name}={value}")))),
+            );
+            words.push("--".into());
+            words.push(in_quotes(command));
+            let args = entry["args"].as_array().into_iter().flatten();
+            words.extend(args.filter_map(Value::as_str).map(in_quotes));
+        }
+        _ => return format!("{start}-json --scope project {name} {}", in_quotes(&entry.to_string())),
+    }
+    format!("{start} --scope project {}", words.join(" "))
+}
+
+/// For a shell, which must not fill in the variables itself.
+fn in_quotes(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// Remove a server and forget its keys. Without a scope the name must be in one place only.
+pub async fn remove(
+    settings: &dyn Settings,
+    keys: &Keys,
+    scope: Option<Scope>,
+    name: &str,
+) -> Result<PathBuf, Error> {
     let servers = settings.servers();
     let found: Vec<Scope> = servers
         .iter()
@@ -66,12 +180,17 @@ pub fn remove(settings: &dyn Settings, scope: Option<Scope>, name: &str) -> Resu
         }
         [scope] => {
             check_scope(scope)?;
-            settings.write_server(scope, name, None)
+            let entry = servers.iter().find(|entry| entry.name == name && entry.scope == scope);
+            let file = settings.write_server(scope, name, None)?;
+            if let Some(entry) = entry {
+                keys.forget(scope, &entry.definition).await?;
+            }
+            Ok(file)
         }
         _ => {
             let places: Vec<&str> = found.iter().map(|scope| scope_name(*scope)).collect();
             Err(Error::Invalid(format!(
-                "{name:?} is configured in several places. Say which one with `--scope {}`",
+                "{name:?} is configured in multiple places. Choose one with `--scope {}`.",
                 places.join("` or `--scope ")
             )))
         }
@@ -90,7 +209,7 @@ pub fn reset(settings: &dyn Settings) -> Result<(), Error> {
 fn definition(server: &NewServer) -> Result<Value, Error> {
     let Some((first, rest)) = server.target.split_first() else {
         return Err(Error::Invalid(
-            "give a command or an address, such as `blinkcode mcp add files -- npx server`".into(),
+            "Enter a command or URL, such as `blinkcode mcp add files -- npx server`".into(),
         ));
     };
     let is_address = first.starts_with("https://") || first.starts_with("http://");
@@ -105,7 +224,7 @@ fn definition(server: &NewServer) -> Result<Value, Error> {
                 .iter()
                 .find_map(|(what, given)| given.then_some(*what))
         {
-            return Err(Error::Invalid(format!("{flag} is only for a server with an address")));
+            return Err(Error::Invalid(format!("Only remote servers support {flag}")));
         }
         let mut entry = json!({"type": "stdio", "command": first, "args": rest});
         if !server.env.is_empty() {
@@ -115,16 +234,16 @@ fn definition(server: &NewServer) -> Result<Value, Error> {
     }
     if !is_address {
         return Err(Error::Invalid(format!(
-            "{first:?} is not an address. It must begin with https:// or http://"
+            "Invalid server URL {first:?}. Start it with https:// or http://."
         )));
     }
     if !rest.is_empty() {
         return Err(Error::Invalid(
-            "a server with an address takes no arguments. Use `--header` for a header".into(),
+            "Remote servers don't accept command arguments. Use `--header` to set a header.".into(),
         ));
     }
     if !server.env.is_empty() {
-        return Err(Error::Invalid("an environment value is only for a server that is a command".into()));
+        return Err(Error::Invalid("Only local server commands accept environment variables".into()));
     }
     let mut entry = json!({"type": transport, "url": first});
     if !server.headers.is_empty() {
@@ -151,7 +270,7 @@ fn pairs(given: &[String], separator: char, form: &str) -> Result<Map<String, Va
             Some((name, value)) if !name.trim().is_empty() => {
                 Ok((name.trim().to_owned(), json!(value.trim())))
             }
-            _ => Err(Error::Invalid(format!("a value is not in the form `{form}`"))),
+            _ => Err(Error::Invalid(format!("Use the format `{form}`"))),
         })
         .collect()
 }
@@ -171,14 +290,14 @@ fn check_scope(scope: Scope) -> Result<(), Error> {
     match scope {
         Scope::Local | Scope::Project | Scope::User => Ok(()),
         Scope::Managed => {
-            Err(Error::Invalid("this server is set by your company and can't be changed here".into()))
+            Err(Error::Invalid("Your company manages this server, so it can't be changed here".into()))
         }
         Scope::Session => {
-            Err(Error::Invalid("this server was given on the command line and is not saved".into()))
+            Err(Error::Invalid("This server was specified on the command line and isn't saved".into()))
         }
-        Scope::Plugin => {
-            Err(Error::Invalid("this server belongs to a plugin. Switch it off, or remove the plugin".into()))
-        }
+        Scope::Plugin => Err(Error::Invalid(
+            "A plugin provides this server. Disable the server or remove the plugin.".into(),
+        )),
     }
 }
 
@@ -234,24 +353,29 @@ mod tests {
         }
     }
 
+    /// Nothing here has one to keep.
+    fn keys() -> Keys {
+        Keys::new(crate::SecretPlace::new(None, std::path::Path::new("/nowhere")))
+    }
+
     fn words(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_owned).collect()
     }
 
     /// CC-786, CC-787, CX-029
-    #[test]
-    fn adds_a_command_and_an_address() {
+    #[tokio::test]
+    async fn adds_a_command_and_an_address() {
         let settings = Memory::default();
         let command =
             NewServer { target: words("npx server -v"), env: vec!["A=b=c".into()], ..Default::default() };
-        add(&settings, Scope::Local, "one", &command).unwrap();
+        add(&settings, &keys(), Scope::Local, "one", &command).await.unwrap();
         let address = NewServer {
             target: words("https://a.example/mcp"),
             headers: vec!["X-Team: blue: 1".into()],
             client_id: Some("me".into()),
             ..Default::default()
         };
-        add(&settings, Scope::User, "two", &address).unwrap();
+        add(&settings, &keys(), Scope::User, "two", &address).await.unwrap();
         let entries = settings.servers();
         assert_eq!(
             entries[0].definition,
@@ -263,56 +387,67 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_wrong_add_changes_nothing_and_shows_no_value() {
+    #[tokio::test]
+    async fn a_wrong_add_changes_nothing_and_shows_no_value() {
         let settings = Memory::default();
-        let try_add = |name: &str, server: NewServer| {
-            add(&settings, Scope::User, name, &server).unwrap_err().to_string()
+        let try_add = async |name: &str, server: NewServer| {
+            add(&settings, &keys(), Scope::User, name, &server).await.unwrap_err().to_string()
         };
         let target = words("npx");
         assert!(
             try_add("a b", NewServer { target: target.clone(), ..Default::default() })
+                .await
                 .contains("can't be the name")
         );
         assert!(
             try_add("a__b", NewServer { target: target.clone(), ..Default::default() })
+                .await
                 .contains("single `_`")
         );
-        assert!(try_add("a", NewServer::default()).contains("give a command or an address"));
+        assert!(try_add("a", NewServer::default()).await.contains("Enter a command or URL"));
         let secret = NewServer { target: target.clone(), env: vec!["hunter2".into()], ..Default::default() };
-        assert_eq!(try_add("a", secret), "a value is not in the form `KEY=value`");
+        assert_eq!(try_add("a", secret).await, "Use the format `KEY=value`");
         let http = NewServer { transport: Some("http".into()), target, ..Default::default() };
-        assert!(try_add("a", http).contains("is not an address"));
+        assert!(try_add("a", http).await.contains("Invalid server URL"));
         assert!(settings.servers().is_empty());
     }
 
     /// CC-789
-    #[test]
-    fn a_name_in_two_places_needs_a_scope_to_be_removed() {
+    #[tokio::test]
+    async fn a_name_in_two_places_needs_a_scope_to_be_removed() {
         let settings = Memory::default();
         let entry = json!({"command": "a"});
-        add_json(&settings, Scope::User, "a", &entry).unwrap();
-        add_json(&settings, Scope::Project, "a", &entry).unwrap();
-        assert!(add_json(&settings, Scope::User, "a", &entry).unwrap_err().to_string().contains("already"));
+        add_json(&settings, &keys(), Scope::User, "a", &entry).await.unwrap();
+        add_json(&settings, &keys(), Scope::Project, "a", &entry).await.unwrap();
         assert!(
-            remove(&settings, None, "a")
+            add_json(&settings, &keys(), Scope::User, "a", &entry)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("already")
+        );
+        assert!(
+            remove(&settings, &keys(), None, "a")
+                .await
                 .unwrap_err()
                 .to_string()
                 .contains("--scope user` or `--scope project")
         );
-        remove(&settings, Some(Scope::User), "a").unwrap();
-        remove(&settings, None, "a").unwrap();
+        remove(&settings, &keys(), Some(Scope::User), "a").await.unwrap();
+        remove(&settings, &keys(), None, "a").await.unwrap();
         assert_eq!(
-            remove(&settings, None, "a").unwrap_err().to_string(),
-            "there is no MCP server named \"a\""
+            remove(&settings, &keys(), None, "a").await.unwrap_err().to_string(),
+            "No MCP server named \"a\""
         );
     }
 
-    #[test]
-    fn a_company_server_stays() {
+    #[tokio::test]
+    async fn a_company_server_stays() {
         let settings = Memory::default();
         settings.write_server(Scope::Managed, "a", Some(&json!({"command": "a"}))).unwrap();
-        assert!(remove(&settings, None, "a").unwrap_err().to_string().contains("your company"));
+        assert!(
+            remove(&settings, &keys(), None, "a").await.unwrap_err().to_string().contains("Your company")
+        );
     }
 
     /// CC-792
@@ -330,5 +465,45 @@ mod tests {
         let choices = settings.choices();
         assert!(choices.approved_servers.is_empty() && choices.refused_servers.is_empty());
         assert!(choices.disabled_servers.contains("c"));
+    }
+
+    /// A saved key belongs to one server. A different address needs a new entry.
+    #[tokio::test]
+    async fn a_changed_address_explains_how_to_replace_the_key() {
+        let folder = tempfile::tempdir().unwrap();
+        let keys = Keys::new(crate::SecretPlace::new(None, folder.path()));
+        let settings = Memory::default();
+        let definition = json!({"url": "https://a.example/mcp", "headers": {"X-Api-Key": "test"}});
+        add_json(&settings, &keys, Scope::User, "docs", &definition).await.unwrap();
+        let mut entry = settings.servers().remove(0);
+        entry.definition["url"] = json!("https://b.example/mcp");
+        let server = ServerConfig::parse(&entry.name, &entry.definition).unwrap();
+        assert_eq!(
+            keys.read(&entry, &server.transport).await.unwrap_err(),
+            "The saved key belongs to a different server, address or program. Add the server again."
+        );
+    }
+
+    /// A shell must not fill in the variables of a line we propose.
+    #[tokio::test]
+    async fn a_key_for_the_project_is_refused_with_a_line_to_use() {
+        let settings = Memory::default();
+        let refused = async |entry: Value| {
+            let added = add_json(&settings, &keys(), Scope::Project, "my-docs", &entry).await;
+            let said = added.unwrap_err().to_string();
+            assert!(!said.contains("hunter2"), "{said}");
+            said.lines().last().unwrap().trim().to_owned()
+        };
+        assert_eq!(
+            refused(json!({"type": "http", "url": "https://a.example/mcp?key=hunter2", "headers": {"Authorization": "Bearer hunter2"}})).await,
+            "blinkcode mcp add --scope project my-docs 'https://a.example/mcp?key=${MY_DOCS_KEY_2}' --header 'Authorization: Bearer ${MY_DOCS_KEY}'"
+        );
+        assert_eq!(
+            refused(json!({"command": "npx", "args": ["a server"], "env": {"DOCS_TOKEN": "hunter2"}})).await,
+            "blinkcode mcp add --scope project my-docs --env 'DOCS_TOKEN=${DOCS_TOKEN}' -- npx 'a server'"
+        );
+        let more = refused(json!({"command": "npx", "env": {"A_KEY": "hunter2"}, "timeout": 5})).await;
+        assert!(more.starts_with("blinkcode mcp add-json --scope project my-docs '{"), "{more}");
+        assert!(settings.servers().is_empty());
     }
 }

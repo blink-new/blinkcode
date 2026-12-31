@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use blinkcode_account::{
     Account, AccountError, Credits, Dollars, Environment, Every, Hosts, NextStep, Plan, PlanCredits, Refusal,
-    WaitFor,
+    Standing, WaitFor,
 };
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::Secret;
@@ -150,7 +150,15 @@ async fn a_missing_plan_or_money_is_said_with_its_link() {
     let on_credits = server("starter", 0.0, 74.57).await;
     let standing = account(&on_credits).standing(&Secret::new(KEY)).await.unwrap();
     assert_eq!(standing.next_step(account(&on_credits).hosts()), None);
-    assert!(standing.advice(account(&on_credits).hosts()).unwrap().contains("74.5 plan credits"));
+    let advice = standing.advice(account(&on_credits).hosts()).unwrap();
+    assert!(
+        advice
+            .starts_with("Your AI balance is empty, so your plan credits pay: 74 left. They pay 3.33 times")
+    );
+    assert!(!advice.contains("at least"), "a call takes what it costs: {advice}");
+    let credits = Credits { balance: Dollars(0.0), plan_credits: PlanCredits(1_026_521.2) };
+    let many = Standing { credits: Some(credits), ..standing };
+    assert!(many.advice(account(&on_credits).hosts()).unwrap().contains(" pay: 1,026,521 left."));
 }
 
 /// MODEL-266
@@ -216,7 +224,12 @@ async fn another_page_in_the_way_is_named_and_gets_no_key() {
     let server = FakeModel::start([away.clone(), away]).await.unwrap();
     let error = account(&server).key_info(&Secret::new(KEY)).await.unwrap_err();
     assert!(matches!(error, AccountError::NotTheService { status: 302, .. }), "{error:?}");
-    assert!(error.to_string().starts_with("127.0.0.1 did not answer; a proxy, a firewall"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("A proxy, firewall or network sign-in page responded instead of 127.0.0.1"),
+        "{error}"
+    );
     assert!(portal.requests().is_empty());
 }
 
@@ -243,6 +256,7 @@ fn small_sums_are_never_shown_as_nothing() {
     );
     assert_eq!(PlanCredits(0.99).to_string(), "0.9 plan credits");
     assert_eq!(PlanCredits(1.0).to_string(), "1 plan credit");
+    assert_eq!(PlanCredits(1_026_521.2).to_string(), "1,026,521.2 plan credits");
 }
 
 #[tokio::test]

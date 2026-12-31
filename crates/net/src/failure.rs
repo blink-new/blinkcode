@@ -9,6 +9,8 @@ pub enum FailureKind {
     Network,
     /// Nobody answers at this address.
     Unreachable,
+    /// The same at an address of this computer: the server there isn't running.
+    NotRunning,
     /// There is no host of this name.
     UnknownName,
     /// This computer has no network at all right now.
@@ -35,7 +37,11 @@ impl NetError {
     pub fn may_retry(&self) -> bool {
         matches!(
             self.kind,
-            FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName | FailureKind::Offline
+            FailureKind::Network
+                | FailureKind::Unreachable
+                | FailureKind::NotRunning
+                | FailureKind::UnknownName
+                | FailureKind::Offline
         )
     }
 
@@ -100,27 +106,28 @@ pub(crate) fn explain(url: &str, error: &reqwest::Error, has_route: fn() -> bool
     let (kind, message) = if let Some(rustls::Error::InvalidCertificate(reason)) = tls {
         (FailureKind::Certificate, certificate(&host, reason))
     } else if said("proxy auth") {
-        let text = "The proxy wants a name and password. Put them in the proxy address: \
-                    http://name:password@host:port. Only the Basic method is supported.";
+        let text = "The proxy requires a username and password. Use http://name:password@host:port for Basic authentication, the only method supported.";
         (FailureKind::Proxy, text.to_owned())
     } else if said("tunnel error") || said("socks") {
-        (FailureKind::Proxy, format!("The proxy would not connect us to {host}: {}.", innermost(error)))
+        (FailureKind::Proxy, format!("The proxy couldn't connect to {host}: {}", innermost(error)))
     } else if error.is_timeout() {
-        (FailureKind::Network, format!("{host} took too long to answer."))
+        (FailureKind::Network, format!("{host} didn't respond in time"))
     } else if (said("dns error") || error.is_connect())
         && io_kind != Some(io::ErrorKind::ConnectionRefused)
         && !has_route()
     {
-        (FailureKind::Offline, format!("This computer has no network, so {host} can't be reached."))
+        (FailureKind::Offline, format!("This computer is offline, so it can't reach {host}"))
     } else if said("dns error") {
-        let text = format!("The name {host} can't be found. Check your connection, or the address {place}.");
+        let text = format!("Couldn't find {host}. Check your connection or verify {place}.");
         (FailureKind::UnknownName, text)
     } else if io_kind == Some(io::ErrorKind::ConnectionRefused) {
-        (FailureKind::Unreachable, format!("Nothing answers at {place}. Is the server running?"))
+        let is_here = parsed.as_ref().is_some_and(crate::is_this_machine);
+        let kind = if is_here { FailureKind::NotRunning } else { FailureKind::Unreachable };
+        (kind, format!("Nothing is responding at {place}. Is the server running?"))
     } else if error.is_connect() {
-        (FailureKind::Unreachable, format!("No connection to {host}: {}.", innermost(error)))
+        (FailureKind::Unreachable, format!("Couldn't connect to {host}: {}", innermost(error)))
     } else {
-        (FailureKind::Network, format!("The connection to {host} broke: {}.", innermost(error)))
+        (FailureKind::Network, format!("Lost the connection to {host}: {}", innermost(error)))
     };
     NetError { kind, message }
 }
@@ -142,20 +149,22 @@ fn certificate(host: &str, reason: &rustls::CertificateError) -> String {
     use rustls::CertificateError as C;
     match known(reason) {
         C::Expired | C::ExpiredContext { .. } => {
-            format!("The certificate of {host} has expired. If it hasn't, check the clock of this computer.")
+            format!(
+                "The certificate for {host} has expired. Check your computer's clock if the date looks wrong."
+            )
         }
         C::NotValidYet | C::NotValidYetContext { .. } => {
-            format!("The certificate of {host} is not valid yet. Check the clock of this computer.")
+            format!("The certificate for {host} isn't valid yet. Check your computer's clock.")
         }
         C::NotValidForName | C::NotValidForNameContext { .. } => format!(
-            "The certificate is for another name than {host}. A network that wants a sign-in first can cause this."
+            "The certificate doesn't match {host}. Check whether your network requires you to sign in."
         ),
         C::UnknownIssuer => format!(
-            "The certificate of {host} comes from an issuer this computer doesn't trust. If your company \
-             checks traffic, put its root certificate in a file and set BLINKCODE_CA_CERTS to its path."
+            "This computer doesn't trust the issuer of the certificate for {host}. If your company \
+             inspects traffic, set BLINKCODE_CA_CERTS to the path of its root certificate file."
         ),
-        C::Other(other) => format!("The certificate of {host} was refused: {}", other.0),
-        other => format!("The certificate of {host} was refused: {other}."),
+        C::Other(other) => format!("The certificate for {host} was rejected: {}", other.0),
+        other => format!("The certificate for {host} was rejected: {other}"),
     }
 }
 
@@ -169,12 +178,11 @@ pub(crate) fn redirected(response: &reqwest::Response) -> Option<NetError> {
         .get("location")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| from.join(value).ok())
-        .map_or_else(|| "an address it didn't name".to_owned(), |to| shown(to.as_str()));
+        .map_or_else(|| "an unspecified address".to_owned(), |to| shown(to.as_str()));
     Some(NetError {
         kind: FailureKind::Redirect,
         message: format!(
-            "{} wants to send us to {to}. Nothing was sent there. If that is right, use it as the address; \
-             if not, this network may want a sign-in first.",
+            "{} requested a redirect to {to}, but nothing was sent there. Use that address if you expected it, or check whether your network requires sign-in.",
             shown(from.as_str())
         ),
     })
@@ -192,11 +200,13 @@ mod tests {
             certificate("host.example", &rustls::CertificateError::Other(error))
         };
         assert!(
-            words("“x” certificate is expired: -67818")
-                .contains("has expired. If it hasn't, check the clock")
+            words("“x” certificate is expired: -67818").contains("has expired. Check your computer's clock")
         );
-        assert!(words("“x” certificate is not valid yet: -67819").contains("not valid yet. Check the clock"));
-        assert!(words("something else: -1").contains("was refused"));
+        assert!(
+            words("“x” certificate is not valid yet: -67819")
+                .contains("isn't valid yet. Check your computer's clock")
+        );
+        assert!(words("something else: -1").contains("was rejected"));
     }
 
     #[test]

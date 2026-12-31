@@ -14,7 +14,7 @@ use std::{
 };
 
 use blinkcode_store::{Store, foreign::Homes};
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{Key, Reply, Terminal, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -263,9 +263,9 @@ async fn a_session_of_claude_code_goes_on_with_one_key() {
         "Refunds are paid twice",
         "1 file changed",
         "pytest -q: expected 1 refund, got 2",
-        "$0.0",
+        "tokens, less than a cent",
         "to 127.0.0.1",
-        "only after your yes",
+        "only after your approval",
     ];
     one_key_goes_on(|stage| left_by_claude(stage, &[]), FROM_CLAUDE, &facts).await;
 }
@@ -405,7 +405,7 @@ async fn esc_starts_fresh_and_nobody_asks_again() {
     terminal.press(Key::Escape).unwrap();
     card(&terminal, FROM_CLAUDE);
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "say hello");
     terminal.wait_for("Hello.").unwrap();
     let asked = stage.asked();
@@ -449,7 +449,9 @@ async fn nothing_in_the_other_session_opens_a_permission() {
     let terminal = open(&stage, &["--permission-mode", "default"], &[]);
     card(&terminal, FROM_CLAUDE);
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Change refunds.py?").unwrap();
+    // On Windows the folder of the test has a short name, and the question has the real one before the file.
+    let asks = |screen: &str| screen.contains("Change ") && screen.contains("refunds.py?");
+    terminal.wait_until("the question about the file", asks).unwrap();
     assert_eq!(stage.read("refunds.py"), "pay()\n");
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Enter).unwrap();

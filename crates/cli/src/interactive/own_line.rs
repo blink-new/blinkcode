@@ -116,7 +116,7 @@ impl Facts {
                 "branch" => folder::branch(Path::new(&self.folder))?,
                 "model" => self.model.rsplit('/').next()?.to_owned(),
                 "effort" => format!("effort {}", self.effort.as_ref()?),
-                "mode" => serde_json::to_value(self.mode).ok()?.as_str()?.to_owned(),
+                "mode" => tui::mode_name(self.mode).to_owned(),
                 "context" => format!("{used}% full"),
                 "left" => format!("{}% left", 100 - used),
                 "cost" => tui::dollars(self.dollars),

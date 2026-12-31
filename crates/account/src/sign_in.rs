@@ -91,16 +91,16 @@ impl Place {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum SignInError {
-    #[error("This computer let us open no port for the browser to come back to: {0}. Paste a key instead.")]
+    #[error("Couldn't open a local port for browser sign-in: {0}. Paste a key instead.")]
     NoPort(String),
-    #[error("You pressed Cancel in the browser. Nothing was changed.")]
+    #[error("Sign-in canceled in the browser. Nothing changed.")]
     Cancelled,
-    #[error("Nobody finished the sign-in in the browser. Nothing was changed; you can start again.")]
+    #[error("Browser sign-in timed out without making changes. Start sign-in again.")]
     TimedOut,
     /// The code works once, so it is never tried again.
-    #[error("The sign-in could not be finished. Start it again. {0}")]
+    #[error("Sign-in failed ({0}). Start sign-in again.")]
     Exchange(AccountError),
-    #[error("The service answered without a key we can use. Start the sign-in again.")]
+    #[error("The service didn't return a usable key. Start sign-in again.")]
     NoKey,
 }
 
@@ -109,13 +109,15 @@ pub enum SignInError {
 pub enum PasteError {
     #[error(transparent)]
     Key(#[from] PastedKeyProblem),
-    #[error("That is the address to open. Paste the one the browser shows after you pressed Authorize.")]
+    #[error("That's the link to start sign-in. Paste the URL shown after you click Authorize.")]
     AddressToOpen,
-    #[error("That address is from another sign-in. Paste the one you got from the address shown here.")]
+    #[error(
+        "That URL belongs to another sign-in. Use the link in this terminal and paste the URL shown after authorization."
+    )]
     OtherSignIn,
-    #[error("That address has no sign-in code in it. Copy the whole address from the browser.")]
+    #[error("The sign-in code is missing. Copy the full URL from your browser.")]
     NoCode,
-    #[error("This sign-in is already being finished.")]
+    #[error("Sign-in is already in progress")]
     AlreadyUsed,
     /// The key was asked about and is not good. An older saved key is untouched.
     #[error("{0}")]

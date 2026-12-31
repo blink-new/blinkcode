@@ -106,13 +106,15 @@ fn names_are_checked_and_compared() {
     world.write("config/agents/x3.md", "---\nname: -rf\ndescription: x\n---\nx");
     world.write("config/agents/x4.md", "---\nname: r\u{435}view2\ndescription: x\n---\nx");
     world.write("config/skills/pdf-tools/SKILL.md", "---\nname: pdf\ndescription: x\n---\nx");
+    world.write("config/agents/x5.md", "---\nname: two words\ndescription: x\n---\nx");
     world.write("config/commands/my command.md", "x");
+    world.write("config/skills/Our  Notes/SKILL.md", "---\ndescription: x\n---\nx");
     world.write("config/commands/한글.md", "x");
     world.write("config/commands/caf\u{e9}.md", "x");
     let found = world.load().find_extensions(&[]);
     let told = told(&found);
     assert_eq!(found.agents().len(), 2, "{told}");
-    assert_eq!(names(&found), ["café", "pdf-tools", "한글"]);
+    assert_eq!(names(&found), ["café", "my-command", "Our-Notes", "pdf-tools", "한글"]);
     assert!(found.skill("cafe\u{301}").is_some(), "the same name with a separate accent");
     for part in [
         "is here twice",

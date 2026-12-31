@@ -14,22 +14,27 @@ const TOO_SOON: Duration = Duration::from_millis(400);
 /// Run the editor on `text`. The caller has given the terminal back before. The error says
 /// what to tell the person; their draft is as it was.
 pub fn edit(text: &str) -> Result<String, String> {
-    let set = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
-    let default = if cfg!(windows) { "notepad" } else { "vi" };
-    let command = set("VISUAL").or_else(|| set("EDITOR")).unwrap_or_else(|| default.to_owned());
-    let words = split(&command).ok_or(format!("EDITOR has an open quote: {command}"))?;
-    let (program, arguments) = words.split_first().ok_or("EDITOR is empty")?;
     let draft = Draft::write(text).map_err(|error| format!("No file for the editor: {error}"))?;
-    let begun = Instant::now();
-    let status = Command::new(program).args(arguments).arg(&draft.0).status();
-    match status {
-        Err(error) => {
-            return Err(format!("{program} didn't start: {error}. VISUAL or EDITOR says which editor"));
+    let mut begun = Instant::now();
+    let mut program = String::new();
+    let mut ended = None;
+    for command in editors() {
+        let words = split(&command).ok_or(format!("EDITOR has an open quote: {command}"))?;
+        let (first, arguments) = words.split_first().ok_or("EDITOR is empty")?;
+        (program, begun) = (first.clone(), Instant::now());
+        match Command::new(first).args(arguments).arg(&draft.0).status() {
+            // One that isn't on this computer. The next may be.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{program} didn't start: {error}")),
+            Ok(status) => {
+                ended = Some(status);
+                break;
+            }
         }
-        Ok(status) if !status.success() => {
-            return Err("The editor gave up, so nothing was changed".to_owned());
-        }
-        Ok(_) => {}
+    }
+    let ended = ended.ok_or("No editor was found. Set EDITOR to the one you use")?;
+    if !ended.success() {
+        return Err("The editor gave up, so nothing was changed".to_owned());
     }
     let after =
         fs::read_to_string(&draft.0).map_err(|_| "The editor's file is gone, so nothing was changed")?;
@@ -41,6 +46,14 @@ pub fn edit(text: &str) -> Result<String, String> {
     }
     // Editors end a file with a line feed that nobody typed.
     Ok(after.strip_suffix('\n').filter(|_| !text.ends_with('\n')).unwrap_or(&after).to_owned())
+}
+
+/// The person's own one, and those that a computer may have.
+fn editors() -> Vec<String> {
+    let set = |name: &&str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
+    let usual: &[&str] = if cfg!(windows) { &["notepad"] } else { &["nvim", "vim", "vi", "nano"] };
+    let own = ["VISUAL", "EDITOR"].iter().find_map(set);
+    own.into_iter().chain(usual.iter().map(|name| (*name).to_owned())).collect()
 }
 
 /// Words as a shell reads them, for `EDITOR="code --wait"` and paths with spaces.

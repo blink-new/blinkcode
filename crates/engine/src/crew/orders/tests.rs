@@ -6,7 +6,7 @@ mod support;
 use std::{path::Path, time::Duration};
 
 use blinkcode_api::{FileChange, FileJournal, Tool, ToolError, ToolOutput};
-use blinkcode_protocol::{Event, PermissionMode, Role, RuleScope};
+use blinkcode_protocol::{Event, EventBody, PermissionMode, Role, RuleScope};
 use support::{FakeTool, Rules, Script, Stage, call, results, say, text_of};
 use tokio::sync::Notify;
 
@@ -388,5 +388,5 @@ async fn a_hook_can_stop_a_command_of_the_program() {
     let ask =
         async |command: &str| host.guard_command(command, folder.path(), &CancellationToken::new()).await;
     assert_eq!(ask("make test").await, Ok(()));
-    assert_eq!(ask("make deploy").await, Err("A hook of the person said no. Not on a Friday.".into()));
+    assert_eq!(ask("make deploy").await, Err("A hook blocked this call: Not on a Friday.".into()));
 }

@@ -1,6 +1,6 @@
 //! Tokens and money.
 
-use std::ops::AddAssign;
+use std::ops::{Add, AddAssign};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,4 +41,42 @@ impl AddAssign for Usage {
 pub struct Cost {
     pub usd: f64,
     pub reported: bool,
+    /// The credits of a plan that paid for it. Then `usd` is what they are worth, and nobody paid dollars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid: Option<PaidInCredits>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PaidInCredits {
+    pub credits: f64,
+    /// False when the AI balance paid the rest.
+    pub whole: bool,
+}
+
+impl Cost {
+    /// As whoever is paid has said it.
+    pub fn reported(usd: f64) -> Self {
+        Self { usd, reported: true, paid: None }
+    }
+
+    /// Worked out from a price list.
+    pub fn estimated(usd: f64) -> Self {
+        Self { usd, reported: false, paid: None }
+    }
+}
+
+/// Of several calls together.
+impl Add for Cost {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        let of = |cost: &Self| cost.paid.unwrap_or(PaidInCredits { credits: 0.0, whole: cost.usd == 0.0 });
+        let (one, two) = (of(&self), of(&other));
+        let paid = PaidInCredits { credits: one.credits + two.credits, whole: one.whole && two.whole };
+        Self {
+            usd: self.usd + other.usd,
+            reported: self.reported && other.reported,
+            paid: Some(paid).filter(|paid| paid.credits > 0.0),
+        }
+    }
 }

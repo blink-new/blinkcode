@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{calls::*, person::*, *};
 
@@ -223,7 +223,7 @@ async fn after_a_kill_both_hear_what_is_gone() {
     stage.model.push(Reply::text("It is up."));
     let mode = ["--permission-mode", "acceptEdits"];
     let mut terminal = open(&stage, &mode, &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "Start it");
     terminal.wait_for("It is up.").unwrap();
     let process = terminal.process_id().unwrap().to_string();

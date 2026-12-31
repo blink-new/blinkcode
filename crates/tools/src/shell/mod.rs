@@ -13,9 +13,9 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandRequest, Confinement, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{CommandRequest, Confinement, GoesOn, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{Access, ToolSpec};
-use output::Output;
+use output::{Gap, Output};
 use regex::Regex;
 use running::{BY_THE_MODEL, Phase, Running, STOPPED_WITHIN, Start, Wake};
 pub use running::{Background, LeftRunning, Shells};
@@ -318,13 +318,14 @@ impl Bash {
             return Ok(finished(running, code, "", &context.confinement));
         }
         running.take_fresh();
-        let said = running.text();
+        let (said, gap) = running.text();
         let file =
             running.file().map(|file| format!(" All output goes to {}.", file.display())).unwrap_or_default();
         let id = &running.id;
         let alone = alone(&context.confinement);
         let note = format!("[{id} runs in the background. You are told when it ends{on}{alone}.{file}]");
-        Ok(output(join(&said, &note), None, running))
+        let goes_on = Some(GoesOn { id: id.clone(), began_there: true });
+        Ok(ToolOutput { goes_on, ..output(&said, &note, gap, None, running) })
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
@@ -363,7 +364,9 @@ impl Bash {
              stops it."
         };
         let note = format!("[{why} as {id}. {then}]", id = running.id);
-        output(join(&running.text(), &note), None, running)
+        let (said, gap) = running.text();
+        let goes_on = Some(GoesOn { id: running.id.clone(), began_there: false });
+        ToolOutput { goes_on, ..output(&said, &note, gap, None, running) }
     }
 
     /// Follow the shell to where it ended, and say so.
@@ -402,20 +405,24 @@ fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) 
 async fn interrupted(running: &Running) -> ToolError {
     running.stop("interrupted");
     running.all_ended().await;
-    let said = running.text();
-    let said = if said.trim().is_empty() {
+    let (said, gap) = running.text();
+    let printed = if said.trim().is_empty() {
         "It had printed nothing.".to_owned()
     } else {
         format!("It had printed:\n{said}")
     };
-    ToolError::Interrupted(format!("stopped after {} s. {said}", running.started.elapsed().as_secs()))
+    let text = format!("stopped after {} s. {printed}", running.started.elapsed().as_secs());
+    let mut display = about(&said, "", gap, None, running);
+    // The screen says by itself that it was stopped, and when.
+    display["words"] = said.into();
+    ToolError::Stopped(Box::new(ToolOutput { display: Some(display), ..ToolOutput::text(text) }))
 }
 
 fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement) -> ToolOutput {
-    let said = running.text();
+    let (said, gap) = running.text();
     if code == 0 {
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
-        return output(join(said, notes), Some(code), running);
+        return output(said, notes, gap, Some(code), running);
     }
     let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
     if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
@@ -431,23 +438,38 @@ fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement
         ));
     }
     let is_no = code == 1 && says_no_with_one(&running.command);
-    ToolOutput { is_error: !is_no, ..output(join(&said, &notes), Some(code), running) }
+    ToolOutput { is_error: !is_no, ..output(&said, &notes, gap, Some(code), running) }
 }
 
 /// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
-fn output(mut text: String, code: Option<i32>, running: &Running) -> ToolOutput {
+fn output(said: &str, notes: &str, gap: Option<Gap>, code: Option<i32>, running: &Running) -> ToolOutput {
+    let mut notes = notes.to_owned();
     if !running.lost.is_empty() {
         let names = running.lost.join(", ");
         let note = format!("[not set outside the sandbox, because a file of the project sets it: {names}]");
-        text = join(&text, &note);
+        notes = join(&notes, &note);
     }
-    let display = json!({
+    let display = about(said, &notes, gap, code, running);
+    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(join(said, &notes)) }
+}
+
+/// For the screen: it shows the end, says how much there is before it, and finds all of it in the file. `notes` are
+/// our own words behind what the command printed.
+fn about(said: &str, notes: &str, gap: Option<Gap>, code: Option<i32>, running: &Running) -> Value {
+    let mut display = json!({
         "kind": "command",
         "shell_id": running.id,
         "exit_code": code,
         "file": running.file(),
+        "notes": notes.trim_end().lines().count(),
     });
-    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(text) }
+    if let Some(gap) = gap {
+        let after = join(&said[gap.end..], notes).trim_end().lines().count();
+        display["left_out"] = json!({"lines": gap.lines, "after": after});
+        let (bytes, is_all) = running.saved();
+        display["saved"] = json!({"bytes": bytes, "all": is_all});
+    }
+    display
 }
 
 /// A server is of no use to anybody there, and models don't know it.
@@ -650,10 +672,12 @@ impl Tool for BashOutput {
         for line in fresh.lines().filter(|line| filter.as_ref().is_none_or(|filter| filter.is_match(line))) {
             shown.line(line);
         }
-        let mut text = shown.text();
+        let (mut text, mut gap) = shown.text();
         shown.flush();
         if cut {
-            text.insert_str(0, "[older output is only in the file]\n");
+            const OLDER: &str = "[older output is only in the file]\n";
+            text.insert_str(0, OLDER);
+            gap.iter_mut().for_each(|gap| gap.end += OLDER.len());
         }
         let (_, open_line) = running.quiet();
         text.push_str(&open_line);
@@ -670,7 +694,13 @@ impl Tool for BashOutput {
             Phase::Ended(code) if !running.was_stopped() => Some(code),
             _ => None,
         };
-        Ok(output(join(&text, &state), code, &running))
+        let mut done = output(&text, &state, gap, code, &running);
+        // What was cut here lies in a file of its own.
+        if let (Some(display), Some(file)) = (&mut done.display, shown.file()) {
+            let (bytes, is_all) = shown.saved();
+            (display["file"], display["saved"]) = (json!(file), json!({"bytes": bytes, "all": is_all}));
+        }
+        Ok(done)
     }
 }
 

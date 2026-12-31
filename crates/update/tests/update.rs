@@ -63,14 +63,14 @@ async fn nothing_changes_when_anything_is_wrong() {
     let updater = place.updater("1.0.0", Rules::default());
     let before = fs::read(place.program()).unwrap();
     for (number, expected) in [
-        ("2.0.0", "its checksum is wrong"),
-        ("2.0.1", "it should be 2.0.1 and says \"blinkcode 2.0.0\""),
-        ("2.0.2", "does not run on this computer"),
+        ("2.0.0", "The checksum doesn't match"),
+        ("2.0.1", "expected version 2.0.1, got \"blinkcode 2.0.0\""),
+        ("2.0.2", "won't run on this computer"),
         ("2.0.3", "the package is damaged"),
-        ("2.0.4", "there is no program in the package"),
-        ("2.0.5", "There is no version 2.0.5 for this system"),
-        ("2.0.6", "which is not where releases are kept"),
-        ("2.0.7", "There is no version 2.0.7"),
+        ("2.0.4", "the package doesn't contain the executable"),
+        ("2.0.5", "Version 2.0.5 isn't available for this system"),
+        ("2.0.6", "which isn't an approved release host"),
+        ("2.0.7", "Version 2.0.7 isn't available"),
     ] {
         let error = updater.install(&version(number), |_, _| {}).await.unwrap_err().to_string();
         assert!(error.contains(expected), "{number}: {error}");

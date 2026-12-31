@@ -2,14 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
+use blinkcode_config::Paths;
 use blinkcode_engine::{EarlierAgent, EarlierCommand, Opening, Resume, Spent};
 use blinkcode_store::{
-    AgentLeft, CommandLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
+    AgentLeft, ChangeLimits, CommandLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store,
+    StoreError,
 };
 use tempfile::TempDir;
 
 use super::{Failure, failed, usage};
-use crate::headless::args::RunArgs;
+use crate::{headless::args::RunArgs, uninstall::cache_folder};
 
 pub struct Saved {
     pub store: Store,
@@ -23,8 +25,8 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
-        let scratch = temporary_folder()
-            .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
+        let scratch =
+            temporary_folder().map_err(|error| usage(format!("Can't create a temporary folder: {error}")))?;
         let store = Store::open(scratch.path()).map_err(failed)?;
         let writer = store.create(new).map_err(failed)?;
         return Ok(Saved { store, writer, scratch: Some(scratch), resume: None });
@@ -37,13 +39,16 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
         Some(exact.map_or_else(|| store.find(text, Some(&project.id)), Ok).map_err(failed)?)
     } else if cli.continue_last {
         let last = store.latest(&project.id).map_err(failed)?;
-        Some(last.ok_or_else(|| usage("There is no session in this folder to continue."))?.id)
+        Some(last.ok_or_else(|| usage("No session to resume in this folder"))?.id)
     } else {
         None
     };
     let writer = match &earlier {
         None => store.create(new),
-        Some(earlier) if cli.fork_session => store.fork(earlier, ForkPoint::End, new),
+        Some(earlier) if cli.fork_session => {
+            let title = new.title.clone().or_else(|| store.name_of_copy(earlier).ok());
+            store.fork(earlier, ForkPoint::End, NewSession { title, ..new })
+        }
         Some(earlier) => store.resume(earlier),
     }
     .map_err(failed)?;
@@ -58,6 +63,15 @@ fn earlier(agent: AgentLeft) -> EarlierAgent {
 
 fn earlier_command(CommandLeft { id, title, goes_on }: CommandLeft) -> EarlierCommand {
     EarlierCommand { id, title, goes_on }
+}
+
+/// What undo looks at. Our own folders can lie in the project, and what we write there is nobody's change.
+pub fn undo_limits(paths: &Paths) -> ChangeLimits {
+    ChangeLimits {
+        own: [paths.data.clone()].into_iter().chain(cache_folder()).collect(),
+        stands_in: blinkcode_sandbox::is_placeholder,
+        ..Default::default()
+    }
 }
 
 pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
@@ -83,6 +97,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         agents: replay.agents,
         crew: replay.crew.into_iter().map(earlier).collect(),
         commands: replay.commands.into_iter().map(earlier_command).collect(),
+        own: replay.own,
         schedules: replay.schedules,
         goal: replay.goal,
         swarm: replay.swarm,

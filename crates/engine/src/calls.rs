@@ -3,10 +3,10 @@
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use blinkcode_api::{Confinement, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{Confinement, GoesOn, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, AnsweredBy, Decision, EventBody, Masker, PermissionMode, ToolCall, ToolContent, ToolResult,
 };
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::{
     sync::{Semaphore, mpsc},
     task::JoinSet,
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -187,7 +188,7 @@ impl AgentHost {
             if let Access::Write { paths } = &access {
                 lock(&self.touched).wrote(paths, false);
             }
-            let text = format!("A hook of the person refused this call, so it was not run. {reason}");
+            let text = crate::hooks::blocked_call(&reason);
             return self.finish(&id, refused(text), Duration::ZERO, None);
         }
         if let Some(input) = before.updated_input.take() {
@@ -236,22 +237,25 @@ impl AgentHost {
         };
         let began = self.shared.evidence.now();
         let started = Instant::now();
+        let asked = self.waited.so_far();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
-        let took = started.elapsed();
+        let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)
         {
             lock(&self.touched).ended(&self.shared.masker.mask(command), *code);
         }
-        self.note_evidence(&access, &outcome, began, watch).await;
+        self.note_evidence(&access, &outcome, (began, took), watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         lock(&self.touched).wrote(&written, !result.is_error);
         let after = self.after_call(&ready, &result, took, &cancel).await;
+        let of_the_tool = if after.updated_output.is_some() { 1 } else { result.content.len() };
         if !result.is_error {
             self.tell_instructions(&touched, &mut result).await;
         }
         add_words(&mut result, before.context, after);
-        self.finish(&id, result, took, display)
+        let told = result.content.len().saturating_sub(of_the_tool);
+        self.finish(&id, result, took, with_told(display, told))
     }
 
     /// Instructions of a folder count from the moment work gets there. They go into the result,
@@ -329,7 +333,7 @@ impl AgentHost {
         &self,
         access: &Access,
         outcome: &Result<ToolOutput, ToolError>,
-        began: u64,
+        (began, took): (u64, Duration),
         watch: Option<Box<dyn Watch>>,
     ) {
         // What an agent does in a copy proves nothing about the project.
@@ -340,8 +344,12 @@ impl AgentHost {
         match (access, outcome) {
             (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
             (Access::Execute { command, .. }, outcome) => {
+                let goes_on = outcome.as_ref().ok().and_then(|output| output.goes_on.clone());
                 let changed = match watch {
-                    Some(watch) => blocking(move || watch.finish()).await,
+                    Some(watch) => match goes_on {
+                        Some(goes_on) => self.watch_behind(watch, goes_on).await,
+                        None => blocking(move || watch.finish()).await,
+                    },
                     None => Some(0),
                 };
                 lock(&self.touched).ran(changed);
@@ -353,13 +361,44 @@ impl AgentHost {
                     Ok(ToolOutput { exit_code: Some(code), .. })
                         if *code != 0 && self.mode() == PermissionMode::Plan => {}
                     Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
-                        evidence.ran(command, *code, &text_in(content), began, changed);
+                        evidence.ran(command, *code, &text_in(content), began, changed, took);
                     }
                     _ if changed => evidence.changed(),
                     _ => {}
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Its command goes on in the background, and the watch with it.
+    async fn watch_behind(
+        &self,
+        mut watch: Box<dyn Watch>,
+        GoesOn { id, began_there }: GoesOn,
+    ) -> Option<usize> {
+        let (watch, changed) = blocking(move || {
+            let changed = watch.goes_on(began_there);
+            (watch, changed)
+        })
+        .await;
+        lock(&self.behind).insert(id.clone(), watch);
+        // It can have ended meanwhile, and then nobody else ends the watch.
+        if !lock(&self.background).contains_key(&id) {
+            self.end_watch(&id);
+        }
+        changed
+    }
+
+    pub(crate) fn end_watch(&self, id: &str) {
+        if let Some(watch) = lock(&self.behind).remove(id) {
+            let shared = Arc::clone(&self.shared);
+            tokio::spawn(contained::task(blocking(move || {
+                // What was checked before may be worth nothing now.
+                if watch.finish().is_some_and(|changed| changed > 0) {
+                    shared.evidence.changed();
+                }
+            })));
         }
     }
 
@@ -565,27 +604,28 @@ impl AgentHost {
             Verdict::Ask { reason, suggested_rule, destructive, answered_by, .. } => {
                 (reason, suggested_rule, destructive, answered_by)
             }
-            _ => ("A hook wants you to decide.".into(), None, false, AnsweredBy::Hook),
+            _ => ("A hook requires approval".into(), None, false, AnsweredBy::Hook),
         };
         if self.shared.hooks.has("PermissionRequest") {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
             let said = self.call_hooks("PermissionRequest", ready, access, more, cancel).await;
             if let Some(reason) = said.block {
-                return Err(self.deny(ready, access, format!("A hook of the person said no. {reason}")));
+                return Err(self.deny(ready, access, crate::hooks::blocked_call(&reason)));
             }
             if said.permission == Some(Permission::Allow) && answered_by <= AnsweredBy::Hook {
                 return Ok(());
             }
         }
         if !self.shared.is_attended() {
-            let reason = format!("It needs a person's permission, and nobody is here to give it. {reason}");
+            let end = if reason.ends_with(['.', '?', '!']) { "" } else { "." };
+            let reason = format!("This needs approval, and this run can't ask for it. {reason}{end}");
             return Err(self.deny(ready, access, reason));
         }
         if self.id.is_some() && was_refused {
-            let reason = "The person already said no to exactly this call in this session.".into();
+            let reason = "This call was already declined in this session".into();
             return Err(self.deny(ready, access, reason));
         }
-        let title = format!("{} needs your permission", ready.call.name);
+        let title = format!("{} needs approval", ready.call.name);
         let fields = json!({"notification_type": "permission_prompt", "message": reason, "title": title});
         self.hooks_aside("Notification", "permission_prompt".into(), fields);
         let question = PermissionQuestion {
@@ -642,6 +682,9 @@ impl AgentHost {
     /// Every call ends here, once, whether it ran or not.
     fn finish(&self, id: &str, mut result: ToolResult, took: Duration, display: Option<Value>) -> ToolResult {
         contained::break_for_a_test("mask", self.id.as_deref());
+        // Esc came before it, and the screen says that in its own words.
+        let is_stopped = display.is_none() && result == not_run(id);
+        let display = display.or_else(|| is_stopped.then(|| json!({"stopped": true, "words": ""})));
         clean(&mut result, &self.shared.masker);
         self.emit(EventBody::ToolFinished {
             call_id: id.to_owned(),
@@ -660,6 +703,16 @@ impl Ready {
         let call = ToolCall { arguments: input.to_string(), ..self.call.clone() };
         Ok(Self { call, tool: Arc::clone(&self.tool), only_reads: self.tool.runs_in_parallel(&input), input })
     }
+}
+
+/// Says how many texts at the end of a result are ours for the model, so that the screen can leave them out.
+fn with_told(display: Option<Value>, told: usize) -> Option<Value> {
+    if told == 0 {
+        return display;
+    }
+    let mut display = display.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    display["told"] = told.into();
+    Some(display)
 }
 
 /// Adds what hooks said about a call to its result.
@@ -719,10 +772,17 @@ fn to_result(
             (ToolResult { call_id: id.into(), content, is_error: output.is_error }, output.display)
         }
         Err(ToolError::Failed(text)) => (ToolResult::error(id, text), None),
-        Err(ToolError::Interrupted(text)) => {
-            (ToolResult::error(id, format!("Interrupted by the user; it may have partly run: {text}")), None)
+        Err(ToolError::Interrupted(text)) => stopped(id, &text, json!({"words": text})),
+        Err(ToolError::Stopped(output)) => {
+            stopped(id, &text_in(&output.content), output.display.unwrap_or_else(|| json!({})))
         }
     }
+}
+
+/// To the model it is an error. The screen doesn't call it one, because somebody wanted it.
+fn stopped(id: &str, text: &str, mut display: Value) -> (ToolResult, Option<Value>) {
+    display["stopped"] = true.into();
+    (ToolResult::error(id, format!("Interrupted by the user; it may have partly run: {text}")), Some(display))
 }
 
 /// Makes a result fit for the model, the screen and the disk.
@@ -760,7 +820,7 @@ fn shorten(text: &mut String) {
     text.replace_range(head..tail, &left_out);
 }
 
-fn masked(value: Value, masker: &Masker) -> Value {
+pub(crate) fn masked(value: Value, masker: &Masker) -> Value {
     match value {
         Value::String(text) => Value::String(masker.mask(&text).into_owned()),
         Value::Array(items) => items.into_iter().map(|item| masked(item, masker)).collect(),

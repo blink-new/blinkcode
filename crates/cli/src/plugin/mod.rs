@@ -14,7 +14,7 @@ use crate::{account::Failure, exit::Exit, out};
 
 #[derive(clap::Args)]
 pub struct Arguments {
-    /// For scripts: JSON, one object a line. The last one says how it ended
+    /// Print one JSON object per line. The last object reports the result.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -32,26 +32,26 @@ enum Command {
         #[command(flatten)]
         yes: Yes,
     },
-    /// List what is installed, and what is wrong with it
+    /// List installed plugins and any errors
     List,
-    /// Show one plugin: what it brings, what it runs and what it costs
+    /// Show a plugin's contents, commands and costs
     #[command(alias = "details")]
     Show { plugin: String },
-    /// Switch a plugin on
+    /// Enable a plugin
     #[command(alias = "enable")]
     On {
         plugin: String,
         #[command(flatten)]
         place: Place,
     },
-    /// Switch a plugin off. Its files stay
+    /// Disable a plugin and keep its files
     #[command(alias = "disable")]
     Off {
         plugin: String,
         #[command(flatten)]
         place: Place,
     },
-    /// Get the newest version of a plugin, or of all
+    /// Update one or all plugins
     #[command(alias = "upgrade")]
     Update {
         plugin: Option<String>,
@@ -73,7 +73,7 @@ enum Command {
         #[arg(default_value = ".")]
         folder: std::path::PathBuf,
     },
-    /// Places to get plugins from
+    /// Manage plugin marketplaces
     #[command(subcommand)]
     Marketplace(Marketplace),
 }
@@ -86,11 +86,11 @@ enum Marketplace {
         #[command(flatten)]
         place: Place,
     },
-    /// List them with what they offer
+    /// List marketplaces and available plugins
     List,
-    /// Fetch the newest list of one, or of all. Installed plugins stay as they are
+    /// Refresh one or all marketplaces without updating installed plugins
     Update { name: Option<String> },
-    /// Forget one. Plugins from it stay
+    /// Remove a marketplace and keep its installed plugins
     Remove {
         name: String,
         #[command(flatten)]
@@ -107,7 +107,7 @@ struct Place {
 
 #[derive(clap::Args)]
 struct Yes {
-    /// Don't ask. What it runs is still shown
+    /// Skip confirmation and still show what the plugin runs
     #[arg(short, long)]
     yes: bool,
 }
@@ -344,7 +344,7 @@ fn agree(
     }
     let is_there = std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && !as_json;
     if !is_there {
-        let words = "Nothing was installed. Look at what it runs, and say yes with `--yes`.";
+        let words = "Nothing was installed. Review the commands and use `--yes` to approve them.";
         return Err(Failure::new(words, Exit::Usage));
     }
     if out::ask(&format!("Install it {place}? [y/N] "))? {
@@ -363,7 +363,7 @@ fn named<'a>(all: &'a [Plugin], name: &str) -> Result<&'a Plugin, Failure> {
     };
     match found[..] {
         [plugin] => Ok(plugin),
-        [] => Err(Failure::new(format!("The plugin {name} is not installed."), Exit::Usage)),
+        [] => Err(Failure::new(format!("Plugin {name} isn't installed"), Exit::Usage)),
         _ => {
             let names: Vec<&str> = found.iter().map(|plugin| plugin.id.as_str()).collect();
             Err(Failure::new(format!("Which one? {}", names.join(", ")), Exit::Usage))
