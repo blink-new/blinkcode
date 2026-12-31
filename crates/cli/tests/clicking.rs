@@ -36,7 +36,7 @@ async fn every_screen_can_be_clicked_through() {
     // The words of the last row open their lists, and a click takes a row of a list.
     click(&terminal, "Ask first");
     terminal.wait_for_marked("Ask first").unwrap();
-    click(&terminal, "Edits the project");
+    click(&terminal, if cfg!(windows) { "Edits project files" } else { "Edits the project" });
     terminal.wait_for("▸▸ Accept edits on").unwrap();
     click(&terminal, "▸▸ Accept edits on");
     terminal.wait_for("Asks before edits").unwrap();

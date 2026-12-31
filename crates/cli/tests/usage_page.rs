@@ -65,9 +65,12 @@ async fn usage_shows_what_is_left_in_credits() {
 
     say(&terminal, "/status");
     let screen = terminal.wait_for("Acme, BLINK_API_KEY").unwrap();
-    for words in ["blinkcode --resume ", "AGENTS.md", "Ask first", "% full"] {
+    for words in ["blinkcode --resume ", "Ask first", "% full"] {
         assert!(screen.contains(words), "{words}: {screen}");
     }
+    // A long folder goes on in the next row.
+    let close: String = screen.split_whitespace().collect();
+    assert!(close.contains("AGENTS.md"), "{screen}");
     assert!(!screen.contains("Servers"), "there are none: {screen}");
 }
 
