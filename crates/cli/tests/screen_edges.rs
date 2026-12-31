@@ -266,8 +266,11 @@ async fn a_window_that_is_closed_loses_nothing() {
     assert_eq!(beat(), last, "the command went on");
 
     let terminal = open(&stage, &["--permission-mode", "bypass", "--continue"], &[]);
-    let screen = terminal.wait_for("› two").unwrap();
-    assert!(screen.contains("The first answer.") && screen.contains("echo begun"), "{screen}");
+    // The conversation comes back piece by piece.
+    let is_back = |screen: &str| {
+        ["The first answer.", "› two", "echo begun"].iter().all(|words| screen.contains(words))
+    };
+    terminal.wait_until("the whole conversation", is_back).unwrap();
     say(&terminal, "go on");
     terminal.wait_for("On again.").unwrap();
     let asked: Value = stage.asked().last().unwrap().clone();
