@@ -6,6 +6,7 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ### Added
 
+- `--secret-env NAME` lends one command a key that the agent never sees: `STRIPE_KEY=… blinkcode -p "list our Stripe plans" --secret-env STRIPE_KEY`.
 - `!` in an empty prompt runs a command of your own. The agent sees the command and its output with your next prompt. Tab completes it, and Ctrl+B lets it go on in the background.
 - Several questions of the agent are one form: go back and forth, choose or write, and send all answers together.
 - The mouse: click whatever a key can choose, and mark text to copy it as it was written. `screen.mouse: false` leaves the mouse to the terminal.
