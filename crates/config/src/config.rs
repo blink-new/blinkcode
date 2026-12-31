@@ -350,6 +350,10 @@ impl Config {
         self.origin_at(&key.split('.').collect::<Vec<_>>())
     }
 
+    pub(crate) fn value_at(&self, key: &str) -> Option<Value> {
+        self.merged.at(&key.split('.').collect::<Vec<_>>()).map(Node::to_value)
+    }
+
     pub(crate) fn text_of(&self, origin: &Origin) -> Option<&str> {
         let is_it = |source: &&Source| source.level == origin.level && source.file == origin.file;
         self.sources.iter().find(is_it).map(|source| &*source.text)

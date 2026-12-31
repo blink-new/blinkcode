@@ -183,6 +183,8 @@ async fn files_made_for_other_programs_add_no_line() {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
         terminal.wait_for("Ask first").unwrap();
+        // The name of the plan comes from the account, a moment after the rest.
+        terminal.wait_for("Blink Pro").unwrap();
         // The answer comes after all files were read.
         ask(&terminal)
     });

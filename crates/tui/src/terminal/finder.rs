@@ -20,6 +20,7 @@ use crate::{
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
     servers::ServerOrder,
+    settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
     usage::News,
 };
@@ -67,6 +68,16 @@ pub trait Host: Send + Sync {
     /// Tell who pays and what the account says, and with `days` what was spent in the last ones. Each part as
     /// soon as it is known. It may wait for the network.
     fn usage(&self, _days: bool, _tell: &(dyn Fn(News) + Sync)) {}
+
+    /// The settings of the page, as the files have them now.
+    fn settings(&self) -> Kept {
+        Kept::default()
+    }
+
+    /// Write `key=value` to the person's own file, or say why not.
+    fn configure(&self, _change: &str) -> Result<Configured, String> {
+        Err("There are no settings here".into())
+    }
 
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}

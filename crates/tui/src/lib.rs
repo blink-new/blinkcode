@@ -49,6 +49,7 @@ mod receipt;
 mod screen;
 mod search;
 mod servers;
+pub mod settings;
 mod shortcuts;
 mod small;
 mod style;

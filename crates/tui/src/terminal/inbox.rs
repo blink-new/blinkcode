@@ -22,6 +22,7 @@ use crate::{
     own_theme::ThemeFile,
     payer::Help,
     servers::Server,
+    settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
     usage::News,
 };
@@ -92,6 +93,8 @@ pub enum Message {
     /// For the page of `/usage`.
     Usage(News),
     Hooks(Vec<(String, String)>),
+    Settings(Kept),
+    Configured(Result<Configured, String>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// Do walls hold the commands of the agent?

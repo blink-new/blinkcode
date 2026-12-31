@@ -1,0 +1,102 @@
+//! `/config`: a page with what people change most, and `key=value` for the rest.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use blinkcode_testkit::{Key, Reply, Terminal};
+use serde_json::Value;
+use support::{person::*, *};
+
+fn written(stage: &Stage) -> Value {
+    let text = std::fs::read_to_string(stage.home.path().join("blinkcode/settings.json")).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// Marks this row and presses Enter once it counts.
+fn change(terminal: &Terminal, row: &str) {
+    for _ in 0..8 {
+        terminal.press(Key::Up).unwrap();
+    }
+    for _ in 0..12 {
+        if terminal.screen().lines().any(|line| line.contains('›') && line.contains(row)) {
+            break;
+        }
+        terminal.press(Key::Down).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    terminal.wait_for_marked(row).unwrap();
+    // It has to be read before Enter does something to it.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    terminal.press(Key::Enter).unwrap();
+}
+
+/// F-0099: what people change most is changed on one page, and written to their own file.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_are_changed_on_one_page() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.resize(24, 80).unwrap();
+    terminal.wait_for("Ask first").unwrap();
+    say(&terminal, "/config");
+    let screen = terminal.wait_for("key=value").unwrap();
+    for name in ["Model", "Thinking", "Mode", "Theme", "View", "Notifications", "Mouse", "settings.json"] {
+        assert!(screen.contains(name), "{name} is not on it at 80x24: {screen}");
+    }
+
+    // One with few values goes to the next, and the page stays.
+    change(&terminal, "Notifications");
+    let screen = terminal.wait_for("the bell").unwrap();
+    assert!(screen.contains("Mouse"), "{screen}");
+    assert_eq!(written(&stage)["screen"]["notify"], "bell");
+
+    // One with a list opens that, and what is chosen there is for every session.
+    change(&terminal, "Thinking");
+    terminal.wait_for_marked("/effort").unwrap();
+    terminal.type_text("low").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("it is written", |_| written(&stage)["effort"] == "low").unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    assert!(stage.asked()[0].to_string().contains("\"low\""), "the running session has it too");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// The same list opened by hand is for this session only, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_made_elsewhere_is_not_written() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask first").unwrap();
+    say(&terminal, "/config");
+    terminal.wait_for("key=value").unwrap();
+    change(&terminal, "Thinking");
+    terminal.wait_for_marked("/effort").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the prompt is empty", |screen| !screen.contains("/effort")).unwrap();
+    say(&terminal, "/effort low");
+    // What comes within a moment after Enter would be part of a paste.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    assert_eq!(written(&stage)["effort"], Value::Null);
+}
+
+/// F-0100: any setting by its name. What isn't one or can't be is refused, with what is possible.
+#[tokio::test(flavor = "multi_thread")]
+async fn any_setting_is_changed_by_its_name() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask first").unwrap();
+    for (typed, said) in [
+        ("/config screen.proseWidth=70", "screen.proseWidth is 70, from now on"),
+        ("/config screen.notify=loud", "It can be auto, bell, desktop, off"),
+        ("/config screen.notifi=bell", "Did you mean `screen.notify`?"),
+        ("/config screen.proseWidth=unset", "screen.proseWidth not set any more"),
+    ] {
+        say(&terminal, typed);
+        wait_for_words(&terminal, said);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    assert_eq!(written(&stage)["screen"]["proseWidth"], Value::Null);
+}
