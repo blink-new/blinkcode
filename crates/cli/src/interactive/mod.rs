@@ -545,7 +545,7 @@ async fn relay(
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
     let mut server_here = ServerHere::default();
-    server_here.look(now.started.client.clone(), inbox.clone());
+    server_here.look(now.started.effort.who_answers(), inbox.clone());
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let (mut is_leaving, mut cut_off) = (false, 0);
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
@@ -573,7 +573,7 @@ async fn relay(
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
                     background.chosen().event(&event);
                     if event.agent_id.is_none() && matches!(event.body, EventBody::ModelChanged { .. }) {
-                        server_here.look(now.started.client.clone(), inbox.clone());
+                        server_here.look(now.started.effort.who_answers(), inbox.clone());
                     }
                     for event in now.started.effort.of(event).into_iter().flatten() {
                         let paid = plan_credits::first_time(&event.body, "/usage");

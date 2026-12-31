@@ -30,7 +30,7 @@ use crate::{
     models, presence,
     session::{
         BLINK, may_be_shown,
-        offered::{Offered, offered},
+        offered::{Offered, SoFar, offered},
         zero_retention,
     },
     usage::spent,
@@ -390,19 +390,24 @@ impl Host for Folder {
         let wanted = config.as_ref().map_or(&[][..], |config| &config.settings().model_picker);
         let known = |catalog: &Catalog, used: &[String]| {
             let models = catalog.list().iter().map(|model| (**model).clone()).filter(fits).collect();
-            chosen(wanted, of_blink(models, asks, used))
+            of_blink(models, asks, used)
         };
         let mut catalog = read();
         // Nobody waits for the sessions to be looked through.
-        show(known(&catalog, &[]), true);
+        show(chosen(wanted, known(&catalog, &[])), true);
         let used = used_lately();
         let mut pause = FIRST_PAUSE;
         loop {
             let mut ask = || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-                let mut tell = |so_far: &[Offered]| {
-                    if so_far.iter().any(|one| !one.models.is_empty()) {
-                        show(chosen(wanted, of_all(so_far, &used)), true);
+                let mut tell = |so_far: SoFar<'_>| {
+                    // Later there is the list of the round before, and nothing goes away from it meanwhile.
+                    let is_first = pause == FIRST_PAUSE;
+                    if is_first && so_far.offered.iter().any(|one| !one.models.is_empty()) {
+                        let mut list =
+                            if so_far.waits_for_blink { known(&catalog, &used) } else { Vec::new() };
+                        list.extend(of_all(so_far.offered, &used));
+                        show(chosen(wanted, list), true);
                     }
                 };
                 Some(runtime.block_on(offered(&self.args, config.as_ref()?, &mut tell)))
@@ -412,8 +417,8 @@ impl Host for Folder {
             let has_failed = all.iter().any(|one| one.provider == BLINK && one.problem.is_some());
             let has_models = all.iter().any(|one| !one.models.is_empty());
             // Whoever has no key at all keeps the first list, to see what there is.
-            let list = if has_models { chosen(wanted, of_all(&all, &used)) } else { known(&catalog, &used) };
-            show(list, false);
+            let list = if has_models { of_all(&all, &used) } else { known(&catalog, &used) };
+            show(chosen(wanted, list), false);
             // On a bad line the one of the account still comes, from here or through the session that fetches it.
             if (has_models && !has_failed) || catalog.age().is_some() || pause > LAST_PAUSE {
                 return;
@@ -425,7 +430,7 @@ impl Host for Folder {
     }
 }
 
-fn of_all(all: &[Offered], used: &[String]) -> Vec<Choice> {
+fn of_all<'a>(all: impl IntoIterator<Item = &'a Offered>, used: &[String]) -> Vec<Choice> {
     let mut list = Vec::new();
     for one in all {
         if one.provider == BLINK {

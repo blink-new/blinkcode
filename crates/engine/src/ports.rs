@@ -105,9 +105,9 @@ pub trait ModelCatalog: Send + Sync {
         self.info(model).price
     }
 
-    /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
-    /// is in the next [`info`](Self::info).
-    async fn look_for_prices(&self) {}
+    /// A limit in dollars needs the price of this model, and it isn't known. Looks for it once more, for a short
+    /// time. What it finds is in the next [`info`](Self::info).
+    async fn look_for_price(&self, _model: &str) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.

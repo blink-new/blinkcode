@@ -9,6 +9,7 @@ use std::{
 use blinkcode_api::ModelError;
 use blinkcode_config::Config;
 use blinkcode_models::{Endpoint, ModelInfo};
+use tokio::task::JoinSet;
 
 use super::{BLINK, Notes, connect, other_provider};
 use crate::{exit::Exit, headless::args::RunArgs};
@@ -28,30 +29,39 @@ pub struct Offered {
     pub problem: Option<String>,
 }
 
-/// Asks every provider at once. One without a key is not there. `tell` gets what there is so far, after each
-/// answer, Blink's first: one that is slow holds up nobody's models but its own.
-pub async fn offered(cli: &RunArgs, config: &Config, mut tell: impl FnMut(&[Offered])) -> Vec<Offered> {
+/// What has been answered so far, in the order of the whole.
+pub struct SoFar<'a> {
+    pub offered: Vec<&'a Offered>,
+    /// Blink hasn't answered yet.
+    pub waits_for_blink: bool,
+}
+
+/// Asks every provider at once. One without a key is not there. `tell` hears of each answer as it comes, so one
+/// that is slow holds up nobody's models but its own. Blink stands first, and then they go by their names.
+pub async fn offered(cli: &RunArgs, config: &Config, mut tell: impl FnMut(SoFar<'_>)) -> Vec<Offered> {
     let own = config.settings().providers.keys().cloned();
     let known = Endpoint::presets().iter().map(|preset| preset.id.clone());
     let mut names: BTreeSet<String> = own.chain(known).collect();
     names.remove(BLINK);
     let (cli, config) = (Arc::new(cli.clone()), Arc::new(config.clone()));
-    let asked: Vec<_> = std::iter::once(BLINK.to_owned())
-        .chain(names)
-        .filter(|name| config.policy().provider(name).is_ok())
-        .map(|name| {
-            let (cli, config) = (Arc::clone(&cli), Arc::clone(&config));
-            tokio::spawn(async move { of(&cli, &config, name).await })
-        })
-        .collect();
-    let mut all = Vec::new();
-    for answer in asked {
-        if let Some(one) = answer.await.ok().flatten() {
-            all.push(one);
-            tell(&all);
+    let is_allowed = |name: &String| config.policy().provider(name).is_ok();
+    let names: Vec<String> = std::iter::once(BLINK.to_owned()).chain(names).filter(is_allowed).collect();
+    let mut answers: Vec<Option<Offered>> = names.iter().map(|_| None).collect();
+    let mut waits_for_blink = names.first().is_some_and(|name| name == BLINK);
+    let mut asked = JoinSet::new();
+    for (at, name) in names.into_iter().enumerate() {
+        let (cli, config) = (Arc::clone(&cli), Arc::clone(&config));
+        asked.spawn(async move { (at, name == BLINK, of(&cli, &config, name).await) });
+    }
+    while let Some(answer) = asked.join_next().await {
+        let Ok((at, is_blink, answer)) = answer else { continue };
+        waits_for_blink &= !is_blink;
+        if is_blink || answer.is_some() {
+            answers[at] = answer;
+            tell(SoFar { offered: answers.iter().flatten().collect(), waits_for_blink });
         }
     }
-    all
+    answers.into_iter().flatten().collect()
 }
 
 /// What this provider calls the model somebody named, if it is one of its own.

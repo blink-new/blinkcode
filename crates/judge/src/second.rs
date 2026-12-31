@@ -94,6 +94,7 @@ pub async fn look(
         temperature: None,
         max_output_tokens: Some(MOST_TOKENS),
         output_schema: Some(schema()),
+        needs_price: false,
     };
     let (mut usage, mut cost) = (Usage::default(), None);
     let answer = read(client, request, &mut usage, &mut cost).await;

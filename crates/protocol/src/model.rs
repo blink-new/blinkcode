@@ -53,6 +53,9 @@ pub struct ModelRequest {
     /// The answer must match this JSON Schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
+    /// Somebody has set a limit in dollars, so nobody answers whose price isn't known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_price: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

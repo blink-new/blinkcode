@@ -93,7 +93,7 @@ impl Draft {
                 has_own_share: settings.compaction.at_percent.is_some(),
                 live: Arc::clone(&ground.live),
                 learned: std::sync::Mutex::default(),
-                looked: tokio::sync::OnceCell::new(),
+                looked: tokio::sync::Mutex::default(),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {

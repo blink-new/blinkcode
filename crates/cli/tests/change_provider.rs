@@ -3,11 +3,15 @@
 
 mod support;
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-use blinkcode_testkit::{FakeModel, Key, RecordedRequest, Reply, Terminal, look::is_idle};
+use blinkcode_testkit::{
+    FakeModel, Key, RecordedRequest, Reply, Terminal,
+    look::{Marks as _, is_idle},
+};
 use serde_json::{Value, json};
 use support::{person::*, *};
+use tokio::sync::Barrier;
 
 const OTHER_KEY: &str = "sk-of-the-other-0123456789";
 
@@ -222,6 +226,49 @@ async fn the_list_has_the_models_of_every_provider() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// One provider that is slow holds up nobody else, and the page keeps its order when it answers. What is marked
+/// stays marked, also when Blink failed and everybody is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_provider_holds_up_only_its_own_models() {
+    let stage = Stage::new([]).await;
+    stage.model.route("/api/v1/ai/models", Reply::error(503, json!("Later.")));
+    let list = |names: &[&str]| {
+        let row = |name: &&str| json!({"id": name, "context_length": 64_000});
+        Reply::json(json!({"data": names.iter().map(row).collect::<Vec<_>>()}))
+    };
+    let (slow, quick) = (FakeModel::start([]).await.unwrap(), FakeModel::start([]).await.unwrap());
+    let gate = Arc::new(Barrier::new(2));
+    slow.route("/v1/models", list(&["heron-a"]).waits_at(&gate));
+    quick.route("/v1/models", list(&["heron-b", "heron-c"]));
+    let of = |server: &FakeModel| json!({"baseUrl": format!("{}/v1", server.url())});
+    settings(&stage, &json!({"providers": {"first": of(&slow), "second": of(&quick)}}));
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/model heron").unwrap();
+    let screen = terminal.wait_for("second:heron-c").unwrap();
+    assert!(!screen.contains("heron-a") && screen.contains("Loading models"), "{screen}");
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for_marked("second:heron-c").unwrap();
+
+    gate.wait().await;
+    let screen = terminal.wait_for("first:heron-a").unwrap();
+    assert!(screen.marks("second:heron-c"), "{screen}");
+    assert!(screen.find("first:heron-a") < screen.find("second:heron-b"), "{screen}");
+
+    // Blink's list didn't come, so all are asked once more, and the first one is slow again.
+    let row = json!({"id": "test/heron-d", "context_window": 64_000, "supported_parameters": ["tools"]});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
+    let asked = |server: &FakeModel| server.requests().iter().filter(|one| one.path == "/v1/models").count();
+    let before = asked(&quick);
+    let has_all = |screen: &str| screen.contains("first:heron-a") && screen.marks("second:heron-c");
+    terminal.wait_until("the second round", |_| asked(&quick) > before && asked(&slow) > 1).unwrap();
+    assert!(has_all(&terminal.screen()), "nothing goes away meanwhile: {}", terminal.screen());
+    gate.wait().await;
+    let screen = terminal.wait_for("test/heron-d").unwrap();
+    assert!(has_all(&screen), "{screen}");
+    drop(terminal);
+}
+
 /// F-0368: `modelPicker` says which models the list has, and in which order. One that no provider lists
 /// is there with the window and the price of the settings, and goes out as it was written.
 #[tokio::test(flavor = "multi_thread")]
@@ -361,4 +408,109 @@ async fn a_program_changes_the_provider_too() {
     while lines.next_line().await.unwrap().is_some() {}
     assert!(child.wait().await.unwrap().success());
     assert_eq!((asked(&stage.model).len(), asked(&openai).len()), (1, 1));
+}
+
+/// What `acme` answers in its order: its list first, whenever that is asked for. It wants a key, or it would be a
+/// server of one's own, where nothing costs anything.
+async fn acme(stage: &Stage, replies: impl IntoIterator<Item = Reply>) -> FakeModel {
+    let acme = FakeModel::start(replies).await.unwrap();
+    let place = json!({"baseUrl": format!("{}/v1", acme.url()), "apiKeyEnv": "ACME_KEY"});
+    settings(stage, &json!({"providers": {"acme": place}}));
+    acme
+}
+
+async fn with_key(stage: &Stage, args: &[&str], stdin: Option<&str>) -> Ended {
+    let mut command = stage.command(args);
+    command.env("ACME_KEY", OTHER_KEY);
+    stage.end(command, stdin).await
+}
+
+/// The list of `acme`, whose one model costs this for a million tokens read and written.
+fn list(price: Option<(f64, f64)>) -> Reply {
+    let mut row = json!({"id": "org/coder", "context_length": 200_000, "top_provider": {"max_completion_tokens": 8_000}});
+    if let Some((read, written)) = price {
+        row["pricing"] =
+            json!({"prompt": format!("{}", read / 1e6), "completion": format!("{}", written / 1e6)});
+    }
+    Reply::json(json!({"data": [row]}))
+}
+
+const BUDGET: [&str; 6] = ["-p", "go", "--output-format", "json", "--max-budget-usd", "1"];
+
+/// A limit in dollars counts with the price of the provider that has the model, and that is asked for when nobody
+/// knows it.
+#[tokio::test]
+async fn a_budget_has_the_price_of_the_other_provider() {
+    let run = async |price, answers: &[&str]| {
+        let stage = Stage::new([]).await;
+        let replies = std::iter::once(list(price)).chain(answers.iter().map(|text| Reply::text(text)));
+        let acme = acme(&stage, replies).await;
+        let ended = with_key(&stage, &[&BUDGET[..], &["--model", "acme:org/coder"]].concat(), None).await;
+        (ended.code, ended.result(), asked(&acme).len(), asked(&stage.model).len())
+    };
+    let (code, result, sent, _) = run(Some((1.0, 5.0)), &["Here."]).await;
+    assert_eq!((code, &result["result"], sent), (Some(0), &json!("Here."), 1), "{result}");
+    assert!(result["total_cost_usd"].as_f64().is_some_and(|usd| usd > 0.0), "{result}");
+
+    // One answer would cost more than the limit.
+    let (code, result, sent, _) = run(Some((500.0, 5_000.0)), &["Never."]).await;
+    assert_eq!((code, &result["reason"], sent), (Some(6), &json!("budget_limit"), 0), "{result}");
+
+    // Without a price nothing goes out, and the reason says what to do.
+    let (code, result, sent, to_blink) = run(None, &["Never."]).await;
+    assert_eq!(
+        (code, &result["reason"], sent, to_blink),
+        (Some(6), &json!("budget_limit"), 0, 0),
+        "{result}"
+    );
+    let told = result.to_string();
+    assert!(told.contains("no known price") && told.contains("`models`"), "{told}");
+}
+
+/// The same after a change in the session. The list didn't come with the change, so it is asked for once more, and
+/// that at the new provider.
+#[tokio::test]
+async fn a_budget_looks_for_the_price_where_the_model_is_now() {
+    let down = || Reply::error(503, json!({"error": {"message": "Later."}}));
+    for (price, texts) in [(Some((1.0, 5.0)), 1), (None, 0)] {
+        let stage = Stage::new([]).await;
+        let acme = acme(&stage, [down(), list(price), Reply::text("From acme.")]).await;
+        let args = [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--max-budget-usd",
+            "1",
+        ];
+        let change = json!({"type": "set_model", "model": "acme:org/coder"});
+        let prompt = json!({"type": "prompt", "parts": [{"type": "text", "text": "go"}]});
+        let ended = with_key(&stage, &args, Some(&format!("{change}\n{prompt}\n"))).await;
+        assert_eq!(asked(&acme).len(), texts, "{price:?}: {}", ended.stdout);
+        assert!(asked(&stage.model).is_empty(), "{}", ended.stdout);
+        assert_eq!(ended.stdout.contains("no known price"), price.is_none(), "{}", ended.stdout);
+    }
+}
+
+/// A model without a price doesn't stand in while there is a limit in dollars. What it costs would be a secret.
+#[tokio::test]
+async fn nobody_without_a_price_stands_in_for_a_budget() {
+    let gone =
+        || Reply::error(404, json!({"error": {"message": "No such model", "code": "model_not_found"}}));
+    // The limit of a goal is there only after the stand-ins were chosen.
+    let goal = ["-p", "/goal square the circle"];
+    for (args, has_limit) in [(&BUDGET[..], true), (&goal[..], true), (&["-p", "go"][..], false)] {
+        for price in [Some((1.0, 5.0)), None] {
+            let stage = Stage::new([gone()]).await;
+            let replies = [Reply::text("Nobody can.\nGOAL: impossible"), Reply::text("More.")];
+            let acme = acme(&stage, replies).await;
+            acme.route("/v1/models", list(price));
+            let ended =
+                with_key(&stage, &[args, &["--fallback-model", "acme:org/coder"]].concat(), None).await;
+            let (is_refused, told) = (has_limit && price.is_none(), ended.stdout.clone() + &ended.stderr);
+            assert_eq!(asked(&acme).is_empty(), is_refused, "{args:?}, {price:?}: {told}");
+            assert_eq!(told.contains("acme:org/coder can't stand in"), is_refused, "{args:?}: {told}");
+        }
+    }
 }

@@ -465,6 +465,8 @@ struct Report {
     misfits: u32,
     outcome: Option<TurnOutcome>,
     error: Option<(ErrorKind, String, Option<String>)>,
+    /// What the engine told the person last.
+    notice: String,
     denials: Vec<Value>,
     /// What the last turn proved.
     receipt: Option<Receipt>,
@@ -555,6 +557,7 @@ impl Report {
             EventBody::Error { kind, message, url } => {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
+            EventBody::Notice { text } => self.notice.clone_from(text),
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
             EventBody::Context { report } => self.answer = out::short(&context::table(report)),
             EventBody::Usage { report } => self.answer = context::costs(report),
@@ -710,7 +713,10 @@ async fn next_step(run: &Run, report: &Report, exit: Exit) -> Option<String> {
 fn reason(report: &Report, exit: Exit) -> String {
     match (exit, &report.error) {
         (Exit::TurnLimit, _) => "Stopped at the limit of --max-turns.".into(),
-        (Exit::BudgetLimit, None) => "Stopped at the spending limit.".into(),
+        // Which limit, and what helps, is the last thing the engine said.
+        (Exit::BudgetLimit, None) => {
+            format!("Stopped at the spending limit. {}", report.notice).trim_end().into()
+        }
         (Exit::OutOfTime, _) => "Stopped at the limit of --max-time.".into(),
         (Exit::Interrupted | Exit::Terminated, _) => "Interrupted.".into(),
         (_, Some((_, message, _))) => message.clone(),
