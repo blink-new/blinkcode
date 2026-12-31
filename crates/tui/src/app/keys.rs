@@ -1812,7 +1812,7 @@ mod tests {
             }
         }
         // Those that are none here say what to use. A skill that begins like it isn't taken for it.
-        for name in ["voice", "vim", "config", "debug", "Memory"] {
+        for name in ["voice", "vim", "export", "debug", "Memory"] {
             let typed = format!("/{name}");
             let longer = CustomCommand {
                 name: format!("{}-maker", name.to_lowercase()),

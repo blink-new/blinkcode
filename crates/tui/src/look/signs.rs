@@ -103,5 +103,8 @@ pub const HANG: usize = 6;
 pub const SMALL_HANG: usize = 4;
 /// The column that says what something is or does, with the space after it.
 pub const VERBS: usize = 12;
+/// From this width of the text on, in a window of 100 columns, what a call printed keeps that column free. In a
+/// narrower one it begins at the left, so that the lines of a log can be read.
+pub const WIDE_OUTPUT: usize = 86;
 /// Between two things in one row that have nothing to do with each other.
 pub const GAP: &str = "   ";

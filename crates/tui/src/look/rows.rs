@@ -4,7 +4,7 @@ use blinkcode_protocol::event::{Todo, TodoStatus};
 
 use super::{
     frame::{self, ledger},
-    signs::{self, VERBS},
+    signs::{self, VERBS, WIDE_OUTPUT},
 };
 use crate::{
     format, receipt,
@@ -94,6 +94,11 @@ impl Body {
 }
 
 impl Tool {
+    /// How far what it printed stands to the right: under its own command, or under that of the agent.
+    pub fn indent(&self, width: usize) -> usize {
+        if self.is_own || width < WIDE_OUTPUT { 0 } else { VERBS }
+    }
+
     /// How many rows are shown until somebody opens it all the way.
     fn limit(&self, usual: usize, all: bool) -> usize {
         match self.open {
@@ -165,7 +170,7 @@ impl Tool {
         }
         if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
             let limit = self.limit(LIVE_PREVIEW, all);
-            return output_rows(text, *lines, width, limit, false, out);
+            return output_rows((text, *lines), (self.indent(width), width), limit, false, out);
         }
         if !self.is_open(all) {
             return;
@@ -178,7 +183,7 @@ impl Tool {
             }
             Detail::Output { text, lines } => {
                 let limit = self.limit(FAILURE_PREVIEW, all);
-                output_rows(text, *lines, width, limit, true, out);
+                output_rows((text, *lines), (self.indent(width), width), limit, true, out);
             }
         }
     }
@@ -222,14 +227,21 @@ pub fn more_lines(count: usize, width: usize) -> Line {
 }
 
 /// The end of what a command printed: that is where it says what went wrong.
-fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
-    let indent = frame::indent();
+fn output_rows(
+    (output, lines): (&str, usize),
+    (indent, width): (usize, usize),
+    limit: usize,
+    say_more: bool,
+    out: &mut Vec<Line>,
+) {
+    let room = width.saturating_sub(indent);
+    let indent = Line::new(&" ".repeat(indent), TEXT);
     // Instead of saying that one line is hidden, it can stand there itself.
     let limit = if lines - 1 == limit { lines } else { limit };
     let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
     if say_more && lines > kept.len() {
         let mut line = indent.clone();
-        line.push_line(&more_lines(lines - kept.len(), width.saturating_sub(VERBS)));
+        line.push_line(&more_lines(lines - kept.len(), room));
         out.push(line);
     }
     for line in kept.into_iter().rev() {
@@ -240,7 +252,7 @@ fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more:
             line = &line[..(0..=most).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0)];
         }
         let line = text::output(line);
-        let line = Line::new(&text::shorten(&line, width.saturating_sub(VERBS)), SOFT);
+        let line = Line::new(&text::shorten(&line, room), SOFT);
         wrap(&line, width, &indent, &indent, out);
     }
 }
