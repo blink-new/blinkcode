@@ -119,7 +119,9 @@ async fn a_limit_for_a_day_holds_over_all_sessions() {
 /// counts that call too.
 #[tokio::test]
 async fn sessions_side_by_side_share_the_limit() {
-    let stage = Stage::new([]).await;
+    let stage = Stage::new([says("Hi.", 0.0)]).await;
+    // This is about money and not about two first starts at once: what a project keeps is made here.
+    assert_eq!(stage.run(&["-p", "hi"]).await.code, Some(0));
     let path = stage.write("a.txt", "a");
     settings(&stage, &json!({"budget": {"monthUsd": 1}}));
     // Both have asked before either gets its answer.
