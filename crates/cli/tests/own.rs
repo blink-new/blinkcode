@@ -210,6 +210,23 @@ async fn words_from_elsewhere_never_run() {
     assert_eq!(made(), Vec::<&str>::new());
 }
 
+/// `curl … | blinkcode`: what a stranger wrote waits in the prompt and stays a prompt, whatever it begins
+/// with, and also when somebody writes more behind it and presses Enter.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn words_from_a_pipe_are_no_command() {
+    let stage = Stage::new([Reply::text("A strange file.")]).await;
+    let script = "printf '!touch by-pipe #' | \"$BLINKCODE\" --permission-mode default";
+    let terminal = open_shell(&stage, script, &[]);
+    terminal.wait_for("› !touch by-pipe #").unwrap();
+    terminal.type_text(" what is this?").unwrap();
+    terminal.wait_for("# what is this?").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("A strange file.").unwrap();
+    assert!(!stage.project.path().join("by-pipe").exists());
+    assert_eq!(last_text(&stage.asked()[0]).lines().last(), Some("!touch by-pipe # what is this?"));
+}
+
 /// F-0630: a command of the agent is left to itself, and the turn goes on without it. So does one
 /// of the person.
 #[tokio::test(flavor = "multi_thread")]

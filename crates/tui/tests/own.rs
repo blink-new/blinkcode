@@ -122,6 +122,22 @@ fn nothing_in_a_command_is_hidden() {
     assert!(screen.contains("32 more rows of it are above or below"), "{screen}");
 }
 
+/// Somebody writes a command while a prompt waits, and the turn fails. The prompt comes back, and not into
+/// the command.
+#[test]
+fn a_prompt_that_comes_back_is_no_part_of_a_command() {
+    let mut person = Person::new();
+    typed(&mut person, "!git status");
+    let part = json!({"type": "text", "text": "delete the old tests"});
+    person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]]}));
+    let screen = person.screen();
+    assert!(screen.contains("! git status") && screen.contains("is put aside"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(started(&mut person)[0].1, "git status");
+    person.press(ctrl('s'));
+    assert!(person.screen().contains("› delete the old tests"), "{}", person.screen());
+}
+
 /// A command runs where the last one of the agent went, so that is said before Enter.
 #[test]
 fn the_folder_it_runs_in_is_shown_when_it_is_another_one() {

@@ -20,9 +20,7 @@ use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Durati
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
-use blinkcode_tui::{
-    App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain,
-};
+use blinkcode_tui::{App, CustomCommand, Ended, HeldBack, Inbox, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
@@ -126,7 +124,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, wanted: &Wanted, waits: Opti
     });
     app.set_look(wanted.look.clone());
     if let Some(text) = waits {
-        app.input(Input::Paste(text));
+        app.begin_with(&text);
     }
     let mut setup = Setup::from_environment();
     if let Ok(paths) = Paths::from_env()
