@@ -4,12 +4,11 @@ use blinkcode_protocol::{Cost, Usage};
 
 use crate::{
     format::{self, Spent},
+    look::bar::{NEARLY, percent},
     style::{BAD, SOFT, Style, TEXT, WARN},
     text::Line,
 };
 
-/// From this share on the conversation is about to be compacted, or the budget to run out.
-const NEARLY_FULL: f64 = 0.85;
 /// With this much room the share of the context has its name.
 const WITH_NAMES: usize = 12;
 
@@ -78,7 +77,7 @@ impl Meter {
                 money.push(&of_budget, SOFT);
             }
             let share = self.spent.usd / budget.max(f64::EPSILON);
-            if share >= NEARLY_FULL {
+            if share >= NEARLY {
                 let end = money.text.len();
                 money.restyle(0, end, |_| if share >= 1.0 { BAD.bold() } else { WARN.bold() });
             }
@@ -88,14 +87,14 @@ impl Meter {
 
     /// Soon the conversation will be summarized, and then this is no longer quiet.
     fn context_style(&self) -> Style {
-        if self.share_of_context() >= NEARLY_FULL { WARN.bold() } else { SOFT }
+        if self.share_of_context() >= NEARLY { WARN.bold() } else { SOFT }
     }
 
     /// `2% context`: how full the conversation is.
     fn used(&self, has_name: bool) -> Line {
-        let percent = (self.share_of_context() * 100.0).ceil();
+        let percent = percent(self.share_of_context());
         let name = if has_name { " context" } else { "" };
-        Line::new(&format!("{percent}%{name}"), self.context_style())
+        Line::new(&format!("{percent}{name}"), self.context_style())
     }
 
     /// Money is on the screen where somebody has set a limit, or wants to see it all the time.

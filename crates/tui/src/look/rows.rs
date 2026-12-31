@@ -4,7 +4,7 @@ use blinkcode_protocol::event::{Todo, TodoStatus};
 
 use super::{
     frame::{self, ledger},
-    signs::{self, VERBS},
+    signs::{self, VERBS, WIDE_OUTPUT},
 };
 use crate::{
     format, receipt,
@@ -104,9 +104,10 @@ impl Tool {
         }
     }
 
-    /// Before what it printed. Under the person's own command it stands on the same edge.
-    fn margin(&self) -> Line {
-        if self.is_own { Line::default() } else { frame::indent() }
+    /// Before what it printed. Under the person's own command it stands on the same edge, and in a narrow
+    /// window under the agent's too.
+    pub fn margin(&self, width: usize) -> Line {
+        if self.is_own || width < WIDE_OUTPUT { Line::default() } else { frame::indent() }
     }
 
     /// Its rows say how many more there are.
@@ -170,7 +171,7 @@ impl Tool {
         }
         if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
             let limit = self.limit(LIVE_PREVIEW, all);
-            return output_rows(text, *lines, (width, self.margin()), limit, false, out);
+            return output_rows(text, *lines, (width, self.margin(width)), limit, false, out);
         }
         if !self.is_open(all) {
             return;
@@ -183,7 +184,7 @@ impl Tool {
             }
             Detail::Output { text, lines } => {
                 let limit = self.limit(FAILURE_PREVIEW, all);
-                output_rows(text, *lines, (width, self.margin()), limit, true, out);
+                output_rows(text, *lines, (width, self.margin(width)), limit, true, out);
             }
         }
     }

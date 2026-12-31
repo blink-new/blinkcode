@@ -5,11 +5,14 @@ use blinkcode_protocol::{
     report::{ContextKind, ContextPart, ContextReport},
 };
 
-use super::signs::{GAP, POINT};
+use super::{
+    bar::bar,
+    signs::{GAP, POINT},
+};
 use crate::{
     format,
     meter::Meter,
-    style::{ACCENT, FAINT, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, SOFT, Style, TEXT},
     text::{self, Line, wrap},
     transcript,
 };
@@ -17,12 +20,6 @@ use crate::{
 /// The column that says what a row is about, with the space after it.
 const NAMES: usize = 16;
 const NARROW_NAMES: usize = 14;
-/// The widest a bar gets. A longer one says nothing more.
-const WIDEST: usize = 56;
-/// From this share on it is about to be summarized.
-const NEARLY: f64 = 0.85;
-const FULL: &str = "█";
-const EMPTY: &str = "░";
 /// Of each group so many are named, and none with more columns than this.
 const NAMED: usize = 3;
 const LONGEST: usize = 40;
@@ -120,18 +117,7 @@ impl Page<'_> {
             return vec![self.named("In use", &Line::new("…", SOFT))];
         }
         let share = (used as f64 / window as f64).min(1.0);
-        let room = self.width.saturating_sub(self.names + GAP.len() + "100% full".len()).min(WIDEST);
-        // Something is never drawn as nothing, nor nearly all as all.
-        let mut filled = (share * room as f64).round() as usize;
-        if share > 0.0 && share < 1.0 {
-            filled = filled.clamp(1, room.saturating_sub(1).max(1)).min(room);
-        }
-        let style = if share >= NEARLY { WARN } else { ACCENT };
-        let mut bar = Line::new(&FULL.repeat(filled), style);
-        bar.push(&EMPTY.repeat(room - filled), FAINT);
-        // Rounded like the number in the last line of the screen.
-        let words = format!("{GAP}{}% full", (share * 100.0).ceil());
-        bar.push(&words, if share >= NEARLY { style.bold() } else { TEXT.bold() });
+        let bar = bar(share, "full", self.width.saturating_sub(self.names));
         let numbers = [
             (format!("{} of {}", format::count(used), format::count(window)), TEXT),
             (summary_at.map(|at| format!(", summarized at {}", format::count(at))).unwrap_or_default(), SOFT),
