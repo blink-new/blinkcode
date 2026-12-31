@@ -792,7 +792,7 @@ impl AgentHost {
                         && let Some(problem) = self
                             .shared
                             .secrets
-                            .allow(&secret.names, access, (confinement, scripts), scope)
+                            .allow(&secret.names, access, (confinement, *scripts), scope)
                             .await
                     {
                         self.emit(EventBody::Notice { text: problem });

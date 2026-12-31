@@ -19,7 +19,7 @@ use blinkcode_engine::{
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
     Access, AnsweredBy, Command, Decision, Event, EventBody, Keep, Message, Part, PermissionMode, Reach,
-    RuleScope, Secret, SecretUse, ToolSpec,
+    RuleScope, ScriptSum, Secret, SecretUse, ToolSpec,
 };
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
 use serde_json::{Value, json};
@@ -436,7 +436,12 @@ async fn another_command_is_a_question_in_every_mode() {
 #[tokio::test]
 async fn nobody_is_asked_in_the_mode_that_never_asks() {
     let safe = Arc::new(Drawer::default());
-    let allowed = Allowed { command: "one".into(), cwd: "/p".into(), walls: Confinement::None };
+    let allowed = Allowed {
+        command: "one".into(),
+        cwd: "/p".into(),
+        walls: Confinement::None,
+        scripts: Some(Vec::new()),
+    };
     let kept = KeptSecret { value: Secret::new(VALUE), allowed: vec![allowed] };
     safe.0.lock().unwrap().insert("KEY".into(), kept);
     let calls = [runs("one"), runs("two"), asks(json!({"replace": true}))];
@@ -631,6 +636,9 @@ async fn a_new_value_needs_a_new_yes() {
 struct Strict;
 
 impl Permissions for Strict {
+    fn scripts(&self, _: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
+        Ok(Vec::new())
+    }
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
         let Access::Execute { command, unconfined_reason, .. } = request.access else {
             return Verdict::Allow { by: "test".into(), confinement: Confinement::None };
