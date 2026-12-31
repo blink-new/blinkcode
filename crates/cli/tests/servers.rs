@@ -708,7 +708,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
 
     // The page behind it is there again, and changes while one looks at it.
     let fails = |screen: &str| screen.contains("doesn't work") && screen.contains("not ready yet");
-    terminal.wait_for("It ended").unwrap();
+    terminal.wait_for("exit code 1: not ready yet").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     look(&terminal);
@@ -745,7 +745,11 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
 /// Somebody with servers elsewhere and none here hears once that they can come over.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_start_says_once_that_servers_can_come_over() {
-    use support::person::{leave, open};
+    use blinkcode_testkit::{
+        Key,
+        look::{has_begun, is_idle},
+    };
+    use support::person::{leave, open, say};
 
     let stage = Stage::new([]).await;
     let entry = json!({"mcpServers": {"a": {"command": "/no/such/a"}, "b": {"type": "http", "url": "https://b.example"}}});
@@ -755,9 +759,24 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
     terminal.wait_for(line).unwrap();
     assert_eq!(leave(terminal), 0);
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     assert!(!terminal.screen().contains("can come over"), "{}", terminal.screen());
-    assert_eq!(leave(terminal), 0);
     assert!(servers(&stage).await.is_empty(), "nothing comes over by itself");
+
+    // One key ticks them all, and Enter brings them. The program was never ticked by itself.
+    say(&terminal, "/mcp");
+    let screen = terminal.wait_for("enter add 1").unwrap();
+    assert!(screen.contains("In Claude Code, and not here yet") && screen.contains("/no/such/a"), "{screen}");
+    terminal.type_text("a").unwrap();
+    terminal.wait_for("enter add 2").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let screen = terminal.wait_for("Added ").unwrap();
+    assert!(!screen.contains("not here yet"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+    let mut names: Vec<_> =
+        servers(&stage).await.into_iter().map(|server| server["name"].to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["\"a\"", "\"b\""]);
 }

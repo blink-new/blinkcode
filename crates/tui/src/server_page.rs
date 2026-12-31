@@ -238,7 +238,11 @@ impl Columns {
 
     fn of_server(self, server: &Server, is_marked: bool, out: &mut Vec<Line>) {
         let (state, style) = match &server.state {
-            ServerState::Failed(why) => (why.clone(), BAD),
+            // What it wrote last often says more than how it ended.
+            ServerState::Failed(why) => match server.last_output.last() {
+                Some(last) => (format!("{}: {last}", why.trim_end_matches('.')), BAD),
+                None => (why.clone(), BAD),
+            },
             ServerState::Blocked(why) => (why.clone(), WARN),
             _ => server.state(),
         };
