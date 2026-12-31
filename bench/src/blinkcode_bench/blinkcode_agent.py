@@ -211,7 +211,11 @@ def to_trajectory(lines: Iterable[dict[str, Any]], model: str) -> Trajectory | N
         steps=main.steps,
         final_metrics=_sum([main, *parts.values()], steps=len(main.steps)),
         subagent_trajectories=others or None,
-        extra={"result": {key: result.get(key) for key in ("reason", "exit_code", "error", "receipt", "not_reviewed")}}
+        extra={
+            "result": {
+                key: result.get(key) for key in ("reason", "exit_code", "error", "receipt", "not_reviewed")
+            }
+        }
         if result
         else None,
     )

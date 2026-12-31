@@ -1,4 +1,5 @@
 """Compare one Blink Code switch with its baseline without pooling rival arms."""
+
 from __future__ import annotations
 
 import argparse
@@ -29,14 +30,22 @@ def compare(baseline: Path, variant: Path) -> dict[str, Any]:
     variant_design = json.loads((variant / "run.json").read_text(encoding="utf-8"))
     if base_design.get("set") != variant_design.get("set"):
         raise ValueError("baseline and variant use different sets")
-    if base_design.get("model") != variant_design.get("model") or base_design.get("effort") != variant_design.get("effort"):
+    if base_design.get("model") != variant_design.get("model") or base_design.get(
+        "effort"
+    ) != variant_design.get("effort"):
         raise ValueError("baseline and variant use different model or effort")
-    if base_design.get("tasks") != variant_design.get("tasks") or base_design.get("repeats") != variant_design.get("repeats"):
+    if base_design.get("tasks") != variant_design.get("tasks") or base_design.get(
+        "repeats"
+    ) != variant_design.get("repeats"):
         raise ValueError("baseline and variant use different tasks or repeats")
     base = _rows(baseline)
     other = _rows(variant)
     common = sorted(set(base) & set(other))
-    scored = [(base[key], other[key]) for key in common if _metric(base[key], "score") is not None and _metric(other[key], "score") is not None]
+    scored = [
+        (base[key], other[key])
+        for key in common
+        if _metric(base[key], "score") is not None and _metric(other[key], "score") is not None
+    ]
     if not scored:
         raise ValueError("the two runs have no paired scored Blink Code trials")
 
@@ -72,10 +81,14 @@ def compare(baseline: Path, variant: Path) -> dict[str, Any]:
         "solve_delta_variant_minus_baseline": variant_score - base_score,
         "baseline_seconds": base_time,
         "variant_seconds": variant_time,
-        "seconds_delta_variant_minus_baseline": None if base_time is None or variant_time is None else variant_time - base_time,
+        "seconds_delta_variant_minus_baseline": None
+        if base_time is None or variant_time is None
+        else variant_time - base_time,
         "baseline_dollars": base_cost,
         "variant_dollars": variant_cost,
-        "dollars_delta_variant_minus_baseline": None if base_cost is None or variant_cost is None else variant_cost - base_cost,
+        "dollars_delta_variant_minus_baseline": None
+        if base_cost is None or variant_cost is None
+        else variant_cost - base_cost,
         "baseline_reviewed": count(base_rows, "receipt_reviewed"),
         "variant_reviewed": count(variant_rows, "receipt_reviewed"),
         "baseline_not_reviewed": count(base_rows, "receipt_not_reviewed"),

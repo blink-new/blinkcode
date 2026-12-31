@@ -23,7 +23,11 @@ def build() -> Path:
 
 
 def with_program(
-    arms: Iterable[Arm], program: Path | None, *, settings: dict[str, object] | None = None, measure: str | None = None
+    arms: Iterable[Arm],
+    program: Path | None,
+    *,
+    settings: dict[str, object] | None = None,
+    measure: str | None = None,
 ) -> list[Arm]:
     """Gives our own arm its program and one registered benchmark ablation."""
     ready = []

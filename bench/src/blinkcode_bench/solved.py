@@ -132,7 +132,15 @@ def section(folders: Sequence[Path]) -> list[str]:
     prices = "; ".join(f"{run['model']} {_prices(run['prices'])}" for run in described)
     benchmarks = sorted({benchmark for benchmark, _ in design.tasks})
     head = ["", "Solved", *benchmarks, "solved", "failed", "looked up", "harness failed", "out of time"]
-    head += ["provider failed", "machine failed", "no score", "Dollars a trial", "Minutes a trial", "reviewed", "not reviewed"]
+    head += [
+        "provider failed",
+        "machine failed",
+        "no score",
+        "Dollars a trial",
+        "Minutes a trial",
+        "reviewed",
+        "not reviewed",
+    ]
     lines = [
         *title,
         f"{models}, {date}: {len(design.tasks)} tasks, {design.repeats} tries of each by every harness.",

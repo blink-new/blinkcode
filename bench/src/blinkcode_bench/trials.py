@@ -170,7 +170,7 @@ def _receipt(finished: Finished | None) -> dict[str, Any]:
         payload = json.loads(finished.trajectory.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
-    result = ((payload.get("extra") or {}).get("result") or {})
+    result = (payload.get("extra") or {}).get("result") or {}
     receipt = result.get("receipt")
     return receipt if isinstance(receipt, dict) else {}
 

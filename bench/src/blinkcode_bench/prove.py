@@ -32,7 +32,10 @@ from .wire import Format
 TASKS = ("sparql-university", "sanitize-git-repo")
 #: Blink Code has a change reviewed by an agent that hasn't seen the work, with the task in its prompt.
 #: It comes before the task itself, or the reviewer would be told to solve it.
-REVIEW = Scene(when="You see the whole change with the lines around it, and what the checks said.", say="It does what was asked.\n\nVERDICT: ok")
+REVIEW = Scene(
+    when="You see the whole change with the lines around it, and what the checks said.",
+    say="It does what was asked.\n\nVERDICT: ok",
+)
 MODEL = "deepseek-v4.1-flash-1214"
 #: Where containers reach this machine in a default Docker installation.
 DOCKER_HOST = "172.17.0.1"

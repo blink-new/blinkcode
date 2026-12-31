@@ -121,7 +121,9 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
         "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
     )
     parser.add_argument(
-        "--ablation", choices=("baseline", "review-off", "reminder-off", "own-addresses"), default="baseline",
+        "--ablation",
+        choices=("baseline", "review-off", "reminder-off", "own-addresses"),
+        default="baseline",
         help="one Blink Code switch to remove for a paired run; use a new --out folder for each value",
     )
     parser.add_argument("--repeats", type=int, required=True)
