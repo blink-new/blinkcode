@@ -67,10 +67,11 @@ jobs:
             {"os": "windows-latest", "targets": "x86_64-pc-windows-msvc"},
             {"os": "windows-11-arm", "targets": "aarch64-pc-windows-msvc"}
           ]'
-          LEFT_OUT=$([ "$WITHOUT_MAC" = true ] && echo macos-latest || true)
-          pick() { jq -c --arg out "$LEFT_OUT" "map(select(.os != \$out)$1)" <<< "$BUILDS"; }
-          echo "builds=$(pick '')" >> "$GITHUB_OUTPUT"
-          echo "proofs=$(pick ' | {os}')" >> "$GITHUB_OUTPUT"
+          [ "$WITHOUT_MAC" = true ] && BUILDS=$(jq 'map(select(.os != "macos-latest"))' <<< "$BUILDS")
+          echo "builds=$(jq -c . <<< "$BUILDS")" >> "$GITHUB_OUTPUT"
+          # The program for Intel is proved on a Mac with Intel.
+          echo "proofs=$(jq -c 'map({os}) | if any(.os == "macos-latest") then . + [{os: "macos-26-intel"}] else . end' \
+            <<< "$BUILDS")" >> "$GITHUB_OUTPUT"
 
   build:
     needs: check
@@ -160,12 +161,6 @@ jobs:
             echo "== $IMAGE"
             docker run --rm -v "$PWD:/work:ro" -w /work "$IMAGE" node packaging/npm/prove.mjs packed/packages packed/newer npm
           done
-      # The same machine starts programs for Intel, and npm chooses by the kind of its Node.js.
-      - if: runner.os == 'macOS'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with: { node-version: '24', architecture: x64 }
-      - if: runner.os == 'macOS'
-        run: node -p process.arch && node packaging/npm/prove.mjs packed/packages packed/newer npm
       - run: node packaging/npm/measure.mjs packed/packages | tee -a "$GITHUB_STEP_SUMMARY"
 
   publish:
