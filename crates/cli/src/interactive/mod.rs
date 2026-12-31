@@ -53,7 +53,7 @@ use crate::{
     headless::{args::RunArgs, stdin::read_pipe},
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, Held, Live, Request, assemble, payer::Payer},
+    session::{Assembled, Failure, Held, Live, Request, assemble, look_for_new, payer::Payer},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -510,6 +510,7 @@ async fn relay(
                 let begins_work = matches!(
                     command,
                     Command::Prompt { .. }
+                        | Command::RunOwn(_)
                         | Command::Goal { .. }
                         | Command::Loop { .. }
                         | Command::Schedule { .. }
@@ -537,6 +538,7 @@ async fn relay(
                         if begins_work || matches!(command, Command::RunOwn(_)) {
                             takeover.too_late();
                         }
+                        look_for_new(&now.started.client, &command).await;
                         now.started.session.send(command).await;
                     }
                 }
@@ -567,7 +569,10 @@ impl Current {
         let is_use = |body: &EventBody| {
             matches!(
                 body,
-                EventBody::MessageAdded { .. } | EventBody::Goal { .. } | EventBody::Scheduled { .. }
+                EventBody::MessageAdded { .. }
+                    | EventBody::OwnStarted { .. }
+                    | EventBody::Goal { .. }
+                    | EventBody::Scheduled { .. }
             )
         };
         let was_used = before.iter().any(|event| is_use(&event.body));

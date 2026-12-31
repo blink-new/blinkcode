@@ -68,12 +68,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
     builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
     builtin("model", &["models"], "name", "Go on with another model"),
-    builtin(
-        "effort",
-        &["thinking"],
-        "level",
-        "How long the model thinks: off, minimal, low, medium, high, xhigh, max",
-    ),
+    builtin("effort", &["thinking"], "level", "How long the model thinks"),
     builtin("mode", &["permissions", "allowed-tools", "approvals"], "mode", "What it may do without asking"),
     builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
     builtin("skills", &["skill-doctor"], "", "Your skills and commands, and what each is for"),
@@ -269,8 +264,12 @@ pub struct Model {
     pub efforts: Vec<Effort>,
     /// In a few words, such as what it can look at.
     pub about: String,
-    /// The computer that gets what is sent to it.
+    /// Who else gets what is sent to it. Empty for Blink.
     pub host: String,
+    /// In a word or two. Only the recommended ones have it.
+    pub good_for: String,
+    /// It was used in one of the last sessions.
+    pub is_known: bool,
     /// Why it can't be used right now.
     pub unavailable: Option<String>,
 }
@@ -491,9 +490,7 @@ pub fn read(line: &str) -> Asked {
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })
         }
-        "model" if rest.is_empty() => {
-            Asked::Wrong("Which model? /model deepseek/deepseek-v4.1-flash-1214".into())
-        }
+        "model" if rest.is_empty() => Asked::Wrong("Which model? /model and a space lists them".into()),
         "model" => Asked::Engine(Command::SetModel { model: rest.to_owned() }),
         "effort" => read_word::<Effort>(rest)
             .map_or_else(|| wrong(builtin), |effort| Asked::Engine(Command::SetEffort { effort })),

@@ -217,7 +217,7 @@ impl App {
             held: is_held.then(|| trust::notice(&self.held)),
             notes,
             model: "",
-            effort: self.effort.map_or("", foot::effort_name),
+            effort: self.effort.map_or("", foot::effort_beside),
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
             is_before: false,
@@ -670,10 +670,12 @@ impl App {
         screen.put(place.left, 2, place.right, &text::shorten(&request, room), Style::ink(Ink::Past));
     }
 
-    /// Somebody has scrolled up, so what is new comes below the window.
+    /// Somebody has scrolled up, so what is new comes below the window. While it works, the row that says so
+    /// has "esc to the newest".
     fn draw_way_down(&self, screen: &mut Screen, place: &Place, bottom: usize) {
         const DOWN: &str = "↓ end";
-        if !self.transcript.is_scrolled() || self.agent_list.is_some() || self.reading.is_some() {
+        let is_said = self.turn.is_some() && self.shown_agent.is_none();
+        if is_said || !self.transcript.is_scrolled() || self.agent_list.is_some() || self.reading.is_some() {
             return;
         }
         let from = place.right.saturating_sub(text::width(DOWN));

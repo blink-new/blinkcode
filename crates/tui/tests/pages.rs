@@ -141,6 +141,8 @@ fn the_page_of_models_takes_any_name_at_any_width() {
 fn a_key_on_a_page_never_lands_in_the_prompt() {
     let mut person = Person::with_agents(0);
     person.turn_ends();
+    // Small enough that the keys need a second screen.
+    person.size = (60, 20);
     let before = person.screen();
     let keys = person.press(Code::Char('?'));
     assert!(keys.contains("esc back") && keys.contains("more ↓"), "{keys}");
