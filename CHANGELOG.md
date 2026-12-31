@@ -47,13 +47,6 @@ Every start leads to a model now. With a sign-in that no longer worked, 0.1.0 an
 
 - That plan credits pay is said once, in one line. `blinkcode usage` has the numbers.
 
-- A question about a call has a third answer: no, and what to do instead, in your own words.
-- When a turn is over, each change is one row. `/diff turn` shows them again.
-
-### Changed
-
-- A new look: the B of Blink with an eye that narrows while it works, one left edge for everything, and a field to write in. What was proved is a green row, and the top of the window says what changed, with `/undo` beside it. It works in dark and light terminals, with 16 colors and with none.
-
 ### Fixed
 
 - In Ghostty, WezTerm and GNOME Terminal, and in tmux with `focus-events on`, a question before a command took no answer: Enter did nothing, and `1` went into the prompt. The program and the terminal told each other about the focus without end, also while nothing happened.
