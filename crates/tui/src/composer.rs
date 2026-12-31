@@ -217,7 +217,7 @@ impl Composer {
 
     /// Number, columns and rows of each picture that stands in the text, in this order.
     pub fn pictures(&self) -> Vec<(u8, usize, usize)> {
-        self.now.text.chars().filter_map(|letter| self.chip(letter)?.picture).collect()
+        self.now.text().chars().filter_map(|letter| self.chip(letter)?.picture).collect()
     }
 
     pub fn has_pictures(&self) -> bool {
