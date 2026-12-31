@@ -24,10 +24,7 @@ use super::{
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
-    let idle = walls::without_effect(config);
-    if !idle.is_empty() {
-        notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
-    }
+    walls::without_effect(config).into_iter().for_each(|text| notes.add(text));
     let build = |cautious| {
         Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
             .trusting(config, ground.waits.is_empty())
@@ -343,7 +340,9 @@ fn with_private_places(config: &Config, places: Places) -> Places {
     let places = places.with_private([config.paths().data.clone()]);
     #[cfg(unix)]
     let places = places.with_private(blinkcode_sandbox::private_places());
-    places
+    // The same that commands may read, so that a tool doesn't refuse what `cat` shows.
+    let opened = walls::readable(config, &config.project().cwd);
+    opened.iter().fold(places, |places, place| places.with_legible(place))
 }
 
 /// The same as [`Rules::refuses`] for the instructions a session begins with.

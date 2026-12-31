@@ -8,6 +8,18 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 - Where a company lets only its own rules allow anything (`companyRulesOnly`), a "don't ask again" and the yes of a person's, a project's or a plugin's hook no longer count. Until now they let such a call run without a question.
 
+### Added
+
+- `!` in an empty prompt runs a command of your own. The agent sees the command and its output with your next prompt. Tab completes it, and Ctrl+B lets it go on in the background.
+- Several questions of the agent are one form: go back and forth, choose or write, and send all answers together.
+- The mouse: click whatever a key can choose, and mark text to copy it as it was written. `screen.mouse: false` leaves the mouse to the terminal.
+- What you paste is marked as somebody else's words, so nothing in it can count as your yes.
+
+### Fixed
+
+- With `--plain`, pasted lines are one prompt. Before, each line was one, and a line with `/exit` or `yes` in it had an effect.
+- An effort that is chosen right after the first start is shown.
+
 ## [0.1.1] - 2026-12-31
 
 `npm install -g blinkcode` is all it takes now. Who has it as `@blinkdotnew/blinkcode` gets the same versions there.
