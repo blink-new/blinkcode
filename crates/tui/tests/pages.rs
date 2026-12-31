@@ -1,5 +1,7 @@
 //! Commands that only show something open a page over the conversation, and nothing of it stays.
 
+#![allow(clippy::unwrap_used, reason = "a test that can't read its own servers should fail")]
+
 mod support;
 
 use blinkcode_protocol::Command;
@@ -153,10 +155,12 @@ fn the_servers_of_other_tools_are_added_with_two_keys() {
     ]));
     let page = person.screen();
     assert!(page.contains("In Claude Code and Codex, and not here yet"), "{page}");
-    assert!(page.contains("enter add 1") && page.contains("a tick all"), "{page}");
+    assert!(page.contains("a tick all") && !page.contains("enter add"), "it was not read yet: {page}");
     person.waits(1_000);
+    assert!(person.screen().contains("enter add 1"), "{}", person.screen());
     let page = person.press(Code::Char('a'));
-    assert!(page.contains("enter add 2") && page.contains("--read-only"), "all of it can be read: {page}");
+    let whole: String = page.split_whitespace().collect();
+    assert!(page.contains("enter add 2") && whole.contains(&command.replace(' ', "")), "to be read: {page}");
     person.waits(1_000);
     person.press(Code::Enter);
     assert_eq!(added(&mut person), ["web", "files"]);

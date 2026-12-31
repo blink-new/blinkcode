@@ -107,7 +107,7 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
-        } else if self.page.is_some() {
+        } else if self.has_page() {
             self.page_key(key);
         } else if self.agent_list.is_some() {
             self.agents_key(key);

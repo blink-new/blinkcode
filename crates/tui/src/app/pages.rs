@@ -266,7 +266,9 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
     let mut keys = Vec::new();
     if page.choices > 0 {
         keys.push(("↑↓", "choose"));
-        keys.extend((!sheet.enter.is_empty()).then_some(("enter", sheet.enter.as_str())));
+        // It stands there once it counts.
+        let counts = page.quiet.is_armed() && !sheet.enter.is_empty();
+        keys.extend(counts.then_some(("enter", sheet.enter.as_str())));
     } else if page.height > page.room {
         keys.push(("↑↓", "scroll"));
     }
