@@ -319,7 +319,9 @@ async fn the_shell_goes_on_below_the_last_row() {
 async fn the_shell_has_the_terminal_in_between() {
     let stage = Stage::new([Reply::text("It is done."), Reply::text("On again.")]).await;
     let script = "set -m; \"$BLINKCODE\" --inline; echo said by the shell; sleep 0.3; fg; echo after";
-    let terminal = open_shell(&stage, script, &[]);
+    // The `sh` of a Mac doesn't go on with a script after a program in it was stopped.
+    let shell = if cfg!(target_os = "macos") { "/bin/dash" } else { "/bin/sh" };
+    let terminal = open_shell(&stage, &format!("exec {shell} -c '{script}'"), &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
     terminal.wait_for("It is done.").unwrap();

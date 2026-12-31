@@ -42,7 +42,7 @@ async fn every_screen_can_be_clicked_through() {
     terminal.wait_for("accept-edits").unwrap();
     click(&terminal, "default");
     terminal.wait_for("Asks first").unwrap();
-    terminal.type_text("/").unwrap();
+    terminal.type_text("/us").unwrap();
     terminal.wait_for("/usage").unwrap();
     click(&terminal, "/usage");
     terminal.wait_for("in this session").unwrap();
