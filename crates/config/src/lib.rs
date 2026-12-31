@@ -31,6 +31,7 @@ pub mod git;
 mod instructions;
 mod jsonc;
 mod load_extensions;
+mod loosens;
 mod managed;
 mod memory;
 mod merge;
@@ -52,8 +53,9 @@ mod text;
 mod tool_names;
 mod trust;
 
+pub use check::clean;
 pub use company::CompanyRules;
-pub use config::{Config, Options, WriteError};
+pub use config::{Config, GUARDING_EVENTS, Options, WriteError, is_event};
 pub use extension::*;
 pub use fetched_rules::{FRESH, LARGEST_RULES, RulesAnswer, RulesToFetch, keep_rules, rules_to_fetch};
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
@@ -61,7 +63,7 @@ pub use instructions::{
     InstructionChange, InstructionFile, InstructionState, Instructions, Refuses, holds_login,
     render as render_instructions,
 };
-pub use jsonc::Edit;
+pub use jsonc::{Edit, read_json};
 pub use load_extensions::{Extensions, unknown_tools};
 pub use managed::Managed;
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};

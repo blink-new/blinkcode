@@ -202,6 +202,9 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
+    /// unless somebody has set them otherwise.
+    has_alt: bool,
     /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
     payer: String,
     is_signed_out: bool,
@@ -354,6 +357,10 @@ pub enum Effect {
     Changelog,
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
+    /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
+    Held,
+    /// Collect the hooks that count; answer with [`App::show_hooks`].
+    Hooks,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
     SaveKey {
         key: String,
@@ -489,6 +496,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: false,
+            has_alt: !cfg!(target_os = "macos"),
             payer: String::new(),
             is_signed_out: false,
             idea: None,
@@ -555,6 +563,9 @@ impl App {
         if let Some(panel) = &mut self.panel {
             panel.quiet.settle(at);
         }
+        if let Some(page) = &mut self.page {
+            page.quiet.settle(at);
+        }
     }
 
     /// The same when keys are waiting. Nobody knows how long ago they were pressed, so they never
@@ -567,7 +578,8 @@ impl App {
     /// When a question can take an answer, if nothing is pressed before. `None` when none waits for that.
     pub fn arms_at(&self) -> Option<u64> {
         let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_at());
-        [self.questions.arms_at(), panel].into_iter().flatten().min()
+        let page = self.page.as_ref().and_then(|page| page.quiet.arms_at());
+        [self.questions.arms_at(), panel, page].into_iter().flatten().min()
     }
 
     pub fn event(&mut self, event: Event) {
@@ -814,6 +826,7 @@ impl App {
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
             }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
+            EventBody::Context { report } => self.open_words("Context", &crate::pages::context(&report)),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
             }
@@ -874,8 +887,10 @@ impl App {
                 // Whoever works in the background isn't part of the turn.
                 let go_on = match self.agents.running() {
                     0 => String::new(),
-                    1 => ". 1 agent goes on, alt+x twice stops it".to_owned(),
-                    count => format!(". {count} agents go on, alt+x twice stops them"),
+                    1 if self.has_alt => ". 1 agent goes on, alt+x twice stops it".to_owned(),
+                    1 => ". 1 agent goes on, ctrl+t shows it".to_owned(),
+                    count if self.has_alt => format!(". {count} agents go on, alt+x twice stops them"),
+                    count => format!(". {count} agents go on, ctrl+t shows them"),
                 };
                 self.transcript_of(None).note(&format!("Stopped after {took}{go_on}"), WARN);
             }
@@ -1188,8 +1203,7 @@ impl App {
         let mut page = String::from("| | |\n|---|---|\n");
         let mut row = |name: &str, value: &str| {
             if !value.is_empty() {
-                let value = text::exact(value).replace('|', "\\|").replace('\n', " ");
-                page.push_str(&format!("| {name} | {value} |\n"));
+                page.push_str(&format!("| {name} | {} |\n", crate::pages::cell(value)));
             }
         };
         row("Version", env!("CARGO_PKG_VERSION"));
@@ -1200,6 +1214,37 @@ impl App {
         row("Mode", foot::mode_name(self.mode));
         more.iter().for_each(|(name, value)| row(name, value));
         self.open_words("This session", &page);
+    }
+
+    /// The hooks that count, and all that the model was told beside the words of the person.
+    pub fn show_hooks(&mut self, hooks: &[(String, String)]) {
+        let mut page = String::new();
+        if hooks.is_empty() {
+            page.push_str("No hook runs in this session.\n");
+        } else {
+            page.push_str("| | |\n|---|---|\n");
+        }
+        for (event, what) in hooks {
+            let [event, what] = [event, what].map(|text| crate::pages::cell(text));
+            page.push_str(&format!("| {event} | {what} |\n"));
+        }
+        for (at, told) in self.transcript.told().enumerate() {
+            if at == 0 {
+                page.push_str("\n**What the model was told beside your words**\n");
+            }
+            page.push_str(&format!("\n{}\n", crate::pages::block(told)));
+        }
+        self.open_words("Hooks", &page);
+    }
+
+    /// Asks about what waits right now. `None` when nobody looked, and then it is what was known.
+    pub fn ask_for_trust(&mut self, held: Option<HeldBack>) {
+        self.held = held.unwrap_or_else(|| self.held.clone());
+        if self.held.things.is_empty() {
+            self.say("This project brings nothing that waits for a yes");
+        } else {
+            self.open(What::Trust(trust::Question::new(self.held.clone())));
+        }
     }
 
     pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {
@@ -1259,8 +1304,6 @@ impl App {
         if self.page.as_ref().is_some_and(|page| page.moves) {
             times.push(after(self.now + 1_000 - self.now % 1_000));
         }
-        // A choice on a page counts when it could be read.
-        times.push(self.page.as_ref().and_then(|page| page.quiet.arms_at()).and_then(after));
         if self.may_move && self.began_to_move.is_some() {
             times.push(after(self.now + wordmark::FRAME_MS));
         }

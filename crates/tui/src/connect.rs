@@ -210,7 +210,12 @@ impl Connect {
         let Layout { place, dense, top, body, keys } = self.layout(screen.cols(), screen.rows());
         let mut row = top;
         if let Some(head) = &dense.head {
-            let start = Start { folder: &self.folder, branch: self.branch.as_deref(), ..Start::default() };
+            let start = Start {
+                folder: &self.folder,
+                branch: self.branch.as_deref(),
+                is_before: true,
+                ..Start::default()
+            };
             head.draw(screen, &place, row, &start);
             row += head.height + head.below();
         }
@@ -455,15 +460,15 @@ mod tests {
     fn everything_stands_where_it_was_drawn() {
         let rows = drawn(&connect(page()), 120, 36);
         for (row, col, words) in [
-            (11, 33, "Blink Code"),
-            (13, 33, "~/code/orders   on main"),
-            (18, 17, "How do you want to connect?"),
-            (20, 23, "Sign in with Blink"),
-            (20, 54, "One balance"),
-            (22, 23, "Use my own API key"),
-            (23, 23, "You can paste a key right here"),
-            (25, 23, "Run a model on this computer"),
-            (35, 23, "↑↓ move"),
+            (15, 20, "~/code/orders   on main"),
+            (18, 20, "How do you want to connect?"),
+            (20, 26, "Sign in with Blink"),
+            (20, 57, "One balance"),
+            (22, 26, "Use my own API key"),
+            (22, 57, "OpenAI"),
+            (23, 26, "You can paste a key right here"),
+            (25, 26, "Run a model on this computer"),
+            (35, 26, "↑↓ move"),
         ] {
             let found = rows[row - 1].find(words).map(|at| text::width(&rows[row - 1][..at]) + 1);
             assert_eq!(found, Some(col), "{words} in row {row}:\n{}", rows.join("\n"));
@@ -559,7 +564,7 @@ mod tests {
             words,
             "That key was refused.\nHow do you want to connect?\n\
              1. Sign in with Blink: One balance for every model, on a paid plan\n\
-             2. Use my own API key: OpenAI, Anthropic, DeepSeek, OpenRouter and more\n\
+             2. Use my own API key: OpenAI, Anthropic, OpenRouter and others\n\
              3. Run a model on this computer: Start one: ollama run qwen3.5\n\
              You can paste a key right here. It is never shown.\n\
              Type a number from 1 to 3. Esc leaves."

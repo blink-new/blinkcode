@@ -30,4 +30,4 @@ expression: of_any_version(&shown)
 
           ↑↓ move    enter choose    esc leave off
 
-          Ask first
+          ▸▸ Ask first on (shift+tab to change)                   0% context

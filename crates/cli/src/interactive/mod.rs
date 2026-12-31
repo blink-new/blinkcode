@@ -9,7 +9,7 @@ mod earlier;
 mod effort;
 mod folder;
 mod ideas;
-mod look;
+pub mod look;
 mod news;
 mod own_line;
 mod paying;
@@ -212,6 +212,9 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
+    /// The moment, and what runs then.
+    hooks: Vec<(String, String)>,
+    is_bare: bool,
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
     effort: RealEffort,
@@ -229,7 +232,7 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, model, live, held, skills, handles } =
+    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, hooks, handles } =
         assemble(Request { args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -250,7 +253,6 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
     for event in &before {
         facts.event(event);
     }
-    before.extend(notes.into_iter().map(notice));
     Ok(Started {
         session: Arc::new(session),
         live,
@@ -262,6 +264,8 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         commands: commands::of(skills),
         effort,
         start,
+        hooks,
+        is_bare: args.bare,
         facts,
         config,
         client: handles.client,
@@ -276,6 +280,19 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
 /// Something the person should know, beside what the session says.
 fn notice(text: String) -> Event {
     Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } }
+}
+
+/// Nothing shows a long path where a short one does.
+fn shortened(mut event: Event) -> Event {
+    match &mut event.body {
+        EventBody::Notice { text } => *text = out::short(text),
+        EventBody::Context { report } => {
+            report.parts.iter_mut().for_each(|part| part.name = out::short(&part.name));
+            report.advice.iter_mut().for_each(|advice| *advice = out::short(advice));
+        }
+        _ => {}
+    }
+    event
 }
 
 /// Shows the session that `start` puts together, until the person leaves. In plain lines when
@@ -313,7 +330,7 @@ fn show(
     };
     // `send` goes with the screen, which is how the session learns that nobody is there.
     let ended = match plain {
-        Some(forbidden) => run_plain(inbox, forbidden, send),
+        Some(forbidden) => run_plain(inbox, setup.host.as_ref(), forbidden, send),
         None => blinkcode_tui::run(app, setup, inbox, send),
     };
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
@@ -440,7 +457,7 @@ async fn relay(
                         if let Some((request_id, path, change)) = preview::of(&event.body).await {
                             inbox.preview(request_id, path, change);
                         }
-                        inbox.send(event);
+                        inbox.send(shortened(event));
                     }
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                 }
@@ -455,6 +472,8 @@ async fn relay(
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
+                            // The same settings, so it was all said before.
+                            next.live.news();
                             paying.hold(next.payer.take());
                             let next = Current::show(next, &inbox, &waiting);
                             let old = std::mem::replace(&mut now, next).started;
@@ -498,13 +517,19 @@ impl Current {
         let before = std::mem::take(&mut started.before);
         let was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
         before.into_iter().for_each(|event| inbox.send(event));
+        started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();
         let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));
         // Rings when the settings were written from the screen.
         let saved = Arc::new(Notify::new());
-        let (config, start) = (started.config.clone(), started.start.clone());
-        inbox.hold(waiting.hold(config, held, start, desk, Arc::clone(&saved)));
+        let about = status::About {
+            start: started.start.clone(),
+            live: Arc::clone(&started.live),
+            hooks: std::mem::take(&mut started.hooks),
+            is_bare: started.is_bare,
+        };
+        inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
         if let Some(held_by) = started.held_by.take() {
             let inbox = inbox.clone();

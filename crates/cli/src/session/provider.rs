@@ -44,7 +44,7 @@ pub async fn connect(
     }
     // Before any command runs, also when this session needs none of these keys.
     if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
-        notes.add(trouble);
+        notes.set_up(trouble);
     }
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
@@ -78,7 +78,7 @@ pub async fn connect(
         }
     };
     if !chosen.passed_over.is_empty() {
-        notes.add(chosen.explain());
+        notes.set_up(chosen.explain());
     }
     config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
@@ -135,7 +135,7 @@ async fn key_of(
         Err(error) => return Err(Failure { exit: Exit::SignIn, message: error.to_string() }),
     };
     if let Some(text) = &key.note {
-        notes.add(text.clone());
+        notes.set_up(text.clone());
     }
     Ok((Some(key.secret().clone()), key.source))
 }

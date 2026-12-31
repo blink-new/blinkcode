@@ -70,7 +70,7 @@ impl<'a> Ground<'a> {
         let outputs = saved.writer.output_folder();
         let roots = roots(&config, &cwd);
         let found = Arc::new(found);
-        let live = Live::new(config.clone());
+        let live = Live::new(config.clone(), has_screen);
         Ok(Self {
             cli,
             attended,

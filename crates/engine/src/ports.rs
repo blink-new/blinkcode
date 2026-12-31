@@ -159,6 +159,12 @@ pub trait Files: Send + Sync {
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
 
+    /// A number for what the files hold that this session has changed. The same again when they hold the same
+    /// again. `None` when nobody can tell.
+    fn state(&self) -> Option<u64> {
+        None
+    }
+
     /// The names of all files this session has changed.
     fn changed_files(&self) -> Vec<String> {
         Vec::new()
@@ -223,9 +229,9 @@ pub trait Surroundings: Send + Sync {
         None
     }
 
-    /// Whether the person should hear that their own set-up adds so much to every request. It
-    /// remembers the answer: once is enough, until it has grown.
-    fn tells_setup(&self, _tokens: u64) -> bool {
+    /// Takes a note about the person's own set-up, such as a hook that did not work, to show it
+    /// when they ask. False when nobody keeps it, and then it is told at once.
+    fn keeps_note(&self, _text: &str) -> bool {
         false
     }
 

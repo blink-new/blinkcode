@@ -23,8 +23,14 @@ pub struct Start<'a> {
     pub pull_request: Option<&'a PullRequest>,
     /// What answers, and who is paid for it. Empty as long as nobody knows.
     pub model: &'a str,
+    /// How long it thinks.
+    pub effort: &'a str,
     pub payer: &'a str,
     pub is_signed_out: bool,
+    /// Keys with Alt reach the program.
+    pub has_alt: bool,
+    /// The page before the first session: nothing runs yet, so there is no model to name.
+    pub is_before: bool,
     /// What came with the version that runs for the first time.
     pub news: &'a str,
     /// What the project brings and may not run yet.
@@ -100,15 +106,21 @@ impl Head {
         let width = self.beside.width;
         match self.size {
             Size::Name => {
-                let mut first = start.runs_on(width);
+                let mut first =
+                    if start.is_before { start.folder(width, TEXT) } else { start.runs_on(width) };
                 let version = version();
                 let gap = width.saturating_sub(first.line.width() + version.len());
                 first.line.push(&" ".repeat(gap), TEXT);
                 first.line.push(&version, SOFT);
-                vec![(wordmark::HEIGHT + 1, first), (wordmark::HEIGHT + 2, start.folder(width, TEXT))]
+                let mut out = vec![(wordmark::HEIGHT + 1, first)];
+                if !start.is_before {
+                    out.push((wordmark::HEIGHT + 2, start.folder(width, TEXT)));
+                }
+                out
             }
             Size::Letter => {
-                vec![(1, start.name()), (3, start.runs_on(width)), (5, start.folder(width, TEXT))]
+                let runs_on = if start.is_before { Drawn::default() } else { start.runs_on(width) };
+                vec![(1, start.name()), (3, start.folder(width, TEXT)), (5, runs_on)]
             }
             Size::Sign => vec![(0, start.name()), (1, start.folder(width, TEXT.bold()))],
         }
@@ -182,7 +194,7 @@ pub fn place(cols: usize, widest: usize) -> Place {
     if cols < WHOLE {
         return Place::new(cols, widest.min(WHOLE - HANG));
     }
-    let whole = WHOLE.min(cols - 2).min(widest.max(20) + HANG);
+    let whole = WHOLE.min(cols - 2).min(widest.clamp(20, WHOLE) + HANG);
     let mark = (cols - whole) / 2;
     Place { mark, left: mark + HANG, right: mark + whole, width: whole - HANG }
 }
@@ -197,7 +209,7 @@ impl Start<'_> {
         let field_end = top + head.height + 1 + FIELD;
         let words = head.words(self).into_iter().map(|(row, words)| (top + row, head.beside, words));
         let mut out: Vec<_> = words.collect();
-        out.push((field_end + 1, *place, keys(place.width)));
+        out.push((field_end + 1, *place, keys(place.width, self.has_alt)));
         let known = known.into_iter().enumerate();
         out.extend(known.map(|(at, line)| (field_end + 3 + at, *place, line)));
         Arranged { rows: out, field_end, head, top }
@@ -223,6 +235,10 @@ impl Start<'_> {
         }
         if !self.model.is_empty() {
             row.push(&text::shorten(&text::exact(self.model), width), TEXT.bold(), Hit::List("/model "));
+        }
+        if !row.line.is_empty() && !self.effort.is_empty() {
+            row.line.push("  ", TEXT);
+            row.push(self.effort, SOFT, Hit::List("/effort "));
         }
         let payer = text::exact(self.payer);
         if !payer.is_empty() && row.line.width() + GAP.len() + text::width(&payer) + 10 <= width {
@@ -265,13 +281,17 @@ impl Start<'_> {
 }
 
 /// How to begin. In a narrow window the last line is missed the least.
-fn keys(width: usize) -> Drawn {
+fn keys(width: usize, has_alt: bool) -> Drawn {
     let letter = |letter| Hit::Key(Key::new(Code::Char(letter)));
     let mut keys = vec![
         ("@", " files", letter('@')),
         ("/", " commands", letter('/')),
         ("?", " help", letter('?')),
-        ("alt+p", " model", Hit::List("/model ")),
+        if has_alt {
+            ("alt+p", " model", Hit::List("/model "))
+        } else {
+            ("/model", " to change it", Hit::List("/model "))
+        },
         ("esc esc", " go back", Hit::Run("/undo")),
     ];
     let wide = GAP.len() + 1;

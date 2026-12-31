@@ -20,7 +20,7 @@ use crate::{
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
     servers::ServerOrder,
-    trust::Trusted,
+    trust::{HeldBack, Trusted},
 };
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
@@ -65,6 +65,11 @@ pub trait Host: Send + Sync {
 
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}
+
+    /// The hooks that count: the moment, and what runs then.
+    fn hooks(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 
     /// What changed in the folder, as Git writes it. Never asked about a turn.
     fn changes(&self, _since: &Since) -> Result<String, String> {
@@ -141,7 +146,12 @@ pub trait Host: Send + Sync {
         String::new()
     }
 
-    /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.
+    /// What of the project waits for a yes right now. `None` when nothing new is known.
+    fn held(&self) -> Option<HeldBack> {
+        None
+    }
+
+    /// The person said yes to these, by their place in what [`super::Inbox::hold`] or [`Host::held`] gave.
     fn trust(&self, _which: &[usize]) -> Result<Trusted, String> {
         Err("Nothing can be trusted here".into())
     }

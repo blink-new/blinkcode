@@ -236,8 +236,11 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             let _ = writeln!(log, "{line}");
         }
     };
-    let ended =
-        if arguments.plain { run_plain(&inbox, Vec::new(), send) } else { run(app, &setup, &inbox, send) };
+    let ended = if arguments.plain {
+        run_plain(&inbox, setup.host.as_ref(), Vec::new(), send)
+    } else {
+        run(app, &setup, &inbox, send)
+    };
     match ended.map_err(|error| error.to_string())? {
         Ended::Left => Ok(ExitCode::SUCCESS),
         Ended::Switched { session, .. } => {

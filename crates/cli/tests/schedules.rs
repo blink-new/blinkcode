@@ -10,9 +10,11 @@ use support::*;
 const STREAM: [&str; 5] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
 
 /// F-0270, AGENT-232: a round after each pause, and an interrupt ends the loop and not only the turn.
+/// The model never answers the fourth round, so the interrupt comes while that one runs.
 #[tokio::test]
 async fn a_loop_goes_round_until_it_is_stopped() {
-    let stage = Stage::new((0..3).map(|n| Reply::text(&format!("hi {n}")))).await;
+    let answered = (0..3).map(|n| Reply::text(&format!("hi {n}")));
+    let stage = Stage::new(answered.chain([Reply::text("late").hangs_after(0)])).await;
     let mut child = stage.command(&STREAM).stdin(std::process::Stdio::piped()).spawn().unwrap();
     let mut talk = Talk::with(&mut child);
     talk.say(&said("/loop 1s say hi")).await;
@@ -25,15 +27,33 @@ async fn a_loop_goes_round_until_it_is_stopped() {
     for round in ["hi 0", "hi 1", "hi 2"] {
         assert_eq!(talk.until("result").await["result"], round);
     }
+    stage.until_asked(4).await;
     talk.say(r#"{"type":"interrupt"}"#).await;
     let gone = talk.until("unscheduled").await;
     assert_eq!((&gone["reason"], &gone["by_person"]), (&Value::from("you stopped it"), &Value::from(true)));
     talk.finish().await;
-    assert_eq!(ended(child).await.code, Some(0), "nothing is left to wait for");
+    assert_eq!(ended(child).await.code, Some(130), "a turn was interrupted, and nothing is left to wait for");
     let asked = stage.asked();
-    assert_eq!(asked.len(), 3);
-    let last = last_text(&asked[2]);
+    assert_eq!(asked.len(), 4);
+    let last = last_text(&asked[3]);
     assert!(last.contains("say hi") && last.contains("comes by itself every second"), "{last}");
+}
+
+/// F-0270, AGENT-232: an interrupt between two rounds ends the loop too, and then no turn was cut short.
+/// The program says when a loop begins to wait, and this one would wait for two hours.
+#[tokio::test]
+async fn a_loop_is_stopped_while_it_waits() {
+    let stage = Stage::new([Reply::text("Still red.\n\nNEXT: 2h")]).await;
+    let mut child = stage.command(&STREAM).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("/loop wait for the build")).await;
+    talk.until("result").await;
+    let waiting = talk.until("scheduled").await["schedule"].clone();
+    assert!(waiting["rounds"] == 1 && waiting["next"].is_u64(), "{waiting}");
+    talk.say(r#"{"type":"interrupt"}"#).await;
+    assert_eq!(talk.until("unscheduled").await["reason"], "you stopped it");
+    talk.finish().await;
+    assert_eq!((ended(child).await.code, stage.asked().len()), (Some(0), 1), "nothing is left to wait for");
 }
 
 /// F-0270: without a time the agent names the next one, and says when nothing is left to do. A
