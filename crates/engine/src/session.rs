@@ -18,7 +18,7 @@ use blinkcode_protocol::{
     Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
-    sync::{Notify, mpsc, oneshot},
+    sync::{Notify, RwLock, mpsc, oneshot},
     task::{JoinHandle, JoinSet, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
@@ -199,6 +199,9 @@ pub struct EarlierAgent {
 pub struct Session {
     orders: mpsc::Sender<Order>,
     pub(crate) shared: Arc<Shared>,
+    pub(crate) host: Arc<AgentHost>,
+    /// Calls from outside: those that change something wait for each other.
+    pub(crate) turns: Arc<RwLock<()>>,
     task: JoinHandle<()>,
 }
 
@@ -221,6 +224,8 @@ impl Session {
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
+        let refused = parts.permissions.may_use(options.permission_mode).err();
+        let mode = if refused.is_some() { PermissionMode::Default } else { options.permission_mode };
         let mut resume = options.resume;
         let session_id = options.session_id.clone();
         let earlier_swarm = resume.as_mut().and_then(|resume| resume.swarm.take());
@@ -252,7 +257,8 @@ impl Session {
             cwd: options.cwd.clone(),
             attended: options.attended,
             is_alone: AtomicBool::new(false),
-            mode: Mutex::new(options.permission_mode),
+            mode: Mutex::new(mode),
+            may_bypass: mode == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
             last_request: AtomicU64::new(0),
@@ -265,7 +271,7 @@ impl Session {
                     session_id: options.session_id,
                     cwd: options.cwd.display().to_string(),
                     model: options.model.clone(),
-                    permission_mode: options.permission_mode,
+                    permission_mode: mode,
                     mode_was_chosen: options.mode_was_chosen,
                     effort: options.effort,
                     provider: options.provider,
@@ -273,6 +279,10 @@ impl Session {
                     forked_from: None,
                 },
             );
+        }
+        if let Some(reason) = refused {
+            let text = format!("This session asks before each change. {reason}");
+            shared.outbox.emit(None, EventBody::Notice { text });
         }
         let wanted = Wanted { model: options.model, effort: options.effort };
         let window = shared.parts.catalog.info(&wanted.model).context_window;
@@ -317,6 +327,7 @@ impl Session {
             });
         }
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
+        let main = Arc::clone(&host);
         let desk = Desk {
             host,
             received,
@@ -332,7 +343,7 @@ impl Session {
             own: JoinSet::new(),
         };
         desk.tell(Ok(changes));
-        Self { orders, shared, task: tokio::spawn(desk.run()) }
+        Self { orders, shared, host: main, turns: Arc::default(), task: tokio::spawn(desk.run()) }
     }
 
     /// False when the session has ended.
@@ -555,7 +566,9 @@ impl Desk {
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
-            Command::SetPermissionMode { mode } => shared.set_mode(mode),
+            Command::SetPermissionMode { mode } => {
+                shared.set_mode(mode);
+            }
             Command::SetModel { model } => match shared.parts.catalog.find(&model) {
                 Ok(model) => {
                     lock(&self.host.wanted).model = model;

@@ -117,7 +117,7 @@ impl AgentHost {
         plans
     }
 
-    fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
+    pub fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
         let tool = self
             .tools
             .take(&call.name)
@@ -159,7 +159,7 @@ impl AgentHost {
         }
     }
 
-    async fn run_one(self: Arc<Self>, mut ready: Ready, cancel: CancellationToken) -> ToolResult {
+    pub async fn run_one(self: Arc<Self>, mut ready: Ready, cancel: CancellationToken) -> ToolResult {
         let id = ready.call.id.clone();
         let refused = |text: String| ToolResult::error(&id, text);
         if cancel.is_cancelled() {
@@ -582,7 +582,7 @@ impl AgentHost {
         ToolResult::error(&ready.call.id, format!("Not allowed, so it was not run. {reason}"))
     }
 
-    fn refuse(&self, call: &ToolCall, reason: &str) -> ToolResult {
+    pub fn refuse(&self, call: &ToolCall, reason: &str) -> ToolResult {
         self.finish(&call.id, ToolResult::error(&call.id, reason), Duration::ZERO, None)
     }
 

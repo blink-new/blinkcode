@@ -23,8 +23,8 @@ pub struct Saved {
     pub is_copy: bool,
 }
 
-/// With a screen, a session that is open elsewhere is there to read, and goes on in a copy.
-pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, has_screen: bool) -> Result<Saved, Failure> {
+/// With `may_copy`, a session that is open elsewhere is there to read, and goes on in a copy.
+pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, may_copy: bool) -> Result<Saved, Failure> {
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
@@ -56,7 +56,7 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, has_screen: bool) 
         None => store.create(new),
         Some(earlier) if cli.fork_session => store.fork(earlier, ForkPoint::End, new),
         Some(earlier) => match store.resume(earlier) {
-            Err(StoreError::InUse { .. }) if has_screen => {
+            Err(StoreError::InUse { .. }) if may_copy => {
                 is_copy = true;
                 store.fork(earlier, ForkPoint::End, new)
             }

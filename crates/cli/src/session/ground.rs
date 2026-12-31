@@ -53,10 +53,12 @@ pub struct Ground<'a> {
 impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
-        let Request { args: cli, attended, has_screen } = request;
+        let Request { args: cli, attended, has_screen, folder } = request;
         let notes = Notes::new(has_screen);
-        let cwd =
-            std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
+        // Whoever has a program between them and us wouldn't read that they are in a copy.
+        let may_copy = has_screen && folder.is_none();
+        let cwd = folder.map_or_else(std::env::current_dir, Ok);
+        let cwd = cwd.map_err(|error| usage(format!("This folder can't be read: {error}")))?;
         let paths = Paths::from_env().map_err(usage)?;
         let trial = Trial::start(&paths.data, !cli.no_session_persistence);
         let Loaded { config, found, instructions } =
@@ -65,7 +67,7 @@ impl<'a> Ground<'a> {
             config.may_use_mode(mode).map_err(usage)?;
         }
         let data = config.paths().data.clone();
-        let open = || open_session(cli, &data, cwd.clone(), has_screen);
+        let open = || open_session(cli, &data, cwd.clone(), may_copy);
         // One that goes on says which model it had. A new one leaves no file when nobody answers.
         let earlier = (cli.resume.is_some() || cli.continue_last).then(open).transpose()?;
         let before = earlier.as_ref().and_then(|saved| saved.before.as_ref());
@@ -152,7 +154,7 @@ async fn reach(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Re
     Ok(provider)
 }
 
-fn roots(config: &Config, cwd: &Path) -> Vec<PathBuf> {
+pub fn roots(config: &Config, cwd: &Path) -> Vec<PathBuf> {
     let added = config.settings().permissions.additional_directories.iter();
     let added = added.map(|folder| config.paths().resolve(cwd, folder));
     [config.project().root.clone(), cwd.to_owned()].into_iter().chain(added).collect()
