@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
-use blinkcode_models::{ASKS_BEHIND, ZeroRetention};
+use blinkcode_models::{ASKS_BEHIND, Providers, ZeroRetention};
 use blinkcode_protocol::Masker;
 use serde_json::Value;
 
@@ -24,6 +24,7 @@ pub struct About {
     pub is_bare: bool,
     pub masker: Masker,
     pub rules: Option<crate::session::Look>,
+    pub providers: Providers,
 }
 
 /// Names and values, from the first line of the session and from the settings.

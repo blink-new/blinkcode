@@ -16,7 +16,7 @@ use super::{
     servers::Desk,
     status::{self, About},
 };
-use crate::session::{SESSION_START, refuses};
+use crate::session::{BLINK, SESSION_START, refuses};
 
 /// Longer than any session takes to start. It only keeps a thread from waiting for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -55,6 +55,16 @@ impl Waiting {
     pub fn session_id(&self) -> Option<String> {
         let waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         waiting.as_ref()?.about.start["session_id"].as_str().map(str::to_owned)
+    }
+
+    /// The name of a model of this session for a file, where nobody knows which provider the session began with.
+    /// Only Blink's stand there without one.
+    pub fn name_in_a_file(&self, model: &str) -> String {
+        let name = self.ask(|held| {
+            let (provider, _, there) = held.about.providers.of(model);
+            Some(if provider == BLINK { there.to_owned() } else { format!("{provider}:{there}") })
+        });
+        name.unwrap_or_else(|| model.to_owned())
     }
 
     /// The servers of the session, once it has started. What is done with them can take long, such as
@@ -223,6 +233,8 @@ mod tests {
     use std::fs;
 
     use blinkcode_config::{Options, Paths};
+    use blinkcode_models::{Client, ClientOptions, Endpoint, Providers};
+    use blinkcode_net::Net;
 
     use super::*;
     use crate::session::Live;
@@ -254,6 +266,14 @@ mod tests {
             is_bare: false,
             masker: Masker::default(),
             rules: None,
+            providers: Providers::new(
+                BLINK,
+                Client::new(
+                    Endpoint::blink(),
+                    Net::new(blinkcode_net::Settings::default()),
+                    ClientOptions::default(),
+                ),
+            ),
         };
         waiting.hold(config, Vec::new(), about, None, Arc::default());
         (waiting, live)

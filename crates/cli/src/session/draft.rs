@@ -43,6 +43,8 @@ pub struct Draft {
 pub struct Handles {
     /// For what depends on the model of the moment, such as the effort it really works at.
     pub providers: Providers,
+    /// Another model than the person chose answers, and nothing may go out before they have read that.
+    pub has_stand_in: bool,
     /// Every command goes through it on its way to the session.
     pub switch: Switch,
     /// What somebody chose for this session, if anybody did.
@@ -148,6 +150,7 @@ impl Draft {
             refuses: Arc::new(|_| true),
             handles: Handles {
                 providers,
+                has_stand_in: provider.is_stand_in,
                 switch,
                 effort,
                 servers: None,

@@ -34,7 +34,7 @@ use std::{
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
-use blinkcode_models::Client;
+use blinkcode_models::{Client, Providers};
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
@@ -297,6 +297,8 @@ struct Started {
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
     effort: RealEffort,
+    providers: Providers,
+    has_stand_in: bool,
     switch: Switch,
     /// What the person's own status line is told.
     facts: own_line::Facts,
@@ -311,9 +313,11 @@ struct Started {
     _scratch: Option<TempDir>,
 }
 
-async fn start(args: &RunArgs) -> Result<Started, Failure> {
+/// With a task, that goes out before the person has read anything.
+async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
     let Assembled { session, session_id, start, scratch, config, model, live, held, skills, kinds, handles } =
-        assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
+        assemble(Request { args, attended: true, has_screen: true, reads_first: !has_task, folder: None })
+            .await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -321,7 +325,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
     let id = (!args.no_session_persistence).then(|| session_id.clone());
     // The one it begins with. Another one can come later, and what is asked here is before that.
     let (_, client, _) = handles.providers.of(&model);
-    let effort = RealEffort::new(handles.providers, &start, handles.effort);
+    let effort = RealEffort::new(handles.providers.clone(), &start, handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -346,6 +350,8 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         held,
         commands: commands::of(skills),
         effort,
+        providers: handles.providers,
+        has_stand_in: handles.has_stand_in,
         switch: handles.switch,
         start,
         kinds,
@@ -359,6 +365,21 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         writer: handles.writer,
         _scratch: scratch,
     })
+}
+
+/// What this command would send to a model, as it was typed.
+fn goes_out(command: &Command) -> Option<Vec<Part>> {
+    let (name, words) = match command {
+        Command::Prompt { parts } => return Some(parts.clone()),
+        Command::Goal { words } => ("goal", words),
+        Command::Loop { words } => ("loop", words),
+        Command::Schedule { words } => ("schedule", words),
+        Command::Compact { instructions } => {
+            ("compact", instructions.as_ref().unwrap_or(const { &String::new() }))
+        }
+        _ => return None,
+    };
+    Some(vec![Part::Text { text: format!("/{name} {words}").trim_end().to_owned() }])
 }
 
 /// Something the person should know, beside what the session says.
@@ -506,7 +527,7 @@ async fn relay(
     if let Source::Before(before) = source {
         *background.chosen() = before;
     }
-    let mut now = match start(&args).await {
+    let mut now = match start(&args, has_task).await {
         Ok(mut started) => {
             if is_its_own {
                 *background.chosen() = Chosen::of(&started.before, &started.client);
@@ -552,6 +573,8 @@ async fn relay(
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let (mut is_leaving, mut cut_off) = (false, 0);
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
+    // Given while the session started, so before the person could read that another model answers.
+    let mut unread = if now.started.has_stand_in { commands.len() } else { 0 };
     loop {
         tokio::select! {
             () = crate::presence::TERMINAL.came() => now.started.effort.open_early(),
@@ -605,6 +628,16 @@ async fn relay(
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
+                // Whoever chooses a model knows which one it is.
+                unread = if matches!(command, Command::SetModel { .. }) { 0 } else { unread };
+                if unread > 0 {
+                    unread -= 1;
+                    if let Some(parts) = goes_out(&command) {
+                        let body = EventBody::PromptsReturned { prompts: vec![parts], reason: None };
+                        inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
+                        continue;
+                    }
+                }
                 let begins_work = matches!(
                     command,
                     Command::Prompt { .. }
@@ -694,6 +727,7 @@ impl Current {
             is_bare: started.is_bare,
             masker: started.session.masker(),
             rules: started.rules.clone(),
+            providers: started.providers.clone(),
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));

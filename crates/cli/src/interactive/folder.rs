@@ -343,6 +343,17 @@ impl Host for Folder {
         look::save(&self.path, key, value)
     }
 
+    fn keep_choice(&self, choices: &[(&'static str, Option<String>)]) -> Result<Option<String>, String> {
+        let whole = |(key, value): &(&'static str, Option<String>)| {
+            let value = value.as_ref().map(|value| match *key {
+                "model" => self.waiting.name_in_a_file(value),
+                _ => value.clone(),
+            });
+            (*key, value)
+        };
+        settings::keep(&look::load(&self.path)?, &choices.iter().map(whole).collect::<Vec<_>>())
+    }
+
     fn sign_in(&self) -> Result<Option<SignedIn>, String> {
         self.paying.sign_in()
     }

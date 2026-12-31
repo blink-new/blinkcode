@@ -108,8 +108,14 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         InputFormat::StreamJson => Input::Lines,
     };
     let Assembled { session, session_id, mut start, scratch, live, handles, .. } =
-        session::assemble(Request { args: &args, attended: args.attended, has_screen: false, folder: None })
-            .await?;
+        session::assemble(Request {
+            args: &args,
+            attended: args.attended,
+            has_screen: false,
+            reads_first: false,
+            folder: None,
+        })
+        .await?;
     // Only who reads the first line waits for this answer.
     if args.output_format == OutputFormat::StreamJson
         && let Some(held_by) = handles.held_by

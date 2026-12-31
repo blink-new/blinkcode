@@ -142,6 +142,7 @@ async fn one_order_decides_which_model_is_used() {
 #[tokio::test]
 async fn each_file_changes_a_setting_and_the_closer_one_wins() {
     let office = Office::new((0..9).map(|_| Reply::text("Hi."))).await;
+    office.stage.has_models(&["a/user", "a/project", "a/private", "a/company"].map(|model| (model, 200_000)));
     let text = |model: &str| format!("// Ours.\n{{\n  /* which */ \"model\": \"{model}\",\n}}\n");
     let shared = office.stage.project.path().join(".blinkcode/settings.json");
     let places = [

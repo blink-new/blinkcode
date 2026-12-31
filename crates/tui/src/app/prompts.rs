@@ -36,7 +36,7 @@ pub struct Prompt {
 impl App {
     /// The turn ended because there is no network. What was asked stands in the empty line again. Where somebody
     /// has written something else since, that goes on with it as well.
-    pub(super) fn ask_again(&mut self) {
+    pub(super) fn offer_again(&mut self) {
         let asked = self.transcript_of(None).last_prompt();
         let is_back = self.in_main_prompt(|app| {
             let is_free = app.draft.is_empty() && !app.draft.is_own() && app.sent.is_empty();

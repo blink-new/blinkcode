@@ -24,6 +24,8 @@ pub struct Provider {
     pub client: Client,
     pub key_source: String,
     pub net: Net,
+    /// The usual model, because the one that was chosen for all sessions is gone.
+    pub is_stand_in: bool,
     /// The search that belongs to the account.
     pub search: Vec<Arc<dyn SearchProvider>>,
 }
@@ -64,7 +66,7 @@ pub async fn connect(
         }
         let client = Client::new(endpoint, net.clone(), options(name));
         let (name, model) = (name.into(), model.into());
-        return Ok(Provider { name, model, client, key_source, net, search: Vec::new() });
+        return Ok(Provider { name, model, client, key_source, net, is_stand_in: false, search: Vec::new() });
     }
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
     let profiles = Profiles::of_this_person().map_err(usage)?;
@@ -97,6 +99,7 @@ pub async fn connect(
         client,
         key_source: chosen.source.to_string(),
         net,
+        is_stand_in: false,
         search: vec![Arc::new(search)],
     })
 }

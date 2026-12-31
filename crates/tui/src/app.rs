@@ -370,6 +370,8 @@ pub struct App {
     /// What is chosen in that list is for every session, because it was opened from the page of settings.
     keeps_choice: bool,
     to_keep: Option<pages::ToKeep>,
+    /// The level that is chosen together with a model, in one Enter.
+    level_beside: Option<Effort>,
     /// When a letter was last put into the prompt.
     typed_at: u64,
     shortcuts: Shortcuts,
@@ -539,6 +541,16 @@ pub enum Effect {
     SaveKey {
         key: String,
         action: &'static str,
+    },
+    /// Keep these settings for new sessions, too, and say so; answer with [`App::say`].
+    KeepChoice {
+        choices: Vec<(&'static str, Option<String>)>,
+        /// What was chosen, in the words of the screen.
+        said: String,
+    },
+    /// New sessions think as long as their model does by itself. This one stays at its level.
+    OwnLevel {
+        stays: Effort,
     },
     /// All keys as they were at first; answer with [`App::set_shortcuts`].
     ResetKeys,
@@ -712,6 +724,7 @@ impl App {
             covered: None,
             keeps_choice: false,
             to_keep: None,
+            level_beside: None,
             typed_at: 0,
             shortcuts: Shortcuts::default(),
             rekeying: None,
@@ -1129,14 +1142,11 @@ impl App {
             }
             // The effort of the new one is told right after it, if it has such a setting.
             EventBody::ModelChanged { model } => {
-                (self.model, self.effort) = (model, None);
+                (self.model, self.effort) = (model.clone(), None);
                 self.models_again();
-                self.keep_what_counts();
+                self.has_taken_over(&model);
             }
-            EventBody::EffortChanged { effort } => {
-                self.effort = Some(effort);
-                self.keep_what_counts();
-            }
+            EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
                 if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {
                     self.say(FULL_ACCESS);
@@ -1148,7 +1158,7 @@ impl App {
                 self.keep_what_counts();
             }
             EventBody::Notice { text } => {
-                self.drop_refused_mode();
+                self.drop_refused();
                 if self.has_asked && self.transcript_of(None).has_not_begun() {
                     // A note would stand on the first screen for as long as that is there.
                     self.say(&text);
@@ -1261,7 +1271,7 @@ impl App {
                 };
                 self.transcript_of(None).note(&format!("Stopped after {took}{go_on}"), WARN);
             }
-            TurnOutcome::Failed if std::mem::take(&mut self.is_offline) => self.ask_again(),
+            TurnOutcome::Failed if std::mem::take(&mut self.is_offline) => self.offer_again(),
             TurnOutcome::Failed => self.transcript_of(None).note(&format!("Failed after {took}"), BAD),
             TurnOutcome::TurnLimit => self.transcript_of(None).note("Stopped at the turn limit", WARN),
             TurnOutcome::BudgetLimit => self.transcript_of(None).note("Stopped at the budget", WARN),
