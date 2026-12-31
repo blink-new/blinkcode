@@ -34,6 +34,7 @@ use crate::{
     composer::{Composer, Kept},
     diff::Diff,
     format, fuzzy,
+    goals::{self, Goals},
     input::{Code, Input, Key},
     look::{foot, frame::Place, signs, wordmark},
     menu::Menu,
@@ -161,6 +162,7 @@ pub struct App {
     meter: Meter,
     turn: Option<Turn>,
     agents: Agents,
+    goals: Goals,
     /// The list of agents is on screen.
     agent_list: Option<AgentList>,
     /// The agent whose conversation is on screen. `transcript` is then its, and the main
@@ -471,6 +473,7 @@ impl App {
             meter,
             turn: None,
             agents: Agents::default(),
+            goals: Goals::default(),
             agent_list: None,
             shown_agent: None,
             parked: Default::default(),
@@ -588,6 +591,15 @@ impl App {
         }
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
+        let listed = self.listed_plans();
+        let said = self.goals.hear(&event);
+        self.follow_plans(&listed);
+        if let Some(said) = said {
+            self.transcript_of(None).note(&said.text, said.style);
+            if matches!(event.body, EventBody::GoalEnded { .. }) {
+                self.notify(said.text);
+            }
+        }
         match event.body {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
@@ -921,7 +933,9 @@ impl App {
     }
 
     fn notify_about_turn(&mut self, outcome: TurnOutcome, ms: u64) {
-        if outcome == TurnOutcome::Done && self.queue.is_empty() {
+        if self.goals.is_round() {
+            // The end of the goal is told, and not that of each round.
+        } else if outcome == TurnOutcome::Done && self.queue.is_empty() {
             let more = match self.agents.running() {
                 0 => String::new(),
                 1 => ". 1 agent still works".to_owned(),

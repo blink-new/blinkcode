@@ -7,12 +7,12 @@ use std::{
     io::{self, BufRead, Write},
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use blinkcode_protocol::{
     Command, Decision, Event, EventBody, Message, OwnCommand, OwnEnd, Part, PermissionMode, PlanAnswer, Role,
-    Takeover,
+    Schedule, Takeover,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
@@ -20,6 +20,7 @@ use blinkcode_protocol::{
 use crate::{
     commands::{self, Asked, BUILTINS},
     format::{self, Spent},
+    goals::{self, Goals},
     pages, plan,
     question::{Asker, Permission},
     takeover,
@@ -54,6 +55,7 @@ enum Waiting {
 #[derive(Debug, Default)]
 pub struct Plain {
     waiting: Vec<Waiting>,
+    goals: Goals,
     asked_at: u64,
     titles: Vec<(String, String)>,
     out: Vec<String>,
@@ -68,6 +70,17 @@ pub struct Plain {
     forbidden_modes: Vec<PermissionMode>,
 }
 
+/// With the sign at its end that a voice pauses at.
+fn sentence(text: &str) -> String {
+    if text.ends_with(['.', '!', '?', '…']) { text.to_owned() } else { format!("{text}.") }
+}
+
+/// The time that events carry.
+fn time_of_day() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(0)
+}
+
 impl Plain {
     fn say(&mut self, text: impl Into<String>) {
         self.out.push(text.into());
@@ -76,7 +89,15 @@ impl Plain {
     pub fn event(&mut self, event: &Event, now: u64) {
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
+        if let Some(said) = self.goals.hear(event) {
+            self.say(sentence(&said.text));
+        } else if let (EventBody::Goal { .. }, Some(progress)) = (&event.body, self.goals.progress(event.at))
+        {
+            // There is no row that shows it, so each round has a line.
+            self.say(sentence(&progress));
+        }
         match &event.body {
+            EventBody::GoalEnded { .. } => self.say("Your turn."),
             EventBody::MessageAdded { message } if message.role == Role::Assistant => {
                 self.answer(&who, message);
             }
@@ -215,7 +236,8 @@ impl Plain {
                     TurnOutcome::TurnLimit => "Stopped at the turn limit",
                     TurnOutcome::BudgetLimit => "Stopped at the budget",
                 };
-                self.say(format!("{how} after {}. Your turn.", format::took(*duration_ms)));
+                let whose = if self.goals.is_round() { "" } else { " Your turn." };
+                self.say(format!("{how} after {}.{whose}", format::took(*duration_ms)));
             }
             _ => {}
         }
@@ -227,6 +249,19 @@ impl Plain {
             self.say(format!("{who}{}", text::prose(words.trim())));
             self.last_answer = words;
         }
+    }
+
+    fn say_plans(&mut self, only_loops: bool) {
+        let now = time_of_day();
+        let line = |schedule: &&Schedule| {
+            sentence(&format!("{}: {}", schedule.id, goals::facts(schedule, now).join(", ")))
+        };
+        let lines: Vec<_> = self.goals.plans(only_loops).iter().map(line).collect();
+        if lines.is_empty() {
+            return self.say(sentence(if only_loops { goals::NO_LOOP } else { goals::NOTHING_PLANNED }));
+        }
+        self.out.extend(lines);
+        self.say("/schedule stop and the name in front, such as s1, takes one away.");
     }
 
     /// Say the first question, when the one that was first is gone or there was none.
@@ -394,6 +429,8 @@ impl Plain {
                     }
                     return;
                 }
+                Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
+                Asked::Planned { only_loops } => return self.say_plans(only_loops),
                 asked @ (Asked::Status | Asked::Hooks) => {
                     self.wants = Some(asked);
                     return;

@@ -629,6 +629,7 @@ dependencies = [
  "blinkcode-testkit",
  "image",
  "insta",
+ "jiff",
  "libc",
  "pulldown-cmark",
  "serde",
