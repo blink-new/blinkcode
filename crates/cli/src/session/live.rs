@@ -39,8 +39,10 @@ impl Headline {
             (_, None) => "settings".to_owned(),
             (_, Some(offer)) => format!("settings and {}", offer.counted()),
         };
-        // It is one row, also in a window of 80 columns.
+        // It is one row, also in a narrow window. `/doctor` names them all.
+        let is_long = !settings.is_empty() && servers.is_some();
         let from = match &tools[..] {
+            [_, _, ..] if is_long => format!("{} apps", tools.len()),
             [one, _, _, ..] => format!("{one} and {} more", tools.len() - 1),
             few => few.join(" and "),
         };
@@ -264,7 +266,15 @@ mod tests {
         assert_eq!(line(&["Codex"], None).unwrap(), "Found settings from Codex · /doctor");
         let all =
             line(&["OpenCode", "Codex"], Some(offer(&["Claude Code", "Codex", "Cursor", "Gemini CLI"])));
-        assert_eq!(all.unwrap(), "Found settings and 15 MCP servers from Claude Code and 4 more · /doctor");
+        assert_eq!(all.unwrap(), "Found settings and 15 MCP servers from 5 apps · /doctor");
+        // Whatever somebody has, it fits into 60 columns.
+        let tools = &["Claude Code", "Antigravity", "Gemini CLI", "OpenCode", "Windsurf", "VS Code"];
+        let some: Vec<&[&'static str]> =
+            (0..tools.len()).flat_map(|at| (at..=tools.len()).map(move |end| &tools[at..end])).collect();
+        for (settings, servers) in some.iter().flat_map(|one| some.iter().map(move |other| (one, other))) {
+            let row = line(settings, (!servers.is_empty()).then(|| offer(servers))).unwrap_or_default();
+            assert!(row.chars().count() <= 60, "{row}");
+        }
     }
 
     #[test]

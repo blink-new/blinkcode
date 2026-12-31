@@ -733,15 +733,8 @@ async fn files_stand_in_order_and_private_ones_are_asked_for() {
     };
     wait(".", &[".env.example", ".github/", ".zshrc", ".github/ci.yml"]);
     wait("env", &[".env", ".env.example"]);
-    // The other three fit equally well, and stand as the disk names them.
-    terminal.type_text("\u{15}@.js").unwrap();
-    let is_there = |screen: &str| {
-        let mut found = names(screen);
-        let is_first = found.first().is_some_and(|name| name == "index.js");
-        found.sort();
-        is_first && found == ["index.js", "lib/a.js", "lib/b.js", "test/app.js"]
-    };
-    terminal.wait_until("the files that end like it", is_there).unwrap();
+    // What fits equally well stands by name, in whatever order the disk lists a folder.
+    wait("\u{15}@.js", &["index.js", "lib/a.js", "lib/b.js", "test/app.js"]);
     terminal.type_text("\u{15}@server").unwrap();
     terminal.wait_for("No file fits").unwrap();
     wait(".pem", &["server.pem"]);

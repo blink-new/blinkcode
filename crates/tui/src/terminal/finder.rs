@@ -343,7 +343,7 @@ impl Shared {
                 };
                 names.iter().map(move |name| if offered(name) { name.as_str() } else { "" })
             });
-            fuzzy::best(&query, files, RESULTS, is_stale)
+            fuzzy::best_files(&query, files, RESULTS, is_stale)
         };
         // With more after the dot they go first, too. Else it is the end of a name, such as `.ts`.
         let dots = if names::has_dot(&query) { find(true) } else { Some(Vec::new()) };
