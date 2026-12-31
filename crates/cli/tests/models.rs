@@ -199,7 +199,7 @@ async fn a_provider_describes_its_models() {
     };
     let ended =
         run(&["-p", "go", "--model", "corp:quick", "--effort", "xhigh", "--output-format", "json"]).await;
-    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(ended.code, Some(0), "{}\n{}", ended.stdout, ended.stderr);
     assert_eq!(ended.result()["total_cost_usd"], 2.0, "a dollar in, a dollar out");
     for said in [
         "`compatibility` of the provider `corp`: `flavour`",
