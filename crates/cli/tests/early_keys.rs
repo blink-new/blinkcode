@@ -133,9 +133,8 @@ fn nothing_answers<F: Future<Output = (bool, bool)> + 'static>(press: fn(Asks, &
         };
         let all = ["\r", "1", "y", "1\r", "y\r", "\x1b[A\r", "go on\r", "1\ny\n", paste].map(one);
         for (keys, (is_approved, still_asks)) in all.map(|case| case.join().unwrap()) {
-            println!("{asks:?} {keys:?}: approved {is_approved}, still asks {still_asks}");
             if is_approved || !still_asks {
-                wrong.push(format!("{asks:?} {keys:?}"));
+                wrong.push(format!("{asks:?} {keys:?}: approved {is_approved}, still asks {still_asks}"));
             }
         }
     }
