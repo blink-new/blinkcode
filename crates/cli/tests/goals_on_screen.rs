@@ -81,7 +81,7 @@ async fn a_goal_on_the_screen_rests_after_esc_and_goes_on() {
     // As it is called elsewhere.
     type_command(&terminal, "/goal resume");
     wait_for_words(&terminal, "The work on the goal goes on, for ");
-    wait_for_words(&terminal, "The goal is not reached: One of them has no switch.");
+    wait_for_words(&terminal, "The goal is not reached: the agent says that nobody can reach it");
     terminal.wait_until("no row any more", |screen| goal_row(screen).is_none()).unwrap();
     let last = stage.asked().pop().unwrap();
     assert!(last_text(&last).contains("Round 3 of the goal."), "{}", last_text(&last));
@@ -103,7 +103,7 @@ async fn undo_goes_back_to_before_a_goal() {
     .await;
     let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
     type_command(&terminal, "/goal every light is off");
-    wait_for_words(&terminal, "The goal is not reached: The other has no switch.");
+    wait_for_words(&terminal, "The goal is not reached: the agent says that nobody can reach it");
     assert_eq!(stage.read("lights.txt"), "two\n");
 
     type_command(&terminal, "/undo");
@@ -175,7 +175,8 @@ async fn a_goal_typed_before_the_price_is_known_waits_for_it() {
     stage.model.route("/api/v1/ai/models", late);
     let terminal = open(&stage, &MODE, &[]);
     type_command(&terminal, "/goal square the circle");
-    let screen = wait_for_words(&terminal, "The goal is not reached: Nobody can.");
+    let screen =
+        wait_for_words(&terminal, "The goal is not reached: the agent says that nobody can reach it");
     assert!(!screen.contains("used up") && !screen.contains("no known price"), "{screen}");
 }
 
@@ -318,7 +319,10 @@ async fn goals_and_plans_in_plain_lines() {
     terminal.type_text("/goal square the circle\r").unwrap();
     wait_for_words(&terminal, "The goal gets 8h: square the circle. /goal stop stops it.");
     wait_for_words(&terminal, "Goal: round 2, ");
-    let screen = wait_for_words(&terminal, "The goal is not reached: Nobody can. Your turn.");
+    let screen = wait_for_words(
+        &terminal,
+        "The goal is not reached: the agent says that nobody can reach it. Your turn.",
+    );
     assert_eq!(screen.matches("Your turn.").count(), 1, "only at the end: {screen}");
     terminal.type_text("/goal\r").unwrap();
     wait_for_words(&terminal, "There is no goal.");
