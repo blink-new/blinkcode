@@ -27,7 +27,7 @@ mod waiting;
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
 use reading::Reading;
-pub use reading_page::Call;
+pub use reading_page::{Call, Rest};
 
 use crate::{
     agents::{Agent, AgentList, Agents},
@@ -406,6 +406,11 @@ pub enum Effect {
     Save {
         key: &'static str,
         value: String,
+    },
+    /// Read all that this call printed from its file; answer with [`App::output_is_read`].
+    ReadOutput {
+        call: String,
+        file: String,
     },
     /// Find out what changed in the folder; answer with [`App::show_changes`].
     Changes(Since),
@@ -823,6 +828,7 @@ impl App {
             body if is_main => self.in_main_prompt(|app| app.main_event(body)),
             body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
         }
+        self.ask_for_the_rest();
     }
 
     /// The whole reason, once, where it stays.
@@ -901,6 +907,8 @@ impl App {
                 if forked_from.is_some() {
                     // What was used until here belongs to the session this one is a copy of.
                     self.meter.begin_anew();
+                    // What a step back had put into the line belongs to that one as well.
+                    self.take_back_what_was_given();
                 }
                 self.transcript_of(None).set_folder(&cwd);
                 (self.folder, self.command_folder) = (cwd, None);
@@ -1242,6 +1250,11 @@ impl App {
     /// What became of a copy. Claims only what is known.
     pub fn copied(&mut self, what: &str, how: &Copied) {
         self.say(&how.words(what));
+    }
+
+    /// With the list of earlier sessions open.
+    pub fn choose_session(&mut self) {
+        self.type_command("/resume ");
     }
 
     /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also

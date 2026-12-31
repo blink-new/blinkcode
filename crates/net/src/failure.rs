@@ -9,6 +9,8 @@ pub enum FailureKind {
     Network,
     /// Nobody answers at this address.
     Unreachable,
+    /// The same at an address of this computer: the server there isn't running.
+    NotRunning,
     /// There is no host of this name.
     UnknownName,
     /// This computer has no network at all right now.
@@ -35,7 +37,11 @@ impl NetError {
     pub fn may_retry(&self) -> bool {
         matches!(
             self.kind,
-            FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName | FailureKind::Offline
+            FailureKind::Network
+                | FailureKind::Unreachable
+                | FailureKind::NotRunning
+                | FailureKind::UnknownName
+                | FailureKind::Offline
         )
     }
 
@@ -115,7 +121,9 @@ pub(crate) fn explain(url: &str, error: &reqwest::Error, has_route: fn() -> bool
         let text = format!("Couldn't find {host}. Check your connection or verify {place}.");
         (FailureKind::UnknownName, text)
     } else if io_kind == Some(io::ErrorKind::ConnectionRefused) {
-        (FailureKind::Unreachable, format!("Nothing is responding at {place}. Is the server running?"))
+        let is_here = parsed.as_ref().is_some_and(crate::is_this_machine);
+        let kind = if is_here { FailureKind::NotRunning } else { FailureKind::Unreachable };
+        (kind, format!("Nothing is responding at {place}. Is the server running?"))
     } else if error.is_connect() {
         (FailureKind::Unreachable, format!("Couldn't connect to {host}: {}", innermost(error)))
     } else {

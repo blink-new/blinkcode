@@ -38,6 +38,8 @@ pub struct Page<'a> {
     pub tokens: u64,
     /// The level of the marked one. `None` leaves it to the model.
     pub effort: Option<Effort>,
+    /// It can be left to the model.
+    pub has_own_level: bool,
     pub more_come: bool,
 }
 
@@ -245,9 +247,8 @@ impl Page<'_> {
         let mut level = |words: &str, is_chosen: bool| {
             line.push(&format!(" {words} "), if is_chosen { TEXT.bold().on(Paper::Chosen) } else { SOFT });
         };
-        // Nobody has chosen one, so the model has its own.
-        if self.effort.is_none() {
-            level(OWN_LEVEL, model.is_some());
+        if self.has_own_level {
+            level(OWN_LEVEL, model.is_some() && self.effort.is_none());
         }
         levels.iter().for_each(|known| level(effort_name(*known), Some(*known) == self.effort));
         line.slice(0, text::byte_at(&line.text, width))

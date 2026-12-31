@@ -13,6 +13,7 @@ use blinkcode_protocol::{Event, EventBody, report::FileCount};
 
 use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
+    all_output::AllOutput,
     app::{Look, PullRequest},
     attach::Dropped,
     changes::Since,
@@ -94,6 +95,11 @@ pub enum Message {
         is_new: bool,
     },
     Status(Vec<(String, String)>),
+    /// For the page of a call.
+    Output {
+        call: String,
+        read: Result<AllOutput, String>,
+    },
     /// For the page of `/usage`.
     Usage(News),
     Hooks(Vec<HookRow>),

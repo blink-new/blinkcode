@@ -50,7 +50,10 @@ use trust::Waiting;
 use crate::{
     exit::Exit,
     first,
-    headless::{args::RunArgs, stdin::read_pipe},
+    headless::{
+        args::{RunArgs, WHICH_SESSION},
+        stdin::read_pipe,
+    },
     out, plan_credits,
     servers::Servers,
     session::{Assembled, Failure, Held, Live, Request, assemble, look_for_new, payer::Payer},
@@ -82,6 +85,11 @@ pub struct ScreenArgs {
 }
 
 pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
+    let chooses = args.wants_the_list();
+    if chooses && (args.fork_session || !std::io::stdout().is_terminal()) {
+        out::error(WHICH_SESSION);
+        return Exit::Usage;
+    }
     if !std::io::stdout().is_terminal() {
         out::error("The screen needs a terminal. For a script, use `blinkcode -p \"your task\"`.");
         return Exit::Usage;
@@ -91,6 +99,10 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     // A screen without a session is of no use to anybody.
     let missing = match &args.resume {
+        _ if chooses => {
+            args.resume = None;
+            (!folder::has_sessions(&here)).then(|| "No session to resume in this folder".to_owned())
+        }
         Some(text) => folder::session_named(text, &here).err(),
         None if args.continue_last && !folder::has_sessions(&here) => {
             Some("No session to resume in this folder".to_owned())
@@ -130,8 +142,19 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         waits = args.prompt.take().map(|word| Words::with(word, Vec::new()));
     }
     let mut goes_on = false;
+    if chooses && wanted.entrance.plain {
+        // Plain lines have no list to choose from.
+        out::error(WHICH_SESSION);
+        return Exit::Usage;
+    }
+    let mut chooses = chooses;
     loop {
-        match one_session(&args, screen, &wanted, waits.take(), std::mem::take(&mut goes_on)) {
+        let begins = Begins {
+            waits: waits.take(),
+            goes_on: std::mem::take(&mut goes_on),
+            chooses: std::mem::take(&mut chooses),
+        };
+        match one_session(&args, screen, &wanted, begins) {
             Next::Leave(exit) => return exit,
             Next::Elsewhere { session, model, draft, waits_for_answer } => {
                 args.model = model.or(args.model);
@@ -176,12 +199,20 @@ struct Wanted {
     forbidden: Vec<PermissionMode>,
 }
 
+/// How the screen of a session begins.
+struct Begins {
+    /// What waits in the prompt.
+    waits: Option<Words>,
+    goes_on: bool,
+    /// With the list of earlier sessions open.
+    chooses: bool,
+}
+
 fn one_session(
     args: &RunArgs,
     screen: &ScreenArgs,
     wanted: &Wanted,
-    waits: Option<Words>,
-    goes_on: bool,
+    Begins { waits, goes_on, chooses }: Begins,
 ) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
@@ -199,6 +230,9 @@ fn one_session(
     app.set_look(wanted.entrance.look.clone());
     if let Some(words) = waits {
         app.begin_with(&words);
+    }
+    if chooses {
+        app.choose_session();
     }
     let mut setup = wanted.entrance.setup.clone();
     if let Ok(paths) = Paths::from_env()
@@ -591,6 +625,7 @@ impl Current {
             live: Arc::clone(&started.live),
             kinds: std::mem::take(&mut started.kinds),
             is_bare: started.is_bare,
+            masker: started.session.masker(),
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));

@@ -207,6 +207,8 @@ async fn a_picture_is_made_to_fit_the_model() {
 
     let (text, kind, bytes) = picture(&bench, "small.png").await;
     assert_eq!((text.as_str(), kind.as_str()), ("small.png: picture, 40×20", "image/png"));
+    let shown = bench.call("Read", json!({"file_path": "small.png"})).await.unwrap().display.unwrap();
+    assert_eq!(shown["summary"], "picture, 40×20");
     assert_eq!(image::load_from_memory(&bytes).unwrap().dimensions(), (40, 20));
 
     let (text, _, bytes) = picture(&bench, "large.png").await;

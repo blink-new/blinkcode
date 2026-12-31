@@ -255,8 +255,8 @@ async fn twenty_steps_of_editing_and_testing_ask_for_nothing() {
     assert_eq!(result["receipt"]["checks"][0]["exit_code"], 0, "{result}");
 }
 
-/// F-0203: Esc ends the command with everything it started. What was finished stays, the words the
-/// model had not read and the draft are back, and the next prompt works.
+/// F-0203: Esc ends the command with everything it started. What was finished stays, and so does the draft. The words
+/// the model had not read are put aside and come back with ctrl+s, and the next prompt works.
 #[tokio::test(flavor = "multi_thread")]
 async fn esc_stops_the_turn_and_loses_nothing() {
     let stage = stage().await;
@@ -273,6 +273,8 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     };
     tokio::time::timeout(HANGS, runs).await.expect("the command runs");
     say(&terminal, "and round it");
+    // With text right behind it Enter is a line break of a paste, and nothing would be sent.
+    terminal.wait_until("an empty line", |screen| !screen.contains("and round it")).unwrap();
     terminal.type_text("half a thought").unwrap();
     terminal.wait_for("half a thought").unwrap();
     terminal.press(Key::Escape).unwrap();
@@ -288,18 +290,20 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     };
     tokio::time::timeout(HANGS, gone).await.expect("what the command started is gone");
     assert_eq!(stage.read("price.txt"), "12\n", "what was finished stays");
-    terminal
-        .wait_until("both texts", |screen| {
-            screen.contains("and round it") && screen.contains("half a thought")
-        })
-        .unwrap();
     assert_eq!(stage.asked().len(), 2, "nothing was sent after Esc");
 
+    stage.model.push(Reply::text("Thought."));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Thought.").unwrap();
+    let sent = last_text(stage.asked().last().unwrap());
+    assert!(sent.contains("half a thought") && !sent.contains("and round it"), "{sent}");
+    terminal.wait_until("the end of the turn", is_idle).unwrap();
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_for("and round it").unwrap();
     stage.model.push(Reply::text("Rounded."));
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Rounded.").unwrap();
-    let sent = last_text(stage.asked().last().unwrap());
-    assert!(sent.contains("and round it") && sent.contains("half a thought"), "{sent}");
+    assert!(last_text(stage.asked().last().unwrap()).contains("and round it"));
     assert_eq!(leave(terminal), 0);
 }
 

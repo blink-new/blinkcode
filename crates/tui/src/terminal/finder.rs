@@ -13,6 +13,7 @@ use blinkcode_protocol::ErrorKind;
 
 use super::inbox::{Inbox, Message};
 use crate::{
+    all_output::AllOutput,
     app::RESULTS,
     changes::Since,
     commands::{Choice, SessionReply, SessionWish},
@@ -96,6 +97,12 @@ pub trait Host: Send + Sync {
     /// The kinds of agents with what they are for: those of the person, and those that are always there.
     fn kinds(&self) -> [Vec<(String, String)>; 2] {
         Default::default()
+    }
+
+    /// All that a command printed, from its file and without keys. The error says what is wrong with the file, as in
+    /// `is gone`.
+    fn output(&self, _file: &str) -> Result<AllOutput, String> {
+        Err("can't be read here".into())
     }
 
     /// What changed in the folder, as Git writes it. `None` without Git. Never asked about a turn.
