@@ -311,7 +311,11 @@ impl SecretCard {
 /// Where a command can send what it knows, and how loud that has to be said.
 pub fn reach_in_words(reach: &Reach) -> (String, Style) {
     match reach {
-        Reach::Hosts { list } if !list.is_empty() => (format!("{} and nothing else", list.join(", ")), TEXT),
+        // What it writes into a file can go anywhere later, and nobody should think that it can't.
+        Reach::Hosts { list } if !list.is_empty() => {
+            let hosts = list.join(", ");
+            (format!("{hosts} only. The command could still save it in a file"), TEXT)
+        }
         Reach::Nowhere | Reach::Hosts { .. } => ("nothing outside this computer".to_owned(), TEXT),
         Reach::Anywhere => {
             ("everything. Nothing holds this command, so it can send it anywhere".to_owned(), WARN)
@@ -378,7 +382,7 @@ mod tests {
             "“To list the payments of yesterday”",
             "stripe payments list --limit 3",
             "$STRIPE_KEY",
-            "api.stripe.com and nothing else",
+            "api.stripe.com only. The command could still save it in a file",
             "Open the page of dashboard.stripe.com",
         ] {
             assert!(text.contains(part), "{part} is missing in\n{text}");

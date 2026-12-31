@@ -175,6 +175,34 @@ fn esc_goes_back_and_then_says_no() {
     assert!(person.sent().is_empty(), "a no is a call too, and no command");
 }
 
+/// The walls opened more than the card had shown, so the same question comes again with other words. What was typed
+/// for the first one isn't in it.
+#[test]
+fn a_second_card_for_the_same_call_begins_anew() {
+    let mut person = asked();
+    person.types(VALUE);
+    person.press(Code::Enter);
+    assert_eq!(given(&mut person).len(), 1);
+    person.sees(
+        None,
+        json!({"type": "secret_answered", "request_id": "s1", "name": "STRIPE_KEY", "given": true}),
+    );
+    person.sees(
+        None,
+        json!({"type": "secret_requested", "request_id": "s2", "name": "STRIPE_KEY", "label": "Stripe secret key",
+            "why": "", "command": "stripe payments list --limit 3", "reach": {"kind": "anywhere"},
+            "keep": ["command"]}),
+    );
+    person.screen();
+    // The Enter of somebody who thinks that the first card is still there.
+    person.app.input(Input::Key(Code::Enter.into()));
+    person.waits(2_000);
+    let screen = person.screen();
+    assert!(screen.contains("Nothing holds this command"), "{screen}");
+    assert!(screen.contains("Type or paste it") && !screen.contains("•"), "{screen}");
+    assert!(!person.app.take_effects().iter().any(|effect| matches!(effect, Effect::GiveSecret { .. })));
+}
+
 /// Ctrl+C has the same meaning as everywhere, and what was typed is gone with the card.
 #[test]
 fn an_interrupt_closes_the_card() {
