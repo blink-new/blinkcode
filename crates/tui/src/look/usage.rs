@@ -77,7 +77,8 @@ impl Page<'_> {
             return vec![self.bar(name, 0.0, ""), self.below("Asking your account", SOFT)];
         };
         let Some(Account { allowance, credits_left, extra, .. }) = account else {
-            return vec![self.row(name, "Your account didn't answer", SOFT), Line::default()];
+            let why = if self.usage.is_offline { "Offline" } else { "Your account didn't answer" };
+            return vec![self.row(name, why, SOFT), Line::default()];
         };
         let Some(allowance) = allowance else {
             // Who has no credits pays in dollars.
@@ -549,6 +550,18 @@ mod tests {
         insta::assert_snapshot!("narrow", text(&usage(Some(account())), &meter(19_000), 50));
         let details = Usage { has_details: true, ..usage(Some(account())) };
         insta::assert_snapshot!("details", text(&details, &meter(19_000), 88));
+    }
+
+    /// 2N10: nobody asked the account, so it can't have been silent.
+    #[test]
+    fn without_a_network_the_account_is_not_blamed() {
+        let mut usage = usage(None);
+        assert!(text(&usage, &meter(0), 88).contains("Your account didn't answer"));
+        usage.learn(News::Offline);
+        let page = text(&usage, &meter(0), 88);
+        assert!(page.contains("Offline") && !page.contains("didn't answer"), "{page}");
+        usage.learn(News::Account(Some(account())));
+        assert!(!text(&usage, &meter(0), 88).contains("Offline"));
     }
 
     /// Something is never cut in its middle, however narrow it gets.

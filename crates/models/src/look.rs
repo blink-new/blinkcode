@@ -478,7 +478,9 @@ impl Visitor<'_> {
                 FailureKind::Proxy | FailureKind::Redirect => Kind::InBetween,
                 FailureKind::Settings => Kind::NoAddress,
                 FailureKind::UnknownName => Kind::UnknownName,
-                FailureKind::Network | FailureKind::Unreachable => Kind::NobodyThere,
+                FailureKind::Network | FailureKind::Unreachable | FailureKind::NotRunning => {
+                    Kind::NobodyThere
+                }
             };
             Trouble::new(kind, self.masker.mask(&error.message))
         };

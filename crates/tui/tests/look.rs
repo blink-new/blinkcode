@@ -1002,6 +1002,26 @@ fn says(mut body: serde_json::Value) -> Event {
     serde_json::from_value(body).unwrap()
 }
 
+/// 2F6: whoever looks at the levels of a model comes back to where they began, and then nothing was chosen.
+#[test]
+fn tab_comes_back_to_the_level_of_the_model_itself() {
+    use blinkcode_protocol::Command;
+    use blinkcode_tui::Code;
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(many_models(), false);
+    typed(&mut app, "/model glm-5.4");
+    let begins = shown(&mut app, 120, 36);
+    assert!(begins.contains("Thinking   default  off  low  high  max"), "{begins}");
+    for _ in 0..5 {
+        press(&mut app, Code::Tab);
+        let screen = shown(&mut app, 120, 36);
+        assert!(screen.contains("Thinking   default  off  low  high  max"), "{screen}");
+    }
+    app.take_commands();
+    press(&mut app, Code::Enter);
+    assert_eq!(app.take_commands(), [Command::SetModel { model: "zai/glm-5.4".into() }]);
+}
+
 /// Where nobody has chosen a level, Enter in the list right away leaves it at that.
 #[test]
 fn the_level_of_the_model_itself_can_stay() {

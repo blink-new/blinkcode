@@ -47,11 +47,20 @@ pub enum ModelError {
     /// This computer has no network. Nothing is wrong with the request or the provider.
     #[error("{message}")]
     Offline { message: String },
+    /// A server on this computer that isn't running. Somebody has to start it, so waiting is no use.
+    #[error("{message}")]
+    NotRunning { message: String },
 }
 
 impl ModelError {
     pub fn may_retry(&self) -> bool {
-        matches!(self, Self::RateLimited { .. } | Self::Unavailable { .. } | Self::Offline { .. })
+        matches!(
+            self,
+            Self::RateLimited { .. }
+                | Self::Unavailable { .. }
+                | Self::Offline { .. }
+                | Self::NotRunning { .. }
+        )
     }
 
     pub fn status(&self) -> Option<u16> {

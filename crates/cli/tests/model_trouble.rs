@@ -214,3 +214,29 @@ async fn settings_of_a_provider_reach_its_requests() {
     assert!(retry["reason"].as_str().unwrap().contains("nothing came for 1 seconds"), "{retry}");
     assert_eq!(ended.result()["result"], "In time.");
 }
+
+/// A server on this computer that wasn't started: waiting doesn't bring it, and whoever asked has to know what
+/// to start.
+#[tokio::test]
+async fn a_server_here_that_was_not_started_is_named_at_once() {
+    let stage = Stage::new([]).await;
+    let run = async |more: &[&str]| {
+        let mut command = stage.command(&[&["-p", "hi", "--model", "ollama:qwen3.5"], more].concat());
+        // Nobody is at port 9.
+        command.env("OLLAMA_HOST", "127.0.0.1:9");
+        stage.end(command, None).await
+    };
+    let ended = run(&[]).await;
+    assert_ne!(ended.code, Some(0));
+    assert_eq!(ended.stderr.matches("Trying again").count(), 1, "{}", ended.stderr);
+    assert!(ended.stderr.contains("Trying again in 1 s (1 of 1)."), "{}", ended.stderr);
+    for part in ["Ollama isn't running", "http://127.0.0.1:9", "`ollama serve`, or open the app."] {
+        assert!(ended.stderr.contains(part), "{part} is missing: {}", ended.stderr);
+    }
+
+    // With another model to go to, nobody waits for it at all.
+    stage.model.push(Reply::text("From the other one."));
+    let ended = run(&["--fallback-model", MODEL]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "From the other one."), "{}", ended.stderr);
+    assert!(!ended.stderr.contains("Trying again"), "{}", ended.stderr);
+}

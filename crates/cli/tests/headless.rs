@@ -232,8 +232,8 @@ async fn a_busy_provider_is_asked_again() {
     let stage = Stage::new([busy, Reply::text("Here.")]).await;
     let ended = stage.run(&["-p", "go"]).await;
     assert_eq!(ended.stdout, "Here.\n");
-    // How many there will be depends on the time, and is ten at least.
-    assert!(ended.stderr.contains("(1 of 1"), "{}", ended.stderr);
+    // As many as fit into ten minutes.
+    assert!(ended.stderr.contains("(1 of 26)"), "{}", ended.stderr);
 }
 
 /// CC-110, CC-117, MODEL-312

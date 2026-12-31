@@ -273,6 +273,7 @@ async fn an_agent_can_be_stopped_and_gone_on_with() {
     session.send(Command::AgentStop { agent_id: "a1".into() }).await;
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Done, "only the agent stopped");
+    assert_eq!(stopped(&events).len(), 2, "its command, and the call that started it");
     let main: Vec<ModelRequest> = requests_with(&stage, "\ngo");
     let stopped = &results(&main[1])[0];
     assert!(stopped.is_error && text_of(stopped).contains("was stopped by the person"));

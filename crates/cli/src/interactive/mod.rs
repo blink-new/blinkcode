@@ -591,6 +591,7 @@ impl Current {
             live: Arc::clone(&started.live),
             kinds: std::mem::take(&mut started.kinds),
             is_bare: started.is_bare,
+            masker: started.session.masker(),
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
