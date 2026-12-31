@@ -112,7 +112,9 @@ async fn every_row_once(delay: Duration, pause: Duration) {
         ("c", "Bash", part("middle", "0.3")),
     ];
     let long: String = (1..=60).map(|line| format!("- row {line} of it\n")).collect();
-    let stage = Stage::new([Reply::tool_calls(&calls), Reply::text(&long), Reply::text("The end.")]).await;
+    // Slow enough that the answer grows beyond the window frame by frame.
+    let long = Reply::text(&long).with_pause(Duration::from_millis(2));
+    let stage = Stage::new([Reply::tool_calls(&calls), long, Reply::text("The end.")]).await;
     let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15").after(delay);
     let terminal = open_in(answers, &stage, &[BASH, &["--inline"]].concat(), &[]);
     terminal.wait_for("Model    model").unwrap();
