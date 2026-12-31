@@ -28,6 +28,9 @@ use crate::tool::{floor, lock};
 
 /// How long a command gets to end by itself when it is stopped.
 const GRACE: Duration = Duration::from_secs(2);
+/// Until it is told how a stopped command ended, at worst: the time it gets, the time in which the
+/// system ends one that refuses, another look for one that is stuck there, and its last words.
+pub const STOPPED_WITHIN: Duration = Duration::from_secs(3 * GRACE.as_secs() + 2);
 /// Output that arrives this long after the shell has ended belongs to something it left behind.
 const LAST_WORDS: Duration = Duration::from_millis(150);
 /// More than a pipe and the queue behind it can hold.
