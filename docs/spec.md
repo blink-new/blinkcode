@@ -265,6 +265,16 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 
 **Company policy** is `managed.json`, then `managed.d/*.json` in order of name. Device management can deliver the same settings: on macOS a configuration profile for the preference domain `new.blink.blinkcode`, with the same keys or with JSON in one key `Settings`; on Windows JSON in the text value `Settings` of `HKLM\SOFTWARE\Policies\Blinkcode`. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits. With `policy.rulesFrom` a file of the company names an https address with more rules in the same form. They are fetched before anything starts and again every hour. When they can't be fetched they hold for `policy.offlineHours` (72 unless the company says otherwise), and every start says until when; after that, and before they came once, nothing starts. A clock that was set back wins no time. `BLINKCODE_POLICY` can name one more folder, a program that starts us can pass a policy, and `HKCU\SOFTWARE\Policies\Blinkcode` is read too: of these only the limits count as the company's, and other settings count like environment variables.
 
+## Driven by another program
+
+`blinkcode app-server` runs sessions for another program, with one JSON object a line on standard input and output. It never opens a port.
+
+- **The messages** are in [host.rs](../crates/protocol/src/host.rs), with an example. What happens inside a session is a `Command` or an `Event`, the same as everywhere. The first message names the version, and both sides must mean the same one. New kinds of events don't change the version: a client skips what it doesn't know.
+- Several sessions run side by side, each under a name the client chose. One can start new, go on with an old one, or go on with a copy.
+- **What needs a yes is asked of the client.** It is a no when nobody answers before the end, and at once in a session opened with `unattended`.
+- A client that hangs up ends its sessions, with their commands. So does one that stops reading.
+- A message with a mistake is refused with the reason, and everything else goes on. A field nobody knows in `open` is a mistake, because it could be the one that protects something.
+
 ## MCP servers
 
 - One set of connections for the whole program: agents share it. The first request waits a second at most for servers that start; the tools of a slower one come in at a later prompt. In a run, `--mcp-config` adds servers. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
@@ -277,7 +287,7 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 - A call has no total time limit unless its entry has one. It ends after five minutes of silence, and goes on in the background after two minutes. It is never sent twice by itself.
 - Tokens are in the system's keychain, each for one server at one address. A computer without a keychain gets a private file, and `mcp login` names it. A keychain that refuses is never passed by. No request follows a redirect to another host.
 - `blinkcode mcp` adds, lists, tries, removes and signs in to servers, and takes over those of other tools. It starts each server for `list`, so the state is the real one, and `get` exits with 1 for one that doesn't work.
-- `blinkcode mcp serve` offers our own tools. Every call goes through the permission rules.
+- `blinkcode mcp serve` offers our tools for files and the web, and none that run commands. Every call goes through the same hooks and rules as in a session, by the same code. The permission mode is `default` unless the command line says otherwise.
 
 ## Files on disk
 
