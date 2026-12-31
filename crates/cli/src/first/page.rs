@@ -14,6 +14,9 @@ pub struct Page {
     pub takes_a_key: bool,
     /// Esc goes to the page before, and else leaves the program.
     pub has_a_page_before: bool,
+    /// Nothing is marked until the person marks it, so an Enter that was meant for something else
+    /// takes nothing.
+    pub starts_unmarked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -103,6 +106,7 @@ pub fn ways(found: &Found, trouble: Option<String>) -> Page {
         hints: vec![PASTE.into()],
         takes_a_key: true,
         has_a_page_before: false,
+        starts_unmarked: false,
     }
 }
 
@@ -142,6 +146,8 @@ pub fn whose_key(likely: &[&str], length: usize) -> Page {
         ways,
         hints: vec!["It is sent only to the one you choose, once, to see whether it works.".into()],
         has_a_page_before: true,
+        // The key can't be taken back, and Enter often follows a paste.
+        starts_unmarked: true,
         ..Page::default()
     }
 }

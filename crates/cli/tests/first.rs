@@ -143,6 +143,43 @@ async fn without_a_sign_in_a_pasted_key_answers() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Three providers whose keys begin alike, the first of them listening. A key can't be taken back from the
+/// wrong one, so an Enter that belongs to the paste, or to the key itself, sends it to nobody.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_after_a_key_sends_it_to_nobody() {
+    let key = "sk-0123456789abcdef0123456789abcdef";
+    for has_marks in [true, false] {
+        let (stage, other) = (Stage::new([]).await, gateway(&["gpt-6.2-sol", "tiny"]).await);
+        settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", other.url())}}}));
+        let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")]);
+        terminal.wait_for("Where should the models come from?").unwrap();
+        if has_marks {
+            terminal.paste(key).unwrap();
+        } else {
+            // A terminal that puts no marks around a paste: its line break takes the key.
+            terminal.type_text(key).unwrap();
+            terminal.wait_for("characters, not shown").unwrap();
+            terminal.press(Key::Enter).unwrap();
+        }
+        let screen = terminal.wait_for("Whose key is this?").unwrap();
+        assert!(!screen.contains('›') && !screen.contains("enter takes"), "nothing is marked: {screen}");
+        terminal.press(Key::Enter).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        // The next key is read after those two, and the page is still there.
+        terminal.press(Key::Down).unwrap();
+        let screen = terminal.wait_for("enter takes the marked one").unwrap();
+        assert!(screen.contains("Whose key is this?") && screen.contains("› 1"), "{screen}");
+        assert_eq!(other.requests().len(), 0, "nobody has got it");
+        // Now somebody has chosen.
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for("Ask for anything").unwrap();
+        let got = other.requests()[0].header("authorization").unwrap_or_default().to_owned();
+        assert_eq!(got, format!("Bearer {key}"));
+        assert_eq!(leave(terminal), 0);
+    }
+}
+
 /// Typed by hand, on every system: how much there is stands on the screen, and nothing of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_typed_key_is_counted_and_never_shown() {
