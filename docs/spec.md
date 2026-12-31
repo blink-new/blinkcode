@@ -109,7 +109,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **Plan mode** denies every change, also for agents. The agent shows its plan with `ExitPlanMode`. Yes carries it out in the mode the person picks, and the plan outlives a summary of the conversation. No goes back with the person's words. Without a person nobody can say yes, so a run with `-p` ends with the plan.
 
-**Retries** belong to the engine: at least 10 and for at least two minutes, ten without a person, with growing waits and jitter, never shorter than `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
+**Retries** belong to the engine: at least 10 and for at least two minutes, ten without a person, with growing waits and jitter, never shorter than `Retry-After` (a provider that says 0 is asked again at once three times, then the waits grow), shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
 
 **Answers that aren't one.** An empty answer is asked for four times more, with growing waits, and twice when the model only thought. An answer cut by the output limit is continued up to five times, and a call it cut is never repaired or run. A call written as text is never run; the model is told, twice at most. Announced work or an open to-do list is pushed once, and never after a question. Ten answers in a row without a readable call end the turn.
 
