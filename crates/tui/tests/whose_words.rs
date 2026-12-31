@@ -443,3 +443,18 @@ fn a_paste_stays_in_its_own_conversation() {
     person.app.pasted(whose.as_deref(), ", please".into());
     assert!(person.screen().marks("be brief and use tabs, please"), "{}", person.screen());
 }
+
+/// 2C9: a command of other agents has its answer, and nothing in it can be corrected. So it leaves the line, and what
+/// comes next is typed into an empty one. A slip of the finger stays, because one letter makes it right.
+#[test]
+fn a_command_of_others_leaves_the_line() {
+    let mut person = Person::new();
+    person.types("/plugin");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("blinkcode plugin") && !screen.marks("/plugin"), "{screen}");
+    person.types("look at the shop");
+    person.press(Code::Enter);
+    assert_eq!(prompts(&mut person), ["look at the shop"]);
+    person.types("/skils");
+    assert!(person.press(Code::Enter).marks("/skils"), "{}", person.screen());
+}

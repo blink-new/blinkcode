@@ -750,7 +750,8 @@ impl App {
                 return true;
             }
             Asked::Elsewhere(why) => {
-                self.answered = Some(text.to_owned());
+                // No letter of it can be corrected, so the line is free again.
+                self.draft.take();
                 self.say(why);
                 return true;
             }
@@ -1859,7 +1860,7 @@ mod tests {
             };
             let got = after(&typed, [skills(), vec![longer]].concat(), true);
             let why = commands::elsewhere(name).unwrap();
-            assert_eq!(got, [typed, why.to_owned(), NOTHING.to_owned()]);
+            assert_eq!(got, [String::new(), why.to_owned(), NOTHING.to_owned()], "{typed}");
         }
         let own = after("/kstack-kstack-kstack-171", skills(), true);
         assert!(own[2].contains("Prompt"), "typed whole, it runs: {own:?}");
@@ -1910,7 +1911,7 @@ mod tests {
     /// The next slash begins a new line, and nothing of two commands goes to the model.
     #[test]
     fn a_slash_after_an_answer_begins_a_new_line() {
-        for first in ["/nonsense now", "/vim", "/effort 7"] {
+        for first in ["/nonsense now", "/effort 7"] {
             let mut app = App::new(Options::default());
             typed(&mut app, &[letters(first), vec![Code::Enter]].concat());
             assert_eq!(app.draft.text(), first, "it stays, to be put right");
