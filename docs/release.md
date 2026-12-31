@@ -1,6 +1,6 @@
 # How a release is made
 
-**Merging a new version to `main` publishes it on npm.** In one pull request, change `version` in `Cargo.toml` (then run `cargo metadata` for `Cargo.lock`) and give the version its section in [CHANGELOG.md](../CHANGELOG.md). Without that section nothing is published.
+**Merging a new version to `main` publishes it on npm.** `cargo run -p xtask -- release 0.1.3 2027-01-01` prepares it: it joins the files in [changes](../changes/README.md) into a section of [CHANGELOG.md](../CHANGELOG.md), removes them, and sets `version` in `Cargo.toml`. Run `cargo metadata` for `Cargo.lock`, read the section, and make it one pull request. Without that section nothing is published.
 
 [publish.yml](../.github/workflows/publish.yml) then builds the program for six systems, packs the packages, proves the packed files on six kinds of machines, and only then publishes them. It sends the programs first and the command last: [npm-release.sh](../scripts/npm-release.sh) waits until npm gives out all six programs, and five minutes more, because a server of npm may repeat an old answer for so long. Otherwise `npm install` ends well and finds no program. No token is stored anywhere: npm trusts this repository, this file and the environment `npm`, which only `main` can use.
 
