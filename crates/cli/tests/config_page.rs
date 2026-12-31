@@ -129,6 +129,27 @@ async fn a_choice_made_elsewhere_is_not_written() {
     assert_eq!(written(&stage)["effort"], Value::Null);
 }
 
+/// Whoever types the name and the value means it. The answer says what it does from now on, also when the company
+/// doesn't let it.
+#[tokio::test(flavor = "multi_thread")]
+async fn full_access_for_every_session_is_said_in_plain_words() {
+    let stage = Stage::new([]).await;
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    let says = |words: &str| {
+        let terminal = open(&stage, ASKS, &[("BLINKCODE_TEST_SYSTEM_FOLDER", company.to_str().unwrap())]);
+        terminal.wait_for("Ask first").unwrap();
+        say(&terminal, "/config permissions.defaultMode=bypass");
+        wait_for_words(&terminal, words);
+        assert_eq!(written(&stage)["permissions"]["defaultMode"], "bypass");
+        assert!(terminal.screen().contains("Ask first"), "not this one: {}", terminal.screen());
+        assert_eq!(leave(terminal), 0);
+    };
+    says("Every new session starts with full access");
+    std::fs::write(company.join("managed.json"), r#"{"policy": {"deniedModes": ["bypass"]}}"#).unwrap();
+    says("Saved, but this permission mode is refused by your company");
+}
+
 /// F-0100: any setting by its name. What isn't one or can't be is refused, with what is possible.
 #[tokio::test(flavor = "multi_thread")]
 async fn any_setting_is_changed_by_its_name() {
