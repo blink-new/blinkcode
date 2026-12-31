@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub const PATIENCE: Duration = Duration::from_secs(20);
+pub use blinkcode_testkit::HANGS as PATIENCE;
 
 pub struct Memory {
     pub entries: Mutex<Vec<ServerEntry>>,

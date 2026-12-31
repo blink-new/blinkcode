@@ -169,6 +169,10 @@ impl Db {
         Ok(Self { db, dir: dir.into() })
     }
 
+    pub fn never_wait_for_the_disk(&self) -> Result<()> {
+        Ok(self.db.pragma_update(None, "synchronous", "OFF")?)
+    }
+
     pub fn clones(&self) -> PathBuf {
         self.dir.join("clones")
     }
