@@ -102,6 +102,7 @@ async fn a_goal_that_gets_nowhere_ends_after_three_rounds() {
         let ended = stage.run(&["-p", "/goal max $1 the prices are right"]).await;
         assert_eq!(stage.asked().len(), asked, "{what}: {}", ended.stderr);
         assert!(ended.stderr.contains("3 rounds in a row brought nothing new"), "{what}: {}", ended.stderr);
+        assert!(ended.stderr.contains("If it waits for something, `/loop` looks again"), "{}", ended.stderr);
         assert_ne!(ended.code, Some(0), "{what}");
     }
 }

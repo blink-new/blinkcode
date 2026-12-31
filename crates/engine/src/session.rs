@@ -30,7 +30,7 @@ use crate::{
     asides::RunLimits,
     compaction::ask_beside,
     crew::{Crew, TASK},
-    goal::{After, Pursuit},
+    goal::{self, After, Pursuit},
     hooks::{Exports, HookSet},
     host::{AgentHost, Input, Shared, Wanted},
     lock,
@@ -661,8 +661,16 @@ impl Desk {
                     matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Own(_) | Input::Look)
                 })
         };
+        let is_round = self.goal.as_ref().is_some_and(|goal| goal.is_running);
+        let shared = is_round.then(|| Arc::clone(&self.host.shared));
         let task = tokio::spawn(async move {
+            if let Some(shared) = &shared {
+                goal::look(shared).await;
+            }
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
+            if let Some(shared) = &shared {
+                goal::look(shared).await;
+            }
             (agent, outcome)
         });
         self.running = Some(Running { task });

@@ -1,7 +1,11 @@
 //! What a finished turn can prove. It is made from what really ran, never from the model's
 //! words, and one claim without proof is asked about once.
 
-use std::sync::Mutex;
+use std::{
+    collections::HashSet,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Mutex,
+};
 
 use blinkcode_protocol::{
     Cost, Receipt, Usage,
@@ -34,6 +38,10 @@ struct State {
     checks_so_far: u64,
     /// The last check that a change made worthless, and when it began.
     outdated: Option<(String, u64)>,
+    /// How files and checks stood whenever somebody looked, each as one number.
+    stood: HashSet<u64>,
+    /// At the last look they stood as never before.
+    got_on: bool,
 }
 
 struct Checked {
@@ -59,8 +67,8 @@ impl Checked {
 pub(crate) struct Standing {
     pub passed: Vec<String>,
     pub failed: Vec<String>,
-    /// Grows with every check and every change.
-    pub noted: u64,
+    /// Files and checks stand as they never did before in this session.
+    pub got_on: bool,
 }
 
 impl Standing {
@@ -170,7 +178,20 @@ impl Evidence {
                 state.checks.iter().filter(|check| check.is_proof() && (check.exit_code == 0) == passed);
             checks.map(|check| short(&check.command)).collect()
         };
-        Standing { passed: of(true), failed: of(false), noted: state.now }
+        Standing { passed: of(true), failed: of(false), got_on: state.got_on }
+    }
+
+    /// Remembers how the work stands. `files` is a number for what they hold; without it every change counts as a
+    /// new one. A check that says the same again, or a change that is taken back, is nothing new.
+    pub fn look(&self, files: Option<u64>) {
+        let mut state = lock(&self.0);
+        let checks = state.checks.iter();
+        let mut checks: Vec<_> =
+            checks.map(|check| (&check.command, check.exit_code, &check.summary)).collect();
+        checks.sort();
+        let mut hasher = DefaultHasher::new();
+        (files.unwrap_or(state.last_change), checks).hash(&mut hasher);
+        state.got_on = state.stood.insert(hasher.finish());
     }
 
     /// What to tell a model whose last words claim something that nothing showed.
