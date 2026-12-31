@@ -296,7 +296,7 @@ fn keys(width: usize, has_alt: bool) -> Drawn {
         if has_alt {
             ("alt+p", " model", Hit::List("/model "))
         } else {
-            ("/model", " to change it", Hit::List("/model "))
+            ("/model", " switch model", Hit::List("/model "))
         },
         ("esc esc", " go back", Hit::Run("/undo")),
     ];

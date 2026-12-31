@@ -539,8 +539,12 @@ fn the_prompt_can_be_written_in_an_editor() {
     gives_up.wait_for("my draft[pasted 30 lines]").unwrap();
 
     let window = start("exit 0");
-    window.wait_for("closed at once").unwrap();
-    window.wait_for("--wait").unwrap();
+    // Behind the path of the editor, which breaks the line anywhere.
+    let says = |screen: &str| {
+        let words: String = screen.split_whitespace().collect();
+        words.contains("closedatonce") && words.contains("--wait")
+    };
+    window.wait_until("what to do about it", says).unwrap();
 }
 
 /// TUI-171, TUI-172, TUI-286: nothing but lines, also in a terminal that can do nothing.

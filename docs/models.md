@@ -97,6 +97,7 @@ Servers that speak the same protocol differ in small things. The built-in provid
 | `chatCacheMarks` | marks for the cache in Chat Completions: `none`, `everywhere` or `messages` | `none` | `cacheFormat` |
 | `cacheMarks` | the same in Messages | `true` | |
 | `parallelToolCalls` | several calls at once have to be asked for | `false` | |
+| `gzipUpTo` | requests go packed with gzip, up to this many bytes when unpacked. Set it only for a server that says it takes them | 1000000 at Blink, else never | |
 | `outputSchema` | an answer can be held to a schema | `true` | |
 | `refuses` | fields that are never sent | none | |
 | `body` | fields for each request | none | `body` |

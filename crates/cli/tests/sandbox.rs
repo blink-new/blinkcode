@@ -629,6 +629,25 @@ async fn a_background_command_reports_its_end() {
     assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
 }
 
+/// While a command runs, the sandbox puts empty folders and files into the project, where nothing may be made.
+/// They are no change of anybody: no receipt, no word about checking, and nothing to take back.
+#[tokio::test]
+async fn a_command_that_only_runs_changed_nothing() {
+    let stage = Stage::apart().await;
+    // It goes on in the background after a second, and the run ends beside it.
+    let calls = [("Bash", json!({"command": "exec sleep 600", "timeout": 1000})), run("ls -A")];
+    plan(&stage, &calls);
+    let ended = stage.run(&[GO, &["--output-format", "json"]].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let got = results(&stage);
+    if cfg!(target_os = "linux") {
+        assert!(got[1].contains(".agents") && got[1].contains(".vscode"), "nothing stood in: {}", got[1]);
+    }
+    assert!(!got.concat().contains("not checked yet"), "{got:#?}");
+    let files = &ended.result()["receipt"]["files"];
+    assert_eq!([&files["created"], &files["changed"], &files["deleted"]], [0, 0, 0], "{files}");
+}
+
 /// A script has its answer, so a command that only took too long doesn't hold it up. The model was told
 /// so, and can wait for one it needs: see the test before.
 #[tokio::test]

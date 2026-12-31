@@ -6,7 +6,7 @@ use blinkcode_testkit::look::Marks as _;
 use std::fs;
 
 use blinkcode_protocol::Event;
-use blinkcode_tui::{App, Screen};
+use blinkcode_tui::{App, Options, Screen};
 
 fn screen(session: &str, cols: usize, rows: usize) -> String {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
@@ -28,6 +28,18 @@ fn of_any_version(text: &str) -> String {
 #[test]
 fn first_start() {
     insta::assert_snapshot!(of_any_version(&screen("first-start", 110, 30)));
+}
+
+/// Its terminals write a letter with the Alt key, so a command stands in the place of that key.
+#[test]
+fn first_start_on_a_mac() {
+    let mut app = App::new(Options::default());
+    app.without_alt();
+    let mut screen = Screen::new(110, 30);
+    app.draw(&mut screen);
+    let screen = screen.text();
+    assert!(screen.contains("? help    /model switch model    esc esc go back"), "{screen}");
+    assert!(!screen.contains("alt+"), "{screen}");
 }
 
 #[test]
