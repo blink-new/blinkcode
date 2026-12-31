@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
+use blinkcode_protocol::{Access, Decision, Keep, Reach, SecretUse, ToolCall, access::RuleScope};
 use serde_json::Value;
 
 use crate::{
@@ -26,6 +26,7 @@ use crate::{
     own_folder::without_cd,
     plan::Plan,
     quiet::Quiet,
+    secret::{SecretCard, reach_in_words},
     style::{Paper, SOFT, TEXT, WARN},
     text::{self, Line, wrap},
 };
@@ -51,6 +52,10 @@ pub struct Permission {
     pub rule: Option<String>,
     /// The permission engine says that this can destroy something.
     pub destructive: bool,
+    /// It only works outside the sandbox, whatever the agent says.
+    pub leaves_sandbox: bool,
+    /// The command gets these secrets of the person, and can go there with them.
+    pub secret: Option<SecretUse>,
     /// The mode asks about every edit, and another one wouldn't.
     pub may_free_edits: bool,
     /// The whole change with its place in the file, when somebody could work it out.
@@ -66,6 +71,8 @@ pub enum Choice {
     FreeEdits,
     /// Shows what would be allowed from now on, and asks once more.
     Always,
+    /// This very command may have the secrets again, for so long.
+    Keep(Keep),
     No,
     /// No, and in their own words what to do instead.
     Instead,
@@ -86,6 +93,7 @@ pub enum Pending {
     Permission(Permission),
     Ask(Ask),
     Plan(Plan),
+    Secret(Box<SecretCard>),
 }
 
 impl Pending {
@@ -94,6 +102,7 @@ impl Pending {
             Self::Permission(permission) => &permission.request_id,
             Self::Ask(ask) => &ask.request_id,
             Self::Plan(plan) => &plan.request_id,
+            Self::Secret(card) => &card.request_id,
         }
     }
 }
@@ -159,6 +168,14 @@ impl Questions {
         }
     }
 
+    /// The card for a secret, when that is what is on screen.
+    pub fn secret(&mut self) -> Option<&mut SecretCard> {
+        match self.waiting.front_mut() {
+            Some(Pending::Secret(card)) => Some(card),
+            _ => None,
+        }
+    }
+
     /// The question on screen, as the engine calls it.
     pub fn id(&self) -> Option<&str> {
         self.waiting.front().map(Pending::request_id)
@@ -177,6 +194,7 @@ impl Questions {
                 Pending::Permission(permission) => permission.agent.as_ref(),
                 Pending::Ask(ask) => ask.agent.as_ref(),
                 Pending::Plan(_) => None,
+                Pending::Secret(card) => card.agent.as_ref(),
             }
         }
         self.waiting.iter().filter_map(agent).map(|agent| agent.id.clone()).collect()
@@ -290,14 +308,22 @@ impl Questions {
     pub fn sight(&self) -> Option<InFrame> {
         let front = self.waiting.front()?;
         let is_there = Some(front.request_id()) == self.in_frame.as_deref();
-        let is_end_of_plan = matches!(front, Pending::Plan(plan) if plan.end_is_in_frame());
+        let is_end_of_plan = match front {
+            Pending::Plan(plan) => plan.end_is_in_frame(),
+            Pending::Secret(card) => card.end_is_in_frame(),
+            _ => false,
+        };
         let last_page = self.last_page_in_frame;
         is_there.then_some(InFrame { number: self.number, is_end_of_plan, last_page })
     }
 
     /// Something in that frame has not been on the terminal before, as far as we know.
     pub fn is_sight_new(&self) -> bool {
-        let is_end_new = matches!(self.waiting.front(), Some(Pending::Plan(plan)) if plan.is_end_new());
+        let is_end_new = match self.waiting.front() {
+            Some(Pending::Plan(plan)) => plan.is_end_new(),
+            Some(Pending::Secret(card)) => card.is_end_new(),
+            _ => false,
+        };
         let is_page_new = self.last_page_in_frame.is_some() && self.last_page.is_none();
         self.sight().is_some() && (!self.quiet.was_shown() || is_end_new || is_page_new)
     }
@@ -312,8 +338,13 @@ impl Questions {
         if self.last_page_in_frame.is_some() {
             self.last_page.get_or_insert_default().shown(now);
         }
-        // The end of a plan is in view for the first time, so a key that was meant to read on is no yes.
-        let is_end_new = self.planned().is_some_and(Plan::shown);
+        // The end of a plan, or of a command that gets a secret, is in view for the first time, so a key that
+        // was meant to read on is no yes.
+        let is_end_new = match self.waiting.front_mut() {
+            Some(Pending::Plan(plan)) => plan.shown(),
+            Some(Pending::Secret(card)) => card.shown(),
+            _ => false,
+        };
         if is_end_new {
             self.quiet.begin_again(now);
         }
@@ -372,6 +403,14 @@ impl Questions {
     pub fn choices(&self) -> Vec<Choice> {
         let Some(question) = self.permission() else { return Vec::new() };
         let mut out = vec![Choice::Yes];
+        if let Some(secret) = &question.secret {
+            // It is this very command and no pattern.
+            out.extend(
+                secret.keep.iter().filter(|keep| **keep != Keep::Command).map(|keep| Choice::Keep(*keep)),
+            );
+            out.extend([Choice::No, Choice::Instead]);
+            return out;
+        }
         if question.may_free_edits && !question.is_risky() && matches!(question.access, Access::Write { .. })
         {
             out.push(Choice::FreeEdits);
@@ -415,6 +454,11 @@ impl Questions {
                     (self.confirming, self.selected) = (true, 1);
                     return None;
                 }
+                // Only the scope counts here.
+                Choice::Keep(keep) => Decision::AllowAlways {
+                    rule: String::new(),
+                    scope: if *keep == Keep::Project { RuleScope::ProjectLocal } else { RuleScope::Session },
+                },
                 Choice::No => Decision::Deny { feedback: None },
                 Choice::Instead => {
                     self.is_writing = true;
@@ -467,6 +511,10 @@ impl Questions {
         if let Some(plan) = self.planned() {
             return plan.rows(width, height, armed);
         }
+        let more = self.len().saturating_sub(1);
+        if let Some(card) = self.secret() {
+            return card.rows(width, height, armed, more);
+        }
         let words = self.is_writing.then(|| {
             let drawn = self.words.rows(width);
             (self.words.place(&drawn), drawn)
@@ -474,6 +522,7 @@ impl Questions {
         let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(&self.root, width, self.len() - 1)];
         question.places(width, &mut head);
+        question.secrets(width, &mut head);
         let mut facts = Vec::new();
         question.facts(self.folder.as_deref(), width, &mut facts);
         let mut choices: Vec<_> =
@@ -540,9 +589,11 @@ impl Questions {
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
         let rule = text::exact(question.lasting_rule().unwrap_or("")).into_owned();
+        // The sums of files say nothing to a person.
+        let shown = if while_unchanged(&rule).is_some() { in_words(&rule) } else { rule.clone() };
         let labels: Vec<choices::Choice> = if self.confirming {
             vec![
-                choices::Choice::new(format!("Yes, always allow {rule} in this project"), ""),
+                choices::Choice::new(format!("Yes, always allow {shown} in this project"), ""),
                 choices::Choice::new("Back", "esc"),
             ]
         } else {
@@ -559,7 +610,17 @@ impl Questions {
                 }
                 Choice::Always => {
                     let what = in_words(&rule);
-                    choices::Choice::new(format!("Yes, and don't ask again in this project for {what}"), "")
+                    let label = match hosts_of(&rule) {
+                        Some(_) => format!("Yes, and always {what} in this project"),
+                        None => format!("Yes, and don't ask again in this project for {what}"),
+                    };
+                    choices::Choice::new(label, "")
+                }
+                Choice::Keep(Keep::Project) => {
+                    choices::Choice::new("Yes, and whenever this very command comes in this project", "")
+                }
+                Choice::Keep(_) => {
+                    choices::Choice::new("Yes, and whenever this very command comes in this session", "")
                 }
                 Choice::No => choices::Choice::new("No", "esc"),
                 Choice::Instead => choices::Choice::new("No, and say what to do instead", ""),
@@ -574,22 +635,29 @@ impl Questions {
 fn covers(rule: &str, access: &Access) -> bool {
     let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
     match access {
-        Access::Execute { command, .. } => {
+        Access::Execute { command, cwd, .. } => {
             // Every part of a chain, pipe or substitution needs a rule of its own.
             let is_one_command =
                 !command.trim().contains(['|', '&', ';', '\n', '<', '>', '(', ')', '$', '`']);
             let command = command.trim();
-            inside("Bash").is_some_and(|rule| match rule.strip_suffix(":*") {
-                Some(prefix) => {
-                    let rest = command.strip_prefix(prefix);
-                    is_one_command && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-                }
-                None => rule == command,
-            }) || ["Edit", "Read"].iter().any(|name| {
-                // `mkdir made` is allowed with the one file it changes.
-                let file = inside(name).and_then(|path| path.rsplit('/').next());
-                file.is_some_and(|file| !file.is_empty() && !file.contains('*') && command.contains(file))
-            })
+            // Which hosts it goes to, and which files decide what it starts, only the permission engine knows.
+            hosts_of(rule).is_some()
+                || while_unchanged(rule).is_some_and(|(_, rule)| covers(&rule, access))
+                || inside("Bash").is_some_and(|rule| match rule.strip_suffix(":*") {
+                    Some(prefix) => {
+                        let rest = command.strip_prefix(prefix);
+                        is_one_command && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+                    }
+                    None => rule == command,
+                })
+                || ["Edit", "Read"].iter().any(|name| {
+                    // `mkdir made` is allowed with the one file it changes, and `touch build/a` with its folder.
+                    let Some(path) = inside(name) else { return false };
+                    let folder = path.strip_suffix("/**");
+                    let named = folder.unwrap_or(path).rsplit('/').next().unwrap_or_default();
+                    folder.is_some_and(|folder| cwd.starts_with(place_of(folder)))
+                        || !named.is_empty() && !named.contains('*') && command.contains(named)
+                })
         }
         Access::Network { url } => {
             let host = url.split("://").nth(1).unwrap_or("").split(['/', ':', '?', '#']).next().unwrap_or("");
@@ -613,22 +681,58 @@ fn covers(rule: &str, access: &Access) -> bool {
 /// A rule as a person would say it. What isn't known is shown as it is.
 fn in_words(rule: &str) -> String {
     let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
+    if let Some(hosts) = hosts_of(rule) {
+        let name = |host: &&str| match host.strip_prefix("localhost:") {
+            Some(port) => format!("port {port} on this computer"),
+            None => (*host).to_owned(),
+        };
+        return listed(&hosts.iter().map(name).collect::<Vec<_>>());
+    }
+    if let Some((files, rule)) = while_unchanged(rule) {
+        return format!("{}, while {} stay as they are", in_words(&rule), listed(&files));
+    }
     if let Some(prefix) = inside("Bash").and_then(|rule| rule.strip_suffix(":*")) {
         return format!("commands that start with {prefix}");
     }
     if let Some(domain) = inside("WebFetch").and_then(|rule| rule.strip_prefix("domain:")) {
         return format!("pages on {domain}");
     }
-    // `//x` starts at the root of the disk, `/x` in the project.
-    let place =
-        |path: &str| path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path).to_owned();
     if let Some(path) = inside("Edit") {
-        return format!("changes to {}", place(path));
+        return match path.strip_suffix("/**").filter(|folder| !folder.contains('*')) {
+            Some(folder) => format!("changes in {}", place_of(folder)),
+            None => format!("changes to {}", place_of(path)),
+        };
     }
     if let Some(path) = inside("Read") {
-        return format!("reading {}", place(path));
+        return format!("reading {}", place_of(path));
     }
     rule.to_owned()
+}
+
+/// `//x` in a rule starts at the root of the disk, `/x` in the project.
+fn place_of(path: &str) -> &str {
+    path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path)
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn listed(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// `Bash(unchanged:compose.yaml=1a2b… docker compose up:*)`: the names of the files, and the rule for the command.
+fn while_unchanged(rule: &str) -> Option<(Vec<String>, String)> {
+    let (files, command) = rule.strip_prefix("Bash(unchanged:")?.split_once(' ')?;
+    let name = |file: &str| file.split_once('=').map(|(name, _)| name.to_owned());
+    Some((files.split(',').map(name).collect::<Option<_>>()?, format!("Bash({command}")))
+}
+
+/// The hosts that `Bash(network:a b)` opens for commands.
+fn hosts_of(rule: &str) -> Option<Vec<&str>> {
+    let names = rule.strip_prefix("Bash(network:")?.strip_suffix(')')?;
+    Some(names.split_whitespace().collect())
 }
 
 #[derive(Debug, Default)]
@@ -672,13 +776,22 @@ pub fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Li
 impl Permission {
     /// Leaving the sandbox and destroying things take more than Enter.
     pub fn is_risky(&self) -> bool {
-        self.destructive || matches!(self.access, Access::Execute { unconfined_reason: Some(_), .. })
+        // A secret that can go anywhere is as good as given away.
+        let is_given_away = self.secret.as_ref().is_some_and(|secret| secret.reach == Reach::Anywhere);
+        self.destructive || self.leaves_sandbox || self.wants_out() || is_given_away
+    }
+
+    /// The agent asks to run it outside the sandbox, though it could work inside.
+    fn wants_out(&self) -> bool {
+        matches!(self.access, Access::Execute { unconfined_reason: Some(_), .. })
     }
 
     /// The rule that "don't ask again" would add. Only one that would have allowed this very
     /// call: anything else promises what it can't keep.
     pub fn lasting_rule(&self) -> Option<&str> {
-        self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
+        // A rule is a pattern, and a secret is for one command.
+        let may_last = !self.destructive && !self.wants_out() && self.secret.is_none();
+        self.rule.as_deref().filter(|rule| may_last && covers(rule, &self.access))
     }
 
     /// The files the call names, and the places that some of them lead to, because they are links or lie
@@ -711,7 +824,9 @@ impl Permission {
             Access::Write { paths } => {
                 format!("{} {}?", if self.is_new { "Create" } else { "Change" }, named(paths))
             }
-            Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
+            Access::Execute { .. } if self.leaves_sandbox || self.wants_out() => {
+                "Run this outside the sandbox?".to_owned()
+            }
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
             Access::Mcp { server, tool } => {
@@ -721,19 +836,7 @@ impl Permission {
         if let Some(agent) = &self.agent {
             what = format!("{}: {what}", text::exact(&agent.name));
         }
-        let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
-        let waiting = match more {
-            0 => vec!["Waiting for you".to_owned()],
-            _ => {
-                vec![format!("{more} more waiting   tab"), format!("+{more}  tab"), format!("+{more}")]
-            }
-        };
-        let room = width.saturating_sub(line.width() + 1);
-        if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
-            line.push(&" ".repeat(width - line.width() - waiting.len()), TEXT);
-            line.push(&waiting, SOFT);
-        }
-        line
+        with_waiting(Line::new(&text::shorten(&what, width), TEXT.bold()), more, width)
     }
 
     /// Behind what will run. One that can do harm looks different before a word is read.
@@ -812,6 +915,16 @@ impl Permission {
 
     /// Why it is asked, and where it would happen.
     /// `known` is the folder that the window names already.
+    /// Which secrets of the person it gets, and where it can go with them. It stands with the title, which is
+    /// never cut.
+    pub fn secrets(&self, width: usize, out: &mut Vec<Line>) {
+        let Some(secret) = &self.secret else { return };
+        let names: Vec<_> = secret.names.iter().map(|name| format!("${}", text::exact(name))).collect();
+        let (reach, style) = reach_in_words(&secret.reach);
+        frame::fact("Gets", TEXT.bold(), &Line::new(&names.join(", "), TEXT), width, out);
+        frame::fact("Reaches", TEXT.bold(), &Line::new(&text::exact(&reach), style), width, out);
+    }
+
     pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
         let mut fact = |name: &str, value: &str| {
             let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
@@ -830,6 +943,20 @@ impl Permission {
             }
         }
     }
+}
+
+/// How many more wait stands at the right end of the title.
+pub fn with_waiting(mut line: Line, more: usize, width: usize) -> Line {
+    let waiting = match more {
+        0 => vec!["Waiting for you".to_owned()],
+        _ => vec![format!("{more} more waiting   tab"), format!("+{more}  tab"), format!("+{more}")],
+    };
+    let room = width.saturating_sub(line.width() + 1);
+    if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
+        line.push(&" ".repeat(width - line.width() - waiting.len()), TEXT);
+        line.push(&waiting, SOFT);
+    }
+    line
 }
 
 /// How many files a patch names, read as the tool reads it. What it writes into them starts with another sign.
@@ -885,10 +1012,17 @@ mod tests {
             request_id: id.into(),
             agent: None,
             call: ToolCall { id: "c".into(), name: "Bash".into(), arguments: "{}".into() },
-            access: Access::Execute { command: command.into(), cwd: "/work".into(), unconfined_reason: None },
+            access: Access::Execute {
+                command: command.into(),
+                cwd: "/work".into(),
+                unconfined_reason: None,
+                hosts: Vec::new(),
+            },
             reason: "no rule allows it".into(),
             rule: Some("Bash(make:*)".into()),
             destructive: false,
+            leaves_sandbox: false,
+            secret: None,
             may_free_edits: false,
             preview: None,
             is_new: false,
@@ -1141,9 +1275,11 @@ mod tests {
             command: "make".into(),
             cwd: "/work".into(),
             unconfined_reason: Some("needs the network".into()),
+            hosts: Vec::new(),
         };
         let destructive = Permission { destructive: true, ..run("2", "make clean") };
-        for risky in [outside, destructive] {
+        let leaves = Permission { leaves_sandbox: true, ..run("3", "gh pr list") };
+        for risky in [outside, destructive, leaves] {
             let mut questions = Questions::default();
             questions.ask(risky.clone());
             shown_until(&mut questions, 1_000);
@@ -1154,6 +1290,17 @@ mod tests {
             let denied = Decision::Deny { feedback: None };
             assert_eq!(questions.choose(), answered(&risky.request_id, denied));
         }
+        // One that can't work inside is a question for good, too, when a rule was offered for it.
+        let rule = Some("Bash(gh pr list:*)".to_owned());
+        let mut questions = Questions::default();
+        questions.ask(Permission { leaves_sandbox: true, rule, ..run("3", "gh pr list") });
+        shown_until(&mut questions, 1_000);
+        let shown = text(&questions.rows(80, 30));
+        assert!(
+            shown.contains("Run this outside the sandbox?") && shown.contains("don't ask again"),
+            "{shown}"
+        );
+        assert_eq!(questions.choose(), answered("3", Decision::Deny { feedback: None }));
         // Also when it only comes to the front later.
         let mut questions = Questions::default();
         questions.ask(run("1", "make"));
@@ -1163,11 +1310,33 @@ mod tests {
     }
 
     #[test]
+    fn hosts_are_offered_by_their_names() {
+        for (rule, words) in [
+            ("Bash(network:registry.npmjs.org)", "registry.npmjs.org"),
+            ("Bash(network:pypi.org files.pythonhosted.org)", "pypi.org and files.pythonhosted.org"),
+            ("Bash(network:a.example localhost:5432)", "a.example and port 5432 on this computer"),
+        ] {
+            let compose = "Bash(unchanged:.env=1a,compose.yaml=2b docker compose up:*)";
+            assert_eq!(
+                in_words(compose),
+                "commands that start with docker compose up, while .env and compose.yaml stay as they are"
+            );
+            assert_eq!(in_words(rule), words);
+            let mut questions = Questions::default();
+            questions.ask(Permission { rule: Some(rule.into()), ..run("1", "npm ci") });
+            shown_until(&mut questions, 1_000);
+            let shown = text(&questions.rows(100, 30));
+            assert!(shown.contains(&format!("Yes, and always {words} in this project")), "{shown}");
+        }
+    }
+
+    #[test]
     fn only_a_rule_that_covers_the_call_is_offered() {
         let run = |command: &str| Access::Execute {
             command: command.into(),
             cwd: "/work".into(),
             unconfined_reason: None,
+            hosts: Vec::new(),
         };
         let open = |url: &str| Access::Network { url: url.into() };
         let tool = Access::Mcp { server: "linear".into(), tool: "list".into() };
@@ -1180,6 +1349,10 @@ mod tests {
             ("Bash(make:*)", run("make $(rm -rf ~)"), false),
             ("Bash(make:*)", run("make\nrm -rf ~"), false),
             ("Bash(npm ci)", run("npm ci"), true),
+            ("Bash(network:registry.npmjs.org)", run("npm ci && npm test"), true),
+            ("Bash(unchanged:compose.yaml=1a docker compose up:*)", run("docker compose up -d"), true),
+            ("Bash(unchanged:compose.yaml=1a docker compose up:*)", run("docker compose down -v"), false),
+            ("Bash(network:docs.rs)", open("https://docs.rs/x"), false),
             ("WebFetch(domain:docs.rs)", open("https://docs.rs/x"), true),
             ("WebFetch(domain:docs.rs)", open("https://docs.rs.evil.example/x"), false),
             ("WebFetch(domain:docs.rs)", open("https://docs.rs@evil.example/x"), false),
@@ -1188,6 +1361,9 @@ mod tests {
             ("Edit(src/**)", run("make"), false),
             ("Edit(//work/made)", run("mkdir made"), true),
             ("Edit(//work/other)", run("mkdir made"), false),
+            ("Edit(//work/build/**)", run("touch build/a"), true),
+            ("Edit(//work/**)", run("touch a"), true),
+            ("Edit(//work/other/**)", run("touch build/a"), false),
         ] {
             assert_eq!(covers(rule, &access), covered, "{rule} for {access:?}");
         }

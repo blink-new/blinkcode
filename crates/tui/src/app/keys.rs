@@ -46,12 +46,30 @@ impl App {
                 self.focused_at = is_front.then_some(self.now);
                 self.is_in_front = Some(is_front);
             }
-            Input::PasteKey => self.effects.push(Effect::TakeClipboard),
+            Input::PasteKey => self.take_clipboard(),
         }
+    }
+
+    /// Ask for what is in the clipboard. For the field of a secret it is text and goes nowhere else.
+    fn take_clipboard(&mut self) {
+        self.is_secret_on_its_way = self.questions.secret().is_some();
+        self.effects.push(Effect::TakeClipboard);
+    }
+
+    /// The text of the clipboard, which was asked for a moment ago.
+    pub fn clipboard(&mut self, text: String) {
+        if std::mem::take(&mut self.is_secret_on_its_way) && self.questions.secret().is_none() {
+            return self.say("The card is gone, so nothing was pasted");
+        }
+        self.input(Input::Paste(text));
     }
 
     fn key(&mut self, key: Key) {
         self.may_move = false;
+        // No key of one's own and no other meaning gets a letter of a secret.
+        if self.questions.is_armed() && self.is_typing_secret() && self.secret_key(key) {
+            return;
+        }
         self.has_alt |= key.alt && matches!(key.code, Code::Char(_));
         if key.code != Code::Enter {
             // Only the very next Enter is the second one.
@@ -155,6 +173,14 @@ impl App {
     /// A paste is always text. It opens no list, runs no command and answers nothing.
     fn paste(&mut self, text: &str) {
         self.may_move = false;
+        let is_armed = self.questions.is_armed();
+        if let Some(card) = self.questions.secret() {
+            // Most likely it is the secret, so it goes there or nowhere, and never into the prompt.
+            if is_armed || card.is_typing() {
+                return card.paste(text);
+            }
+            return self.say("That came before the question could be read. Please paste it again");
+        }
         if self.questions.is_armed()
             && let Some(ask) = self.questions.asked()
         {
@@ -395,7 +421,7 @@ impl App {
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
-            Code::Char('v') if key.ctrl => self.effects.push(Effect::TakeClipboard),
+            Code::Char('v') if key.ctrl => self.take_clipboard(),
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
             Code::Char('t') if key.alt => self.type_command("/effort "),
@@ -1523,6 +1549,62 @@ impl App {
         self.commands.push(Command::Answer { request_id, answers });
     }
 
+    /// A key for the card of a secret. False when it is for something else.
+    fn secret_key(&mut self, key: Key) -> bool {
+        let is_seen = self.questions.is_armed();
+        // Whoever just types the secret must not find it in the prompt, where everybody can read it.
+        let is_text = match key.code {
+            Code::Char('1'..='9') => key.burst,
+            Code::Char(_) => !(key.ctrl || key.alt),
+            _ => false,
+        };
+        let begins = is_seen && is_text && self.draft.is_empty();
+        let Some(card) = self.questions.secret() else { return false };
+        if begins {
+            card.begin_typing();
+        }
+        if card.is_typing() {
+            if key.ctrl && matches!(key.code, Code::Char('c' | 'd' | 'z' | 'l')) {
+                return false;
+            }
+            if key.ctrl && key.code == Code::Char('v') {
+                self.take_clipboard();
+                return true;
+            }
+            // The end of a paste that came as keys sends nothing.
+            if key.code != Code::Enter || !(key.burst || key.repeat) {
+                let said = card.key(key);
+                self.secret_said(said);
+            }
+            return true;
+        }
+        let is_answer = match key.code {
+            Code::Enter | Code::Escape | Code::Up | Code::Down | Code::PageUp | Code::PageDown => true,
+            Code::Char('1'..='9') => self.draft.is_empty() && !(key.ctrl || key.alt),
+            _ => false,
+        };
+        // Esc gives nothing away, so it counts at once.
+        let counts = is_answer && !key.repeat && (key.code == Code::Escape || is_seen && !key.burst);
+        if counts {
+            let said = card.key(key);
+            self.secret_said(said);
+        }
+        counts
+    }
+
+    pub(super) fn secret_said(&mut self, said: Option<secret::Said>) {
+        let Some(card) = self.questions.secret() else { return };
+        let request_id = card.request_id.clone();
+        let given = match said {
+            None => return,
+            Some(secret::Said::Open(page)) => return self.effects.push(Effect::Open(page)),
+            Some(secret::Said::Give(value, keep)) => Some((value, keep)),
+            Some(secret::Said::No) => None,
+        };
+        self.questions.done();
+        self.effects.push(Effect::GiveSecret { request_id, given });
+    }
+
     pub(super) fn question_key(&mut self, key: Key) {
         // Esc allows nothing, so nobody has to have read the question first, and it is never lost. The
         // question that isn't on the terminal yet is no question to anybody: Esc is for the work then.
@@ -1541,6 +1623,9 @@ impl App {
             return self.asked_and_done(done);
         }
         if is_armed && !matches!(key.code, Code::PageUp | Code::PageDown) && self.plan_key(key) {
+            return;
+        }
+        if self.secret_key(key) {
             return;
         }
         // It answers nothing, so it needs no quiet moment.

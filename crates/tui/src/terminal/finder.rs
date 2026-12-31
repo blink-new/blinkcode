@@ -178,6 +178,12 @@ pub trait Host: Send + Sync {
         None
     }
 
+    /// What the person typed on the card of this request, and for how long, or `None` for a no. Nothing else
+    /// has the value.
+    fn give_secret(&self, _request_id: &str, _given: Option<(Secret, Keep)>) -> Result<(), String> {
+        Err("There is nobody here to give it to".into())
+    }
+
     /// The person said yes to these, by their place in what [`super::Inbox::hold`] or [`Host::held`] gave.
     fn trust(&self, _which: &[usize]) -> Result<Trusted, String> {
         Err("Nothing can be trusted here".into())

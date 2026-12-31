@@ -518,6 +518,7 @@ dependencies = [
  "aho-corasick",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -640,6 +641,7 @@ dependencies = [
  "unicode-width",
  "vt100",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

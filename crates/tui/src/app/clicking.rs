@@ -77,6 +77,13 @@ impl App {
             if plan.mark(choice) && self.is_second_click(&id, choice) {
                 self.plan_key(enter);
             }
+        } else if let Some(card) = self.questions.secret() {
+            // Opening the field gives nothing away. The value itself takes a second click.
+            let is_typing = card.is_typing();
+            if card.mark(choice) && (!is_typing || self.is_second_click(&id, choice)) {
+                let said = self.questions.secret().and_then(SecretCard::take);
+                self.secret_said(said);
+            }
         } else if self.questions.mark(choice) && self.is_second_click(&id, choice) {
             self.question_key(enter);
         }

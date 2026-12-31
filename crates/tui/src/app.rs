@@ -4,7 +4,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
+    Command, Decision, Effort, ErrorKind, Event, EventBody, Keep, Part, PermissionMode, Receipt, RewindPlan,
     Takeover, event::TurnOutcome, report::FileCount,
 };
 use serde::Deserialize;
@@ -51,6 +51,7 @@ use crate::{
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
     screen::Screen,
+    secret::{Given, SecretCard, Wanted},
     servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
@@ -290,6 +291,8 @@ pub struct App {
     shortcuts: Shortcuts,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
+    /// The clipboard was asked for in the field of a secret. What it holds may go nowhere else.
+    is_secret_on_its_way: bool,
     pull_request: Option<PullRequest>,
     /// What isn't committed in the folder. Nothing where Git can't tell.
     in_folder: Option<FileCount>,
@@ -420,6 +423,11 @@ pub enum Effect {
     Usage {
         /// Also what was spent in the last days.
         days: bool,
+    },
+    /// The answer to a request for a secret. `None` is a no. It goes to the session by a call.
+    GiveSecret {
+        request_id: String,
+        given: Option<(Given, Keep)>,
     },
     /// Show what is new.
     Changelog,
@@ -600,6 +608,7 @@ impl App {
             typed_at: 0,
             shortcuts: Shortcuts::default(),
             rekeying: None,
+            is_secret_on_its_way: false,
             pull_request: None,
             in_folder: None,
             is_counting: false,
@@ -722,6 +731,8 @@ impl App {
                 reason,
                 suggested_rule,
                 destructive,
+                leaves_sandbox,
+                secret,
             } => {
                 let agent = self.asker(event.agent_id);
                 self.asked_about.push((request_id.clone(), call.id.clone()));
@@ -734,6 +745,8 @@ impl App {
                     reason,
                     rule: suggested_rule,
                     destructive,
+                    leaves_sandbox,
+                    secret,
                     may_free_edits: self.mode == PermissionMode::Default,
                     preview: None,
                     is_new: false,
@@ -756,6 +769,28 @@ impl App {
                 let agent = self.asker(event.agent_id);
                 self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
+            }
+            EventBody::SecretRequested {
+                request_id,
+                name,
+                label,
+                why,
+                page,
+                command,
+                reach,
+                reason,
+                destructive,
+                keep,
+            } => {
+                let agent = self.asker(event.agent_id);
+                self.notify("A secret is needed".to_owned());
+                let wanted = Wanted { name, label, why, page, command, reach, reason, destructive, keep };
+                self.questions.add(Pending::Secret(Box::new(SecretCard::new(request_id, agent, wanted))));
+            }
+            EventBody::SecretAnswered { request_id, name, given } => {
+                self.withdraw(&request_id);
+                let how = if given { "was given" } else { "was not given" };
+                self.transcript.note(&format!("${} {how}", text::exact(&name)), SOFT);
             }
             EventBody::PlanProposed { request_id, plan } => {
                 self.notify("A plan waits for your yes".to_owned());
@@ -1226,6 +1261,10 @@ impl App {
 
     /// What the dropped files turned out to be. `None` when they don't exist, so it was text.
     pub fn dropped(&mut self, text: &str, files: Option<Vec<Dropped>>) {
+        // Out of the clipboard, and it was meant for the field of a secret.
+        if text.is_empty() && std::mem::take(&mut self.is_secret_on_its_way) {
+            return self.say("The clipboard holds a picture, so nothing was pasted");
+        }
         let Some(files) = files else { return self.draft.paste(text) };
         for file in files {
             match file {
@@ -1300,6 +1339,11 @@ impl App {
     /// it aren't shown until the first one comes.
     pub fn without_alt(&mut self) {
         self.has_alt = false;
+    }
+
+    /// Somebody types a secret right now, so nothing that is still on its way may reach a prompt.
+    pub fn is_typing_secret(&mut self) -> bool {
+        self.questions.secret().is_some_and(|card| card.is_typing())
     }
 
     /// Let the large name of the first screen light up, once. A key ends it, and so does a slow line.

@@ -3,6 +3,7 @@
 
 use blinkcode_protocol::Secret;
 use unicode_segmentation::UnicodeSegmentation;
+use zeroize::Zeroize;
 
 use crate::{
     format,
@@ -22,6 +23,15 @@ pub struct Field {
     /// Bytes before the cursor.
     cursor: usize,
     is_hidden: bool,
+    /// It doesn't say how much is in it.
+    is_quiet: bool,
+}
+
+/// What was typed is gone with the field that held it.
+impl Drop for Field {
+    fn drop(&mut self) {
+        self.text.zeroize();
+    }
 }
 
 /// Neither a log nor a failed test may show what a hidden one holds.
@@ -33,13 +43,21 @@ impl std::fmt::Debug for Field {
 }
 
 impl Field {
-    /// For a key or a password.
+    /// For a key. It has room for all it can take from the beginning: text that grows is copied to a new place,
+    /// and the old one would keep the beginning of a key.
     pub fn hidden() -> Self {
-        Self { is_hidden: true, ..Self::default() }
+        Self { text: String::with_capacity(LONGEST), cursor: 0, is_hidden: true, is_quiet: false }
+    }
+
+    /// The same for a password. How long that is is nobody's business.
+    pub fn secret() -> Self {
+        let mut field = Self::hidden();
+        field.is_quiet = true;
+        field
     }
 
     pub fn with(text: &str) -> Self {
-        Self { text: text.to_owned(), cursor: text.len(), ..Self::default() }
+        Self { text: text.to_owned(), cursor: text.len(), is_hidden: false, is_quiet: false }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -54,9 +72,27 @@ impl Field {
     /// Give it away, and be empty again.
     pub fn take(&mut self) -> Secret {
         self.cursor = 0;
-        let text = std::mem::take(&mut self.text);
         // Nobody writes a space around a key, and copying one from a page often brings some.
-        Secret::new(if self.is_hidden { text.trim() } else { &text })
+        let secret = Secret::new(if self.is_hidden { self.text.trim() } else { &self.text });
+        self.text.zeroize();
+        secret
+    }
+
+    /// The same for a password, in which a space may be a part of it. Only the line end goes that a paste brings.
+    pub fn take_exactly(&mut self) -> Secret {
+        self.cursor = 0;
+        let secret = Secret::new(self.text.trim_end_matches(['\r', '\n']));
+        self.text.zeroize();
+        secret
+    }
+
+    /// So short that it isn't hidden in what a command prints: there it would be an ordinary word.
+    pub fn is_short(&self) -> bool {
+        !self.is_empty() && self.text.trim().len() < Secret::SHORTEST_HIDDEN
+    }
+
+    pub fn has_nul(&self) -> bool {
+        self.text.contains('\0')
     }
 
     /// Lines of a paste stay as they are. False when it is too much to be meant.
@@ -73,6 +109,8 @@ impl Field {
     /// False for a key that means something else here.
     pub fn key(&mut self, key: Key) -> bool {
         match (key.code, key.ctrl, key.alt) {
+            // Taken, and too much to be meant.
+            (Code::Char(_), false, false) if self.text.len() + 4 > LONGEST => {}
             (Code::Char(letter), false, false) if !letter.is_control() => {
                 self.text.insert(self.cursor, letter);
                 self.cursor += letter.len_utf8();
@@ -122,7 +160,12 @@ impl Field {
             let mut line =
                 Line::new(&signs::HIDDEN.repeat(count.min(DOTS).min(width.saturating_sub(27))), TEXT);
             let cursor = line.width();
-            line.push(&format!("  {}, not shown", format::plural(count, "character", "characters")), SOFT);
+            if !self.is_quiet {
+                line.push(
+                    &format!("  {}, not shown", format::plural(count, "character", "characters")),
+                    SOFT,
+                );
+            }
             return (line, cursor.min(width.saturating_sub(1)));
         }
         let lines = self.text.lines().count();

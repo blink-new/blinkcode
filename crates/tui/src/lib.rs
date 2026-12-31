@@ -49,6 +49,7 @@ mod quiet;
 mod receipt;
 mod screen;
 mod search;
+mod secret;
 mod servers;
 pub mod settings;
 mod shortcuts;

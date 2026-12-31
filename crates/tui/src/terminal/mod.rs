@@ -243,7 +243,8 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     let goes_on = matches!(result, Ok(Ended::Switched { .. } | Ended::Elsewhere { .. }));
     let mut typed = window.parser.take_rest();
     typed.extend(system.close(inbox, goes_on));
-    if goes_on {
+    // The rest of a secret belongs to no prompt of the next session.
+    if goes_on && !app.is_typing_secret() {
         *TYPED.lock().unwrap_or_else(PoisonError::into_inner) = typed;
     }
     window.saver.finish();
@@ -506,6 +507,12 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::GiveSecret { request_id, given } => {
+                        let given = given.map(|(Given(value), keep)| (value, keep));
+                        if let Err(why) = self.host.give_secret(&request_id, given) {
+                            app.say(&why);
+                        }
+                    }
                     Effect::Server { name, order } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -747,7 +754,7 @@ impl Window<'_> {
                     }
                 }
                 Message::Pasted(text) => {
-                    app.input(Input::Paste(text));
+                    app.clipboard(text);
                     self.is_dirty = true;
                 }
                 Message::Commands(commands) => app.set_commands(commands),
