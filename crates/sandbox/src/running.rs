@@ -375,8 +375,10 @@ fn living_groups() -> Option<std::collections::HashSet<i32>> {
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
         // The name in brackets can hold anything, brackets and spaces too.
         let mut fields = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_whitespace();
-        let (state, group) = (fields.next(), fields.nth(1));
-        if !matches!(state, Some("Z" | "X")) {
+        let (state, group, threads) = (fields.next(), fields.nth(1), fields.nth(14));
+        // One whose first thread has ended looks the same, while the others go on.
+        let has_threads = threads.and_then(|threads| threads.parse::<u32>().ok()).is_none_or(|n| n > 1);
+        if !matches!(state, Some("Z" | "X")) || has_threads {
             groups.extend(group.and_then(|group| group.parse::<i32>().ok()));
         }
     }

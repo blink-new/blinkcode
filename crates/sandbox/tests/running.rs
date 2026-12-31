@@ -159,6 +159,27 @@ async fn a_dead_orphan_is_dead_also_when_nobody_clears_it_away() {
     assert!(is_kept("left"));
 }
 
+/// To the system it looks like one that has ended, and it still runs.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_program_whose_first_thread_has_ended_is_alive() {
+    let ground = Ground::new();
+    let program = "import ctypes, os, threading, time\n\
+                   threading.Thread(target=time.sleep, args=(601,)).start()\n\
+                   open('id', 'w').write(str(os.getpid()))\n\
+                   ctypes.CDLL(None).pthread_exit(None)\n";
+    std::fs::write(ground.project.join("program.py"), program).unwrap();
+    let start = "python3 program.py >/dev/null 2>&1 & until [ -s id ]; do sleep 0.01; done";
+    let mut command = ground.start(start, Confinement::None).await;
+    assert_eq!(command.wait().await, Ok(0));
+    let id = std::fs::read_to_string(ground.project.join("id")).unwrap();
+    let stat = || std::fs::read_to_string(format!("/proc/{id}/stat")).unwrap_or_default();
+    eventually("its first thread ends", || stat().contains(") Z ")).await;
+    assert!(command.is_alive());
+    command.stop(LONG).await.unwrap();
+    assert!(!command.is_alive());
+}
+
 /// SAFE-007: on Linux nothing gets out of the namespace, not even a daemon in its own session.
 #[cfg(target_os = "linux")]
 #[tokio::test]
