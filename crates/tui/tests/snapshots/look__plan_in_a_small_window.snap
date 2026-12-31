@@ -2,26 +2,26 @@
 source: crates/tui/tests/look.rs
 expression: "screen(\"plan\", 60, 24)"
 ---
-    Search   idempotencyKey                      1 match
 
-  ▍ Waiting for you
-  ──────────────────────────────────────────────────────
-    Plan                  ctrl+g opens it in your editor
+    B   Blink Code   ~/code/orders   on main
+        Orders that time out are charged …  ↑ 1 more  pgup
 
-    Charge a timed-out order once
+        Search      idempotencyKey                 1 match
 
-    The client makes a new key for every try, so the
-    bank sees two payments.
+    ?   Plan                ctrl+g opens it in your editor
 
-    1. Make the key once per order in
-       src/payments/retry.ts, and pass it to each try.
-    2. Refuse a call without a key in
-       src/payments/client.ts:41.
-    3. Add a test that times out twice and expects one
-    ⋯ 11 more rows below                  enter reads on
+        Charge a timed-out order once
 
-    1  Yes, and ask before each change
-    2  Yes, and change files without asking
-    3  No, go on planning                            esc
+        The client makes a new key for every try, so the
+        bank sees two payments.
 
-    Plans only   deepseek-v4.1-flash      $0.00 of $2.00
+        1. Make the key once per order in
+        ⋯ 15 more rows below                enter reads on
+
+    1   Yes, and ask before each change
+    2   Yes, and change files without asking
+    3   No, go on planning
+
+
+
+        deepseek-v4.1-flash  ▸▸ Plan mode on    0% context

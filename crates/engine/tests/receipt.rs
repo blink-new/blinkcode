@@ -92,7 +92,7 @@ async fn a_check_before_the_last_change_proves_nothing() {
     stage.attended = false;
     let made = receipt(&stage.play("go").await);
     assert!(made.checks.is_empty(), "{made:?}");
-    assert_eq!(made.unproved, ["`cargo test` ran before the last change, and nothing after it"]);
+    assert!(made.unproved.is_empty(), "it took its claim back: {made:?}");
     assert_eq!(made.files.changed, 1);
     let note = stage.requests()[3].messages.last().unwrap().plain_text();
     assert!(note.contains("after the last change"), "{note}");

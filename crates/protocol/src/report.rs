@@ -60,6 +60,9 @@ pub struct RewindPlan {
     /// Files that go back, in the order to show them. May be cut short; `file_count` is not.
     pub files: Vec<FileRewind>,
     pub file_count: u64,
+    /// How many of them are ignored files, which stand last in `files`.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub ignored: u64,
     /// Files somebody else changed since. They stay as they are unless named in `overwrite`.
     pub conflicts: Vec<String>,
     /// Those of `conflicts` that changed while a command ran. Nothing shows that the command
@@ -80,6 +83,13 @@ pub struct FileRewind {
     /// Git could not have brought it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_in_git: bool,
+    /// An ignore file names it, or it lies in a folder that programs fill by themselves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_ignored: bool,
+}
+
+fn is_none(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +162,29 @@ pub enum ContextKind {
     Pictures,
     /// The record of an earlier part of the conversation.
     Summary,
+}
+
+impl ContextKind {
+    /// What a person reads. A name can follow it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Program => "our instructions",
+            Self::Tool => "tool",
+            Self::Server => "tools of the MCP server",
+            Self::Instructions => "instructions",
+            Self::Skill => "skill",
+            Self::Skills => "names of your skills",
+            Self::Notes => "notes from earlier sessions",
+            Self::Facts => "facts, lists and notices",
+            Self::Attachment => "attached",
+            Self::Prompts => "your words",
+            Self::Answers => "answers",
+            Self::Thinking => "thinking",
+            Self::Result => "result of",
+            Self::Pictures => "pictures",
+            Self::Summary => "summary of earlier work",
+        }
+    }
 }
 
 /// Where the tokens and the money of a session went. Made from its events, so the numbers are the
@@ -253,8 +286,7 @@ pub struct Receipt {
     pub unproved: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
-    /// Why there is no review, when there would have been one: nobody else looked at the change,
-    /// or whoever did came to no end.
+    /// Why a review that was begun came to no end. Without one the receipt says nothing about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_reviewed: Option<String>,
     pub files: FileCount,
@@ -271,6 +303,8 @@ pub struct Check {
     /// Such as `12 passed`, read from its output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// What the fresh reviewer said.

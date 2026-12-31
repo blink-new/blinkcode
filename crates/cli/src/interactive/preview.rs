@@ -16,9 +16,17 @@ const LARGEST: u64 = 2 * 1024 * 1024;
 /// A folder on a sleeping disk must not hold up the question.
 const PATIENCE: Duration = Duration::from_millis(200);
 
-/// The question's id, the file and the change as a unified diff. `None` when this isn't about
+#[derive(Debug, PartialEq)]
+pub struct Change {
+    /// As a unified diff.
+    pub text: String,
+    /// The file isn't there yet.
+    pub is_new: bool,
+}
+
+/// The question's id, the file and the change. `None` when this isn't about
 /// one file, or when the edit can't be found in it: then the question shows what was asked for.
-pub async fn of(body: &EventBody) -> Option<(String, String, String)> {
+pub async fn of(body: &EventBody) -> Option<(String, String, Change)> {
     let EventBody::PermissionRequested { request_id, call, access: Access::Write { paths }, .. } = body
     else {
         return None;
@@ -31,14 +39,14 @@ pub async fn of(body: &EventBody) -> Option<(String, String, String)> {
     Some((request_id.clone(), name, change))
 }
 
-fn change(place: &Path, call: &ToolCall) -> Option<String> {
+fn change(place: &Path, call: &ToolCall) -> Option<Change> {
     let arguments: Value = serde_json::from_str(&call.arguments).ok()?;
-    let mut before = String::new();
+    let (mut before, mut is_new) = (String::new(), false);
     match blinkcode_tools::open_in_place(place) {
         Ok(file) if file.metadata().is_ok_and(|about| about.is_file() && about.len() <= LARGEST) => {
             file.take(LARGEST).read_to_string(&mut before).ok()?;
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => is_new = true,
         _ => return None,
     }
     let after = match arguments["content"].as_str() {
@@ -49,7 +57,7 @@ fn change(place: &Path, call: &ToolCall) -> Option<String> {
         },
     };
     let diff = TextDiff::from_lines(&before, &after);
-    Some(diff.unified_diff().context_radius(3).to_string())
+    Some(Change { text: diff.unified_diff().context_radius(3).to_string(), is_new })
 }
 
 /// Only an edit that stands in the file exactly, and once, or that is for all places. The tool
@@ -76,7 +84,11 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().canonicalize().unwrap().join("a.txt");
         std::fs::write(&path, text).unwrap();
-        change(&path, &ToolCall { id: "c".into(), name: "Edit".into(), arguments: arguments.to_string() })
+        let call = ToolCall { id: "c".into(), name: "Edit".into(), arguments: arguments.to_string() };
+        let is_there = change(&path, &call).inspect(|change| assert!(!change.is_new));
+        std::fs::remove_file(&path).unwrap();
+        assert!(change(&path, &call).is_none_or(|change| change.is_new));
+        is_there.map(|change| change.text)
     }
 
     #[test]
@@ -110,6 +122,7 @@ mod tests {
             secret: None,
         };
         let (_, name, change) = of(&ask(vec![root.join("link"), root.join("judged")])).await.unwrap();
+        let change = change.text;
         assert!(name.ends_with("link") && change.contains("home") && !change.contains("project"), "{change}");
         assert_eq!(of(&ask(vec![root.join("link")])).await, None, "a link that came later is not followed");
     }

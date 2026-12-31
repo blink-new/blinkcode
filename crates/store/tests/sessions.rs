@@ -156,6 +156,23 @@ fn a_cut_call_never_gets_the_result_of_an_earlier_one() {
     assert_eq!(last().0, "built");
 }
 
+/// Which background commands nobody has said the end of. Those of an agent are its own.
+#[test]
+fn background_commands_without_an_end_are_known() {
+    let place = Place::new();
+    let session = place.start();
+    let begin = |id: &str| EventBody::BackgroundStarted { id: id.into(), title: "serve".into(), late: false };
+    for id in ["shell_1", "shell_2", "shell_3"] {
+        add(&session, begin(id));
+    }
+    let _ = session.append(Some("a1"), begin("shell_4")).unwrap();
+    add(&session, EventBody::BackgroundFinished { id: "shell_1".into(), note: "over".into() });
+    add(&session, EventBody::BackgroundLeft { id: "shell_3".into() });
+    let left = session.reader().unwrap().replay(None).unwrap().commands;
+    let left: Vec<_> = left.iter().map(|command| (command.id.as_str(), command.goes_on)).collect();
+    assert_eq!(left, [("shell_2", false), ("shell_3", true)]);
+}
+
 /// STATE-173: a question that was open is still open.
 #[test]
 fn an_open_permission_question_survives() {
@@ -951,7 +968,7 @@ fn a_session_remembers_its_swarm_and_a_fork_has_none() {
     step(SwarmStep::Started { plan, home: "/copies".into(), base: "b0".into(), left_out: vec![] });
     let (task, model) = ("a".to_owned(), "m".to_owned());
     step(SwarmStep::TaskStarted { task: task.clone(), agent: "a2".into(), model, attempt: Attempt::First });
-    let cost = Some(Cost { usd: 0.25, reported: true });
+    let cost = Some(Cost::reported(0.25));
     let paid =
         EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 };
     assert!(session.append(Some("a2"), paid).unwrap().unsaved.is_none());

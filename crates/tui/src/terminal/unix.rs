@@ -35,6 +35,9 @@ static ERRORS: AtomicI32 = AtomicI32::new(-1);
 /// Signals and orders for the reader come through here, one byte each.
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 
+/// A terminal answers within the time of its link. One that never does costs this much.
+const LAST_WORD: Duration = Duration::from_millis(500);
+
 const PAUSE: u8 = 201;
 const RESUME: u8 = 202;
 const SIGNALS: [i32; 7] =
@@ -44,6 +47,8 @@ pub struct System {
     kind: Kind,
     /// Tells when the reader has let go of the keyboard.
     paused: std::sync::mpsc::Receiver<()>,
+    /// Where signals went before.
+    wake_before: i32,
 }
 
 fn check(result: i32) -> io::Result<i32> {
@@ -82,11 +87,11 @@ impl System {
             }
             // A handler must never wait, not even for a full pipe.
             check(libc::fcntl(pipe[1], libc::F_SETFL, libc::O_NONBLOCK))?;
-            WAKE.store(pipe[1], Ordering::SeqCst);
+            let wake_before = WAKE.swap(pipe[1], Ordering::SeqCst);
 
             let (sender, paused) = std::sync::mpsc::channel();
             let reader = Reader { input, wake: pipe[0], inbox: inbox.clone(), paused: sender };
-            let system = Self { kind, paused };
+            let system = Self { kind, paused, wake_before };
             system.redirect_errors(log)?;
             system.enter()?;
             for signal in SIGNALS {
@@ -130,22 +135,54 @@ impl System {
         write_all(&self.kind.enter())
     }
 
-    /// Give the terminal back for good. Key reports under way are thrown away, or the shell
-    /// would show them.
-    pub fn close(&self, inbox: &Inbox) {
+    /// Give the terminal back. For good, key reports under way are thrown away, or the shell would show them.
+    /// With `goes_on` another session takes it next: then what was typed meanwhile comes back from here, or
+    /// stays where that one will read it.
+    pub fn close(&self, inbox: &Inbox, goes_on: bool) -> Vec<u8> {
         if !ACTIVE.swap(false, Ordering::SeqCst) {
-            return;
+            return Vec::new();
         }
+        let typed = self.leave(inbox);
+        if !goes_on {
+            // SAFETY: a plain call on our own descriptor.
+            unsafe { libc::tcflush(INPUT.load(Ordering::SeqCst), libc::TCIFLUSH) };
+        }
+        set_before();
+        typed
+    }
+
+    /// Switch our modes off, and stop reading once the terminal has answered: whatever it still sent in our way
+    /// is here then. Gives what was typed meanwhile.
+    fn leave(&self, inbox: &Inbox) -> Vec<u8> {
         write_leave();
+        let mut typed = Vec::new();
         if self.kind.is_modern() {
             // Nothing can be done about a terminal that is gone.
             let _ = write_all(modes::LAST_QUESTION);
-            inbox.wait_for_last_answer(Duration::from_millis(50));
+            typed = inbox.wait_for_last_answer(LAST_WORD);
         }
         self.pause();
-        // SAFETY: a plain call on our own descriptor.
-        unsafe { libc::tcflush(INPUT.load(Ordering::SeqCst), libc::TCIFLUSH) };
-        set_before();
+        typed.extend(inbox.take_bytes());
+        typed
+    }
+
+    /// Give the terminal to another program until [`Self::resume`]. A key report that comes later would be typed
+    /// into that one, and in a shell it would stand in front of the next command.
+    pub fn lend(&self, inbox: &Inbox) {
+        if ACTIVE.swap(false, Ordering::SeqCst) {
+            self.leave(inbox);
+            set_before();
+        }
+    }
+
+    /// After [`Self::close`]: signals and orders go to whoever had the terminal before. With nobody there, a
+    /// signal ends the program again.
+    pub fn hand_back(self) {
+        WAKE.store(self.wake_before, Ordering::SeqCst);
+        if self.wake_before == -1 {
+            // One that can't be set back stays as it is, and is heard by nobody.
+            SIGNALS.iter().for_each(|signal| drop(handle(*signal, libc::SIG_DFL)));
+        }
     }
 
     /// Something was pressed that the screen hasn't taken yet.
@@ -171,14 +208,13 @@ impl System {
 
     /// Stop like any other job, and come back when the shell says so. False when nobody
     /// could wake us up again.
-    pub fn suspend(&self) -> io::Result<bool> {
+    pub fn suspend(&self, inbox: &Inbox) -> io::Result<bool> {
         // SAFETY: plain calls without pointers.
         unsafe {
             if libc::getsid(0) == libc::getpid() {
                 return Ok(false);
             }
-            self.pause();
-            restore();
+            self.lend(inbox);
             handle(libc::SIGTSTP, libc::SIG_DFL)?;
             check(libc::kill(0, libc::SIGTSTP))?;
             // Here we are again, maybe in the background: then the terminal is the shell's.

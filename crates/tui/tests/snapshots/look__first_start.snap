@@ -1,6 +1,6 @@
 ---
 source: crates/tui/tests/look.rs
-expression: "screen(\"first-start\", 110, 30)"
+expression: "of_any_version(&screen(\"first-start\", 110, 30))"
 ---
 
 
@@ -12,22 +12,22 @@ expression: "screen(\"first-start\", 110, 30)"
 
 
 
-   ▍ Blink Code   (version)
-     ~/code/orders   main, 3 files changed
 
-     Model    deepseek-v4.1-flash   $0.25 in, $1.00 out per million tokens
-     Sandbox  Commands write only inside this folder and have no network
-     Undo     /undo takes back changes to files, also those a command made
-     Try      explain how the parts of this project fit together
-              find the slowest test and make it faster
-              review my 3 changed files
+              deepseek-v4.1-flash  high                                                   v0.1.2
+              ~/code/orders   on main
 
-     Screen reader? Start with --plain
+
+                ›    What should we work on?
+
+
+                    @ files    / commands    ? help    alt+p model    esc esc go back
 
 
 
-   ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-   › Ask for anything, / for commands, ? for help
 
-     Asks first   deepseek-v4.1-flash high                                                 $0.00 of $2.00
+
+
+
+
+                    ▸▸ Ask first on (shift+tab change)                                0% context

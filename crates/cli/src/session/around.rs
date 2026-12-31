@@ -19,7 +19,7 @@ use super::{
     draft::Refuses,
     extensions,
     facts::{self, Beginning},
-    setup, used_skills,
+    used_skills,
 };
 
 const REVIEW: &str = "review";
@@ -201,15 +201,27 @@ impl Surroundings for Around {
         };
         let notes = Notes::new(true);
         for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
-            notes.add(format!(
-                "{} {} is new or changed. It is off until you say yes to it.",
-                held.kind, held.name
-            ));
+            let what = format!("{} {}", held.kind, held.name);
+            self.live.waits_for_a_yes(what.clone(), held.sum(), &what);
         }
-        let net = Net::new(blinkcode_net::Settings::from_env());
-        // Only the list counts from now on. The variables stay those of the start.
-        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &Vec::new(), &notes);
-        Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
+        for held in before.held_back() {
+            if !now.held_back().iter().any(|now| (&now.kind, &now.name) == (&held.kind, &held.name)) {
+                self.live.waits_no_more(&format!("{} {}", held.kind, held.name));
+            }
+        }
+        let hooks = |config: &Config, notes: &Notes| {
+            let net = Net::new(blinkcode_net::Settings::from_env());
+            // Only the list counts from now on. The variables stay those of the start.
+            extensions::hooks(config, &self.found, &self.cwd, net, false, &Vec::new(), (notes, &self.live))
+        };
+        let said_before = Notes::new(true);
+        hooks(&before, &said_before);
+        let said_before = said_before.into_kept();
+        let hooks = hooks(&now, &notes);
+        let new = notes.into_kept().into_iter().filter(|note| !said_before.contains(note));
+        let (now, later): (Vec<_>, Vec<_>) = new.partition(|note| note.speaks_up);
+        later.into_iter().for_each(|note| self.live.take(note));
+        Some(HooksNow { list: hooks.list, notes: now.into_iter().map(|note| note.text).collect() })
     }
 
     fn opening(&self, window: u64) -> Option<String> {
@@ -219,7 +231,7 @@ impl Surroundings for Around {
         };
         // The engine asks on a thread that may wait.
         let config = self.config();
-        let state = facts::repository(&self.cwd, &config.settings().attribution);
+        let state = facts::repository(&self.cwd, &config);
         if let Some(state) = tokio::runtime::Handle::current().block_on(state) {
             text.push_str("\n\n");
             text.push_str(&state);
@@ -227,9 +239,8 @@ impl Surroundings for Around {
         Some(text)
     }
 
-    fn tells_setup(&self, tokens: u64) -> bool {
-        let config = self.config();
-        setup::is_news(&config.paths().data, &config.project().main, tokens)
+    fn keeps_note(&self, text: &str) -> bool {
+        self.live.keeps(text)
     }
 
     fn forgotten(&self, agent_id: Option<&str>) {

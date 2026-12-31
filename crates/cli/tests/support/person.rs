@@ -26,8 +26,13 @@ pub fn open_in(answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &s
 /// A shell of the person's, in which `$BLINKCODE` is the program.
 #[cfg(unix)]
 pub fn open_shell(stage: &Stage, script: &str, more: &[(&str, &str)]) -> Terminal {
+    open_shell_in(Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), stage, script, more)
+}
+
+/// The same in a terminal that gives these answers.
+#[cfg(unix)]
+pub fn open_shell_in(answers: Answers, stage: &Stage, script: &str, more: &[(&str, &str)]) -> Terminal {
     let more = [more, &[("BLINKCODE", env!("CARGO_BIN_EXE_blinkcode"))]].concat();
-    let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15");
     start("/bin/sh", answers, stage, &["-c", script], &more)
 }
 
@@ -54,8 +59,23 @@ fn start(program: &str, answers: Answers, stage: &Stage, args: &[&str], more: &[
 
 pub fn say(terminal: &Terminal, text: &str) {
     terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
+    // The page to choose a model on shows what follows the command.
+    terminal.wait_for_marked(text.strip_prefix("/model ").unwrap_or(text)).unwrap();
     terminal.press(Key::Enter).unwrap();
+}
+
+/// The program asks for the account beside its first frames. Whoever changes the answers has to wait
+/// until all of its questions are there, or some of them get the new answers.
+pub fn until_looked(stage: &Stage, terminal: &Terminal) {
+    let is_asked = |path: &str| stage.model.requests().iter().any(|one| one.path.starts_with(path));
+    let paths = ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/usage/summary"];
+    terminal.wait_until("the account to be asked", |_| paths.iter().all(|path| is_asked(path))).unwrap();
+}
+
+/// Nothing that is typed on a page reaches the prompt.
+pub fn close_the_page(terminal: &Terminal) {
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the prompt again", |screen| !screen.contains("esc back")).unwrap();
 }
 
 /// The last message of a request holds these words of the person and nothing else, apart from
@@ -75,7 +95,7 @@ pub fn pasted(text: &str) -> String {
 
 pub fn leave(mut terminal: Terminal) -> u32 {
     // While it works, Ctrl+C stops the work and doesn't leave.
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     // A window that is drawn in pieces shows that too early now and then. The key has only stopped
     // the turn then, and has to come again.
     let pressed = Cell::new(None::<Instant>);
@@ -92,12 +112,22 @@ pub fn leave(mut terminal: Terminal) -> u32 {
     terminal.wait_for_exit().unwrap()
 }
 
-/// Waits until the line at the very bottom has these words, such as the model of the moment.
-pub fn wait_for_bottom(terminal: &Terminal, words: &str) {
+/// Waits until this is the model of the moment: in the last line, or at the top of the first screen.
+pub fn wait_for_model(terminal: &Terminal, words: &str) {
     let is_there = |screen: &str| {
-        screen.lines().rev().find(|line| !line.trim().is_empty()).is_some_and(|line| line.contains(words))
+        let mut rows = screen.lines().filter(|line| !line.trim().is_empty());
+        let first = rows.next().is_some_and(|line| line.trim_start().starts_with(words));
+        first || rows.next_back().is_some_and(|line| line.contains(words))
     };
-    terminal.wait_until(&format!("{words:?} at the bottom"), is_there).unwrap();
+    terminal.wait_until(&format!("the model {words:?}"), is_there).unwrap();
+}
+
+/// Waits for a sentence that may go over several rows.
+pub fn wait_for_words(terminal: &Terminal, words: &str) {
+    let close = |text: &str| text.split_whitespace().collect::<String>();
+    terminal
+        .wait_until(&format!("the words {words:?}"), |screen| close(screen).contains(&close(words)))
+        .unwrap();
 }
 
 /// Press the button of the mouse on these words, where they stand first, and let it go.
@@ -152,7 +182,9 @@ pub fn mark(terminal: &Terminal, from: &str, to: &str) {
 pub fn go_up_to(terminal: &Terminal, block: &str) {
     let marked = |screen: &str| screen.lines().find(|row| row.contains('▸')).map(str::to_owned);
     let mut screen = terminal.wait_for("▸").unwrap();
-    while !screen.contains(&format!("▸ {block}")) {
+    let is_there =
+        |row: &str| row.split_once('▸').is_some_and(|(_, rest)| rest.trim_start().starts_with(block));
+    while !screen.lines().any(is_there) {
         let before = marked(&screen);
         terminal.press(Key::Up).unwrap();
         screen = terminal.wait_until("the mark to move", |screen| marked(screen) != before).unwrap();

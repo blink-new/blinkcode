@@ -11,7 +11,7 @@ use blinkcode_api::ModelError;
 use blinkcode_models::{estimate_message, estimate_tokens};
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
-    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, cut,
     report::{ContextKind, Review},
 };
 use serde_json::json;
@@ -19,12 +19,12 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Limits, ModelInfo, Resume, Unrecorded,
+    EarlierCommand, Limits, ModelInfo, Resume, Unrecorded,
     answer::{Answer, Draft},
-    asides::Told,
+    asides::{Told, WITHIN},
     change::is_small,
     compaction::{Compaction, Room, Why},
-    crew::{Order, PLAN},
+    crew::{Order, PLAN, nobody_watches},
     filling::estimate_spec,
     fit::{fit_message, fit_specs},
     history::{History, Withheld},
@@ -110,6 +110,8 @@ pub(crate) struct Agent {
     end: Option<EventBody>,
     /// Told to the model with the next message.
     pub notes: Vec<String>,
+    /// Commands of an earlier program that the model still counts on. Told in the same way.
+    pub earlier: Vec<EarlierCommand>,
     pub told: Told,
     /// Whether the model was told that plan mode is on.
     pub is_planning: bool,
@@ -118,7 +120,7 @@ pub(crate) struct Agent {
     /// Where this turn began, and what a reviewer said about it at which moment.
     began: Option<Mark>,
     review: Option<(Review, u64)>,
-    /// Or why nobody was asked.
+    /// Or why a reviewer who was asked came to no end.
     not_reviewed: Option<String>,
 }
 
@@ -184,6 +186,7 @@ impl Agent {
             last_error: None,
             end: None,
             notes: Vec::new(),
+            earlier: Vec::new(),
             told: Told::default(),
             is_planning: false,
             has_begun: false,
@@ -261,6 +264,10 @@ impl Agent {
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
         (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
+        if self.host.id.is_none() && !shared.is_prepared.swap(true, Ordering::Relaxed) {
+            let files = Arc::clone(&shared.parts.files);
+            tokio::task::spawn_blocking(move || files.prepare());
+        }
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -275,6 +282,7 @@ impl Agent {
                 TurnOutcome::Interrupted
             }
             Err(Stop::Budget(text)) => {
+                self.last_error = Some(text.clone());
                 self.host.emit(EventBody::Notice { text });
                 TurnOutcome::BudgetLimit
             }
@@ -288,15 +296,14 @@ impl Agent {
                 TurnOutcome::Failed
             }
         };
+        // Only what the person waited for: the model, and what it did.
+        let took = started.elapsed();
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }
         self.host.is_ending.store(true, Ordering::Relaxed);
-        self.end = Some(EventBody::TurnFinished {
-            turn: self.turn,
-            outcome,
-            duration_ms: started.elapsed().as_millis() as u64,
-        });
+        self.end =
+            Some(EventBody::TurnFinished { turn: self.turn, outcome, duration_ms: took.as_millis() as u64 });
         outcome
     }
 
@@ -335,9 +342,6 @@ impl Agent {
         self.get_ready(cancel).await?;
         self.host.hear_of_hooks().await;
         self.notes.extend(self.host.tools.update());
-        if self.host.id.is_none() && self.opening_due {
-            self.tell_setup().await;
-        }
         loop {
             if self.host.has_look() {
                 self.show_filling();
@@ -400,7 +404,7 @@ impl Agent {
                 told = servers.ready() => told,
             };
             for text in told.into_iter().filter(|_| self.host.id.is_none()) {
-                self.host.emit(EventBody::Notice { text });
+                self.host.note_on_set_up(text);
             }
         }
         self.has_begun = true;
@@ -510,18 +514,12 @@ impl Agent {
             return Ok(false);
         }
         if options.when == ReviewWhen::Large && is_small(&change) && shared.evidence.is_shown_good() {
-            self.not_reviewed = Some("small, and its tests passed".into());
             return Ok(false);
-        }
-        if options.by_itself {
-            self.not_reviewed = Some("The agent looked at its own change again".into());
-            self.notes.push(review::look_again(&change, &shared.evidence.in_words()));
-            return Ok(true);
         }
         let task = self.words.last().cloned().unwrap_or_default();
         let reviewed = tokio::select! {
             biased;
-            () = cancel.cancelled() => return Err(Stop::Interrupted),
+            // It ends with the turn, and before it: nothing goes on after that.
             reviewed = self.host.review(&task, &change, options) => reviewed,
             // The answer is there already. Whoever goes on doesn't wait for a second opinion.
             () = self.host.until_prompt() => {
@@ -707,6 +705,11 @@ impl Agent {
         let mut parts = self.before_the_words();
         let still_due = self.opening_due && parts.is_empty();
         self.notes.clear();
+        // Only now has the model read it. Until then the next start tells it again.
+        for command in std::mem::take(&mut self.earlier) {
+            let note = String::new();
+            self.host.emit(EventBody::BackgroundFinished { id: command.id, note });
+        }
         for input in inputs {
             match input {
                 Input::Prompt(prompt) => parts.extend(prompt),
@@ -720,10 +723,14 @@ impl Agent {
         }
         if !parts.is_empty() {
             let mut message = Message { role: Role::User, parts };
-            self.fit_prompt(&mut message);
+            let kept_back = self.fit_prompt(&mut message);
             self.opening_due = still_due;
             self.words.extend(message.words_of_person().map(str::to_owned));
             self.add(message);
+            // Behind the message, which can be so long that nobody would see it above.
+            if let Some(text) = kept_back {
+                self.host.emit(EventBody::Notice { text });
+            }
         }
         compact
     }
@@ -731,7 +738,8 @@ impl Agent {
     /// What the program puts in front of what arrived.
     fn before_the_words(&self) -> Vec<Part> {
         let opening = self.opening.iter().filter(|_| self.opening_due).cloned();
-        let notes = self.notes.iter().map(|note| from_program(note));
+        let earlier = nobody_watches(&self.earlier);
+        let notes = self.notes.iter().chain(&earlier).map(|note| from_program(note));
         opening.chain(notes).map(|text| Part::Text { text }).collect()
     }
 
@@ -756,7 +764,7 @@ impl Agent {
         let begins_with_ours = self.opening_due && self.opening.is_some();
         self.hide(&mut message);
         // Nothing is saved for it either, so a text that is cut names no file.
-        fit_message(&mut message, begins_with_ours.into(), self.room_for_unread(), &Unrecorded::default());
+        fit_message(&mut message, begins_with_ours.into(), self.room_for_prompt(), &Unrecorded::default());
         let info = self.info();
         let input = self.context_tokens() + estimate_message(&message);
         let mut request = self.request(&info, input);
@@ -765,18 +773,24 @@ impl Agent {
     }
 
     /// A text or a picture can be larger than the window. The model gets the start and the end,
-    /// and can open the file with all of it.
-    fn fit_prompt(&self, message: &mut Message) {
+    /// and can open the file with all of it. Returns what the person should hear then.
+    fn fit_prompt(&self, message: &mut Message) -> Option<String> {
         let begins_with_ours = self.opening_due && self.opening.is_some();
-        let lost = self.fit(message, usize::from(begins_with_ours));
-        if lost > 0 && self.host.id.is_none() {
-            let text = format!(
-                "What you sent is larger than {} can read at once, so it gets the start and the end. Long texts are \
-                 kept whole in a file it can open.",
-                self.using.model
-            );
-            self.host.emit(EventBody::Notice { text });
-        }
+        // What is too long is kept whole in a file, so secrets are taken out before that.
+        self.hide(message);
+        let log = &*self.host.shared.parts.log;
+        let texts = |message: &Message| message.words_of_person().map(str::len).sum::<usize>();
+        let sent = texts(message);
+        let lost = fit_message(message, usize::from(begins_with_ours), self.room_for_prompt(), log);
+        (lost > 0 && self.host.id.is_none()).then(|| {
+            format!(
+                "What you sent is larger than {} can read at once. It gets the start and the end, {} of {}. Long \
+                 texts are kept whole in a file that it can open.",
+                self.using.model,
+                cut::in_words(texts(message) as u64),
+                cut::in_words(sent as u64),
+            )
+        })
     }
 
     /// What is too long is kept whole in a file, so secrets are taken out before that.
@@ -827,7 +841,7 @@ impl Agent {
                 // The new one may read less at once than the old one did.
                 self.make_room(cancel).await?;
             }
-            let info = self.info();
+            let mut info = self.info();
             if let Some(error) = shared.outbox.storage_error() {
                 let message =
                     format!("The session can't be saved: {error}. Nothing more is sent until it can.");
@@ -841,6 +855,13 @@ impl Agent {
             }
             let input = self.context_tokens();
             let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
+            if info.price.is_none() && self.host.purses.need_a_price() {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(Stop::Interrupted),
+                    () = shared.parts.catalog.look_for_prices() => info = self.info(),
+                }
+            }
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
@@ -896,7 +917,10 @@ impl Agent {
                             let asked = shared.retry_now.notified();
                             self.host.emit(EventBody::Retrying {
                                 attempt: failures.count.max(1),
-                                max_attempts: failures.most(&shared.retry),
+                                max_attempts: match &error {
+                                    ModelError::Offline { .. } => 0,
+                                    _ => failures.most(&shared.retry),
+                                },
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
                                 status: error.status(),
@@ -1202,7 +1226,7 @@ impl Agent {
             && let Some(note) = unfinished(text, &lock(&self.host.todos))
         {
             tries.pushed = true;
-            self.notes.push(note);
+            self.notes.push(format!("{note} {WITHIN}"));
             return Step::Again;
         }
         // With no call left it could not answer.
@@ -1210,7 +1234,7 @@ impl Agent {
             let can_run = self.host.tools.has("Bash");
             if let Some(note) = self.host.shared.evidence.doubt(text, can_run) {
                 tries.doubted = true;
-                self.notes.push(note);
+                self.notes.push(format!("{note} {WITHIN}"));
                 return Step::Again;
             }
         }

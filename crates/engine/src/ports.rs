@@ -90,9 +90,14 @@ impl Parts {
 }
 
 /// What is known about each model.
+#[async_trait::async_trait]
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
+    /// is in the next [`info`](Self::info).
+    async fn look_for_prices(&self) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
@@ -152,8 +157,17 @@ pub trait Files: Send + Sync {
     /// call is over, however it ended.
     fn allow(&self, _agent_id: Option<&str>, _call_id: &str, _places: &[PathBuf]) {}
 
-    /// Called before a command runs that may write. `None` when it can't be watched.
-    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
+    /// Somebody begins to work here. What can be got ready for `watch` is, beside everything else.
+    fn prepare(&self) {}
+
+    /// Called before a command runs that may write, with what it does. `None` when it can't be watched.
+    fn watch(
+        &self,
+        agent_id: Option<&str>,
+        call_id: &str,
+        command: &str,
+        does: Does,
+    ) -> Option<Box<dyn Watch>>;
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
@@ -228,9 +242,9 @@ pub trait Surroundings: Send + Sync {
         None
     }
 
-    /// Whether the person should hear that their own set-up adds so much to every request. It
-    /// remembers the answer: once is enough, until it has grown.
-    fn tells_setup(&self, _tokens: u64) -> bool {
+    /// Takes a note about the person's own set-up, such as a hook that did not work, to show it
+    /// when they ask. False when nobody keeps it, and then it is told at once.
+    fn keeps_note(&self, _text: &str) -> bool {
         false
     }
 
@@ -305,8 +319,19 @@ impl Surroundings for Nothing {
 
 /// The files as they were before a command.
 pub trait Watch: Send {
-    /// How many of them the command changed. Called when it has ended, however it ended.
-    fn finish(self: Box<Self>) -> usize;
+    /// How many of them the command changed, or `None` when nobody can say in time. Called when it has ended,
+    /// however it ended.
+    fn finish(self: Box<Self>) -> Option<usize>;
+}
+
+/// What is known about a command before it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    /// It changes no file, for certain. Nothing has to be saved for undo.
+    OnlyReads,
+    /// It can destroy a lot, such as `rm -rf`. It is worth waiting until the project is saved once.
+    Destroys,
+    Anything,
 }
 
 /// Decides what a call may do. Called for every tool call, so it must answer at once.
@@ -317,6 +342,11 @@ pub trait Permissions: Send + Sync {
     /// hook. A rule nobody can read fits, so that a guard with a mistake in it still guards.
     fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
         true
+    }
+
+    /// What a command does to files, for undo.
+    fn does(&self, _command: &str, _cwd: &Path) -> Does {
+        Does::Anything
     }
 
     /// Whether the company and the settings allow a mode at all. The error names who doesn't.

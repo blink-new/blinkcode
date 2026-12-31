@@ -93,7 +93,7 @@ impl Parser {
             if self.paste.is_none() && bytes.first().is_some_and(|byte| *byte >= 0x20 && *byte != 0x7f) {
                 let mut text = vec![b'\n'];
                 text.extend_from_slice(bytes);
-                out.push(paste(&text));
+                out.push(Report::Input(Input::Burst(clean(&text))));
                 self.since = now;
                 return out;
             }
@@ -110,6 +110,19 @@ impl Parser {
         self.bytes.extend_from_slice(bytes);
         self.run(&mut out);
         out
+    }
+
+    /// What came in and isn't handed over yet, as it came.
+    pub fn take_rest(&mut self) -> Vec<u8> {
+        let mut rest = Vec::new();
+        rest.extend(std::mem::take(&mut self.held_enter).then_some(b'\r'));
+        if let Some(text) = self.paste.take() {
+            rest.extend_from_slice(PASTE_START);
+            rest.extend(text);
+            rest.extend_from_slice(if std::mem::take(&mut self.paste_ended) { PASTE_END } else { b"" });
+        }
+        rest.append(&mut self.bytes);
+        rest
     }
 
     /// Something came in that isn't handed over yet.
@@ -240,7 +253,7 @@ impl Parser {
         let returns = burst.iter().rev().take_while(|byte| **byte == b'\r').count();
         let (body, ends_in_enter) = (&burst[..burst.len() - returns], returns > 0);
         if body.iter().any(is_break) {
-            out.push(paste(burst));
+            out.push(Report::Input(Input::Burst(clean(burst))));
             return;
         }
         let text = String::from_utf8_lossy(body);
@@ -681,8 +694,12 @@ fn mouse(button: u32, released: bool, col: u32, row: u32) -> Vec<Report> {
     vec![Report::Input(Input::Mouse(Mouse { kind, col: place(col), row: place(row) }))]
 }
 
-/// Text without control characters, with its line breaks as they are meant.
 fn paste(bytes: &[u8]) -> Report {
+    Report::Input(Input::Paste(clean(bytes)))
+}
+
+/// Text without control characters, with its line breaks as they are meant.
+fn clean(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let mut out = String::with_capacity(text.len());
     let mut letters = text.chars().peekable();
@@ -701,7 +718,7 @@ fn paste(bytes: &[u8]) -> Report {
             _ => out.push(letter),
         }
     }
-    Report::Input(Input::Paste(out))
+    out
 }
 
 fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
@@ -732,7 +749,7 @@ mod tests {
                     code: Code::Char(letter), ctrl: false, alt: false, ..
                 })) => letter.to_string(),
                 Report::Input(Input::Key(Key { code: Code::Enter, .. })) => "⏎".into(),
-                Report::Input(Input::Paste(text)) => format!("[{text}]"),
+                Report::Input(Input::Paste(text) | Input::Burst(text)) => format!("[{text}]"),
                 other => format!("{other:?}"),
             })
             .collect()
@@ -742,6 +759,19 @@ mod tests {
         match read(bytes).as_slice() {
             [Report::Input(Input::Key(key))] => *key,
             other => panic!("{bytes:?} gave {other:?}"),
+        }
+    }
+
+    /// Ctrl+_ as an old terminal writes it, and as one does that can tell keys apart.
+    #[test]
+    fn undo_in_the_prompt_is_heard_however_it_is_written() {
+        for bytes in [&b"\x1f"[..], b"\x1b[45:95;6u", b"\x1b[45;6u", b"\x1b[95;5u", b"\x1b[27;6;95~"] {
+            let mut composer = crate::composer::Composer::default();
+            composer.type_text("typed");
+            composer.key(one(bytes));
+            assert_eq!(composer.text(), "", "{:?}", String::from_utf8_lossy(bytes));
+            composer.key(one(b"\x1b[122;7u"));
+            assert_eq!(composer.text(), "typed", "ctrl+alt+z");
         }
     }
 
@@ -928,6 +958,7 @@ mod tests {
         assert_eq!(typed(&read(b"\x1b[49:33;2u\x1b[47;2u\x1b[97;2;65u")), "!/A");
         assert_eq!(typed(&read(b"\x1b[0;;229u\x1b[0;;104:105u")), "åhi");
         assert_eq!(read(b"\x1b[118;9u"), [Report::Input(Input::PasteKey)]);
+        assert_eq!([one(b"\x16"), one(b"\x1b[118;5u")], [ctrl('v'); 2]);
         assert_eq!(one(b"\x1b[1;9D").code, Code::Home);
         assert_eq!(one(b"\x1b[127;9u"), ctrl('u'));
         assert_eq!([one(b"\x7f").code, one(b"\x08").code], [Code::Backspace; 2]);

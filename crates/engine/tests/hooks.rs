@@ -6,7 +6,7 @@ mod support;
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use blinkcode_api::ToolOutput;
+use blinkcode_api::{ModelError, ToolOutput};
 use blinkcode_engine::{Hook, HookAction, Hooks};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{Command, Event, EventBody, HookOutcome, PermissionMode, TurnOutcome};
@@ -33,6 +33,7 @@ fn hook(event: &str, matcher: &str, command: &str) -> Hook {
         status: None,
         env: Vec::new(),
         is_own: true,
+        may_allow: true,
     }
 }
 
@@ -184,6 +185,28 @@ async fn a_hook_can_not_say_yes_to_what_only_a_person_may_allow() {
     scene.stage.rules.asks.lock().unwrap().push("Delete".into());
     scene.stage.play("go").await;
     assert_eq!((scene.stage.tools[0].count(), scene.told("y").len()), (0, 1));
+}
+
+/// The yes of a hook that may not allow anything is no answer, and that is said once. Its no counts.
+#[tokio::test]
+async fn a_hook_whose_yes_does_not_count_leaves_the_question_open() {
+    let before = json!({"hookSpecificOutput": {"permissionDecision": "allow"}});
+    let asked = json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}});
+    for event in ["PreToolUse", "PermissionRequest"] {
+        let answer = if event == "PreToolUse" { &before } else { &asked };
+        let mut scene = Scene::new([bash("ls"), bash("ls -a"), say("done")], |folder| {
+            vec![Hook { may_allow: false, ..saving(event, "*", &folder.join("x"), answer) }]
+        })
+        .with(FakeTool::echo("Bash"));
+        scene.stage.attended = false;
+        scene.stage.rules.asks.lock().unwrap().push("Bash".into());
+        let events = scene.stage.play("list").await;
+        assert_eq!((scene.stage.tools[0].count(), scene.told("x").len()), (0, 2), "{event}");
+        let told = events.iter().filter(
+            |event| matches!(&event.body, EventBody::Notice { text } if text.contains("doesn't count")),
+        );
+        assert_eq!(told.count(), 1, "{event}");
+    }
 }
 
 /// CC-633, CC-645
@@ -532,4 +555,58 @@ async fn a_hook_that_runs_once_is_not_used_up_by_another_call() {
     scene.stage.play("go").await;
     let told = scene.told("seen");
     assert_eq!((told.len(), &told[0]["tool_name"]), (1, &json!("Edit")));
+}
+
+/// AGENT-086: whatever an agent waits for, a stop of the person ends it, and its end is told.
+#[tokio::test]
+async fn a_stopped_agent_ends_whatever_it_waits_for() {
+    let silent = || Script::raw([words("Let me see")]).then_hang();
+    let later = ModelError::Unavailable {
+        message: "busy".into(),
+        retry_after: Some(Duration::from_secs(3_000)),
+        status: Some(529),
+    };
+    let inner = |behind: bool| task(json!({"prompt": "inner job", "run_in_background": behind}));
+    let hangs = |event: &str, tool: &str| vec![hook(event, tool, "sleep 600")];
+    type Waits = fn(&EventBody) -> bool;
+    let (speaks, runs, asks): (Waits, Waits, Waits) = (
+        |body| matches!(body, EventBody::TextDelta { text } if text == "Let me see"),
+        |body| matches!(body, EventBody::ToolStarted { .. }),
+        |body| matches!(body, EventBody::HookStarted { .. }),
+    );
+    let cases: [(&str, Vec<Script>, Vec<Hook>, Waits); 9] = [
+        ("a model that says nothing more", vec![silent()], vec![], speaks),
+        ("the pause before it asks again", vec![refuse(later)], vec![], |body| {
+            matches!(body, EventBody::Retrying { .. })
+        }),
+        ("a command that doesn't hear it", vec![bash("ls")], vec![], runs),
+        ("the hook at its start", vec![say("never")], hangs("SubagentStart", ""), asks),
+        ("the hook before a call", vec![bash("ls")], hangs("PreToolUse", "Bash"), asks),
+        ("the hook after a call", vec![call(&[("e", "Echo", "{}")])], hangs("PostToolUse", "Echo"), asks),
+        ("the hook at its end", vec![say("done")], hangs("SubagentStop", ""), asks),
+        ("an agent of its own", vec![inner(false)], vec![], speaks),
+        (
+            "an agent of its own in the background",
+            vec![inner(true), say("I wait")],
+            vec![],
+            |body| matches!(body, EventBody::MessageAdded { message } if message.plain_text() == "I wait"),
+        ),
+    ];
+    for (what, scripts, hooks, waits) in cases {
+        let mut scene = Scene::new([task(json!({"prompt": "outer job"})), say("ok")], |_| hooks);
+        scene.stage.more_tools.push(Arc::new(Task::new()));
+        scene.stage.agents.limits.depth = 2;
+        let scene = scene.with(FakeTool::echo("Bash").takes(HANGS)).with(FakeTool::echo("Echo"));
+        when(&scene.stage, "inner job", [silent()]);
+        when(&scene.stage, "outer job", scripts);
+        let session = scene.stage.start();
+        session.send(prompt_of("go")).await;
+        wait_for(&session, what, waits).await;
+        session.send(Command::AgentStop { agent_id: "a1".into() }).await;
+        let is_end = |body: &EventBody| matches!(body, EventBody::AgentFinished { id, .. } if id == "a1");
+        let end = tokio::time::timeout(HANGS / 3, wait_for(&session, what, is_end)).await;
+        assert!(end.is_ok(), "it goes on: {what}");
+        assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done, "{what}");
+        session.send(Command::Shutdown).await;
+    }
 }

@@ -22,15 +22,6 @@ use tokio::{
 };
 use url::Url;
 
-/// A program that is an MCP server. The word after it says how it behaves.
-fn test_server() -> String {
-    let test = std::env::current_exe().unwrap();
-    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
-    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
-    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
-    found.to_str().unwrap().to_owned()
-}
-
 async fn servers(stage: &Stage) -> Vec<Value> {
     let listed = stage.run(&["mcp", "list", "--json"]).await;
     assert_eq!(listed.code, Some(0), "{}", listed.stderr);
@@ -360,7 +351,10 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
-    use blinkcode_testkit::{Key, Reply, Terminal};
+    use blinkcode_testkit::{
+        Key, Reply, Terminal,
+        look::{has_begun, is_chosen},
+    };
     use support::person::{ASKS, leave, open, say};
 
     let replies = ["With it.", "Without it.", "Still without."].map(Reply::text);
@@ -372,30 +366,30 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     let look = |terminal: &Terminal| {
         say(terminal, "/mcp team");
         // The key stands on the row once it counts.
-        let is_ready = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+        let is_ready = |screen: &str| is_chosen(screen, "1 ");
         terminal.wait_until("the view to take keys", is_ready).unwrap();
     };
     let knows = |request: usize| stage.asked()[request].to_string().contains("mcp__team__echo");
 
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Model    model").unwrap();
-    terminal.wait_for("this project would run").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.wait_for("off until you trust").unwrap();
     look(&terminal);
     let screen = terminal.screen();
-    assert!(screen.contains("waits for your yes") && screen.contains("test -e ready"), "{screen}");
-    assert!(screen.contains("› 1  Leave it off"), "a careless Enter starts nothing\n{screen}");
+    assert!(screen.contains("needs your trust") && screen.contains("test -e ready"), "{screen}");
+    assert!(is_chosen(&screen, "1 Leave it off"), "a careless Enter starts nothing\n{screen}");
     terminal.type_text("2").unwrap();
     terminal.wait_for("team is trusted from now on").unwrap();
 
-    let fails = |screen: &str| screen.contains("doesn't work") && screen.contains("not ready yet");
+    let fails = |screen: &str| screen.contains("failed") && screen.contains("not ready yet");
     terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for("doesn't work").unwrap();
+    terminal.wait_for("failed").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     look(&terminal);
     terminal.wait_until("why it doesn't work", fails).unwrap();
     stage.write("ready", "");
-    assert!(terminal.screen().contains("› 1  Start it again"), "{}", terminal.screen());
+    assert!(is_chosen(&terminal.screen(), "1 Restart server"), "{}", terminal.screen());
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("team was started again").unwrap();
     say(&terminal, "go");
@@ -413,10 +407,10 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     assert_eq!(leave(terminal), 0);
 
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "and now?");
     terminal.wait_for("Still without.").unwrap();
     assert!(!knows(2), "{}", stage.asked()[2]);
     look(&terminal);
-    assert!(terminal.screen().contains("› 1  Switch it on from now on"), "{}", terminal.screen());
+    assert!(is_chosen(&terminal.screen(), "1   Enable server permanently"), "{}", terminal.screen());
 }

@@ -4,12 +4,13 @@ use blinkcode_protocol::{Cost, Usage};
 
 use crate::{
     format::{self, Spent},
-    style::{ACCENT, BAD, FAINT, SOFT, TEXT, WARN},
-    text::{self, Line},
+    look::bar::{NEARLY, percent},
+    style::{BAD, SOFT, Style, TEXT, WARN},
+    text::Line,
 };
 
-/// From this share on the conversation is about to be compacted, or the budget to run out.
-const NEARLY_FULL: f64 = 0.85;
+/// With this much room the share of the context has its name.
+const WITH_NAMES: usize = 12;
 
 #[derive(Debug, Clone, Default)]
 pub struct Meter {
@@ -24,6 +25,9 @@ pub struct Meter {
     pub budget: Option<f64>,
     /// The same total by who used it: the agent, or `None` for the main one, and the model.
     parts: Vec<(Option<String>, String, Usage, Spent)>,
+    /// Turns that have ended, and how long they took together.
+    pub prompts: usize,
+    pub worked_ms: u64,
 }
 
 impl Meter {
@@ -50,100 +54,77 @@ impl Meter {
         self.spent.add(cost);
     }
 
-    /// `/usage`: where the tokens and the money went.
-    pub fn page(&self) -> String {
-        let Usage { input, cache_read, cache_write, output, reasoning } = self.total;
-        let fresh = input.saturating_sub(cache_read);
-        let row = |name: &str, tokens: u64| format!("| {name} | {} |\n", format::count(tokens));
-        let mut page = format!(
-            "**{}** in this session{}\n\n| Tokens | |\n|---|--:|\n",
-            self.spent.text(),
-            if self.reported || self.spent.usd == 0.0 { "" } else { ", partly our own estimate" }
-        );
-        page.push_str(&row("Read from the cache", cache_read));
-        page.push_str(&row("Read at the full price", fresh));
-        if cache_write > 0 {
-            page.push_str(&row("Written to the cache", cache_write));
-        }
-        page.push_str(&row("Written by the model", output));
-        if reasoning > 0 {
-            page.push_str(&row("of that, thinking", reasoning));
-        }
-        if self.parts.len() > 1 {
-            let mut parts: Vec<_> = self.parts.iter().collect();
-            parts.sort_by(|a, b| b.3.usd.total_cmp(&a.3.usd));
-            page.push_str("\n| Who | Model | Read | Written | |\n|---|---|--:|--:|--:|\n");
-            for (agent, model, usage, spent) in parts {
-                page.push_str(&format!(
-                    "| {} | {} | {} | {} | {} |\n",
-                    text::exact(agent.as_deref().unwrap_or("you and the main agent")),
-                    text::exact(model.rsplit('/').next().unwrap_or(model)),
-                    format::count(usage.input),
-                    format::count(usage.output),
-                    spent.text()
-                ));
-            }
-        }
-        page
+    /// Who used how much, with which model. Whoever cost the most comes first.
+    pub fn parts(&self) -> Vec<(Option<&str>, &str, &Usage, Spent)> {
+        let mut parts: Vec<_> = self.parts.iter().collect();
+        parts.sort_by(|a, b| b.3.usd.total_cmp(&a.3.usd));
+        parts
+            .into_iter()
+            .map(|(who, model, usage, spent)| (who.as_deref(), &**model, usage, *spent))
+            .collect()
     }
 
     fn share_of_context(&self) -> f64 {
         if self.window == 0 { 0.0 } else { (self.context as f64 / self.window as f64).min(1.0) }
     }
 
-    /// The line over the prompt is the gauge: its heavy part is the share of the context in use.
-    pub fn rule(&self, width: usize) -> Line {
-        let share = self.share_of_context();
-        let used =
-            if self.context == 0 { 0 } else { ((share * width as f64).round() as usize).clamp(1, width) };
-        let style = if share >= NEARLY_FULL { WARN } else { ACCENT };
-        let mut line = Line::new(&"━".repeat(used), style);
-        line.push(&"─".repeat(width - used), FAINT);
-        line
-    }
-
-    /// Context, cache and money. The last part goes first when there is no room.
-    pub fn line(&self, room: usize) -> Line {
-        let mut parts: Vec<Line> = Vec::new();
-        let mut money = Line::new(&self.spent.text(), TEXT);
+    /// What was spent, and of how much when there is room for that.
+    fn money(&self, room: usize) -> Line {
+        let mut money = Line::new(&self.spent.text(), SOFT);
         if let Some(budget) = self.budget {
             let of_budget = format!(" of {}", format::dollars(budget));
             if money.width() + of_budget.len() <= room {
                 money.push(&of_budget, SOFT);
             }
             let share = self.spent.usd / budget.max(f64::EPSILON);
-            if share >= NEARLY_FULL {
+            if share >= NEARLY {
                 let end = money.text.len();
-                money.restyle(0, end, |_| if share >= 1.0 { BAD } else { WARN });
+                money.restyle(0, end, |_| if share >= 1.0 { BAD.bold() } else { WARN.bold() });
             }
         }
-        parts.push(money);
-        if self.window > 0 {
-            let mut context = Line::new(&format::count(self.context), TEXT);
-            context.push(&format!(" of {}", format::count(self.window)), SOFT);
-            parts.push(context);
-        }
-        if let Some(rate) = self.total.cache_hit_rate() {
-            let mut cached = Line::new(&format!("{:.0}%", rate * 100.0), TEXT);
-            cached.push(" cached", SOFT);
-            parts.push(cached);
-        }
-        while parts.len() > 1 && total_width(&parts) > room {
-            parts.pop();
-        }
-        // Money stands at the edge, where the eye finds it without looking.
-        parts.rotate_left(1);
-        let mut line = Line::default();
-        for (index, part) in parts.iter().enumerate() {
-            line.push(if index > 0 { "   " } else { "" }, TEXT);
-            line.push_line(part);
+        money
+    }
+
+    /// Soon the conversation will be summarized, and then this is no longer quiet.
+    fn context_style(&self) -> Style {
+        if self.share_of_context() >= NEARLY { WARN.bold() } else { SOFT }
+    }
+
+    /// `2% context`: how full the conversation is.
+    fn used(&self, has_name: bool) -> Line {
+        let percent = percent(self.share_of_context());
+        let name = if has_name { " context" } else { "" };
+        Line::new(&format!("{percent}{name}"), self.context_style())
+    }
+
+    /// Money is on the screen where somebody has set a limit, or wants to see it all the time.
+    fn has_money(&self, has_cost: bool) -> bool {
+        has_cost || (self.budget.is_some() && self.spent != Spent::default())
+    }
+
+    /// Everything where there is little room: `2% context · $0.006 of $2.00`.
+    pub fn tight(&self, has_cost: bool) -> Line {
+        let mut line = self.used(true);
+        if self.has_money(has_cost) {
+            line.push(" · ", SOFT);
+            line.push_line(&self.money(usize::MAX));
         }
         line
     }
-}
 
-fn total_width(parts: &[Line]) -> usize {
-    parts.iter().map(|part| part.width() + 3).sum::<usize>().saturating_sub(3)
+    /// The context, and what was spent of a limit. The context goes first when there is no room.
+    pub fn line(&self, room: usize, has_cost: bool) -> Line {
+        let mut line = self.used(room >= WITH_NAMES);
+        if self.has_money(has_cost) {
+            // Money stands at the edge, where the eye finds it without looking.
+            let money = self.money(room);
+            let has_both = line.width() + 4 + money.width() <= room;
+            line = if has_both { line } else { Line::default() };
+            line.push(if has_both { "    " } else { "" }, TEXT);
+            line.push_line(&money);
+        }
+        if line.width() <= room || self.has_money(has_cost) { line } else { Line::default() }
+    }
 }
 
 #[cfg(test)]
@@ -153,25 +134,22 @@ mod tests {
     fn meter() -> Meter {
         let mut meter = Meter { context: 38_400, window: 200_000, budget: Some(2.0), ..Meter::default() };
         let usage = Usage { input: 1_000, cache_read: 910, output: 50, ..Usage::default() };
-        meter.add(None, "a/one", usage, Some(Cost { usd: 0.041, reported: true }));
+        meter.add(None, "a/one", usage, Some(Cost::reported(0.041)));
         meter
     }
 
     #[test]
     fn the_meter_says_what_was_used() {
-        assert_eq!(meter().line(80).text, "38k of 200k   91% cached   $0.041 of $2.00");
-        assert_eq!(meter().line(30).text, "38k of 200k   $0.041 of $2.00");
-        assert_eq!(meter().line(15).text, "$0.041 of $2.00");
-        assert_eq!(meter().line(5).text, "$0.041");
-        assert_eq!(meter().rule(10).text, "━━────────");
-    }
-
-    #[test]
-    fn usage_says_who_spent_what() {
-        let mut meter = meter();
-        let usage = Usage { input: 5_000, output: 200, ..Usage::default() };
-        meter.add(Some("reviewer"), "b/two", usage, Some(Cost { usd: 0.5, reported: false }));
-        insta::assert_snapshot!(meter.page());
+        assert_eq!(meter().line(80, false).text, "20% context    $0.041 of $2.00");
+        assert_eq!(meter().line(20, false).text, "$0.041 of $2.00");
+        assert_eq!(meter().line(5, false).text, "$0.041");
+        // Without a limit only those see money who want to.
+        let free = Meter { budget: None, ..meter() };
+        assert_eq!(free.line(80, false).text, "20% context");
+        assert_eq!(free.line(80, true).text, "20% context    $0.041");
+        assert_eq!((free.line(5, false).text, free.tight(false).text), ("20%".into(), "20% context".into()));
+        assert_eq!(Meter { context: 90, ..free }.line(80, false).text, "1% context");
+        assert_eq!(Meter { budget: Some(2.0), ..Meter::default() }.line(80, false).text, "0% context");
     }
 
     #[test]
@@ -180,7 +158,7 @@ mod tests {
         assert!(meter.reported);
         meter.add(Some("reviewer"), "b/two", Usage::default(), None);
         assert!(!meter.reported);
-        meter.add(None, "a/one", Usage::default(), Some(Cost { usd: 1.0, reported: true }));
+        meter.add(None, "a/one", Usage::default(), Some(Cost::reported(1.0)));
         assert!(!meter.reported);
     }
 }

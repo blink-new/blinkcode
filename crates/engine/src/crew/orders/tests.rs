@@ -6,7 +6,7 @@ mod support;
 use std::{path::Path, time::Duration};
 
 use blinkcode_api::{FileChange, FileJournal, Tool, ToolError, ToolOutput};
-use blinkcode_protocol::{Event, PermissionMode, Role, RuleScope};
+use blinkcode_protocol::{Event, EventBody, PermissionMode, Role, RuleScope};
 use support::{FakeTool, Rules, Script, Stage, call, results, say, text_of};
 use tokio::sync::Notify;
 
@@ -380,6 +380,7 @@ async fn a_hook_can_stop_a_command_of_the_program() {
         status: None,
         env: Vec::new(),
         is_own: true,
+        may_allow: true,
     }];
     let folder = tempfile::tempdir().unwrap();
     stage.cwd = folder.path().to_owned();

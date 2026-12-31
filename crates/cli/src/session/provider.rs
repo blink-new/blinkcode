@@ -44,7 +44,7 @@ pub async fn connect(
     }
     // Before any command runs, also when this session needs none of these keys.
     if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
-        notes.add(trouble);
+        notes.set_up(trouble);
     }
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
@@ -78,11 +78,16 @@ pub async fn connect(
         }
     };
     if !chosen.passed_over.is_empty() {
-        notes.add(chosen.explain());
+        notes.set_up(chosen.explain());
     }
     config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
-    endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
+    let address = hosts.ai("").to_string().trim_end_matches('/').to_owned();
+    if address != endpoint.base_url {
+        // Whatever stands there may not unpack.
+        endpoint.dialect.gzip_up_to = None;
+        endpoint.base_url = address;
+    }
     endpoint.account = chosen.workspace_id;
     let origin = hosts.ai("").origin().ascii_serialization();
     let client = Client::new(endpoint, net.clone(), own_models::options(cli, config, "blink"));
@@ -135,7 +140,7 @@ async fn key_of(
         Err(error) => return Err(Failure { exit: Exit::SignIn, message: error.to_string() }),
     };
     if let Some(text) = &key.note {
-        notes.add(text.clone());
+        notes.set_up(text.clone());
     }
     Ok((Some(key.secret().clone()), key.source))
 }

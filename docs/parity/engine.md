@@ -14,7 +14,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0205 | The agent notices when it repeats itself | The same call with the same result three times changes what the model is told; nothing runs forever without a limit | core | ours |
 | F-0206 | Every turn ends with a receipt: which command proved the work, what nobody checked, what the reviewer said, files, tokens, dollars | When the model says "tests pass" without a command that did, the receipt shows it as not checked; with one it names the command and its exit code | core | AG-028 AG-044 |
 | F-0207 | After changes a reviewer who hasn't seen the work checks it once against the task | A planted mistake that passes the tests is named, and repaired before the receipt | core | AG-006 |
-| F-0208 | Our own instructions and tools stay under 4,000 tokens, and the first screen says what your own set-up adds to every call | The first request of an empty project is below the limit; with a large server the line names it and its tokens | core | ours |
+| F-0208 | Our own instructions and tools stay under 4,000 tokens, and `/context` says what your own set-up adds to every call | The first request of an empty project is below the limit; a home folder with 60 skills and long instructions starts without a word about it, and `/context` names them with their tokens | core | ours |
 | F-0209 | A task of 20 steps that edits and tests in the project needs no permission question with the settings we ship | A scripted task of that kind ends without one | core | ours |
 | F-0210 | Characters nobody can see are taken out of a prompt, and you are told | Text with hidden signs reaches the model without them, and a line says so | common | CC-166 |
 | F-0211 | The agent has a folder for its own temporary files | Writing there needs no question, and the folder is deleted together with the session | niche | CC-753 |
@@ -100,9 +100,9 @@ How to read this list: [parity.md](../parity.md).
 | F-0266 | A session in the background works in a copy, so that it doesn't disturb your files | Your folder is unchanged after its run | common | CC-560 CC-845 |
 | F-0267 | Start a plain command in the background and find it in the same list | Its output can be read there | niche | CC-065 CC-841 |
 | F-0268 | Sessions on this computer can send each other a message, which never counts as your yes | The text of one is in the next request of the other, marked with its sender | niche | CC-238 CC-362 CC-422 CC-860 CC-862 CC-1203 CC-1204 |
-| F-0269 | Give a goal with `/goal`: the agent goes on until it is proved, impossible, or the limit is reached | With one failing test it goes on; with a goal nobody can reach it stops and says why; it never passes the budget | common | CC-224 CC-859 CC-1179 CX-094 CX-136 OC-060 AG-057 |
-| F-0270 | Repeat a prompt every few minutes with `/loop`, or when the agent thinks it is time | `/loop 1m say hi` starts one turn each minute, and Esc ends it; without a time the agent names the next one | core | CC-223 CC-857 CC-1188 CX-095 |
-| F-0271 | Plan a prompt for a time or at fixed times in this session | A single one runs once and is gone; after a resume the others are still there | common | CC-286 CC-858 CC-1095 AG-055 |
+| F-0269 | Give a goal with `/goal`: the agent goes on until it is proved, impossible, or the limit is reached | With one failing test it goes on; with a goal nobody can reach it stops and says why; it never passes the budget; on the screen a row shows how far it is, and Esc lets it rest | common | CC-224 CC-859 CC-1179 CX-094 CX-136 OC-060 AG-057 |
+| F-0270 | Repeat a prompt every few minutes with `/loop`, or when the agent thinks it is time | `/loop 1m say hi` starts one turn each minute, and Esc ends it, on the screen too while it waits; without a time the agent names the next one | core | CC-223 CC-857 CC-1188 CX-095 |
+| F-0271 | Plan a prompt for a time or at fixed times in this session | A single one runs once and is gone; after a resume the others are still there; `/schedule` on the screen lists them and takes one away | common | CC-286 CC-858 CC-1095 AG-055 |
 | F-0272 | Run a prompt at fixed times without an open session, with rights you gave it once | A job of one minute runs twice in two minutes, and does nothing it wasn't allowed | niche | OC-080 AG-056 |
 
 ## Worktrees and Git

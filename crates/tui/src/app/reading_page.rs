@@ -1,0 +1,187 @@
+//! All of one call on a page: everything it printed or changed, with a search in it.
+
+use super::*;
+use crate::{
+    choices,
+    find::Find,
+    page::{Did, Sheet},
+    transcript::{Direction, State, Tool},
+};
+
+/// Cells for what is looked for. The keys make room for it.
+const LEAST_WORDS: usize = 12;
+
+/// The call that a page is about, and its rows for the width they were made for.
+#[derive(Debug)]
+pub struct Call {
+    /// Where it stands in the conversation. The id says whether it is still the same one there.
+    item: usize,
+    id: String,
+    rows: Vec<Line>,
+    made_for: Option<Made>,
+    pub find: Find,
+}
+
+/// What the rows were made of. With another width, or when more was printed, they are made anew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Made {
+    width: usize,
+    lines: usize,
+    bytes: usize,
+    is_running: bool,
+}
+
+impl Call {
+    fn lay(&mut self, tool: &Tool, width: usize) {
+        let (lines, bytes) = tool.size();
+        let is_running = matches!(tool.state, State::Running { .. });
+        let made = Some(Made { width, lines, bytes, is_running });
+        if self.made_for != made {
+            (self.made_for, self.rows) = (made, Vec::new());
+            tool.whole(width, &mut self.rows);
+            self.find.look(&self.rows);
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.made_for.is_some_and(|made| made.is_running)
+    }
+
+    /// They come back after the frame, so that nobody copies thousands of them for each one.
+    pub fn take_back(&mut self, rows: Vec<Line>) {
+        self.rows = rows;
+    }
+}
+
+impl App {
+    /// `ctrl+o`: all of the call that is cut short before one's eyes, or else of the newest with something more.
+    pub(super) fn read_more(&mut self) {
+        let seen: Vec<usize> = self.places.spots.iter().map(|spot| spot.item).collect();
+        match self.transcript.call_to_read(&seen) {
+            Some(item) => self.open_call(item, Find::default()),
+            None => self.start_reading(),
+        }
+    }
+
+    pub(super) fn open_call(&mut self, item: usize, find: Find) {
+        let Some(tool) = self.transcript.call(item) else { return };
+        let (title, id) = (tool.title(), tool.call_id.clone());
+        let is_running = matches!(tool.state, State::Running { .. });
+        let mut page = Page::new(
+            &title,
+            About::Call(Box::new(Call { item, id, rows: Vec::new(), made_for: None, find })),
+        );
+        // What is being printed is read at its end, and everything else from the beginning.
+        page.scroll = if is_running { usize::MAX } else { 0 };
+        // Two calls can have the same title.
+        self.page = None;
+        self.open_page(page);
+    }
+
+    /// The call on the page, as long as the conversation has it.
+    pub(super) fn call_on_page(&self) -> Option<(&Call, &Tool)> {
+        let About::Call(call) = &self.page.as_ref()?.about else { return None };
+        let tool = self.transcript.call(call.item).filter(|tool| tool.call_id == call.id)?;
+        Some((call, tool))
+    }
+
+    pub(super) fn call_sheet(&self, call: &mut Call, width: usize) -> Sheet {
+        let Some(tool) = self.transcript.call(call.item) else { return Sheet::default() };
+        call.lay(tool, width);
+        let beside = |to| self.transcript.call_beside(call.item, to).is_some();
+        Sheet {
+            rows: std::mem::take(&mut call.rows),
+            aside: tool.result.text.clone(),
+            beside: if beside(Direction::Up) || beside(Direction::Down) { "other calls" } else { "" },
+            keys: vec![('/', "search"), ('c', "copy")],
+            ..Sheet::default()
+        }
+    }
+
+    pub(super) fn call_does(&mut self, did: Did) {
+        let Some(Page { about: About::Call(call), .. }) = &mut self.page else { return };
+        match did {
+            Did::Key('/', _) => call.find.begin(),
+            Did::Key('c', _) => {
+                let item = call.item;
+                self.copy_item(item);
+            }
+            Did::Beside(to) => {
+                let (from, words) = (call.item, call.find.query.full_text());
+                if let Some(item) = self.transcript.call_beside(from, to) {
+                    self.open_call(item, Find::with(&words));
+                }
+            }
+            Did::Choice(_) | Did::Key(..) => {}
+        }
+    }
+
+    /// The keys of a search, and the one that opened the page. Says whether it was one of them.
+    pub(super) fn call_key(&mut self, key: Key) -> bool {
+        let Some(page) = &mut self.page else { return false };
+        let About::Call(call) = &mut page.about else { return false };
+        let is_plain = !(key.ctrl || key.alt);
+        match key.code {
+            Code::Char('o') if key.ctrl => {
+                self.page = None;
+                return true;
+            }
+            Code::Escape => return call.find.leave(),
+            Code::Enter if call.find.is_typing => call.find.is_typing = false,
+            Code::Up | Code::Down | Code::PageUp | Code::PageDown => return false,
+            _ if call.find.is_typing => {
+                call.find.query.key(key);
+                call.find.look(&call.rows);
+                call.find.start_at(page.scroll);
+            }
+            Code::Enter | Code::Char('n') if is_plain && call.find.is_on() => call.find.step(1),
+            Code::Char('N') if is_plain && call.find.is_on() => call.find.step(-1),
+            _ => return false,
+        }
+        if let Some(row) = call.find.row() {
+            page.show(row);
+        }
+        true
+    }
+
+    /// A paste while somebody writes what to look for. Says whether it went there.
+    pub(super) fn paste_in_search(&mut self, text: &str) -> bool {
+        let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty()) else { return false };
+        let About::Call(call) = &mut page.about else { return false };
+        if !call.find.is_typing {
+            return false;
+        }
+        call.find.query.type_text(text.trim().lines().next().unwrap_or_default());
+        call.find.look(&call.rows);
+        call.find.start_at(page.scroll);
+        if let Some(row) = call.find.row() {
+            page.show(row);
+        }
+        true
+    }
+
+    /// The row at the foot of the page while something is looked for.
+    pub(super) fn draw_find(&self, screen: &mut Screen, place: &Place, row: usize, find: &mut Find) {
+        let mut foot = Line::new(&find.count(), SOFT);
+        let has_places = foot.text.contains(" of ") && !find.is_typing;
+        let keys: &[(&str, &str)] = if has_places {
+            &[("n", "next"), ("N", "back"), ("esc", "close search")]
+        } else {
+            &[("esc", "close search")]
+        };
+        let keys = choices::keys_of(keys, place.width.saturating_sub(foot.width() + 4 + LEAST_WORDS));
+        if !foot.is_empty() && !keys.is_empty() {
+            foot.push("    ", TEXT);
+        }
+        foot.push_line(&keys);
+        let from = place.right.saturating_sub(foot.width());
+        let end = screen.put(place.left, row, from, "/", ACCENT.bold());
+        let rows = find.query.rows(from.saturating_sub(end + 2).max(1));
+        let (col, at) = find.query.place(&rows);
+        screen.put_line(end, row, from, &rows[at].line);
+        screen.put_line(from, row, place.right, &foot);
+        if find.is_typing {
+            screen.cursor = Some(((end + col).min(screen.cols() - 1), row));
+        }
+    }
+}

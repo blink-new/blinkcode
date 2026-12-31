@@ -1,0 +1,18 @@
+### Added
+
+- `/fork` goes on in a copy of the session, and `/rename` gives the session a name.
+
+### Changed
+
+- `/undo` has one row for all files that Git ignores. They go back like the others.
+- The list of earlier sessions says when they were used and how many prompts they have, and no amounts of money. The session you are in isn't in it.
+
+### Fixed
+
+- A word that begins with `u` is only a word. Before, the first letter could open the list for undo.
+- `/resume` with words that fit no session says so in one line, and the session you are in stays open. `blinkcode -c` in a folder without sessions says it and opens nothing.
+- After `/resume` the conversation is what you see: what the start has to say stands above it, and a prompt that was undone long ago isn't back in the line.
+- A session with nothing but your own `!` commands is kept, under the name of the first one.
+- Undo never watches, counts or offers Blink Code's own files, wherever its folders lie.
+- After going back, the last line says how full the conversation is now.
+- After `/redo` there is no note any more that files were undone.

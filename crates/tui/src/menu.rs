@@ -2,12 +2,16 @@
 //! after `/`, earlier prompts after Ctrl+R.
 
 use crate::{
-    style::{ACCENT, SOFT, TEXT},
+    fuzzy::{self, Nearness},
+    look::signs::GAP,
+    style::{SOFT, TEXT},
     text::{self, Line},
 };
 
-/// No list is higher.
+/// No list shows more items at once.
 const HEIGHT: usize = 8;
+/// With the row that says how many more there are.
+pub const MOST_ROWS: usize = HEIGHT + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -32,6 +36,8 @@ pub struct Item {
     pub detail: String,
     /// More has to follow it, so choosing it doesn't send anything yet.
     pub wants_more: bool,
+    /// The label together with another name that it is found by.
+    pub also: Option<String>,
 }
 
 #[derive(Debug)]
@@ -47,20 +53,40 @@ pub struct Menu {
     /// The newest question that was asked for this list.
     pub asked: u64,
     pub is_searching: bool,
-    /// Stays the same while the list is open, so that nothing jumps while it changes.
-    height: usize,
-    /// More items are on their way. The row that says so stays, empty, when they are there.
-    grows: Option<bool>,
+    /// More items are on their way.
+    grows: bool,
+    /// What an empty list says, where that is more than that nothing fits.
+    pub nothing: Option<&'static str>,
 }
 
 impl Item {
     pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { label: label.into(), value: None, detail: detail.into(), wants_more: false }
+        Self { label: label.into(), value: None, detail: detail.into(), wants_more: false, also: None }
     }
 
     /// Choosing it doesn't send anything yet.
     pub fn that_wants_more(self, wants_more: bool) -> Self {
         Self { wants_more, ..self }
+    }
+
+    /// It is found by this name, too.
+    pub fn that_is(self, other: &str) -> Self {
+        let also = (!other.is_empty() && other != self.label).then(|| format!("{} {other}", self.label));
+        Self { also, ..self }
+    }
+
+    /// Of a command, without its slash.
+    pub fn sought_name(&self) -> &str {
+        self.label.trim_start_matches('/')
+    }
+
+    /// The person may mean this one with what they typed. Else its letters only happen to be there.
+    pub fn is_meant(&self, query: &str) -> bool {
+        fuzzy::nearness(query, self.sought_name()).is_some_and(|near| near > Nearness::Scattered)
+    }
+
+    pub fn sought(&self) -> &str {
+        self.also.as_deref().unwrap_or(&self.label).trim_start_matches('/')
     }
 }
 
@@ -75,14 +101,18 @@ impl Menu {
             has_moved: false,
             asked: 0,
             is_searching: false,
-            height: HEIGHT,
-            grows: None,
+            grows: false,
+            nothing: None,
         }
     }
 
-    /// There are never more items than this.
-    pub fn holds(&mut self, most: usize) {
-        self.height = most.clamp(1, HEIGHT);
+    /// What it is, for a list that has the whole prompt to itself.
+    pub fn title(&self) -> Option<&'static str> {
+        match self.kind {
+            Kind::History => Some("History"),
+            Kind::Turn => Some("Go back to before a prompt"),
+            _ => None,
+        }
     }
 
     /// How many fit what was typed.
@@ -91,7 +121,7 @@ impl Menu {
     }
 
     pub fn grows(&mut self, more_come: bool) {
-        self.grows = (more_come || self.grows.is_some()).then_some(more_come);
+        self.grows = more_come;
     }
 
     pub fn has_moved(&self) -> bool {
@@ -113,6 +143,14 @@ impl Menu {
         };
     }
 
+    /// A list further, and no further than its end.
+    pub fn page(&mut self, down: bool) {
+        self.has_moved = true;
+        let last = self.items.len().saturating_sub(1);
+        self.selected =
+            if down { (self.selected + HEIGHT).min(last) } else { self.selected.saturating_sub(HEIGHT) };
+    }
+
     /// New results. A mark that was moved stays on its item, wherever that is now.
     pub fn show(&mut self, items: Vec<Item>, is_new_query: bool) {
         let marked = self.marked().filter(|_| self.has_moved && !is_new_query).map(|item| item.label.clone());
@@ -123,11 +161,11 @@ impl Menu {
         self.is_searching = false;
     }
 
-    /// Always the same number of rows, and which one is marked.
+    /// As many rows as there is something to say, and which one is marked.
     pub fn rows(&self, width: usize) -> (Vec<Line>, Option<usize>) {
-        let first = (self.selected + 1).saturating_sub(self.height);
+        let first = (self.selected + 1).saturating_sub(HEIGHT);
         let mut rows: Vec<Line> = Vec::new();
-        let shown = self.items.iter().enumerate().skip(first).take(self.height);
+        let shown = self.items.iter().enumerate().skip(first).take(HEIGHT);
         let widest =
             shown.clone().map(|(_, item)| text::width(&item.label)).max().unwrap_or(0).min(width / 2);
         for (index, item) in shown {
@@ -149,6 +187,7 @@ impl Menu {
         if rows.is_empty() {
             let what = match (self.is_searching, self.kind) {
                 (true, _) => "Looking …",
+                _ if self.nothing.is_some() => self.nothing.unwrap_or_default(),
                 (false, Kind::File) => "No file fits",
                 (false, Kind::Command) => "No command fits. It would be sent as a message",
                 (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
@@ -159,12 +198,18 @@ impl Menu {
             };
             rows.push(Line::new(what, SOFT));
         }
-        rows.resize(self.height, Line::default());
-        let more = |more_come| if more_come { "The models of your account are still coming" } else { "" };
-        rows.extend(self.grows.map(|more_come| Line::new(more(more_come), SOFT)));
+        rows.extend((self.grows || self.items.len() > HEIGHT).then(|| self.foot(first)));
         let mark = (!self.items.is_empty()).then(|| self.selected - first);
         (rows, mark)
     }
-}
 
-pub const MARK: (&str, crate::style::Style) = ("›", ACCENT);
+    /// `12 more ↓`, counted from the first one that is shown.
+    fn foot(&self, first: usize) -> Line {
+        let below = self.items.len().saturating_sub(first + HEIGHT);
+        let mut parts = Vec::new();
+        parts.extend((first > 0).then(|| format!("{first} more ↑")));
+        parts.extend((below > 0).then(|| format!("{below} more ↓")));
+        parts.extend(self.grows.then(|| "Loading models for your account".to_owned()));
+        Line::new(&parts.join(GAP), SOFT)
+    }
+}

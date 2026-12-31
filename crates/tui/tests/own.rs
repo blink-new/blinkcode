@@ -5,6 +5,7 @@
 mod support;
 
 use blinkcode_protocol::Command;
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Effect, Input, Key};
 use serde_json::json;
 use support::Person;
@@ -44,9 +45,9 @@ fn ends(person: &mut Person, id: &str, how: &str, code: Option<i32>, output: &st
 #[test]
 fn only_a_sign_in_an_empty_prompt_makes_it_one() {
     let mut person = Person::new();
-    assert!(typed(&mut person, "wow!").contains("› wow!"));
+    assert!(typed(&mut person, "wow!").marks("wow!"));
     person.press(ctrl('u'));
-    assert!(typed(&mut person, "!ls").contains("! ls"));
+    assert!(typed(&mut person, "!ls").contains("!   ls"));
     person.press(Code::Enter);
     assert_eq!(started(&mut person), [("own1".into(), "ls".into())]);
     // The next one is a prompt again.
@@ -61,22 +62,22 @@ fn a_command_stays_one_wherever_the_draft_goes() {
     let mut person = Person::new();
     typed(&mut person, "!make");
     person.press(ctrl('s'));
-    assert!(typed(&mut person, "a prompt").contains("› a prompt"));
+    assert!(typed(&mut person, "a prompt").marks("a prompt"));
     person.press(ctrl('s'));
     person.press(ctrl('s'));
-    assert!(person.screen().contains("› a prompt"));
+    assert!(person.screen().marks("a prompt"));
     person.press(ctrl('u'));
     person.press(Code::Backspace);
     person.press(ctrl('s'));
     let screen = person.screen();
-    assert!(screen.contains("! make"), "{screen}");
+    assert!(screen.contains("!   make"), "{screen}");
     person.press(ctrl('c'));
     person.press(ctrl('y'));
-    assert!(person.screen().contains("! make"), "cleared and brought back");
+    assert!(person.screen().contains("!   make"), "cleared and brought back");
     // A command of the program in between.
     person.press(ctrl('p'));
     person.press(Code::Escape);
-    assert!(person.screen().contains("! make"));
+    assert!(person.screen().contains("!   make"));
     person.press(Code::Enter);
     assert_eq!(started(&mut person).len(), 1);
 }
@@ -87,14 +88,14 @@ fn a_paste_is_text_and_never_hides_what_will_run() {
     // Into the command line, visibly, and nothing more: only Enter runs it.
     person.app.input(Input::Paste("!rm -rf x\nrm -rf y\n".into()));
     let screen = person.screen();
-    assert!(screen.contains("! rm -rf x") && screen.contains("rm -rf y"), "{screen}");
+    assert!(screen.contains("!   rm -rf x") && screen.contains("rm -rf y"), "{screen}");
     assert!(started(&mut person).is_empty());
     person.press(Code::Enter);
     assert_eq!(started(&mut person)[0].1, "rm -rf x\nrm -rf y");
     // In the middle of a prompt it is a letter like any other.
     typed(&mut person, "look at ");
     person.app.input(Input::Paste("!important".into()));
-    assert!(person.screen().contains("› look at !important"));
+    assert!(person.screen().marks("look at !important"));
     person.press(ctrl('u'));
     typed(&mut person, "!");
     let long: Vec<String> = (0..12).map(|n| format!("echo {n}")).collect();
@@ -112,7 +113,7 @@ fn nothing_in_a_command_is_hidden() {
     let mut person = Person::new();
     person.app.input(Input::Paste("!echo safe\u{200b}\u{202e}; rm x".into()));
     person.press(Code::Enter);
-    assert!(person.screen().contains("can't be seen"), "{}", person.screen());
+    assert!(person.screen().contains("Removed hidden characters"), "{}", person.screen());
     assert!(started(&mut person).is_empty());
     person.press(Code::Enter);
     assert_eq!(started(&mut person)[0].1, "echo safe; rm x");
@@ -131,11 +132,11 @@ fn a_prompt_that_comes_back_is_no_part_of_a_command() {
     let part = json!({"type": "text", "text": "delete the old tests"});
     person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]]}));
     let screen = person.screen();
-    assert!(screen.contains("! git status") && screen.contains("is put aside"), "{screen}");
+    assert!(screen.contains("!   git status") && screen.contains("Saved the unsent message"), "{screen}");
     person.press(Code::Enter);
     assert_eq!(started(&mut person)[0].1, "git status");
     person.press(ctrl('s'));
-    assert!(person.screen().contains("› delete the old tests"), "{}", person.screen());
+    assert!(person.screen().marks("delete the old tests"), "{}", person.screen());
 }
 
 /// A command runs where the last one of the agent went, so that is said before Enter.
@@ -159,7 +160,7 @@ fn enter_inside_a_burst_runs_nothing() {
     for code in [Code::Char('!'), Code::Char('l'), Code::Char('s'), Code::Enter] {
         person.app.input(Input::Key(Key { burst: true, ..Key::new(code) }));
     }
-    assert!(started(&mut person).is_empty() && person.screen().contains("! ls"), "{}", person.screen());
+    assert!(started(&mut person).is_empty() && person.screen().contains("!   ls"), "{}", person.screen());
     person.press(Code::Enter);
     assert_eq!(started(&mut person).len(), 1);
 }
@@ -170,8 +171,8 @@ fn its_output_stands_open_and_says_how_it_ended() {
     runs(&mut person, "own1", "make test");
     person.sees(None, json!({"type": "tool_output_delta", "call_id": "own1", "text": "one\ntwo\n"}));
     let screen = person.screen();
-    assert!(screen.contains("Running make test") && screen.contains("two"), "{screen}");
-    assert!(screen.contains("ctrl+b to the background") && screen.contains("esc to stop"), "{screen}");
+    assert!(screen.contains("Running     make test") && screen.contains("two"), "{screen}");
+    assert!(screen.contains("ctrl+b background") && screen.contains("esc stop"), "{screen}");
     ends(&mut person, "own1", "ended", Some(2), "one\ntwo\n[exit code 2]");
     let screen = person.screen();
     assert!(screen.contains("exit 2  1.2s") && screen.contains("two"), "{screen}");
@@ -191,13 +192,13 @@ fn esc_stops_what_the_screen_says() {
     let mut person = Person::with_agents(0);
     runs(&mut person, "own1", "sleep 9");
     runs(&mut person, "own2", "sleep 10");
-    assert!(person.screen().contains("Running sleep 10"));
+    assert!(person.screen().contains("Running     sleep 10"));
     person.app.take_commands();
     person.press(Code::Escape);
     assert!(matches!(&person.app.take_commands()[..], [Command::Stop { id }] if id == "own2"));
-    assert!(person.screen().contains("Stopping sleep 10"));
+    assert!(person.screen().contains("Stopping    sleep 10"));
     ends(&mut person, "own2", "stopped", None, "");
-    assert!(person.screen().contains("Running sleep 9"));
+    assert!(person.screen().contains("Running     sleep 9"));
     person.press(ctrl('c'));
     assert!(matches!(&person.app.take_commands()[..], [Command::Stop { id }] if id == "own1"));
     ends(&mut person, "own1", "stopped", None, "");
@@ -224,7 +225,7 @@ fn ctrl_b_leaves_the_newest_thing_to_itself_and_is_a_cursor_key_otherwise() {
     typed(&mut person, "ab");
     person.press(ctrl('b'));
     typed(&mut person, "X");
-    assert!(person.screen().contains("› aXb"));
+    assert!(person.screen().marks("aXb"));
     person.sees(
         None,
         json!({"type": "tool_started", "title": "sleep 5", "access": {"kind": "execute", "command": "sleep 5", "cwd": "/"},
@@ -288,7 +289,7 @@ fn tab_shows_what_fits_and_enter_only_takes_it() {
     let screen = person.screen();
     assert!(screen.contains("store/") && !screen.contains("git stash list"), "{screen}");
     person.press(Code::Enter);
-    assert!(person.screen().contains("! git store/"), "{}", person.screen());
+    assert!(person.screen().contains("!   git store/"), "{}", person.screen());
     assert!(started(&mut person).is_empty(), "taken, and not run");
 
     // An answer that comes after more was typed is about something else.
@@ -296,7 +297,7 @@ fn tab_shows_what_fits_and_enter_only_takes_it() {
     let (at, _) = asked(&mut person);
     typed(&mut person, "x");
     person.app.found_paths(at, vec!["store/a".into()]);
-    assert!(person.screen().contains("! git store/x"));
+    assert!(person.screen().contains("!   git store/x"));
 }
 
 /// It is the main conversation that runs them, and an agent doesn't get one as a message.
@@ -306,7 +307,7 @@ fn in_the_view_of_an_agent_it_says_where_to_go() {
     person.press(ctrl('t'));
     person.press(Code::Enter);
     let screen = typed(&mut person, "!");
-    assert!(screen.contains("run in the main conversation"), "{screen}");
+    assert!(screen.contains("Run commands in the main conversation"), "{screen}");
 }
 
 #[test]
@@ -314,8 +315,44 @@ fn a_program_for_a_whole_terminal_needs_a_second_enter() {
     let mut person = Person::new();
     typed(&mut person, "!less log");
     person.press(Code::Enter);
-    assert!(person.screen().contains("less needs a terminal to itself"));
+    assert!(person.screen().contains("less needs an interactive terminal"));
     assert!(started(&mut person).is_empty());
     person.press(Code::Enter);
     assert_eq!(started(&mut person).len(), 1);
+}
+
+/// What a command printed is there to be read: under the command of the person at every width, and under that of
+/// the agent where the window is narrow. In a wide one the agent's column stays free.
+#[test]
+fn what_was_printed_begins_where_the_command_does() {
+    for (cols, agents_too) in [(80, true), (99, true), (100, false), (130, false)] {
+        let mut person = Person::with_agents(0);
+        person.size = (cols, 30);
+        let call = json!({"id": "c1", "name": "Bash", "arguments": "{\"command\":\"make\"}"});
+        let access = json!({"kind": "execute", "command": "make", "cwd": "/"});
+        person.sees(None, json!({"type": "tool_started", "title": "make", "access": access, "call": call}));
+        let printed = json!([{"type": "text", "text": "no such target"}]);
+        let result = json!({"call_id": "c1", "content": printed, "is_error": true});
+        person.sees(
+            None,
+            json!({"type": "tool_finished", "call_id": "c1", "result": result, "duration_ms": 5}),
+        );
+        runs(&mut person, "own1", "git log");
+        person.sees(
+            None,
+            json!({"type": "tool_output_delta", "call_id": "own1", "text": "fcf95e5 Fixed it\n"}),
+        );
+        let live = person.screen();
+        ends(&mut person, "own1", "ended", Some(0), "fcf95e5 Fixed it\n");
+        let done = person.screen();
+        let at = |screen: &str, words: &str| {
+            screen.lines().find_map(|row| Some(row[..row.find(words)?].chars().count())).unwrap_or(usize::MAX)
+        };
+        for screen in [&live, &done] {
+            assert_eq!(at(screen, "fcf95e5"), at(screen, "git log"), "{cols}: {screen}");
+        }
+        let begins = at(&done, "no such target");
+        assert_eq!(begins == at(&done, "Run "), agents_too, "{cols}: {done}");
+        assert_eq!(begins == at(&done, "make"), !agents_too, "{cols}: {done}");
+    }
 }

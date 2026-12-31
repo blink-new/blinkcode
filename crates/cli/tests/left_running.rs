@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{calls::*, person::*, *};
 
@@ -211,4 +211,57 @@ async fn a_command_in_the_background_ends_with_the_screen() {
     let last = stage.read("beats");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(stage.read("beats"), last, "it goes on without us");
+}
+
+/// The program is killed while a command runs in the background. The next one says so to the person, and to the
+/// model, which else would wait for it. Whoever only looks and leaves uses nothing up.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_kill_both_hear_what_is_gone() {
+    let stage = Stage::new([]).await;
+    let server = json!({"command": "touch up; exec sleep 600", "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", server)]));
+    stage.model.push(Reply::text("It is up."));
+    let mode = ["--permission-mode", "acceptEdits"];
+    let mut terminal = open(&stage, &mode, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "Start it");
+    terminal.wait_for("It is up.").unwrap();
+    let process = terminal.process_id().unwrap().to_string();
+    assert!(Command::new("kill").args(["-9", &process]).status().unwrap().success());
+    terminal.wait_for_exit().unwrap();
+    drop(terminal);
+
+    let again = [&["--continue"], &mode[..]].concat();
+    for _ in 0..2 {
+        let terminal = open(&stage, &again, &[]);
+        terminal.wait_for("These background commands ended with the program: shell_1").unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
+    stage.model.push(Reply::text("Then I start it again."));
+    let ended = stage.run(&["-p", "Is it up?", "--continue"]).await;
+    assert!(ended.stderr.contains("shell_1 (`touch up; exec sleep 600`)"), "{}", ended.stderr);
+    let sent = stage.asked().last().unwrap()["messages"].to_string();
+    assert!(sent.contains("they ended with it: shell_1") && sent.contains("Is it up?"), "{sent}");
+
+    // It is said once.
+    stage.model.push(Reply::text("Yes."));
+    let ended = stage.run(&["-p", "And now?", "--continue"]).await;
+    assert!(!ended.stderr.contains("shell_1"), "{}", ended.stderr);
+    let sent = stage.asked().last().unwrap()["messages"].to_string();
+    assert_eq!(sent.matches("they ended with it: shell_1").count(), 1, "{sent}");
+}
+
+/// What a run left running on purpose isn't called gone. But nobody watches it any more.
+#[tokio::test]
+async fn what_was_left_running_is_not_called_gone() {
+    let stage = Stage::new([]).await;
+    // As a shell would leave it: the command is over, and what it started goes on.
+    let (result, _) = play(&stage, &[("Bash", json!({"command": "sleep 600 & echo up"}))]).await;
+    let id = result["session_id"].as_str().unwrap();
+    stage.model.push(Reply::text("It may be."));
+    let ended = stage.run(&["-p", "Does it run?", "--resume", id]).await;
+    end(&result["left_running"][0]);
+    assert!(!ended.stderr.contains("ended with the program"), "{}", ended.stderr);
+    let sent = stage.asked().last().unwrap()["messages"].to_string();
+    assert!(sent.contains("may still run, but nobody watches them any more: shell_1"), "{sent}");
 }

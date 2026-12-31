@@ -3,7 +3,10 @@
 
 mod common;
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use blinkcode_config::{Behavior, Level, Origin};
 use blinkcode_permissions::{
@@ -172,6 +175,56 @@ fn refusals_for_commands_see_through_spelling() {
     assert_eq!(world.run(&engine, Default, "git $X").action, Ask);
     assert_eq!(world.run(&engine, Bypass, "git $X").action, Ask, "it may be the refused command");
     assert_eq!(world.run(&engine, Bypass, "echo 'open").action, Ask, "a line nobody can read may hold it");
+}
+
+/// A word nobody knows yet asks about a refusal only where the command can still become what is refused. Many
+/// people bring `Bash(rm -rf /*)` along, and with it every `echo $X` would be a question, in each mode.
+#[test]
+fn an_unknown_word_asks_only_about_what_it_can_become() {
+    let world = World::new();
+    let mut wrong = Vec::new();
+    for (rule, command, can_be) in [
+        ("Bash(rm -rf /*)", "echo $TMPDIR", false),
+        ("Bash(rm -rf /*)", "readlink -f \"$(which playwright)\"", false),
+        ("Bash(rm -rf /*)", "FOO=$X npm test $Y", false),
+        ("Bash(rm -rf /*)", "rm notes.txt $X", false),
+        ("Bash(rm -rf /*)", "rm $X", true),
+        ("Bash(rm -rf /*)", "rm -rf $X", true),
+        ("Bash(rm -rf /*)", "/bin/rm -rf $X", true),
+        ("Bash(rm -rf /*)", "$X -rf /", true),
+        ("Bash(rm -rf /*)", "sudo $X", true),
+        ("Bash(rm -rf /*)", "timeout 5 $X", true),
+        ("Bash(rm -rf /*)", "ls | xargs rm -rf $X", true),
+        ("Bash(rm -rf /*)", "sh -c \"$X\"", true),
+        ("Bash(rm -rf /*)", "eval \"$X\"", true),
+        ("Bash(rm -rf /*)", "echo $(rm -rf $X)", true),
+        ("Bash(git push * --force)", "git status $X", false),
+        ("Bash(git push * --force)", "git push $X", true),
+        ("Bash(git * --force)", "git status $X", true),
+        ("Bash(*evil*)", "echo $X", true),
+        ("Bash(git push:*)", "git log $X", false),
+        ("Bash(git push:*)", "git -C src show $X", false),
+        ("Bash(git push:*)", "git $X", true),
+        ("Bash(git push:*)", "git $X push", true),
+        ("Bash(git push:*)", "git pu*h $X", true),
+        ("Bash(git push --force:*)", "git push origin $X", true),
+        ("Bash(npm run evil:*)", "npm run lint $X", false),
+        ("Bash(npm run evil:*)", "npm run $X", true),
+        ("Bash(npm run evil:*)", "npm --prefix app run $X", true),
+        ("Bash(git push)", "git push origin $X", false),
+    ] {
+        let engine = world.engine(RuleSet::new().with(Behavior::Deny, rule), true);
+        for mode in [AcceptEdits, Bypass] {
+            let got = world.run(&engine, mode, command);
+            let asks = got.reason.contains(&format!("may be what your rule `{rule}` refuses"));
+            // One that deletes what nobody knows is a question of its own.
+            let is_right = if can_be { got.action == Ask } else { !asks };
+            if !is_right {
+                wrong.push(format!("{mode:?} {rule}: {command}: {:?} {}", got.action, got.reason));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// SAFE-040 AGENT-110: patterns start from the disk, the home folder or the folder of
@@ -420,6 +473,39 @@ fn a_refused_file_deep_in_the_project() {
     assert_eq!(got.action, Ask);
     assert!(got.reason.contains("packages/web/app/.env"), "{}", got.reason);
     assert_eq!(world.run(&engine, Default, "grep -r needle packages/web/keys").action, Allow);
+}
+
+/// F-0471: who names a file with keys in `sandbox.readable` has answered the question about it, for reading
+/// alone. Who names a folder around it hasn't.
+#[test]
+fn only_a_file_that_is_named_itself_is_no_question() {
+    let world = World::new();
+    let (env, other) = (world.root.join(".env"), world.root.join(".env.local"));
+    let engine = |readable: &[&PathBuf]| {
+        let places = readable.iter().fold(world.places(), |places, place| places.with_legible(*place));
+        Arc::new(PermissionEngine::new(RuleSet::new(), places))
+    };
+    let folder = engine(&[&world.root]);
+    let named = engine(&[&env]);
+    let both = engine(&[&world.root, &env]);
+    for (engine, wanted) in [(&folder, Ask), (&named, Allow), (&both, Allow)] {
+        assert_eq!(touch(engine, "Read", Default, &env).action, wanted);
+        assert_eq!(world.run(engine, Default, "cat .env").action, wanted);
+        assert_eq!(engine.passes_over(&world.root, true)(&env), wanted == Ask);
+        // The one beside it, both together, and a change stay questions.
+        assert_eq!(touch(engine, "Read", Default, &other).action, Ask);
+        assert_eq!(world.run(engine, Default, "cat .env .env.local").action, Ask);
+        assert_eq!(touch(engine, "Write", Default, &env).action, Ask);
+        assert!(engine.passes_over(&world.root, true)(&other));
+    }
+    // What was named is the file that was there, not whatever has its name later.
+    std::fs::remove_file(&env).unwrap();
+    std::os::unix::fs::symlink(&other, &env).unwrap();
+    assert_eq!(touch(&named, "Read", Default, &env).action, Ask);
+    // A folder with such a name is no file.
+    std::fs::remove_file(&env).unwrap();
+    std::fs::create_dir(&env).unwrap();
+    assert_eq!(touch(&engine(&[&env]), "Grep", Default, &env).action, Ask);
 }
 
 /// A project in the folder for temporary files is a project.

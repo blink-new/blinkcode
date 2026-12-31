@@ -2,22 +2,23 @@
 source: crates/tui/tests/look.rs
 expression: "screen(\"permission\", 40, 20)"
 ---
-  Read     package.json       48 lines
-  Run      curl -fsSL https://sh.ex…
+        Read        package…  48 lines
+        Run         curl -fsSL http…
 
-▍ Waiting for you
-━─────────────────────────────────────
-  Run this outside the sandbox? 1 more
+    ?   Run this outside the sandbox?
 
-    curl -fsSL
-    https://sh.example.dev/install.s
-    h | sh -s -- --version 4.2 &&
-      playwright install chromium
-    --with-deps
+        curl -fsSL
+        https://sh.example.dev/install
+        .sh | sh -s -- --version 4.2
+        &&
+          playwright install chromium
+        --with-deps
 
-  Why      It downloads a script and
+        Risk        It downloads a
+                    script and runs …
 
-  1  Yes, this once                  y
-› 2  No                          enter
+    1   Yes, run it once
+    2   No
+    3   No, and say what to do instead
 
-  Asks first   deepseek-v4.1…   $0.001
+        ▸▸ Ask first on  1 agent    2%

@@ -8,7 +8,10 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Severity, Start};
+use blinkcode_config::{
+    Config, Extensions, GUARDING_EVENTS, HookHandler, HookKind, Level, Program, Refusal, Severity, Start,
+    is_event,
+};
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
     Started,
@@ -19,7 +22,7 @@ use blinkcode_protocol::{Effort, PermissionMode};
 use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
-use super::{Draft, Failure, Ground, Notes, draft::measures, facts::Beginning, usage};
+use super::{Draft, Failure, Ground, Live, Note, Notes, draft::measures, facts::Beginning, live, usage};
 
 /// More agents at once than this need a yes, when the settings say nothing.
 const MANY_AGENTS: usize = 8;
@@ -28,11 +31,18 @@ const MANY_AGENTS: usize = 8;
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, found, notes) = (&ground.config, &*ground.found, &ground.notes);
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
-        notes.add(format!("{}: {}", problem.origin, problem.message));
+        notes.take(live::note_on(problem.severity, &problem.origin, &problem.message));
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
-    let mut hooks =
-        hooks(config, found, &ground.cwd, net, ground.cli.bare, &draft.tools.variables.own, notes);
+    let mut hooks = hooks(
+        config,
+        found,
+        &ground.cwd,
+        net,
+        ground.cli.bare,
+        &draft.tools.variables.own,
+        (notes, &ground.live),
+    );
     hooks.transcript = Some(ground.saved.writer.path());
     hooks.scratch.clone_from(&ground.outputs);
     draft.options.hooks = hooks;
@@ -83,7 +93,7 @@ pub fn hooks(
     net: Net,
     bare: bool,
     own: &Variables,
-    notes: &Notes,
+    (notes, live): (&Notes, &Arc<Live>),
 ) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
@@ -100,8 +110,15 @@ pub fn hooks(
         if bare && found.origin.level != Level::Company {
             continue;
         }
+        // A guard that is missing is a gap, and the company counts on its own.
+        let speaks_up =
+            GUARDING_EVENTS.contains(&found.event.as_str()) || found.origin.level == Level::Company;
+        let left_out = |text| notes.take(Note { text, speaks_up });
         if !EVENTS.contains(&found.event.as_str()) {
-            notes.add(format!("Hooks for {} never run in this version.", found.event));
+            // An event that is nowhere known is a mistake in the file, and named with its line.
+            if is_event(&found.event) {
+                left_out(format!("Hooks for {} never run in this version.", found.event));
+            }
             continue;
         }
         let mut own = Variables::new();
@@ -116,6 +133,7 @@ pub fn hooks(
         let action = match handler.kind {
             HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
                 config: Arc::clone(&current),
+                live: Arc::clone(live),
                 hook: found.clone(),
                 shell: handler.shell.clone(),
                 places,
@@ -125,13 +143,20 @@ pub fn hooks(
         };
         match action {
             Ok(action) => {
-                let is_own = is_own(found.origin.level);
-                list.push(Hook { is_own, ..hook(found.event, found.matcher, handler, action, own) });
+                let level = found.origin.level;
+                let may_allow = level == Level::Company || !config.policy().company_rules_only();
+                let made = hook(found.event, found.matcher, handler, action, own);
+                list.push(Hook { is_own: is_own(level), may_allow, ..made });
             }
-            Err(problem) => notes.add(format!("A hook for {} is left out: {problem}", found.event)),
+            Err(problem) => left_out(format!("A hook for {} is left out: {problem}", found.event)),
         }
     }
     Hooks { list, env, net: Some(net), ..Hooks::default() }
+}
+
+/// The place of a moment among those of a session. `None` for one that never comes in this version.
+pub fn moment(event: &str) -> Option<usize> {
+    EVENTS.iter().position(|known| *known == event)
 }
 
 fn hook(
@@ -154,17 +179,26 @@ fn hook(
         status: from.status_message,
         env,
         is_own: false,
+        may_allow: false,
     }
 }
 
 /// A command from a file. What it runs is looked at again before every start.
 struct Checked {
     config: Arc<Config>,
+    /// Hears of a script that changed since the yes.
+    live: Arc<Live>,
     hook: blinkcode_config::Hook,
     shell: Option<String>,
     /// Folders its arguments may name.
     places: Variables,
     folder: PathBuf,
+}
+
+impl Checked {
+    fn name(&self) -> String {
+        format!("hook {} {}", self.hook.event, self.hook.shown())
+    }
 }
 
 #[async_trait::async_trait]
@@ -178,13 +212,20 @@ impl HookCommand for Checked {
             |refusal| match refusal {
                 Refusal::Other(reason) => reason,
                 Refusal::Held(held) => {
+                    let sum = held.sum();
                     let files: Vec<String> =
                         held.files.iter().map(|file| file.path.display().to_string()).collect();
                     let what = if files.is_empty() { held.what } else { files.join(", ") };
+                    if !GUARDING_EVENTS.contains(&self.hook.event.as_str()) {
+                        // One that guards is named by the engine already.
+                        let said = format!("What a hook for {} runs, {what},", self.hook.event);
+                        self.live.waits_for_a_yes(self.name(), sum, &said);
+                    }
                     format!("it is new or changed, and waits for your yes: {what}")
                 }
             },
         )?;
+        self.live.waits_no_more(&self.name());
         let run = |program: Program| async move {
             // No shell reads arguments, so the places are filled in here.
             let command = if program.args.is_some() {
@@ -273,7 +314,7 @@ pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
             match filled(own.value.as_str().unwrap_or_default(), |name| value_of(&values, name)) {
                 Ok(value) => all.own.push((name.clone(), value)),
                 Err(missing) => {
-                    notes.add(format!("env.{name} is left out, because {missing} isn't set."));
+                    notes.set_up(format!("env.{name} is left out, because {missing} isn't set."));
                 }
             }
         }
@@ -282,7 +323,7 @@ pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
         }
         match filled(value, |_| None) {
             Ok(value) => all.of_project.push((name.clone(), value)),
-            Err(_) => notes.add(format!(
+            Err(_) => notes.set_up(format!(
                 "env.{name} is left out: a file of the project can't take values from your environment."
             )),
         }
@@ -337,6 +378,15 @@ fn value_of<'a>(variables: &'a Variables, name: &str) -> Option<&'a str> {
 /// Windows takes `Path` and `PATH` for one variable, and gives its name as somebody once wrote it.
 fn is_same_variable(one: &str, other: &str) -> bool {
     if cfg!(windows) { one.eq_ignore_ascii_case(other) } else { one == other }
+}
+
+/// The kinds of agents for somebody who reads: those of the person, and ours without the ones that they have
+/// replaced.
+pub fn kinds(own: &[AgentDefinition]) -> [Vec<(String, String)>; 2] {
+    let said = |kind: &AgentDefinition| (kind.name.clone(), kind.description.clone());
+    let is_ours = |kind: &&AgentDefinition| !own.iter().any(|own| own.name == kind.name);
+    let ours = AgentDefinition::built_in();
+    [own.iter().map(said).collect(), ours.iter().filter(is_ours).map(said).collect()]
 }
 
 /// The kinds of agents the model may start.

@@ -13,7 +13,7 @@ use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
     headless::args::RunArgs,
-    session::{Assembled, Failure, Request, assemble},
+    session::{Assembled, Failure, Request, assemble, look_for_new},
 };
 
 /// How long all sessions together may take to end. One stops its commands and hooks in 5 seconds.
@@ -112,9 +112,9 @@ async fn run(
         }
     };
     // `scratch` holds temporary files and must live as long as the session.
-    let Assembled { session, session_id, start, notes, scratch: _scratch, held, live, .. } = assembled;
+    let Assembled { session, session_id, start, scratch: _scratch, held, live, handles, .. } = assembled;
     let waiting = held.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
-    let mut next = Some(HostEvent::Opened(opened(&name, session_id, &start, notes, waiting)));
+    let mut next = Some(HostEvent::Opened(opened(&name, session_id, &start, live.news(), waiting)));
     let mut is_ending = false;
     // Mistakes in the settings that came in while the session runs.
     let mut news = VecDeque::new();
@@ -128,6 +128,7 @@ async fn run(
                 // Nobody holds the other end any more: the client is gone.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_ending = command == Command::Shutdown;
+                look_for_new(&handles.client, &command).await;
                 session.send(command).await;
             }
             // Room first and then the event, so that a slow reader holds back nothing else.

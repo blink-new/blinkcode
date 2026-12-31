@@ -24,8 +24,10 @@ use tracing::{
 use crate::{headless::args::RunArgs, out};
 
 /// What `--debug` can name. A line with any other target, such as one of a library, is not
-/// written: nobody here has looked at what is in it.
-const PARTS: [&str; 4] = ["start", "engine", "hooks", "model"];
+/// written: nobody here has looked at what is in it. The one of [`REACHED`] is looked at.
+const PARTS: [&str; 5] = ["start", "engine", "hooks", "model", "net"];
+/// Where the library says that it reached a server, which it alone knows. Encryption comes after that.
+const REACHED: (&str, &str) = ("hyper_util::client::legacy::connect::http", "connected to ");
 
 /// `model,hooks` names the only parts to write down, `!hooks` leaves one out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,15 +125,22 @@ struct DebugLog {
 
 impl Subscriber for DebugLog {
     fn enabled(&self, about: &Metadata<'_>) -> bool {
-        about.is_event() && self.wanted.contains(&about.target())
+        let part = if about.target() == REACHED.0 { "net" } else { about.target() };
+        about.is_event() && self.wanted.contains(&part)
     }
 
     fn event(&self, event: &tracing::Event<'_>) {
         let seconds = self.begin.elapsed().as_secs_f64();
-        let mut line = Line(format!("{seconds:9.3} {:<7}", event.metadata().target()));
-        event.record(&mut line);
+        let target = event.metadata().target();
+        let mut said = Line(String::new());
+        event.record(&mut said);
+        let is_of_library = target == REACHED.0;
+        if is_of_library && !said.0.trim_start().starts_with(REACHED.1) {
+            return;
+        }
+        let line = format!("{seconds:9.3} {:<7}{}", if is_of_library { "net" } else { target }, said.0);
         // One line for each event, whatever is in it.
-        let line = self.masker.mask(&line.0);
+        let line = self.masker.mask(&line);
         let line =
             OF_THE_SESSION.get().map_or_else(|| line.clone(), |more| more.mask(&line).into_owned().into());
         let text = line.replace(['\n', '\r'], " ") + "\n";
@@ -215,7 +224,7 @@ mod tests {
         let chosen = |text: &str| wanted(text).map(|wanted| wanted.0);
         assert_eq!(chosen("all"), Ok(PARTS.to_vec()));
         assert_eq!(chosen("model, Hooks"), Ok(vec!["hooks", "model"]));
-        assert_eq!(chosen("!hooks"), Ok(vec!["start", "engine", "model"]));
+        assert_eq!(chosen("!hooks"), Ok(vec!["start", "engine", "model", "net"]));
         assert_eq!(chosen("hooks,!hooks"), Ok(vec![]));
         assert!(chosen("modle").is_err_and(|why| why.contains("model")));
     }

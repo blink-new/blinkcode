@@ -13,6 +13,7 @@ use blinkcode_protocol::PermissionMode;
 use blinkcode_tools::{Formatters, Helper, lsp::Servers};
 
 use super::{
+    Note,
     extensions::is_own,
     trial::{SecondLook, Trial},
 };
@@ -317,18 +318,21 @@ fn is_below(path: &Path, places: &[PathBuf]) -> bool {
     places.iter().any(|place| path.starts_with(place) || known.starts_with(real(place)))
 }
 
-/// Settings that only open something, and don't. The person must not count on them.
-pub fn without_effect(config: &Config) -> Vec<String> {
+/// Settings that do nothing. Who wants to close something with one must hear that it stays open.
+/// One that only opens something can wait.
+pub fn without_effect(config: &Config) -> Vec<Note> {
     let mut told = Vec::new();
-    if config.settings().sandbox.network.local.is_some() {
-        told.push("sandbox.network.local has no effect in this version.".to_owned());
+    let mut tell = |text: String, speaks_up| told.push(Note { text, speaks_up });
+    config.idle_settings().into_iter().for_each(|idle| tell(idle.says(), idle.is_relied_on));
+    if let Some(is_open) = config.settings().sandbox.network.local {
+        tell("sandbox.network.local has no effect in this version.".to_owned(), !is_open);
     }
     for name in ["readable", "network.unixSockets", "network.allowedDomains"] {
         let of_project = places_of(config, name, |level| !is_own(level), &|text| text.into());
         if !of_project.is_empty() {
-            told.push(format!(
-                "sandbox.{name} counts only in your own settings, not in a file of the project."
-            ));
+            let text =
+                format!("sandbox.{name} counts only in your own settings, not in a file of the project.");
+            tell(text, false);
         }
     }
     told

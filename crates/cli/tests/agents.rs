@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_testkit::{Key, Reply};
+use blinkcode_testkit::{Key, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::*;
 use tokio::sync::Barrier;
@@ -463,12 +463,12 @@ async fn agents_at_work_end_with_the_session_and_the_person_hears_it() {
     stage.model.push(start(&tasks));
     stage.model.push(Reply::text("They count."));
     let mut terminal = person::open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     person::say(&terminal, "count them");
     terminal.wait_for("They count.").unwrap();
     stage.until_asked(5).await;
     // While a turn runs, the same keys stop it.
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
@@ -546,6 +546,41 @@ async fn an_agent_that_goes_on_has_the_rights_of_today() {
     stage.run(&resume).await;
     let refused = last_text(&stage.asked().pop().unwrap());
     assert!(refused.contains("Agent a1 was of the kind maker, which is gone."), "{refused}");
+}
+
+/// Two agents take their time. What the person writes meanwhile reaches the model before either is done, and
+/// both reports come later.
+#[tokio::test]
+async fn the_person_is_heard_while_agents_work() {
+    let stage = Stage::new([]).await;
+    let gate = Arc::new(Barrier::new(3));
+    stage.model.push(start(&[
+        task("c1", json!({"prompt": "Look for apples."})),
+        task("c2", json!({"prompt": "Look for pears."})),
+    ]));
+    stage.model.answer_to("Look for apples.", Reply::text("Red ones.").waits_at(&gate));
+    stage.model.answer_to("Look for pears.", Reply::text("Green ones.").waits_at(&gate));
+    stage.model.answer_to("What time is it?", Reply::text("Noon."));
+    let mut child = stage
+        .command(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    stage.until_asked(3).await;
+    let words = json!({"type": "prompt", "parts": [{"type": "text", "text": "What time is it?"}]});
+    talk.say(&words.to_string()).await;
+    // Both agents still wait for their model here.
+    stage.until_asked(4).await;
+    assert_eq!(last_text(&stage.asked()[3]), "What time is it?");
+    stage.model.answer_to("Red ones.", Reply::text("Apples are red."));
+    stage.model.answer_to("Green ones.", Reply::text("And pears are green."));
+    gate.wait().await;
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+    let all: String = stage.asked().iter().map(last_text).collect();
+    assert!(all.contains("Red ones.") && all.contains("Green ones."), "{all}");
 }
 
 /// AGENT-134: the folder in which an agent works is deleted by another one. Its next command doesn't
@@ -648,4 +683,47 @@ async fn an_agent_that_changes_its_folder_moves_nobody_else() {
     let asked = stage.asked();
     let at = |request: usize| last_text(&asked[request]).trim().to_owned();
     assert_eq!((at(3), at(5), at(7)), (format!("{here}/sub"), here.clone(), here));
+}
+
+/// The conversation was summarised. The model still knows which agent is done and can be asked, and what runs
+/// in the background, so it asks that one and starts no new one.
+#[cfg(unix)]
+#[tokio::test]
+async fn after_a_summary_the_model_knows_whom_it_can_ask() {
+    let stage = Stage::new([]).await;
+    stage.model.push(start(&[task("c1", json!({"prompt": "Look for apples.", "subagent_type": "explore"}))]));
+    stage.model.push(Reply::text("Red ones."));
+    let server = json!({"command": "exec sleep 600", "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("c2", "Bash", server)]));
+    stage.model.push(Reply::text("Both are there."));
+    let mut child = stage
+        .command(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
+        .args(["--permission-mode", "bypass"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("Find apples and start the server")).await;
+    let first = talk.until("agent_started").await["id"].as_str().unwrap().to_owned();
+    talk.until("result").await;
+    stage.model.push(Reply::text("The apples are red."));
+    talk.say(r#"{"type":"compact"}"#).await;
+    talk.until("compacted").await;
+    stage.model.push(start(&[task("c3", json!({"prompt": "What do they cost?", "resume": first}))]));
+    stage.model.push(Reply::text("Two dollars."));
+    stage.model.push(Reply::text("Two dollars each."));
+    talk.say(&said("And their price?")).await;
+    let again = talk.until("agent_started").await;
+    assert_eq!(again["id"].as_str(), Some(first.as_str()), "the same one");
+    assert_eq!(talk.until("result").await["result"], "Two dollars each.");
+    // A run would wait for the server.
+    child.kill().await.unwrap();
+
+    let asked = stage.asked();
+    let record = asked.iter().find(|request| last_text(request).contains("And their price?")).unwrap();
+    let record = record["messages"].to_string();
+    assert!(record.contains(&format!("- {first} (explore): Look for apples.")), "{record}");
+    assert!(record.contains("Still running in the background:") && record.contains("shell_1"), "{record}");
+    let of_agent = asked.iter().find(|request| last_text(request).contains("What do they cost?")).unwrap();
+    assert!(of_agent["messages"].to_string().contains("Red ones."), "it remembers its work");
 }

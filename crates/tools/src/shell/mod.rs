@@ -16,7 +16,7 @@ use std::{
 
 use blinkcode_api::{CommandRequest, Confinement, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{Access, Masker, ToolSpec};
-use output::Output;
+use output::{Gap, Output};
 use regex::Regex;
 use running::{BY_THE_MODEL, Phase, Running, STOPPED_WITHIN, Start, Wake, WayOut};
 pub use running::{Background, LeftRunning, Shells};
@@ -389,13 +389,13 @@ impl Bash {
             return Ok(finished(running, code, "", &context.confinement, false));
         }
         running.take_fresh();
-        let said = running.text();
+        let (said, gap) = running.text();
         let file =
             running.file().map(|file| format!(" All output goes to {}.", file.display())).unwrap_or_default();
         let id = &running.id;
         let alone = alone(&context.confinement);
         let note = format!("[{id} runs in the background. You are told when it ends{on}{alone}.{file}]");
-        Ok(output(join(&said, &note), None, running))
+        Ok(output(join(&said, &note), gap, None, running))
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
@@ -438,7 +438,8 @@ impl Bash {
              stops it."
         };
         let note = format!("[{why} as {id}. {then}]", id = running.id);
-        output(join(&running.text(), &note), None, running)
+        let (said, gap) = running.text();
+        output(join(&said, &note), gap, None, running)
     }
 
     /// Follow the shell to where it ended, and say so.
@@ -477,7 +478,7 @@ fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) 
 async fn interrupted(running: &Running) -> ToolError {
     running.stop("interrupted");
     running.all_ended().await;
-    let said = running.text();
+    let (said, _) = running.text();
     let said = if said.trim().is_empty() {
         "It had printed nothing.".to_owned()
     } else {
@@ -493,14 +494,14 @@ fn finished(
     confinement: &Confinement,
     may_run_again: bool,
 ) -> ToolOutput {
-    let said = running.text();
+    let (said, gap) = running.text();
     let missed = running.missed();
     // Whoever can run it again says what was refused, together with what came of it.
     let told = lines(&missed.told(!may_run_again, code != 0));
     let mut notes = format!("{notes}{told}");
     if code == 0 {
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
-        return output(join(said, &notes), Some(code), running);
+        return output(join(said, &notes), gap, Some(code), running);
     }
     notes.push_str(&format!("[exit code {code}{}]", meaning(code)));
     // What a program prints counts only for one that doesn't know of our proxy.
@@ -521,7 +522,7 @@ fn finished(
     }
     let refused_hosts = if may_run_again { missed.hosts } else { Vec::new() };
     let is_error = failed(running, code);
-    ToolOutput { is_error, refused_hosts, ..output(join(&said, &notes), Some(code), running) }
+    ToolOutput { is_error, refused_hosts, ..output(join(&said, &notes), gap, Some(code), running) }
 }
 
 /// Why nobody answered on this computer, when it can be that a server of the agent runs all the same. The
@@ -551,18 +552,23 @@ fn failed(running: &Running, code: i32) -> bool {
 }
 
 /// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
-fn output(mut text: String, code: Option<i32>, running: &Running) -> ToolOutput {
+fn output(mut text: String, gap: Option<Gap>, code: Option<i32>, running: &Running) -> ToolOutput {
     if !running.lost.is_empty() {
         let names = running.lost.join(", ");
         let note = format!("[not set outside the sandbox, because a file of the project sets it: {names}]");
         text = join(&text, &note);
     }
-    let display = json!({
+    // The screen shows the end, and says how much there is before it.
+    let mut display = json!({
         "kind": "command",
         "shell_id": running.id,
         "exit_code": code,
         "file": running.file(),
     });
+    if let Some(gap) = gap {
+        let after = text[gap.end..].trim_end().lines().count();
+        display["left_out"] = json!({"lines": gap.lines, "after": after});
+    }
     ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(text) }
 }
 
@@ -777,10 +783,12 @@ impl Tool for BashOutput {
         for line in fresh.lines().filter(|line| filter.as_ref().is_none_or(|filter| filter.is_match(line))) {
             shown.line(line);
         }
-        let mut text = shown.text();
+        let (mut text, mut gap) = shown.text();
         shown.flush();
         if cut {
-            text.insert_str(0, "[older output is only in the file]\n");
+            const OLDER: &str = "[older output is only in the file]\n";
+            text.insert_str(0, OLDER);
+            gap.iter_mut().for_each(|gap| gap.end += OLDER.len());
         }
         let (_, open_line) = running.quiet();
         text.push_str(&open_line);
@@ -800,7 +808,7 @@ impl Tool for BashOutput {
             Phase::Ended(code) if !running.was_stopped() => Some(code),
             _ => None,
         };
-        Ok(output(join(&text, &state), code, &running))
+        Ok(output(join(&text, &state), gap, code, &running))
     }
 }
 

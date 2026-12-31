@@ -455,6 +455,32 @@ impl PermissionEngine {
         sums::of(line, cwd, &self.places)
     }
 
+    /// Whether a line only reads, as far as the table of commands knows, and it knows every word of it. What
+    /// can't be read may do anything.
+    pub fn only_reads(&self, line: &str, cwd: &Path) -> bool {
+        let is_harmless = |part: &Judged| {
+            part.effect == Effect::Harmless
+                && part.destroys.is_none()
+                && !part.files.iter().any(|file| file.writes)
+        };
+        self.judged(line, cwd).is_ok_and(|judged| !judged.is_empty() && judged.iter().all(is_harmless))
+    }
+
+    /// Whether a part of the line can destroy a lot, such as `rm -rf`.
+    pub fn destroys(&self, line: &str, cwd: &Path) -> bool {
+        self.judged(line, cwd).is_ok_and(|judged| judged.iter().any(|part| part.destroys.is_some()))
+    }
+
+    fn judged(&self, line: &str, cwd: &Path) -> Result<Vec<Judged>, Unreadable> {
+        match self.shell {
+            Shell::Posix => ShellParser
+                .parse(line, &paths::real(cwd), &self.places)
+                .map(|facts| judge(&facts, &self.places)),
+            Shell::PowerShell => windows::powershell(line, cwd, &self.places),
+            Shell::Cmd => windows::cmd(line, cwd, &self.places),
+        }
+    }
+
     /// Permissions that don't count in the mode `auto`, because they let anything run.
     pub fn too_broad_for_auto(&self) -> Vec<&Rule> {
         self.rules.iter().filter(|ready| ready.broad).map(|ready| &ready.rule).collect()
@@ -507,7 +533,9 @@ impl PermissionEngine {
         move |path| {
             let spot = || Spot::from_both(path.to_path_buf(), path.to_path_buf());
             let is_shut = has_private && engine.places.is_private_to_read(path)
-                || shows_text && path.file_name().is_some_and(|name| paths::is_secret(Path::new(name)));
+                || shows_text
+                    && path.file_name().is_some_and(|name| paths::is_secret(Path::new(name)))
+                    && !engine.places.is_opened_itself(path);
             refuses && engine.refusal(&spot(), false).is_some()
                 || is_shut && engine.view(None).file_rule(Behavior::Allow, &spot(), false, true).is_none()
         }
@@ -975,7 +1003,9 @@ impl<'e> View<'e> {
         if file.names {
             return None;
         }
-        self.any_spot(file, |spot| (spot.both().any(paths::is_secret) && named(spot).is_none()).then_some(()))
+        let is_opened =
+            |spot: &Spot| self.engine.places.is_opened_itself(&spot.real) || named(spot).is_some();
+        self.any_spot(file, |spot| (spot.both().any(paths::is_secret) && !is_opened(spot)).then_some(()))
             .map(|()| {
                 Finding::new(
                     Answer::Ask,
@@ -1195,14 +1225,7 @@ impl<'e> View<'e> {
         if let Some(finding) = for_tool.as_ref().filter(|finding| finding.level == Answer::Deny) {
             return evaluation(finding.clone(), None, None);
         }
-        let judged = match self.engine.shell {
-            Shell::Posix => ShellParser
-                .parse(line, &paths::real(cwd), &self.engine.places)
-                .map(|facts| judge(&facts, &self.engine.places)),
-            Shell::PowerShell => windows::powershell(line, cwd, &self.engine.places),
-            Shell::Cmd => windows::cmd(line, cwd, &self.engine.places),
-        };
-        let judged = match judged {
+        let judged = match self.engine.judged(line, cwd) {
             Ok(judged) => judged,
             Err(why) => return self.unreadable(call, line, leaves, asked_for, &why),
         };

@@ -2,11 +2,11 @@
 
 use std::{path::Path, pin::Pin, sync::Arc};
 
-use blinkcode_protocol::{Access, EventBody, TurnOutcome};
+use blinkcode_protocol::{Access, TurnOutcome};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::{Crew, Order};
+use super::{Crew, Order, Report};
 use crate::{
     PermissionCheck,
     hooks::Moment,
@@ -82,18 +82,23 @@ impl AgentHost {
     }
 
     fn working(self: &Arc<Self>, id: &str) -> Working {
-        let stop = lock(&self.shared.crew.members).get(id).map(|member| member.stop.clone());
+        let stop = lock(&self.shared.crew.members).get_mut(id).map(|member| {
+            member.owes_report = true;
+            member.stop.clone()
+        });
         let mut hold =
             Hold { host: Arc::clone(self), id: id.to_owned(), stop: stop.unwrap_or_default(), begun: false };
         Box::pin(async move {
             hold.begun = true;
             let (host, id) = (&hold.host, &hold.id);
-            let report = host.run_member(id, None).await;
-            let summary = match &report.error {
-                Some(error) => error.chars().take(super::SUMMARY).collect(),
-                None => report.words.chars().take(super::SUMMARY).collect(),
-            };
-            host.emit(EventBody::AgentFinished { id: id.clone(), ok: report.ok(), summary, cut_off: false });
+            // A task of its own: its end is told also when nobody waits for the work any more.
+            let (teller, name) = (Arc::clone(host), id.clone());
+            let work = tokio::spawn(async move {
+                let report = teller.run_member(&name, None).await;
+                teller.tell_finished(&name, &report);
+                report
+            });
+            let report = work.await.unwrap_or_else(|error| Report::failed(error.to_string()));
             let cost_usd =
                 lock(&host.shared.crew.members).get(id).map_or(0.0, |member| member.host.purses.spent().usd);
             Done {
@@ -126,12 +131,11 @@ struct Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         self.stop.cancel();
-        let crew = &self.host.shared.crew;
         if !self.begun {
-            if let Some(member) = lock(&crew.members).get_mut(&self.id) {
+            if let Some(member) = lock(&self.host.shared.crew.members).get_mut(&self.id) {
                 member.busy = false;
             }
-            crew.rested.notify_waiters();
+            self.host.tell_end(&self.id, TurnOutcome::Interrupted, "It was stopped before it began.");
         }
     }
 }

@@ -7,24 +7,27 @@ mod support;
 
 use std::time::Duration;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{Marks as _, has_begun, is_idle},
+};
 use serde_json::json;
 use support::{person::*, *};
 
 fn begin(stage: &Stage) -> Terminal {
     let terminal = open(stage, ASKS, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal
 }
 
 /// Turn the prompt into a command line, and write a command. It isn't run yet.
 fn write(terminal: &Terminal, command: &str) {
     terminal.type_text("!").unwrap();
-    terminal.wait_for("A command of your own, outside the sandbox").unwrap();
+    terminal.wait_for("Run a command outside the sandbox").unwrap();
     terminal.type_text(command).unwrap();
     // A long one goes over several rows.
     let start: String = command.chars().take(40).collect();
-    terminal.wait_for(&format!("! {start}")).unwrap();
+    wait_for_words(terminal, &start);
 }
 
 fn run(terminal: &Terminal, command: &str) {
@@ -46,7 +49,7 @@ async fn a_command_of_the_person_runs_and_the_agent_knows() {
     terminal.resize(40, 200).unwrap();
     run(&terminal, &command);
     terminal.wait_until("its first line", |screen| screen.lines().any(|row| row.trim() == "early")).unwrap();
-    terminal.wait_for("esc to stop").unwrap();
+    terminal.wait_for("esc stop").unwrap();
     std::fs::write(&go, "").unwrap();
     terminal.wait_for("it is 42").unwrap();
     terminal.wait_for("exit 3").unwrap();
@@ -78,6 +81,48 @@ async fn a_command_of_the_person_finds_the_tools_of_the_project() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Its middle is only in a file. What isn't shown is counted all the same, now and when the session goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_long_output_says_how_much_there_is() {
+    let stage = Stage::new([]).await;
+    let terminal = begin(&stage);
+    run(&terminal, "seq 1 20000");
+    let screen = terminal.wait_for("19984 more lines").unwrap();
+    assert!(screen.contains("19985") && !screen.contains("19984\n"), "{screen}");
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("esc back").unwrap();
+    // To the end, and up again to where the middle is missing.
+    terminal.type_text("/left out").unwrap();
+    let file = |screen: &str| screen.contains("The whole output is in");
+    terminal.wait_until("the place of the middle, with the file", file).unwrap();
+    drop(terminal);
+    let terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("19984 more lines").unwrap();
+}
+
+/// A session with nothing but a command is a session: the way out names it, `--continue` opens it, and
+/// `/resume` has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_begins_with_the_first_command() {
+    let stage = Stage::new([]).await;
+    let terminal = begin(&stage);
+    run(&terminal, "echo $((40 + 2)) apples");
+    terminal.wait_for("42 apples").unwrap();
+    terminal.wait_until("nothing to stop", |screen| !screen.contains("esc stop")).unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("To go on: blinkcode --resume").unwrap();
+
+    let terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("42 apples").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = begin(&stage);
+    terminal.type_text("/resume ").unwrap();
+    let screen = terminal.wait_for("just now").unwrap();
+    assert!(screen.marks("! echo $((40 + 2)) apples"), "{screen}");
+}
+
 /// F-0587: a sign of its own, a history of its own, and the way back.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
@@ -85,19 +130,19 @@ async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
     let terminal = begin(&stage);
     say(&terminal, "a prompt");
     terminal.wait_for("Hello.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     run(&terminal, "echo one");
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("!").unwrap();
-    terminal.wait_for("A command of your own").unwrap();
+    terminal.wait_for("Run a command outside the sandbox").unwrap();
     terminal.press(Key::Up).unwrap();
     // Not the prompt, though it was never sent to a shell.
     terminal.wait_until("the last command", |screen| last_line(screen, "! echo one")).unwrap();
     terminal.press(Key::Up).unwrap();
     terminal.press(Key::Down).unwrap();
-    terminal.wait_for("A command of your own").unwrap();
+    terminal.wait_for("Run a command outside the sandbox").unwrap();
     terminal.press(Key::Backspace).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.press(Key::Up).unwrap();
     terminal.wait_until("the last prompt", |screen| last_line(screen, "› a prompt")).unwrap();
     // The session had begun, so what the command printed went to the model by itself.
@@ -107,7 +152,7 @@ async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
 /// The prompt itself, below everything that was said.
 fn last_line(screen: &str, text: &str) -> bool {
     let is_prompt = |row: &&str| row.trim_start().starts_with(['!', '›']);
-    screen.lines().rev().find(is_prompt).is_some_and(|row| row.trim() == text)
+    screen.lines().rev().find(is_prompt).is_some_and(|row| row.split_whitespace().eq(text.split(' ')))
 }
 
 /// F-0587: Esc stops it with everything it started, also while the agent works, which goes on.
@@ -119,12 +164,12 @@ async fn esc_stops_the_command_and_not_the_turn() {
     say(&terminal, "go");
     terminal.wait_for("word word").unwrap();
     run(&terminal, "echo begun; sleep 1000");
-    terminal.wait_for("Running echo begun").unwrap();
+    terminal.wait_for("Running     echo begun").unwrap();
     terminal.wait_until("its output", |screen| screen.lines().any(|row| row.trim() == "begun")).unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("stopped after").unwrap();
     // The turn was not what Esc stopped.
-    terminal.wait_until("the end of the turn", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the end of the turn", |screen| !screen.contains("esc stop")).unwrap();
     assert!(!terminal.screen().contains("Stopped after"), "{}", terminal.screen());
 }
 
@@ -136,20 +181,19 @@ async fn tab_completes_a_command_from_earlier_ones_and_paths() {
     let terminal = begin(&stage);
     run(&terminal, "echo hi");
     // While it runs, Ctrl+C below would be about the command.
-    let is_over =
-        |screen: &str| screen.lines().any(|row| row.trim() == "hi") && !screen.contains("esc to stop");
+    let is_over = |screen: &str| screen.lines().any(|row| row.trim() == "hi") && !screen.contains("esc stop");
     terminal.wait_until("it to end", is_over).unwrap();
     write(&terminal, "ech");
     terminal.press(Key::Tab).unwrap();
     terminal.wait_until("the earlier one", |screen| last_line(screen, "! echo hi")).unwrap();
     // Twice Ctrl+C: the line is emptied, and then it is a prompt again.
     terminal.press(Key::Ctrl('c')).unwrap();
-    terminal.wait_for("A command of your own").unwrap();
+    terminal.wait_for("Run a command outside the sandbox").unwrap();
     terminal.type_text("cat de").unwrap();
     terminal.press(Key::Tab).unwrap();
     terminal.wait_until("the folder", |screen| last_line(screen, "! cat deep/")).unwrap();
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for(r"! cat deep/file\ with\ space.txt").unwrap();
+    terminal.wait_for(r"cat deep/file\ with\ space.txt").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("found").unwrap();
     assert!(stage.asked().is_empty());
@@ -161,7 +205,7 @@ async fn an_editor_is_named_before_it_hangs() {
     let stage = Stage::new([]).await;
     let terminal = begin(&stage);
     run(&terminal, "vim a.txt");
-    terminal.wait_for("vim needs a terminal to itself").unwrap();
+    terminal.wait_for("vim needs an interactive terminal").unwrap();
     assert!(!terminal.screen().contains("Running"), "{}", terminal.screen());
 }
 
@@ -173,7 +217,7 @@ async fn a_pasted_command_waits_for_enter() {
     let made = |name: &str| stage.project.path().join(name).exists();
     let terminal = begin(&stage);
     terminal.paste("!touch one\ntouch two\n").unwrap();
-    terminal.wait_for("! touch one").unwrap();
+    terminal.wait_for("touch one").unwrap();
     terminal.wait_for("touch two").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert!(!made("one") && !made("two"), "{}", terminal.screen());
@@ -196,7 +240,7 @@ async fn words_from_elsewhere_never_run() {
         names.into_iter().filter(|name| stage.project.path().join(name).exists()).collect::<Vec<_>>()
     };
     let turn_ends = |terminal: &Terminal| {
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     };
     let args = [ASKS, &["!touch by-argument"]].concat();
     let terminal = open(&stage, &args, &[]);
@@ -206,10 +250,10 @@ async fn words_from_elsewhere_never_run() {
     terminal.wait_for("word word").unwrap();
     // Not at the beginning, so it is no command line, and then the words before it go.
     terminal.type_text("x!touch by-queue").unwrap();
-    terminal.wait_for("› x!touch by-queue").unwrap();
+    terminal.wait_for_marked("x!touch by-queue").unwrap();
     terminal.press(Key::Ctrl('a')).unwrap();
     terminal.press(Key::Ctrl('d')).unwrap();
-    terminal.wait_for("› !touch by-queue").unwrap();
+    terminal.wait_for_marked("!touch by-queue").unwrap();
     terminal.press(Key::Tab).unwrap();
     terminal.wait_for("Three.").unwrap();
     turn_ends(&terminal);
@@ -225,7 +269,7 @@ async fn words_from_elsewhere_never_run() {
     terminal.wait_for("Four.").unwrap();
     terminal.press(Key::Up).unwrap();
     terminal.press(Key::Up).unwrap();
-    terminal.wait_for("› !touch by-queue").unwrap();
+    terminal.wait_for_marked("!touch by-queue").unwrap();
     assert_eq!(made(), Vec::<&str>::new());
 }
 
@@ -237,7 +281,7 @@ async fn words_from_a_pipe_are_no_command() {
     let stage = Stage::new([Reply::text("A strange file.")]).await;
     let script = "printf '!touch by-pipe #' | \"$BLINKCODE\" --permission-mode default";
     let terminal = open_shell(&stage, script, &[]);
-    terminal.wait_for("› !touch by-pipe #").unwrap();
+    terminal.wait_for_marked("!touch by-pipe #").unwrap();
     terminal.type_text(" what is this?").unwrap();
     terminal.wait_for("# what is this?").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -257,16 +301,16 @@ async fn ctrl_b_lets_the_turn_go_on_without_a_command() {
     ])
     .await;
     let terminal = open(&stage, &["--permission-mode", "default", "--allowed-tools", "Bash"], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
-    terminal.wait_for("Run      until").unwrap();
+    terminal.wait_for("Run         until").unwrap();
     terminal.press(Key::Ctrl('b')).unwrap();
     terminal.wait_for("I went on.").unwrap();
     assert!(!stage.project.path().join("go").exists(), "nobody waited for its end");
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 
     run(&terminal, "until [ -e go ]; do sleep 0.02; done; echo mine");
-    terminal.wait_for("ctrl+b to the background").unwrap();
+    terminal.wait_for("ctrl+b background").unwrap();
     terminal.press(Key::Ctrl('b')).unwrap();
     terminal
         .wait_until("its row to say so", |screen| {
@@ -275,6 +319,6 @@ async fn ctrl_b_lets_the_turn_go_on_without_a_command() {
                 .any(|row| row.contains("echo mine") && row.trim_end().ends_with("in the background"))
         })
         .unwrap();
-    terminal.wait_until("nothing to stop", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("nothing to stop", |screen| !screen.contains("esc stop")).unwrap();
     std::fs::write(stage.project.path().join("go"), "").unwrap();
 }

@@ -3,9 +3,10 @@
 use crate::{
     composer::Composer,
     format,
+    look::signs::{self, Mark},
     meter::Meter,
     search,
-    style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT, WARN},
+    style::{SOFT, Style, TEXT, WARN},
     text::{self, Line},
     transcript::{Doing, Transcript},
 };
@@ -15,6 +16,7 @@ pub enum Group {
     NeedsYou,
     Working,
     Failed,
+    Stopped,
     Done,
 }
 
@@ -24,16 +26,18 @@ impl Group {
             Self::NeedsYou => "Needs you",
             Self::Working => "Working",
             Self::Failed => "Failed",
+            Self::Stopped => "Stopped",
             Self::Done => "Done",
         }
     }
 
-    fn mark(self) -> (&'static str, Style) {
+    fn mark(self) -> Mark {
         match self {
-            Self::NeedsYou => ("!", WARN),
-            Self::Working => ("▸", ACCENT),
-            Self::Failed => ("✗", BAD),
-            Self::Done => ("✓", GOOD),
+            Self::NeedsYou => signs::NEEDS_YOU,
+            Self::Working => signs::DOING,
+            Self::Failed => signs::FAILED,
+            Self::Stopped => signs::TO_DO,
+            Self::Done => signs::DONE,
         }
     }
 }
@@ -48,12 +52,17 @@ pub struct Agent {
     pub model: String,
     pub task: String,
     pub started: u64,
+    /// The number of the event in which somebody asked for it, as far as that is known.
+    pub called_at: Option<u64>,
     /// When it ended, whether it went well, and what it said.
     pub ended: Option<(u64, bool, String)>,
+    pub was_stopped: bool,
     /// What it used, and how full its own conversation is.
     pub meter: Meter,
     /// When it last sent something.
     pub heard: u64,
+    /// When it asked the person, while they haven't answered.
+    pub needs_you_since: u64,
     /// The name it was given. With a number behind it when another one had it before, it is `name`.
     called: String,
     pub transcript: Transcript,
@@ -64,6 +73,8 @@ pub struct Agent {
 #[derive(Debug, Default)]
 pub struct Agents {
     all: Vec<Agent>,
+    /// What each has cost, for those who want to see it all the time.
+    pub has_cost: bool,
 }
 
 /// The list while it is on screen.
@@ -90,7 +101,12 @@ impl Agents {
                 (known.name, known.model, known.task) = (agent.name, agent.model, agent.task);
                 known.called = agent.called;
             }
-            None => self.all.push(agent),
+            // Agents that are asked for together start in any order. Here they stand as in the conversation.
+            None => {
+                let is_later = |other: &Agent| agent.called_at.is_some() && other.called_at > agent.called_at;
+                let at = self.all.iter().position(is_later).unwrap_or(self.all.len());
+                self.all.insert(at, agent);
+            }
         }
     }
 
@@ -112,14 +128,45 @@ impl Agents {
         self.all.iter().filter(|agent| agent.ended.is_none()).count()
     }
 
+    pub fn count(&self) -> usize {
+        self.all.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
 
-    fn group(agent: &Agent, waiting: &[String]) -> Group {
+    /// All of them, by when somebody asked for them, so that none moves when another ends.
+    pub fn in_order(&self) -> &[Agent] {
+        &self.all
+    }
+
+    /// The next one beside the marked one.
+    pub fn step_aside(&self, list: &mut AgentList, by: isize) {
+        let at = self.all.iter().position(|agent| Some(&agent.id) == list.marked.as_ref()).unwrap_or(0);
+        let at = at.saturating_add_signed(by).min(self.all.len().saturating_sub(1));
+        list.marked = self.all.get(at).map(|agent| agent.id.clone());
+    }
+
+    /// `3 agents   2 working   1 done`
+    pub fn totals(&self, waiting: &[String]) -> Line {
+        let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
+        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Stopped, Group::Done] {
+            let count = self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
+            if count > 0 {
+                let name = group.name().to_lowercase();
+                let name = if count > 1 { name.replace("needs", "need") } else { name };
+                title.push(&format!("   {count} {name}"), if group == Group::NeedsYou { WARN } else { SOFT });
+            }
+        }
+        title
+    }
+
+    pub fn group(agent: &Agent, waiting: &[String]) -> Group {
         match &agent.ended {
             _ if waiting.contains(&agent.id) => Group::NeedsYou,
             None => Group::Working,
+            Some((_, false, _)) if agent.was_stopped => Group::Stopped,
             Some((_, false, _)) => Group::Failed,
             Some((_, true, _)) => Group::Done,
         }
@@ -149,18 +196,9 @@ impl Agents {
 
     pub fn rows(&self, list: &AgentList, waiting: &[String], width: usize, height: usize, now: u64) -> Rows {
         let listed = self.listed(list, waiting, now);
-        let count =
-            |group: Group| self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
-        let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
-        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
-            let count = count(group);
-            if count > 0 {
-                let name = group.name().to_lowercase();
-                let name = if count > 1 { name.replace("needs", "need") } else { name };
-                title.push(&format!("   {count} {name}"), if group == Group::NeedsYou { WARN } else { SOFT });
-            }
-        }
-        let mut rows = vec![title, Line::default()];
+        let longest = listed.iter().map(|(_, agent)| text::width(&agent.name)).max().unwrap_or(0);
+        let names = longest.clamp(10, (width / 3).saturating_sub(2).max(10));
+        let mut rows = vec![self.totals(waiting), Line::default()];
         // A row, the agent on it, and its mark.
         type Row<'a> = (Line, Option<&'a Agent>, Option<(&'static str, Style)>);
         let mut body: Vec<Row<'_>> = Vec::new();
@@ -173,7 +211,11 @@ impl Agents {
                 body.push((Line::new(group.name(), SOFT), None, None));
                 last = Some(*group);
             }
-            body.push((agent.line(waiting, width, now), Some(agent), Some(group.mark())));
+            body.push((
+                agent.line(waiting, names, (width, self.has_cost), now),
+                Some(agent),
+                Some(group.mark()),
+            ));
         }
         if listed.is_empty() {
             body.push((Line::new("No agent fits", SOFT), None, None));
@@ -219,9 +261,12 @@ impl Agent {
             model,
             task,
             started: now,
+            called_at: None,
             ended: None,
+            was_stopped: false,
             meter: Meter::default(),
             heard: now,
+            needs_you_since: now,
             transcript: Transcript::default(),
             draft: Composer::default(),
         }
@@ -229,30 +274,44 @@ impl Agent {
 
     /// `no answer for 4m 00s`, when the model that works for it says nothing. A command that runs
     /// for long, or a question that waits for the person, is something else.
-    fn silence(&self, waiting: &[String], now: u64) -> Option<String> {
+    pub fn silence(&self, waiting: &[String], now: u64) -> Option<String> {
         let silent = now.saturating_sub(self.heard);
         let waits_for_model =
             self.ended.is_none() && !waiting.contains(&self.id) && self.transcript.doing() != Doing::Working;
         (waits_for_model && silent >= SILENT_MS).then(|| format!("no answer for {}", format::elapsed(silent)))
     }
 
-    /// Name, what it does or did, how long, what it cost.
-    fn line(&self, waiting: &[String], width: usize, now: u64) -> Line {
-        const NAME: usize = 18;
-        let took = self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started);
-        let right = if width < 40 {
-            format!(" {}", format::elapsed(took))
+    /// How long it has worked, or did.
+    pub fn took(&self, now: u64) -> u64 {
+        self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started)
+    }
+
+    /// For the rows: how long it has waited for the person, or else worked.
+    pub fn time(&self, waiting: &[String], now: u64) -> u64 {
+        if Agents::group(self, waiting) == Group::NeedsYou {
+            now.saturating_sub(self.needs_you_since)
         } else {
-            format!("{:>8}  {:>7}", format::elapsed(took), self.meter.spent.text())
+            self.took(now)
+        }
+    }
+
+    /// Name, what it does or did, and how long.
+    /// `names` is as wide as the longest name on the list, as far as there is room.
+    fn line(&self, waiting: &[String], names: usize, (width, has_cost): (usize, bool), now: u64) -> Line {
+        let took = self.time(waiting, now);
+        let right = if width < 40 || !has_cost {
+            format!("{:>7}", format::elapsed(took))
+        } else {
+            format!("{:>7}  {:>7}", format::elapsed(took), self.meter.spent.text())
         };
-        let name = if width < 40 { width.saturating_sub(right.len()) } else { NAME - 2 };
+        let name = if width < 40 { width.saturating_sub(right.len()) } else { names };
         let mut line = Line::new(&text::shorten(&text::exact(&self.name).replace('\n', " "), name), TEXT);
         if width < 40 {
             line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
             line.push(&right, SOFT);
             return line;
         }
-        line.push(&" ".repeat(NAME.min(width / 3).saturating_sub(line.width()).max(1)), TEXT);
+        line.push(&" ".repeat((names + 2).saturating_sub(line.width()).max(1)), TEXT);
         let silence = self.silence(waiting, now);
         let style = if silence.is_some() { WARN } else { SOFT };
         let what = match (&self.ended, silence) {

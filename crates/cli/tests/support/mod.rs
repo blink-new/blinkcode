@@ -25,6 +25,15 @@ pub struct Stage {
     pub project: TempDir,
 }
 
+/// A program that is an MCP server. The word after it says how it behaves.
+pub fn test_server() -> String {
+    let test = std::env::current_exe().unwrap();
+    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
+    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
+    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
+    found.to_str().unwrap().to_owned()
+}
+
 pub struct Ended {
     pub code: Option<i32>,
     pub stdout: String,
@@ -41,6 +50,7 @@ impl Stage {
         let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
         route("/api/v1/ai/key", json!({"data": {"plan": "pro", "is_free_tier": false}}));
         route("/api/v1/ai/credits", json!({"data": {"remaining": 20.0, "plan_credits": 0}}));
+        route("/api/v1/plan", json!({"plan": {"id": "pro", "name": "Pro"}}));
         route("/api/usage/summary", json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}}));
         stage
     }
@@ -96,6 +106,7 @@ impl Stage {
             .env("BLINKCODE_MODEL", MODEL)
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")
+            .env("BLINKCODE_TEST_WAITS_FOR_UNDO", "yes")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
