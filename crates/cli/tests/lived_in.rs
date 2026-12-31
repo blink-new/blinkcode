@@ -60,11 +60,7 @@ fn live_in(home: &Path) {
         "mcpServers": {"gone": {"command": "/no/such/program"}},
     });
     put(home, "blinkcode/settings.json", &own.to_string());
-    put(
-        home,
-        ".config/blink/config.toml",
-        "[default]\napi_key = \"blnk_ak_1111111111111111old1\"\n",
-    );
+    put(home, ".config/blink/config.toml", "[default]\napi_key = \"blnk_ak_1111111111111111old1\"\n");
 }
 
 /// What stands on the screen in a home folder with nothing in it, too, is ours by design. So are the
