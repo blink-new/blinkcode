@@ -23,6 +23,7 @@ use crate::{
     payer::Help,
     servers::Server,
     trust::{HeldBack, Trusted},
+    usage::News,
 };
 
 /// Of what a running command prints, only the end is shown; its result has the whole.
@@ -87,6 +88,8 @@ pub enum Message {
         change: String,
     },
     Status(Vec<(String, String)>),
+    /// For the page of `/usage`.
+    Usage(News),
     Hooks(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),

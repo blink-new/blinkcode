@@ -355,6 +355,11 @@ pub enum Effect {
     WriteLine(String),
     /// Read the themes from files; answer with [`App::set_themes`].
     FindThemes,
+    /// Ask who pays, how much is left and what was spent; answer with [`App::learn_usage`].
+    Usage {
+        /// Also what was spent in the last days.
+        days: bool,
+    },
     /// Show what is new.
     Changelog,
     /// Collect what is known about this session; answer with [`App::show_status`].
@@ -764,7 +769,11 @@ impl App {
                 self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
             }
-            EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
+            EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.meter.prompts += 1;
+                self.meter.worked_ms += duration_ms;
+                self.end_turn(outcome, duration_ms)
+            }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => self.transcript_of(None).message(&message, now),
             EventBody::PromptsReturned { prompts } => {
@@ -1219,24 +1228,6 @@ impl App {
         }
         let (title, files) = transcript::changes(&since.title(), files);
         self.open_page(Page::new(&title, About::Changes(files)));
-    }
-
-    /// What the session runs on, together with what only the outside knows.
-    pub fn show_status(&mut self, more: &[(String, String)]) {
-        let mut page = String::from("| | |\n|---|---|\n");
-        let mut row = |name: &str, value: &str| {
-            if !value.is_empty() {
-                page.push_str(&format!("| {name} | {} |\n", crate::pages::cell(value)));
-            }
-        };
-        row("Version", env!("CARGO_PKG_VERSION"));
-        row("Folder", &self.options.folder);
-        row("Branch", self.options.branch.as_deref().unwrap_or(""));
-        row("Model", &self.model);
-        row("Thinking", self.effort.map_or("", foot::effort_name));
-        row("Mode", foot::mode_name(self.mode));
-        more.iter().for_each(|(name, value)| row(name, value));
-        self.open_words("This session", &page);
     }
 
     /// The hooks that count, and all that the model was told beside the words of the person.

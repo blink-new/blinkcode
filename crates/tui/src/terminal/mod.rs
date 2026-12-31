@@ -509,6 +509,10 @@ impl Window<'_> {
                             inbox.system(Message::Said(said));
                         });
                     }
+                    Effect::Usage { days } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
+                    }
                     Effect::Changelog => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -732,7 +736,11 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Status(more) => {
-                    app.show_status(&more);
+                    app.show_status(more);
+                    self.is_dirty = true;
+                }
+                Message::Usage(news) => {
+                    app.learn_usage(news);
                     self.is_dirty = true;
                 }
                 Message::Hooks(hooks) => {

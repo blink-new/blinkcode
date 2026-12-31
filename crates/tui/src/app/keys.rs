@@ -760,7 +760,7 @@ impl App {
                 }
                 self.effects.push(Effect::SignOut);
             }
-            Asked::Status => self.effects.push(Effect::Status),
+            Asked::Status => self.open_status(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
             Asked::Wrong(_) | Asked::Unknown => {}
@@ -785,11 +785,6 @@ impl App {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
         }
         self.open_words("Help", &help);
-    }
-
-    fn show_usage(&mut self) {
-        let page = self.meter.page();
-        self.open_words("Usage", &page);
     }
 
     /// The steps of the work stand above the prompt, or go again.

@@ -41,7 +41,7 @@ fn esc_on_a_page_does_not_stop_the_work() {
     let mut person = Person::with_agents(0);
     run(&mut person, "/help");
     let page = run(&mut person, "/usage");
-    assert!(page.contains("in this session"), "{page}");
+    assert!(page.contains("This session"), "{page}");
     person.sees(None, json!({"type": "text_delta", "text": "Meanwhile I found it."}));
     assert!(!person.screen().contains("Meanwhile"));
     let back = person.press(Code::Escape);
@@ -58,11 +58,11 @@ fn a_question_goes_before_a_page() {
     run(&mut person, "/usage");
     person.asks(None, "p", "make");
     let screen = person.screen();
-    assert!(screen.contains("Run this command?") && !screen.contains("in this session"), "{screen}");
+    assert!(screen.contains("Run this command?") && !screen.contains("This session"), "{screen}");
     person.waits(2_000);
     person.press(Code::Enter);
     assert_eq!(person.sent(), allowed("p"));
-    assert!(person.screen().contains("in this session"));
+    assert!(person.screen().contains("This session"));
 }
 
 /// Whoever begins to type goes on in the prompt, and a paste does too.

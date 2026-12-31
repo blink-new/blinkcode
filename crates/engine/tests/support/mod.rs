@@ -113,7 +113,7 @@ impl Script {
     pub fn costs(mut self, usd: f64) -> Self {
         self.events.retain(|event| !matches!(event, ModelEvent::Usage { .. }));
         let usage = Usage { input: 1_000, output: 100, ..Usage::default() };
-        self.events.push(ModelEvent::Usage { usage, cost: Some(Cost { usd, reported: true }) });
+        self.events.push(ModelEvent::Usage { usage, cost: Some(Cost::reported(usd)) });
         self
     }
 

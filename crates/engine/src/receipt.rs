@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Cost, Receipt, Usage,
+    Cost, PaidInCredits, Receipt, Usage,
     report::{Check, FileCount, Review},
 };
 
@@ -313,6 +313,9 @@ impl Reading {
         let cost = known.then(|| Cost {
             usd: (now.usd - then.usd).max(0.0),
             reported: self.estimated == before.estimated,
+            paid: Some(now.credits - then.credits)
+                .filter(|credits| *credits > 0.0)
+                .map(|credits| PaidInCredits { credits, whole: self.in_dollars == before.in_dollars }),
         });
         (usage, cost)
     }
@@ -368,10 +371,7 @@ mod tests {
         let start = evidence.mark(0, Reading::default());
         let receipt =
             |answer| evidence.receipt(start, answer, FileCount::default(), None, Reading::default());
-        assert_eq!(
-            receipt("Hello."),
-            Receipt { cost: Some(Cost { usd: 0.0, reported: true }), ..Receipt::default() }
-        );
+        assert_eq!(receipt("Hello."), Receipt { cost: Some(Cost::reported(0.0)), ..Receipt::default() });
         evidence.changed();
         assert_eq!(receipt("Done.").unproved, ["Nothing was run to check the changes"]);
         assert_eq!(receipt("Done. All tests pass.").unproved, ["All tests pass"]);

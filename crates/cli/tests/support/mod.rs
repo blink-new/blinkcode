@@ -50,6 +50,7 @@ impl Stage {
         let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
         route("/api/v1/ai/key", json!({"data": {"plan": "pro", "is_free_tier": false}}));
         route("/api/v1/ai/credits", json!({"data": {"remaining": 20.0, "plan_credits": 0}}));
+        route("/api/v1/plan", json!({"plan": {"id": "pro", "name": "Pro"}}));
         route("/api/usage/summary", json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}}));
         stage
     }

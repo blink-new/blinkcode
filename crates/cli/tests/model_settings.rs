@@ -201,7 +201,7 @@ async fn a_model_without_a_price_is_not_free() {
     let screen = terminal.screen();
     assert!(!screen.contains('$') && !screen.contains("no price"), "it says so when somebody asks: {screen}");
     say(&terminal, "/usage");
-    terminal.wait_for("no price in this session").unwrap();
+    terminal.wait_for("no price   1 prompt").unwrap();
     assert!(!terminal.screen().contains("$0"), "{}", terminal.screen());
     terminal.press(blinkcode_testkit::Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
