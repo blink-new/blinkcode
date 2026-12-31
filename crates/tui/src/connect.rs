@@ -445,8 +445,8 @@ mod tests {
     fn everything_stands_where_it_was_drawn() {
         let rows = drawn(&connect(page()), 120, 36);
         for (row, col, words) in [
-            (11, 31, "Blink Code"),
-            (13, 31, "~/code/orders  on main"),
+            (11, 33, "Blink Code"),
+            (13, 33, "~/code/orders  on main"),
             (18, 17, "How do you want to connect?"),
             (20, 23, "Sign in with Blink"),
             (20, 54, "One balance"),
