@@ -227,17 +227,23 @@ async fn a_loop_on_the_screen_ends_with_esc() {
     let stage = Stage::new((0..40).map(|n| Reply::text(&format!("hi {n}")))).await;
     let terminal = open(&stage, &MODE, &[]);
     type_command(&terminal, "/loop 1s say hi");
-    wait_for_words(&terminal, "“say hi” comes every 1s, for 24h at most. /loop stop ends it");
+    wait_for_words(
+        &terminal,
+        "“say hi” comes every 1s, for 24h at most, or until you leave. /loop stop ends it",
+    );
     wait_for_words(&terminal, "“say hi” comes now, round 2");
     terminal.press(Key::Escape).unwrap();
     wait_for_words(&terminal, "“say hi” comes no more: you stopped it");
 
     type_command(&terminal, "/loop 1h look at the build");
     wait_for_words(&terminal, "“look at the build” comes every 1h");
+    let row = |screen: &str| screen.lines().any(|row| row.contains("Loop") && row.contains("/loop stop"));
+    terminal.wait_until("a row that says that it runs", row).unwrap();
     let count = stage.asked().len();
     terminal.wait_until("the end of its round", is_idle).unwrap();
     terminal.press(Key::Escape).unwrap();
     wait_for_words(&terminal, "“look at the build” comes no more: you stopped it");
+    terminal.wait_until("no row any more", |screen| !row(screen)).unwrap();
     assert!(stage.asked().len() <= count + 1, "no round after that");
 }
 

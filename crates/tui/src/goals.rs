@@ -144,7 +144,9 @@ impl Goals {
         let limits = limits(time, schedule.own_budget.then_some(schedule.budget_usd));
         let limits = if limits.is_empty() { limits } else { format!(", for {limits} at most") };
         let how = if when.is_loop() { "/loop stop ends it" } else { "/schedule shows it" };
-        let what = format!("{name} comes {}{limits}", when_it_comes(schedule, at));
+        // A daily one is still there after the next start, and a loop isn't.
+        let until = if when.is_loop() { ", or until you leave" } else { "" };
+        let what = format!("{name} comes {}{limits}{until}", when_it_comes(schedule, at));
         (*rounds == 0).then(|| soft(join(&what, how)))
     }
 
@@ -208,15 +210,18 @@ impl Goals {
         self.goal.is_some()
     }
 
-    /// The row above the prompt. Parts that don't fit are left out, the last ones first.
+    /// The row above the prompt: the goal, or the loop that comes next. Parts that don't fit are left out, the last
+    /// ones first.
     pub fn row(&self, now: u64, width: usize) -> Option<Line> {
         const GAP: &str = "   ";
-        let current = self.goal.as_ref()?;
-        let mut row = label("Goal", SOFT);
-        let what = one_line(&current.goal.text);
+        let (name, what, mut facts) = match &self.goal {
+            Some(current) => ("Goal", &current.goal.text, current.facts(now)),
+            None => self.next_loop(now)?,
+        };
+        let mut row = label(name, SOFT);
+        let what = one_line(what);
         let room = width.saturating_sub(row.width());
         let least = text::width(&what).min(LEAST);
-        let mut facts = current.facts(now);
         let wide = |facts: &[String]| facts.iter().map(|fact| GAP.len() + text::width(fact)).sum::<usize>();
         while !facts.is_empty() && least + wide(&facts) > room {
             facts.pop();
@@ -227,6 +232,20 @@ impl Goals {
             row.push(fact, SOFT);
         }
         Some(row)
+    }
+
+    fn next_loop(&self, now: u64) -> Option<(&'static str, &String, Vec<String>)> {
+        let loops = self.plans(true);
+        // One without a time is at work, or waits for the agent to name it.
+        let first = loops.iter().find(|schedule| schedule.next.is_some()).or(loops.first())?;
+        let when = match first.next {
+            Some(next) if next > now => format!("next at {}", clock(next, now)),
+            _ => format!("round {}", first.rounds.max(1)),
+        };
+        let more = loops.len() - 1;
+        let more = (more > 0).then(|| format!("{more} more"));
+        let facts = [when].into_iter().chain(more).chain(["/loop stop".to_owned()]);
+        Some(("Loop", &first.prompt, facts.collect()))
     }
 
     /// The same as the row, for lines that are read aloud.
@@ -361,7 +380,8 @@ fn span(seconds: u64) -> String {
     if parts.is_empty() { "0s".to_owned() } else { parts.join(" ") }
 }
 
-/// A time on the clock of this computer, with the day when it is another one.
+/// A time on the clock of this computer, with the day when it is another one. A computer on UTC is seldom where the
+/// person is, so there the time has its zone.
 fn clock(at: u64, now: u64) -> String {
     let here = |millis: u64| -> Option<ZonedDateTime> {
         let stamp = Timestamp::from_millisecond(i64::try_from(millis).ok()?).ok()?;
@@ -369,7 +389,8 @@ fn clock(at: u64, now: u64) -> String {
     };
     let (Some(at), Some(now)) = (here(at), here(now)) else { return String::new() };
     let is_today = at.date() == now.date();
-    at.strftime(if is_today { "%H:%M" } else { "%H:%M on %b %-d" }).to_string()
+    let zone = if at.strftime("%Z").to_string() == "UTC" { " UTC" } else { "" };
+    at.strftime(&format!("%H:%M{zone}{}", if is_today { "" } else { " on %b %-d" })).to_string()
 }
 
 fn soft(text: String) -> Said {
@@ -498,7 +519,10 @@ mod tests {
         let mut goals = Goals::default();
         let every = json!({"kind": "every", "seconds": 90});
         let said = hear(&mut goals, 0, schedule("s1", 0, every.clone()));
-        assert_eq!(said, "“check the build” comes every 1m 30s, for 24h at most. /loop stop ends it");
+        assert_eq!(
+            said,
+            "“check the build” comes every 1m 30s, for 24h at most, or until you leave. /loop stop ends it"
+        );
         assert!(goals.has_loop());
         assert_eq!(hear(&mut goals, 0, schedule("s1", 1, every.clone())), "", "it follows at once");
         assert_eq!(
@@ -513,6 +537,36 @@ mod tests {
         );
         assert!(!goals.has_loop());
         assert_eq!(hear(&mut goals, 0, gone(ON_TIME)), "A planned prompt comes now");
+    }
+
+    /// Whoever comes back to the screen sees that something goes on, and how it ends. A goal comes first.
+    #[test]
+    fn a_loop_has_a_row_while_it_runs() {
+        let mut goals = Goals::default();
+        let row = |goals: &Goals, now, width| goals.row(now, width).map(|row| row.text.trim_end().to_owned());
+        let every = json!({"kind": "every", "seconds": 90});
+        hear(&mut goals, 0, schedule("s1", 1, every.clone()));
+        let next = clock(60_000, 0);
+        let whole = format!("check the build   next at {next}   /loop stop");
+        assert!(row(&goals, 0, 100).unwrap().ends_with(&whole), "{:?}", row(&goals, 0, 100));
+        assert!(row(&goals, 0, 50).unwrap().ends_with(&next), "{:?}", row(&goals, 0, 50));
+        assert!(row(&goals, 90_000, 100).unwrap().contains("   round 1   "), "it is at work");
+        hear(&mut goals, 0, schedule("s2", 0, every.clone()));
+        assert!(row(&goals, 0, 100).unwrap().ends_with("   1 more   /loop stop"));
+        hear(
+            &mut goals,
+            0,
+            json!({"type": "goal", "goal": {"text": "all pass", "rounds": 0, "spent_usd": 0.0,
+            "budget_usd": 2.0, "until": HOUR}, "begins": true}),
+        );
+        assert!(row(&goals, 0, 100).unwrap().contains("all pass"));
+        let mut goals = Goals::default();
+        hear(
+            &mut goals,
+            0,
+            schedule("s1", 0, json!({"kind": "daily", "hour": 9, "minute": 5, "zone": "UTC"})),
+        );
+        assert!(row(&goals, 0, 100).is_none(), "nothing goes on until tomorrow");
     }
 
     /// One row for its prompt, and all of it when it is open.
