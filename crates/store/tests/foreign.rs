@@ -570,6 +570,60 @@ fn a_codex_history_is_what_the_model_last_saw() {
     assert_eq!(case.import(&session).0, ["Summary: the gist", "User: third"]);
 }
 
+/// F-0519: recorded from Codex with a GPT-6 model, which runs its tools from a script. What the script
+/// says about itself is in the first block, and what went wrong in the second.
+#[test]
+fn a_patch_that_did_not_fit_in_codex_is_named_until_it_is_mended() {
+    let case = Case::new();
+    let path = case.homes.codex.clone().unwrap().join("sessions/2026/12/30/rollout-1-p-1.jsonl");
+    let item = |payload| codex(2, "response_item", payload);
+    let exec = |id: &str, script: &str| {
+        item(json!({"type": "custom_tool_call", "name": "exec", "call_id": id, "input": script}))
+    };
+    let output = |id: &str, about: &str, said: &str| {
+        let about = format!("{about}\nWall time 0.1 seconds\nOutput:\n");
+        let blocks = json!([{"type": "input_text", "text": about}, {"type": "input_text", "text": said}]);
+        item(json!({"type": "custom_tool_call_output", "call_id": id, "output": blocks}))
+    };
+    let file = format!("{}/f.txt", case.cwd());
+    let changed = |path: &str, status: &str| {
+        let item = json!({"type": "FileChange", "status": status, "changes": {path: {"type": "update"}}});
+        codex(2, "event_msg", json!({"type": "item_completed", "item": item}))
+    };
+    let missed = format!(
+        "Script error:\napply_patch verification failed: Failed to find expected lines in {file}:\nhelo"
+    );
+    let patch = "text(await tools.apply_patch(`*** Begin Patch\n*** Update File: f.txt\n-helo\n+hello\n*** End Patch`))";
+    let prompt = json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "mend the greeting in f.txt"}]});
+    let mut lines = vec![
+        codex(0, "session_meta", json!({"id": "p-1", "cwd": case.cwd()})),
+        item(prompt),
+        exec("c1", patch),
+        changed(&file, "failed"),
+        output("c1", "Script failed", &missed),
+    ];
+    let mut now = |more: Vec<Value>| {
+        lines.extend(more);
+        write(&path, &lines);
+        let summary = case.homes.summary(&case.only()).unwrap();
+        (summary.last_failure, summary.edited)
+    };
+    let named = Some("f.txt: these lines are not there: helo".to_owned());
+    assert_eq!(now(vec![]), (named.clone(), vec![]));
+    // It works, and only prints what a failed one says.
+    let prints = "Script failed\nWall time 0.1 seconds\nOutput:\n";
+    assert_eq!(
+        now(vec![exec("c2", "text(`…`)"), output("c2", "Script completed", prints)]),
+        (named.clone(), vec![])
+    );
+    let other = format!("{}/other.txt", case.cwd());
+    let elsewhere =
+        vec![exec("c3", patch), changed(&other, "completed"), output("c3", "Script completed", "{}")];
+    assert_eq!(now(elsewhere), (named, vec![other.clone().into()]));
+    let mended = vec![exec("c4", patch), changed(&file, "completed"), output("c4", "Script completed", "{}")];
+    assert_eq!(now(mended), (None, vec![other.into(), file.into()]));
+}
+
 fn database(path: &Path, version_2: bool, cwd: &str) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(path).unwrap();
     let _: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)).unwrap();
@@ -609,6 +663,42 @@ fn new_messages() -> Vec<(&'static str, Value)> {
             json!({"model": {"id": "kimi-test"}, "content": [], "error": {"type": "provider", "message": "slow down", "status": 429}}),
         ),
     ]
+}
+
+/// F-0519, F-0669: recorded from OpenCode with a GPT model, which edits by patches. One that failed changed
+/// nothing, and a file has one name, whichever tool it was that changed it.
+#[test]
+fn patches_of_opencode_count_as_edits() {
+    let case = Case::new();
+    let path = case.homes.opencode.clone().unwrap().join("opencode.db");
+    let db = database(&path, true, &case.cwd());
+    let add = |at: i64, id: &str, kind: &str, data: Value| {
+        let insert = "INSERT INTO session_message VALUES (?1, 'ses_1', ?2, ?3, ?3, ?4)";
+        db.execute(insert, rusqlite::params![id, kind, at, data.to_string()]).unwrap();
+    };
+    add(1, "msg_1", "user", json!({"text": "rename the greeting everywhere"}));
+    add(2, "msg_2", "assistant", json!({"model": {"id": "gpt-test"}}));
+    let good = "*** Begin Patch\n*** Update File: b.txt\n@@\n-one\n+two\n*** Update File: old.txt\n*** Move to: new.txt\n@@\n-one\n+two\n*** End Patch";
+    let bad = "*** Begin Patch\n*** Update File: a.txt\n@@\n-helo\n+hello\n*** End Patch";
+    let missed = "patch verification failed: Failed to find expected lines in a.txt:\nhelo";
+    let whole = format!("{}/b.txt", case.cwd());
+    let parts = [
+        json!({"type": "tool", "id": "o1", "name": "patch", "state": {"status": "error", "input": {"patchText": bad}, "error": {"type": "tool.execution", "message": missed}}}),
+        json!({"type": "tool", "id": "o2", "name": "patch", "state": {"status": "completed", "input": {"patchText": good}, "content": [{"type": "text", "text": "Applied"}], "metadata": {"files": [{"file": "b.txt"}, {"file": "new.txt"}]}}}),
+        json!({"type": "tool", "id": "o3", "name": "edit", "state": {"status": "completed", "input": {"filePath": whole, "oldString": "two", "newString": "three"}, "content": [{"type": "text", "text": "edited"}]}}),
+    ];
+    for (at, data) in parts.iter().enumerate() {
+        let insert = "INSERT INTO session_part VALUES ('msg_2', 'ses_1', ?1, 'tool', ?2)";
+        db.execute(insert, rusqlite::params![at as i64, data.to_string()]).unwrap();
+    }
+    let session = case.only();
+    let summary = case.homes.summary(&session).unwrap();
+    assert_eq!(summary.edited, ["b.txt", "old.txt", "new.txt"].map(PathBuf::from));
+    assert_eq!(summary.last_failure.as_deref(), Some("a.txt: these lines are not there: helo"));
+    let (messages, report) = case.import(&session);
+    assert_eq!(report.edited, summary.edited);
+    let kept = json!({ "patchText": good }).to_string();
+    assert!(messages.contains(&format!("Assistant: o2 apply_patch {kept}")), "{messages:?}");
 }
 
 /// OC-052, OC-121, CX-115: version 2, open in another program, left in the middle, and closed.
