@@ -269,6 +269,15 @@ impl Net {
             .map_or(true, |held| held.as_ref().is_some_and(|ready| ready.line.is_opening()))
     }
 
+    /// Somebody between here and the server may read what is sent: a proxy, or a company whose own certificate
+    /// has to be trusted. Not everybody there can read a packed request.
+    pub fn is_opened_on_the_way(&self) -> bool {
+        let settings = &self.0.settings;
+        settings.https_proxy.is_some()
+            || settings.http_proxy.is_some()
+            || !settings.extra_certificates.is_empty()
+    }
+
     /// How many connections [`Net::send`] opened so far, or tried to.
     pub fn connections(&self) -> u64 {
         self.0.counts.opened.load(Ordering::Relaxed)

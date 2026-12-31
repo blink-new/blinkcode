@@ -82,7 +82,12 @@ pub async fn connect(
     }
     config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
-    endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
+    let address = hosts.ai("").to_string().trim_end_matches('/').to_owned();
+    if address != endpoint.base_url {
+        // Whatever stands there may not unpack.
+        endpoint.dialect.gzip_up_to = None;
+        endpoint.base_url = address;
+    }
     endpoint.account = chosen.workspace_id;
     let origin = hosts.ai("").origin().ascii_serialization();
     let client = Client::new(endpoint, net.clone(), own_models::options(cli, config, "blink"));
