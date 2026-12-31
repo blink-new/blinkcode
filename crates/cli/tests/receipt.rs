@@ -113,7 +113,9 @@ async fn a_claim_that_a_run_proves_names_the_run() {
     bash(&stage, "sh ./run_tests.sh");
     stage.model.push(Reply::text(CLAIM));
     let ended = stage.run(&["-p", "Set the price to 12", "--output-format", "json"]).await;
-    let receipt = &ended.result()["receipt"];
+    let receipt = &mut ended.result()["receipt"];
+    let took = receipt["checks"][0].as_object_mut().unwrap().remove("duration_ms");
+    assert!(took.is_some_and(|took| took.is_u64()), "its own time: {receipt}");
     let check = json!({"command": "sh ./run_tests.sh", "exit_code": 0, "summary": "3 passed"});
     assert_eq!((&receipt["checks"], &receipt["unproved"]), (&json!([check]), &json!([])), "{receipt}");
     assert_eq!(receipt["files"]["changed"], 1, "{receipt}");
@@ -137,7 +139,7 @@ async fn a_run_in_plain_text_ends_with_its_receipt() {
     stage.model.push(Reply::text("Changed again."));
     let ended = stage.run(&["-p", "Make it 13"]).await;
     assert!(ended.stderr.contains("1 file changed, +1 -1"), "{}", ended.stderr);
-    assert!(ended.stderr.contains("Not proved: Nothing was run to check the changes\n"), "{}", ended.stderr);
+    assert!(!ended.stderr.contains("Not proved"), "nobody claimed a check: {}", ended.stderr);
 
     stage.model.push(Reply::text("Twelve."));
     let ended = stage.run(&["-p", "What was it?"]).await;
@@ -315,4 +317,34 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     let sent = last_text(stage.asked().last().unwrap());
     assert!(sent.contains("and round it") && sent.contains("half a thought"), "{sent}");
     assert_eq!(leave(terminal), 0);
+}
+
+/// F-0206: what failed only because of how it was started is gone once the same tests passed, and
+/// each row has the time of its own command. A turn in which nobody spoke of tests ends without a word about them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_of_a_turn_is_quiet_and_shows_what_counts() {
+    let stage = stage().await;
+    stage.write(
+        "run_tests.sh",
+        "[ -n \"$READY\" ] || { echo 'READY is not set'; exit 1; }\necho '3 passed in 0.01s'",
+    );
+    write(&stage, "12");
+    stage.model.push(Reply::text("The price is 12."));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("the prompt", is_idle).unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("The price is 12.").unwrap();
+    let screen = terminal.wait_until("the turn to end", is_idle).unwrap();
+    assert!(!screen.contains("Unchecked") && !screen.contains("Nothing was run"), "{screen}");
+
+    write(&stage, "13");
+    bash(&stage, "sh ./run_tests.sh");
+    bash(&stage, "READY=1 sh ./run_tests.sh");
+    stage.model.push(Reply::text("All tests pass."));
+    say(&terminal, "test it");
+    terminal.wait_for("All tests pass.").unwrap();
+    let screen = terminal.wait_until("the turn to end", is_idle).unwrap();
+    let row = screen.lines().rfind(|row| row.contains("3 passed")).unwrap();
+    assert!(row.contains("READY=1 sh ./run_tests.sh") && row.trim_end().ends_with('s'), "{screen}");
+    assert!(!screen.contains("Failed") && !screen.contains("exit 1"), "{screen}");
 }

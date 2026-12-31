@@ -160,10 +160,18 @@ struct Turn {
 #[derive(Debug)]
 struct Retry {
     attempt: u32,
+    /// 0 when nothing is counted.
     of: u32,
     at: u64,
     reason: String,
+    /// How often in a row it failed.
+    times: u32,
+    /// The reason stands in the conversation.
+    is_told: bool,
 }
+
+/// Whoever waits this long wants to know why.
+const LONG_WAIT_MS: u64 = 5_000;
 
 pub struct App {
     options: Options,
@@ -746,6 +754,15 @@ impl App {
         }
     }
 
+    /// The whole reason, once, where it stays.
+    fn tell_why_it_waits(&mut self) {
+        let retry = self.turn.as_mut().and_then(|turn| turn.retry.as_mut()).filter(|retry| !retry.is_told);
+        let Some(retry) = retry else { return };
+        retry.is_told = true;
+        let reason = text::exact(&retry.reason).into_owned();
+        self.transcript_of(None).note(&reason, WARN);
+    }
+
     fn asker(&mut self, id: Option<String>) -> Option<Asker> {
         let id = id?;
         let (now, waits_already) = (self.now, self.questions.agents().contains(&id));
@@ -874,7 +891,15 @@ impl App {
             EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
                 self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
-                    turn.retry = Some(Retry { attempt, of: max_attempts, at: now + delay_ms, reason });
+                    let before = turn.retry.take();
+                    let (times, is_told) =
+                        before.map_or((1, false), |retry| (retry.times + 1, retry.is_told));
+                    let at = now + delay_ms;
+                    turn.retry = Some(Retry { attempt, of: max_attempts, at, reason, times, is_told });
+                    // Two quick tries are nothing to speak of.
+                    if times > 2 || delay_ms >= LONG_WAIT_MS {
+                        self.tell_why_it_waits();
+                    }
                 }
             }
             EventBody::TodosChanged { todos } => self.transcript_of(None).todos(&todos),

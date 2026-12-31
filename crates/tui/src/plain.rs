@@ -208,7 +208,9 @@ impl Plain {
                 }
             }
             EventBody::Retrying { attempt, max_attempts, reason, .. } => {
-                self.say(format!("Trying again, {attempt} of {max_attempts}: {}", text::exact(reason)));
+                let count =
+                    if *max_attempts > 0 { format!(", {attempt} of {max_attempts}") } else { String::new() };
+                self.say(format!("Trying again{count}: {}", text::exact(reason)));
             }
             EventBody::AgentStarted { name, task, .. } => {
                 self.say(format!("Agent {} starts: {}", text::exact(name), text::prose(task)));

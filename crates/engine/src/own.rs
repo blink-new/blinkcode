@@ -58,7 +58,7 @@ impl AgentHost {
         };
         if let Some(code) = exit_code {
             // Tests the person ran prove as much as those of the model.
-            self.shared.evidence.ran(&command, code, &output, began, false);
+            self.shared.evidence.ran(&command, code, &output, began, false, started.elapsed());
         }
         self.deliver(Input::Own(told(&self.shared.masker.mask(&command), &output)));
         let duration_ms = started.elapsed().as_millis() as u64;

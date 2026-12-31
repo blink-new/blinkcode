@@ -630,7 +630,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         }
         EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
             let seconds = (*delay_ms as f64 / 1e3).ceil();
-            note(&format!("{reason} Trying again in {seconds} s ({attempt} of {max_attempts})."));
+            let count =
+                if *max_attempts > 0 { format!(" ({attempt} of {max_attempts})") } else { String::new() };
+            note(&format!("{reason} Trying again in {seconds} s{count}."));
         }
         EventBody::PermissionDenied { call, reason, .. } => {
             note(&format!("{} was refused. {reason}", call.name))
