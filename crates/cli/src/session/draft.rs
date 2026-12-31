@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{
     Failure, Ground, around, before, cash_desk, extensions, facts, failed,
-    files::{ProjectFiles, change_limits},
+    files::{ProjectFiles, Work, change_limits},
     own_models,
     parts::{Log, Models},
     payer::Payer,
@@ -101,6 +101,7 @@ impl Draft {
                 journal,
                 session: saved.writer.clone(),
                 root: ground.config.project().root.clone(),
+                work: Work::new(&ground.roots),
             }),
             Arc::new(NothingYet),
             Arc::new(Log(saved.writer.clone())),
