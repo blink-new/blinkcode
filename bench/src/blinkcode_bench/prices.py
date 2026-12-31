@@ -45,6 +45,11 @@ class Model:
         fresh = max(0, used.input - used.cached)
         return (fresh * self.input + used.cached * self.cached_input + used.output * self.output) / 1e6
 
+    def pricing(self) -> dict[str, str]:
+        """Dollars for one token, as lists of models say it. A harness with a limit in dollars reads it."""
+        prices = {"prompt": self.input, "completion": self.output, "input_cache_read": self.cached_input}
+        return {name: f"{dollars / 1e6:.12f}" for name, dollars in prices.items()}
+
 
 def model(name: str, file: Path = FILE) -> Model:
     listed = tomllib.loads(file.read_text())

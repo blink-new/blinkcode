@@ -40,7 +40,7 @@ markers = ["real: starts the real programs; needs npm and Rust"]
 [tool.ruff]
 line-length = 110
 # What an agent finds and has to repair, and the checks as they were written down.
-extend-exclude = ["swarm/tasks"]
+extend-exclude = ["swarm/tasks", "swarm/large", "swarm/make"]
 target-version = "py312"
 
 [tool.ruff.lint]

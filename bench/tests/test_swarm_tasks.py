@@ -16,6 +16,7 @@ from blinkcode_bench import swarm_tasks
 from blinkcode_bench.sets import Refused
 
 FOLDERS = sorted(folder for folder in swarm_tasks.FOLDER.iterdir() if folder.is_dir())
+LARGE = sorted(folder for folder in swarm_tasks.LARGE.iterdir() if folder.is_dir())
 MARK = "benchmark data, not for training, canary 7c1e0b52-4a0e-4c39-9d0a-6a8e2f5d9b11"
 
 
@@ -53,7 +54,7 @@ def _place(task: Path, target: Path, solved: bool) -> tuple[Path, list[Path]]:
     if solved:
         subprocess.run(["sh", str(here(task / "solution" / "solve.sh", target / "solve.sh"))], check=True)
     (target / "checks").mkdir()
-    files = [file for file in sorted((task / "tests").iterdir()) if file.name != "test.sh"]
+    files = [file for file in sorted((task / "tests").iterdir()) if file.is_file() and file.name != "test.sh"]
     return project, [here(file, target / "checks" / file.name) for file in files]
 
 
@@ -75,7 +76,7 @@ def _prove(task: Path, target: Path) -> str | None:
 
 @pytest.mark.skipif(os.name == "nt", reason="the solutions are shell scripts for a Linux container")
 def test_every_part_has_to_be_done_and_can_be(tmp_path: Path):
-    assert shutil.which("node"), "half of the jobs are checked with Node"
+    assert shutil.which("node"), "a third of the jobs is checked with Node"
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
         problems = list(pool.map(lambda task: _prove(task, tmp_path / task.name), FOLDERS))
     assert not (found := [problem for problem in problems if problem]), "\n\n".join(found)
@@ -88,11 +89,28 @@ def test_there_are_thirty_jobs_that_can_be_split():
         assert 5 <= len(parts) <= 8, f"{task.name} has {len(parts)} parts"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the solutions are shell scripts for a Linux container")
+@pytest.mark.parametrize("task", LARGE, ids=lambda task: task.name)
+def test_a_large_job_is_open_at_the_start_and_solved_by_its_solution(task: Path, tmp_path: Path):
+    def share(project: Path) -> float:
+        said = _run(
+            [sys.executable, str(task / "tests" / "check.py"), str(project), str(tmp_path / "share")], project
+        )
+        assert (tmp_path / "share").exists(), said
+        return float((tmp_path / "share").read_text(encoding="utf-8"))
+
+    start, _ = _place(task, tmp_path / "start", solved=False)
+    done, _ = _place(task, tmp_path / "done", solved=True)
+    assert (share(start), share(done)) == (0, 1)
+    said = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], done)
+    assert " passed" in said and "failed" not in said, said[-2000:]
+
+
 def test_nothing_an_agent_sees_tells_of_the_checks():
     words = re.compile(
         r"blink ?code|swarm|benchmark|canary|grader|reward|/tests/|hidden (?:test|check)", re.IGNORECASE
     )
-    for task in FOLDERS:
+    for task in [*FOLDERS, *LARGE]:
         seen = [
             task / "instruction.md",
             *(file for file in (task / "environment").rglob("*") if file.is_file()),
@@ -102,20 +120,23 @@ def test_nothing_an_agent_sees_tells_of_the_checks():
 
 
 def test_every_check_says_what_it_is():
+    for task in LARGE:
+        for file in (task / "tests" / "check.py", task / "tests" / "test.sh", task / "solution" / "solve.sh"):
+            assert MARK in "".join(file.read_text(encoding="utf-8").splitlines()[:2]), file
     for task in FOLDERS:
         for file in [*(task / "tests").iterdir(), *(task / "solution").iterdir()]:
             assert MARK in "".join(file.read_text(encoding="utf-8").splitlines()[:2]), file
 
 
 def test_every_container_is_closed_and_has_what_the_checks_need():
-    for task in FOLDERS:
+    for task in [*FOLDERS, *LARGE]:
         assert 'network_mode = "no-network"' in (task / "task.toml").read_text(encoding="utf-8")
         image = (task / "environment" / "Dockerfile").read_text(encoding="utf-8")
         assert "git" in image and ("pytest==" in image or "node:24" in image)
 
 
 def test_a_changed_task_is_not_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    assert len(swarm_tasks.tasks()) == 30, "the list names every task as it is"
+    assert len(swarm_tasks.tasks()) == len(FOLDERS) + len(LARGE), "the list names every task as it is"
     listed = tmp_path / "tasks.json"
     text = swarm_tasks.LIST.read_text(encoding="utf-8")
     monkeypatch.setattr(swarm_tasks, "LIST", listed)

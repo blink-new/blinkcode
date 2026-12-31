@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "swarm/untested-package"
+description = "A package of twenty-four modules gets its tests"
+
+[agent]
+timeout_sec = 3600.0
+
+[verifier]
+timeout_sec = 300.0
+
+[environment]
+build_timeout_sec = 900.0
+cpus = 4
+memory_mb = 8192
+storage_mb = 10240
+network_mode = "no-network"

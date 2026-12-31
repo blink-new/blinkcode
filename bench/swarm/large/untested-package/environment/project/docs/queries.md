@@ -1,0 +1,5 @@
+# `everyday.queries`
+
+`parse_query(text)` reads the part of an address after `?` into a dict. A `?` at the front is dropped. Pairs are separated by `&`; empty ones are skipped. `+` means a space and `%C3%A9` the bytes of UTF-8; a `%` without two hex digits stays as it is, and bytes that are not UTF-8 become `\ufffd`. A name without `=` has the value `""`. A name that ends in `[]` always gives a list, without the `[]` in the name; any other name that comes more than once keeps its last value. `a[b]=1` and `a[b][c]=1` give dicts inside dicts, up to five deep; what is deeper is a `ValueError`, and so is a name used both as a value or list and as a dict. `build_query(data)` is the way back, in the order of the dict: spaces as `+`, everything but letters, digits and `-._~` as `%XX` with capital letters, also in names, but the brackets it adds itself stay readable; `None` leaves a name out, `True` and `False` become `true` and `false`.
+
+What can't be read is a `ValueError`, unless something else is said, and its message names the line where there are lines.

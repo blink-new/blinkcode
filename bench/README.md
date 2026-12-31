@@ -5,7 +5,8 @@ Results and method: [docs/benchmarks.md](../docs/benchmarks.md).
 | Part | What it does |
 |---|---|
 | `blinkcode_bench.model_server` | A model server that costs nothing: plays a script in Chat Completions, Responses and Messages, and writes down every request |
-| `blinkcode_bench.swarm_tasks` | Thirty jobs that can be split, for measuring a swarm: [`swarm/tasks`](swarm/tasks), ours and public. `prove` runs their solutions in real containers |
+| `blinkcode_bench.swarm_tasks` | Jobs that can be split, for measuring a swarm: thirty small ones and some large ones, in [`swarm`](swarm), ours and public. `prove` runs their solutions in real containers |
+| `blinkcode_bench.swarm` | Whether a swarm is worth it: the same jobs by a swarm, by one agent with the workers' model, and by the lead's model alone. What has to hold was written down before any run |
 | `blinkcode_bench.speed` | Start, memory, CPU, download and prompt size of real releases, each run in a new container |
 | `blinkcode_bench.sets` | Which public tasks are for tuning, and which nobody opens before the final run: [`sets/tasks.json`](sets/tasks.json) |
 | `blinkcode_bench.proxy` | The only way from a harness to a model: counts every call the same way in all three formats, sets model and effort, holds the only copy of the key, stops at a limit in dollars |

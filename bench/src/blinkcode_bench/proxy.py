@@ -204,7 +204,10 @@ class Proxy:
 
     def _not_a_call(self, request: web.Request, trial: Trial) -> web.Response:
         if request.method == "GET" and request.path.rstrip("/").endswith("/models"):
-            listed = [{"id": one.model.name, "object": "model"} for one in trial.models]
+            listed = [
+                {"id": one.model.name, "object": "model", "pricing": one.model.pricing()}
+                for one in trial.models
+            ]
             return web.json_response({"object": "list", "data": listed})
         return web.Response(status=404 if request.method != "HEAD" else 200)
 

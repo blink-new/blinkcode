@@ -1,0 +1,5 @@
+# `everyday.ledger`
+
+`Ledger()` keeps double-entry books. `post(day, lines, note="")` adds an entry of `(account, cents)` lines, positive for debit and negative for credit, and gives its number, counting from 1; the lines must add up to 0, there must be at least two, and none may be 0: otherwise a `ValueError` and nothing is added. `day` is an ISO text such as `2024-05-01`; entries may come in any order of days. `balance(account, until=None)` adds up what an account has, with the day `until` included; accounts are paths such as `assets:bank`, and `assets` includes everything below it, but not `assets2`. `trial(until=None)` is a dict of all accounts that were used and whose own balance isn't 0, sorted by name. `reverse(number, day)` posts the opposite of an entry and gives its number; an entry can be reversed only once, and an unknown number or a second time is a `ValueError`. `statement(account)` lists `(day, number, cents, balance)` for one account alone and what is below it, one row for each entry that changes it, sorted by day and then number.
+
+It counts in whole cents and never in floats, unless it is said.

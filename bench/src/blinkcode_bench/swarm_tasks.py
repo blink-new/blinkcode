@@ -1,4 +1,6 @@
-"""The thirty jobs a swarm is measured on. Each has several parts that can be done and checked apart.
+"""The jobs a swarm is measured on. Each has several parts that can be done and checked apart. Thirty are
+small, of five to eight parts, which one agent does in a few minutes; the large ones have twenty and more.
+
 
     uv run python -m blinkcode_bench.swarm_tasks write                          # before the first run only
     uv run --group harbor python -m blinkcode_bench.swarm_tasks prove --out /tmp/jobs   # real containers
@@ -20,14 +22,20 @@ from . import harbor_job
 from .sets import BENCH, Refused, Task
 
 FOLDER = BENCH / "swarm" / "tasks"
+LARGE = BENCH / "swarm" / "large"
 #: The hash of every task, written down before the first run.
 LIST = FOLDER.with_name("tasks.json")
 BENCHMARK = "swarm-jobs"
 
 
 def found() -> list[Task]:
-    """The tasks as they are in the folder now."""
-    return [Task.local(BENCHMARK, folder) for folder in sorted(FOLDER.iterdir()) if folder.is_dir()]
+    """The tasks as they are in the folders now, the large ones last."""
+    folders = [*sorted(FOLDER.iterdir()), *sorted(LARGE.iterdir())]
+    return [Task.local(BENCHMARK, folder) for folder in folders if folder.is_dir()]
+
+
+def is_large(task: Task) -> bool:
+    return (BENCH / task.path).parent == LARGE
 
 
 def tasks() -> list[Task]:

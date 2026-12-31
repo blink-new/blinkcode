@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ pytest.importorskip("harbor", reason="needs the group `harbor`")
 
 from harbor.models.trajectories import Trajectory
 
-from blinkcode_bench.blinkcode_agent import read_lines, to_trajectory
+from blinkcode_bench.blinkcode_agent import read_lines, to_trajectory, with_lead
 
 #: `blinkcode -p --output-format stream-json` with the scripted model, in an empty container.
 RECORDED = (Path(__file__).parent / "recorded" / "blinkcode-run.jsonl").read_text()
@@ -78,3 +79,61 @@ def test_arguments_that_are_no_json_are_kept():
     call = {"type": "tool_call", "id": "c", "name": "Read", "arguments": "{broken"}
     made = to_trajectory([event("message_added", message={"role": "assistant", "parts": [call]})], "m")
     assert made.steps[0].tool_calls[0].arguments == {"as_written": "{broken"}
+
+
+def swarm_agent(tmp_path):
+    from blinkcode_bench.blinkcode_agent import BlinkCodeSwarm
+
+    program = tmp_path / "blinkcode"
+    program.write_bytes(b"x")
+    return BlinkCodeSwarm(
+        logs_dir=tmp_path, model_name="deepseek/strong", binary=str(program), sha256="0", worker="cheap",
+        effort="high", context_window=5, base_url="http://proxy/v1",
+    )  # fmt: skip
+
+
+def test_a_swarm_is_started_with_both_models_and_ends_with_its_own_exit_code(tmp_path, monkeypatch):
+    agent = swarm_agent(tmp_path)
+    monkeypatch.setattr(type(agent), "settings", lambda self: {"models": {"it's": {}}})
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    program = folder / "blinkcode"
+    # It says how it was called, leaves a session behind, and fails.
+    program.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@"\nmkdir -p "$HOME/.local/share/blinkcode/sessions/p"\n'
+        'echo \'{"type":"swarm"}\' > "$HOME/.local/share/blinkcode/sessions/p/s.jsonl"\nexit 6\n'
+    )
+    program.chmod(0o755)
+    monkeypatch.setattr(agent, "environment_logs_dir", tmp_path, raising=False)
+    task = tmp_path / "task.txt"
+    task.write_text('--do it\nand "that" $HOME')
+    home = tmp_path / "home"
+    home.mkdir()
+    environment = {"PATH": f"{folder}:/usr/bin:/bin", "HOME": str(home)}
+    done = subprocess.run(["bash", "-c", agent.command(str(task))], env=environment, check=False)
+    assert done.returncode == 6, "what comes after it changes nothing about how it ended"
+    called = (tmp_path / "swarm.json").read_text()
+    assert called.startswith("swarm\n--yes\n--json\n--apply\n--permission-mode\nbypass\n")
+    assert "--model\nbench:strong\n--worker-model\nbench:cheap\n" in called
+    assert called.endswith('--\n--do it\nand "that" $HOME\n')
+    assert json.loads((home / ".config/blinkcode/settings.json").read_text()) == {"models": {"it's": {}}}
+    assert (tmp_path / "blinkcode.jsonl").read_text() == '{"type":"swarm"}\n'
+
+
+def test_the_lead_of_a_swarm_stands_first_and_everybody_is_in_the_sum():
+    lines = [
+        {**event("swarm", step="planning", id="s1", job="j"), "agent": "a1"},
+        event("message_added", agent="a1", **said("You split", "user")),
+        event("usage_updated", agent="a1", **used(100, 0.5)),
+        event("message_added", agent="a1", **said("A plan.")),
+        event("message_added", agent="a2", **said("Your part", "user")),
+        event("usage_updated", agent="a2", **used(7, 0.25)),
+        event("message_added", agent="a2", **said("Done.")),
+    ]
+    # As the first line of a session's file.
+    head = {"blinkcode_session": 1, "id": "s", "cwd": "/app"}
+    made = to_trajectory(with_lead([head, *lines]), "strong")
+    assert [step.message for step in made.steps] == ["You split", "A plan."]
+    assert [helper.trajectory_id for helper in made.subagent_trajectories] == ["a2"]
+    assert made.final_metrics.total_cost_usd == pytest.approx(0.75)
+    assert with_lead(lines[1:]) == lines[1:], "without a lead nothing is moved"

@@ -28,5 +28,7 @@
  "text-kit": "sha256:997c3f537c129157d5feaf667489d7367d7b2e6558d0a1421bce22801f7c193a",
  "text-tools": "sha256:e71b60a5b43fa2f789275f27faaa1b1ae26c0117e3cec0333f51ac75aec98755",
  "validators": "sha256:beb4045a491161742c19c4b0aa435c717f0d3adfe1bed0cd82fefd8811a36165",
- "waiting": "sha256:181ff4e688aa4f64059fd0c2fce6d4efb95f90d8472be23e7bde1fbd9251bc12"
+ "waiting": "sha256:181ff4e688aa4f64059fd0c2fce6d4efb95f90d8472be23e7bde1fbd9251bc12",
+ "desk-workspaces": "sha256:a323678dac74d0699ee1675133f52685b27f56122b5ef03e70f6549e3add62fc",
+ "untested-package": "sha256:6bbd80b8b120e8e4ed740d09274e4f00ce3ec8cbe8ecbebf4d233fe7d85e75d9"
 }
