@@ -892,8 +892,11 @@ impl Desk {
         let now_known = self.host.shared.evidence.standing_since(goal.since);
         let after = goal.after(outcome, answer, &now_known, why);
         match after {
-            After::Round(words) => {
+            After::Round { words, why } => {
                 let goal = goal.goal.clone();
+                if let Some(why) = why {
+                    self.say(&why);
+                }
                 self.host.emit(EventBody::Goal { goal, begins: false });
                 Some(words)
             }
