@@ -206,6 +206,23 @@ fn one_line_of_10_mb_is_no_different() {
     within("a key", slowest((0..200).map(|_| stage.key(Code::Char('x')))), 2);
 }
 
+/// A letter that stands everywhere in the longest line of an output that is kept, looked for on the page of its
+/// call.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_search_in_one_long_line_is_quick() {
+    let mut stage = Stage::new();
+    stage.exchange(1, &"x".repeat(1_000_000));
+    stage.frame();
+    let begun = Instant::now();
+    stage.app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('o')) }));
+    stage.frame();
+    within("the page of the call", begun.elapsed(), 500);
+    stage.key(Code::Char('/'));
+    // Measured from the beginning of the line for every place, it was 180 ms.
+    within("a letter that is everywhere", stage.key(Code::Char('x')), 60);
+}
+
 /// TUI-091: what a frame costs when only a clock moves, and when nothing does.
 #[test]
 #[ignore = "a limit: run with --release"]

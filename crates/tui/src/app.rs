@@ -18,12 +18,14 @@ mod models;
 mod own_keys;
 mod pages;
 mod paying;
+mod prompts;
 mod reading;
 mod reading_page;
 mod selecting;
 mod waiting;
 
 pub use keys::{OWN_LEVEL, RESULTS};
+pub use prompts::Prompt;
 use reading::Reading;
 pub use reading_page::{Call, Rest};
 
@@ -200,10 +202,11 @@ pub struct App {
     /// The list of agents is on screen.
     agent_list: Option<AgentList>,
     /// The agent whose conversation is on screen. `transcript` is then its, and the main
-    /// one waits in `parked`, together with its draft.
+    /// one waits in `parked`, together with its prompt.
     shown_agent: Option<String>,
-    parked: (Transcript, Composer),
-    /// Prompts for after this turn. They are here until then, so they can still be changed.
+    parked: (Transcript, Prompt),
+    /// Prompts for after this turn. They are here until then, so they can still be changed. This and the rest of
+    /// what is in [`Prompt`] belong to the conversation on the screen.
     queue: Vec<Composer>,
     draft: Composer,
     commands: Vec<Command>,
@@ -242,8 +245,8 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
-    /// Enter was pressed for a model before anybody knew which there are.
-    enter_waits: bool,
+    /// Enter or Tab came before the list had what fits the words. It counts when that is there.
+    key_waits: Option<Key>,
     /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
     /// unless somebody has set them otherwise.
     has_alt: bool,
@@ -329,6 +332,8 @@ pub struct App {
     given_back: Option<Words>,
     /// How full the conversation was after which event, for the way back.
     contexts: Vec<(u64, u64)>,
+    /// The approved plan that held after which event, for the same.
+    plans: Vec<(u64, Option<String>)>,
     panel: Option<Panel>,
     paying: paying::Paying,
     /// Commands of the person that run, the newest last.
@@ -585,7 +590,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
-            enter_waits: false,
+            key_waits: None,
             has_alt: true,
             payer: String::new(),
             is_signed_out: false,
@@ -634,6 +639,7 @@ impl App {
             uncounted: 0,
             given_back: None,
             contexts: Vec::new(),
+            plans: Vec::new(),
             panel: None,
             paying: paying::Paying::default(),
             own: Vec::new(),
@@ -713,6 +719,8 @@ impl App {
                 self.notify(said.text);
             }
         }
+        // In a session that goes on, an event tells when it was. The clock only knows when it was read.
+        let happened = if event.at > 0 { event.at.min(self.now) } else { self.now };
         match event.body {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
@@ -786,6 +794,7 @@ impl App {
                 let proposed = self.proposed.take();
                 if approved {
                     self.plan = plan.or(proposed);
+                    self.plans.push((event.seq, self.plan.clone()));
                     self.transcript.note("You approved the plan. /plan shows it again", SOFT);
                 }
             }
@@ -800,23 +809,23 @@ impl App {
             }
             EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
             EventBody::AgentStarted { id, name, model, task, .. } => {
-                let mut agent = Agent::new(id, name, model, task, self.now);
+                let mut agent = Agent::new(id, name, model, task, happened);
                 agent.transcript.set_folder(&self.folder);
                 let main = if self.shown_agent.is_some() { &self.parked.0 } else { &self.transcript };
                 agent.called_at = main.asked_for_agent(&agent.name);
                 self.agents.add(agent);
             }
             EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
-                let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
-                    agent.ended = Some((now, ok, transcript::report_of(&summary).to_owned()));
+                    agent.ended = Some((happened, ok, transcript::report_of(&summary).to_owned()));
                     agent.was_stopped = stopped;
                 }
             }
             EventBody::Rewound { to_event, files, conversation } => {
-                self.rewound(event.seq, to_event, files.len() as u64, conversation);
+                let files = files.len() as u64;
+                self.in_main_prompt(|app| app.rewound(event.seq, to_event, files, conversation));
             }
-            body if is_main => self.main_event(body),
+            body if is_main => self.in_main_prompt(|app| app.main_event(body)),
             body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
         }
         self.ask_for_the_rest();
@@ -894,7 +903,11 @@ impl App {
             turn.retry = None;
         }
         match body {
-            EventBody::SessionStarted { cwd, model, permission_mode, .. } => {
+            EventBody::SessionStarted { cwd, model, permission_mode, forked_from, .. } => {
+                if forked_from.is_some() {
+                    // What was used until here belongs to the session this one is a copy of.
+                    self.meter.begin_anew();
+                }
                 self.transcript_of(None).set_folder(&cwd);
                 (self.folder, self.command_folder) = (cwd, None);
                 self.model = model;
@@ -919,19 +932,14 @@ impl App {
                 self.transcript_of(None).message(&message, now);
             }
             EventBody::PromptsReturned { prompts } => {
-                // Words for the agent never become part of a command.
-                let command = self.draft.is_own().then(|| std::mem::take(&mut self.draft));
+                let mut back = Composer::default();
                 for prompt in prompts {
-                    if !self.draft.is_empty() {
-                        self.draft.put(&"\n".into());
+                    if !back.is_empty() {
+                        back.put(&"\n".into());
                     }
-                    self.draft.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
+                    back.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
                 }
-                if let Some(command) = command {
-                    let waited = std::mem::replace(&mut self.draft, command);
-                    self.keep_aside(waited);
-                    self.say("Saved the unsent message as a draft    ctrl+s restore from an empty prompt");
-                }
+                self.give_back(back);
             }
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),
@@ -1032,7 +1040,9 @@ impl App {
         self.rewound = Some((seq, is_redo));
         self.take_back_what_was_given();
         if conversation {
-            if let Some(prompt) = self.transcript_of(None).rewind(seq, to_event)
+            let set_a_goal = self.goals.rewound(seq, to_event).map(Words::from);
+            let prompt = self.transcript_of(None).rewind(seq, to_event);
+            if let Some(prompt) = set_a_goal.or(prompt)
                 && self.draft.is_empty()
             {
                 // The words that led there can be changed and sent again.
@@ -1042,6 +1052,9 @@ impl App {
             let before = self.contexts.iter().rev().find(|(at, _)| *at < to_event);
             self.meter.context = before.map_or(0, |(_, tokens)| *tokens);
             self.contexts.push((seq, self.meter.context));
+            let before = self.plans.iter().rev().find(|(at, _)| *at < to_event);
+            self.plan = before.and_then(|(_, plan)| plan.clone());
+            self.plans.push((seq, self.plan.clone()));
         }
         // After a return everything is as it was, and no note says that something was undone.
         if !is_redo {
@@ -1135,8 +1148,9 @@ impl App {
         } else if outcome != TurnOutcome::Interrupted && outcome != TurnOutcome::Done {
             self.notify("Stopped before the work was done".to_owned());
         }
-        // After a stop nothing goes out by itself: the person had a reason.
-        if outcome == TurnOutcome::Done && !self.queue.is_empty() {
+        // After a stop nothing goes out by itself: the person had a reason. The turn may have been done just then.
+        let was_stopped = self.turn.as_ref().is_some_and(|turn| turn.is_stopping);
+        if outcome == TurnOutcome::Done && !was_stopped && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
             self.send_parts(next.take());
         } else {
@@ -1495,6 +1509,7 @@ impl App {
         match reply {
             // The person began something in the meantime, and nothing takes them away from it.
             Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),
+            Ok(SessionReply::Go(_)) if !self.own.is_empty() => self.say("Not now: your command still runs"),
             Ok(SessionReply::Go(id)) => self.go(Some(id)),
             Ok(SessionReply::Said(words)) => self.say(&words),
             Err(why) => self.say(&why),

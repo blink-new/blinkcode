@@ -3,7 +3,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_config::{Config, Options, Paths};
-use blinkcode_mcp::{Added, Error, NewServer, Scope, Settings};
+use blinkcode_mcp::{Added, Error, Kept, Keys, NewServer, Scope, Settings};
 use blinkcode_protocol::PermissionMode;
 use clap::ValueEnum;
 
@@ -120,6 +120,9 @@ struct Place {
     /// Choose who can use the server: just you here (local), everyone in this project (project) or just you across projects (user)
     #[arg(short, long, value_enum, default_value_t = Where::Local)]
     scope: Where,
+    /// Keep its key in a file only you can read, for a computer whose keychain can't be used
+    #[arg(long)]
+    in_file: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -173,15 +176,17 @@ pub fn run(arguments: Arguments) -> Exit {
                 let headers = header;
                 target.extend(command);
                 let server = NewServer { transport, target, env, headers, client_id, callback_port };
+                let keys = keys_for(&place, &files, keys);
                 let added = blinkcode_mcp::add(&*files, &keys, place.scope.into(), &name, &server).await;
-                say_added(&name, &added.map_err(refused)?);
+                say_added(&name, &added.map_err(not_added)?, place.in_file);
                 Ok(Exit::Done)
             }
             Command::AddJson { place, name, json } => {
                 let entry = serde_json::from_str(&json)
                     .map_err(|error| Failure::new(format!("Invalid JSON: {error}"), Exit::Usage))?;
+                let keys = keys_for(&place, &files, keys);
                 let added = blinkcode_mcp::add_json(&*files, &keys, place.scope.into(), &name, &entry).await;
-                say_added(&name, &added.map_err(refused)?);
+                say_added(&name, &added.map_err(not_added)?, place.in_file);
                 Ok(Exit::Done)
             }
             Command::List { json } => show::list(&files, json).await,
@@ -249,10 +254,26 @@ async fn sign_out(files: &ServerFiles, name: &str) -> Result<(), Error> {
     done
 }
 
-fn say_added(name: &str, Added { file, kept }: &Added) {
+fn keys_for(place: &Place, files: &ServerFiles, keys: Keys) -> Keys {
+    if place.in_file { keys::in_files(&files.read().config) } else { keys }
+}
+
+fn not_added(error: Error) -> Failure {
+    let more =
+        matches!(error, Error::KeyNotKept(_)).then_some("\nTo keep it in a private file, add --in-file");
+    let failure = refused(error);
+    Failure::new(format!("{}{}", failure.words, more.unwrap_or_default()), failure.exit)
+}
+
+fn say_added(name: &str, Added { file, kept }: &Added, in_file: bool) {
     out::line(&format!("Added {name} to {}", file.display()));
-    if let Some(kept) = kept {
-        out::line(&keys::place(kept));
+    match kept {
+        Some(Kept::File(key)) if in_file => out::line(&format!(
+            "The key is in {}, which only you can read. The settings hold only a reference to it.",
+            key.display()
+        )),
+        Some(kept) => out::line(&keys::place(kept)),
+        None => {}
     }
     out::note(&format!("Run `blinkcode mcp get {name}` to test the connection"));
 }

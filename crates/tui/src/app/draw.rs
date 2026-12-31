@@ -458,6 +458,9 @@ impl App {
 
     /// The field to write in ends right above `bottom`. Gives the first row that is used.
     fn draw_prompt(&mut self, screen: &mut Screen, place: &Place, bottom: usize, is_start: bool) -> usize {
+        if let Some(action) = self.rekeying {
+            return self.draw_wait_for_key(screen, place, bottom, action);
+        }
         let rows = self.draft.rows(place.width);
         let (col, row) = self.draft.place(&rows);
         // Long prompts scroll inside their part of the screen, with the cursor in view.
@@ -500,6 +503,24 @@ impl App {
         let above = self.draw_pictures(screen, place, first);
         screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
         above
+    }
+
+    /// The next key is for `/keys` and writes nothing, so there is no prompt and no cursor.
+    fn draw_wait_for_key(
+        &mut self,
+        screen: &mut Screen,
+        place: &Place,
+        bottom: usize,
+        action: &str,
+    ) -> usize {
+        let pad = usize::from(screen.rows() >= HIGH);
+        let first = frame::field(screen, place, bottom, (1, pad), signs::PROMPT);
+        let mut line = Line::new(&format!("Press the new key for {action}"), TEXT);
+        line.push("    esc cancel", SOFT);
+        frame::put_in_field(screen, place, first + pad, &line);
+        self.places.prompt = (first + pad, 1, place.left);
+        self.places.prompt_skipped = 0;
+        first
     }
 
     /// Where a command of the person's own runs, and what can't be seen of it, are known before Enter.
@@ -614,7 +635,7 @@ impl App {
     /// The list stands over whatever is there: in the rows `below` the field when there is room, or else
     /// above the row `above`. So the field never moves.
     fn draw_menu(&self, screen: &mut Screen, place: &Place, above: usize, below: std::ops::Range<usize>) {
-        let Some(menu) = self.menu.as_ref().filter(|_| self.questions.is_empty()) else { return };
+        let Some(menu) = self.menu.as_ref().filter(|_| self.list_has_keyboard()) else { return };
         let (rows, mark) = menu.rows(place.width.saturating_sub(2));
         // By the most it can have: it never changes sides while it gets shorter.
         let is_below = crate::menu::MOST_ROWS + 1 < below.len();

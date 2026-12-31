@@ -14,7 +14,9 @@ use blinkcode_protocol::{
 };
 
 use crate::{
-    checks::{Found, Kind, checks_in, claims, is_missing, is_script, runs_again, summary},
+    checks::{
+        Found, Kind, checks_in, claims, goes_on_after_checks, is_missing, is_script, runs_again, summary,
+    },
     lock,
     meter::Reading,
 };
@@ -124,10 +126,10 @@ impl Evidence {
         took: Duration,
     ) {
         let mut found = checks_in(command);
+        if changed_files && (found.is_empty() || goes_on_after_checks(command)) {
+            return self.changed();
+        }
         if found.is_empty() {
-            if changed_files {
-                self.changed();
-            }
             return;
         }
         // A check may leave files behind, such as reports. It still saw the work as it is.
@@ -349,6 +351,10 @@ mod tests {
         assert_eq!(proof(&evidence, "Tests pass.").len(), 1);
         evidence.ran("cargo test", 0, "", evidence.now(), true, TOOK);
         assert!(proof(&evidence, "Tests pass.").is_empty(), "its own files don't count");
+        evidence.ran("cargo test && sed -i s/a/b/ x", 0, "", evidence.now(), true, TOOK);
+        assert_eq!(proof(&evidence, "Tests pass.").len(), 1, "the change came after them");
+        evidence.ran("cargo test && echo ok", 0, "", evidence.now(), true, TOOK);
+        assert!(proof(&evidence, "Tests pass.").is_empty());
         evidence.ran("sed -i s/a/b/ x", 0, "", evidence.now(), true, TOOK);
         assert_eq!(proof(&evidence, "Tests pass.").len(), 1);
     }
@@ -380,8 +386,17 @@ mod tests {
         assert_eq!(shown().len(), 3, "other tests take nothing back");
         run("PYTHONPATH=. pytest tests/test_b.py", 0, "==== 3 passed in 0.1s ====");
         assert!(shown().iter().all(|check| check.starts_with('0')));
+        run("pytest integration/test_x.py", 1, "==== 1 failed in 0.1s ====");
+        run("pytest", 0, "==== 40 passed in 0.1s ====");
+        assert_eq!(
+            shown().iter().filter(|check| check.starts_with('1')).count(),
+            1,
+            "it may have left that out"
+        );
+        run("pytest integration", 0, "==== 2 passed in 0.1s ====");
+        assert!(shown().iter().all(|check| check.starts_with('0')));
         run("python3 -m pytest", 1, "/usr/bin/python3: No module named pytest");
-        assert_eq!(shown().len(), 3, "what isn't there checks nothing");
+        assert_eq!(shown().len(), 5, "what isn't there checks nothing");
     }
 
     #[test]

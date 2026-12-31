@@ -14,8 +14,8 @@ use blinkcode_protocol::{
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    BaselineState, ChangeJournal, ChangedFile, CommandWatch, FileState, OnConflict, RewindScope,
-    SessionWriter, StoreError,
+    BaselineState, ChangeJournal, ChangedFile, CommandChanges, CommandWatch, FileState, OnConflict,
+    RewindScope, SessionWriter, StoreError,
 };
 use similar::TextDiff;
 
@@ -112,6 +112,14 @@ impl Files for ProjectFiles {
         Some(Box::new(Watched { watch, began: Instant::now(), work: self.work.clone() }))
     }
 
+    fn person_begins(&self) {
+        self.journal.person_begins();
+    }
+
+    fn person_ends(&self, goes_on: bool) {
+        self.journal.person_ends(goes_on);
+    }
+
     fn changed_since(&self, event: u64) -> FileCount {
         let mut count = FileCount::default();
         // Going back would do the opposite of what was done.
@@ -178,10 +186,12 @@ impl Files for ProjectFiles {
         let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
         let to_event = to_event.ok_or("Nothing to undo")?;
+        let is_only = prompts.len() < 2;
         // Redo goes to an event that is no prompt.
         let prompt = prompts.into_iter().find(|prompt| prompt.seq == to_event);
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
-        Ok(self.journal.describe(&plan, prompt.map(|prompt| prompt.text).unwrap_or_default(), SHOWN))
+        let prompt = prompt.map(|prompt| prompt.text).unwrap_or_default();
+        Ok(report::RewindPlan { is_only, ..self.journal.describe(&plan, prompt, SHOWN) })
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
@@ -249,6 +259,10 @@ struct Watched {
     work: Work,
 }
 
+fn count(work: &Work, changes: &CommandChanges) -> usize {
+    changes.files.iter().filter(|file| !work.is_by_the_way(&file.path)).count()
+}
+
 impl Watch for Watched {
     fn finish(self: Box<Self>) -> Option<usize> {
         if presence::TERMINAL.was_in_front_since(self.began) {
@@ -256,7 +270,15 @@ impl Watch for Watched {
             let _ = self.watch.nobody_else();
         }
         let changes = self.watch.finish_within(patience()).ok().flatten()?;
-        Some(changes.files.iter().filter(|file| !self.work.is_by_the_way(&file.path)).count())
+        Some(count(&self.work, &changes))
+    }
+
+    fn goes_on(&mut self, began_there: bool) -> Option<usize> {
+        if presence::TERMINAL.was_in_front_since(self.began) {
+            let _ = self.watch.nobody_else();
+        }
+        let changes = self.watch.goes_on(began_there, patience()).ok().flatten()?;
+        Some(count(&self.work, &changes))
     }
 }
 

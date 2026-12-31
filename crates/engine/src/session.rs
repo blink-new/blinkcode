@@ -164,6 +164,8 @@ pub struct Resume {
     pub crew: Vec<EarlierAgent>,
     /// Background commands that ran when the program ended, and nobody has heard of that yet.
     pub commands: Vec<EarlierCommand>,
+    /// What the person ran before the first prompt, and what it printed. The model reads it with that prompt.
+    pub own: Vec<(String, String)>,
     /// Its last swarm, which can go on.
     pub swarm: Option<Swarm>,
     /// It was held in another program, so its model has not read `opening`. It goes in front of
@@ -314,6 +316,7 @@ impl Session {
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
             host.tell_cut_off(&resume.crew);
+            host.tell_own(&resume.own);
             if let Some(text) = ended_with_the_program(&resume.commands) {
                 host.emit(EventBody::Notice { text });
             }
@@ -572,7 +575,7 @@ impl Desk {
                 let report = lock(&shared.usage).clone();
                 self.host.emit(EventBody::Usage { report });
             }
-            Command::Context => match &self.resting {
+            Command::Context => match &mut self.resting {
                 Some(agent) => agent.show_filling(),
                 // It looks before its next request.
                 None => self.host.deliver(Input::Look),
@@ -658,6 +661,11 @@ impl Desk {
                     EventBody::Rewound { files, .. } => files.clone(),
                     _ => Vec::new(),
                 };
+                // Before a goal was set there was none, or another one. That rests, as after a new start.
+                let text = |goal: &Option<Pursuit>| goal.as_ref().map(|goal| goal.goal.text.clone());
+                if conversation && text(&self.goal) != now.goal.as_ref().map(|goal| goal.text.clone()) {
+                    (self.goal, self.goal_rests) = (now.goal.clone().map(Pursuit::new), true);
+                }
                 shared.outbox.pass_on(event);
                 if !changed.is_empty() {
                     shared.evidence.changed();
@@ -782,7 +790,7 @@ impl Desk {
                     request.messages.push(Arc::new(Message { role: Role::User, parts: parts.into() }));
                     let info = host.shared.parts.catalog.info(&request.model);
                     let size = estimate_request(&request);
-                    ask_beside(&host, &info, request, size).await
+                    ask_beside(&host, &info, request, (size, 0)).await
                 }
                 None => Err("there is no conversation yet".into()),
             };
@@ -810,10 +818,11 @@ impl Desk {
     fn hear_goal(&mut self, words: &str) {
         let is_running = self.goal.as_ref().is_some_and(|goal| goal.is_running);
         match (goal::wish(words), &mut self.goal) {
+            ("help", _) => self.say(&goal::how()),
             ("" | "stop" | "go on", None) => self.say("There is no goal. Set one: /goal all tests pass"),
             ("", Some(goal)) => {
                 let goal = goal.goal.clone();
-                self.host.emit(EventBody::Goal { goal });
+                self.host.emit(EventBody::Goal { goal, begins: false });
             }
             ("stop", Some(_)) if is_running => {
                 let prompts = self.host.interrupt();
@@ -824,7 +833,7 @@ impl Desk {
             ("go on", Some(goal)) => {
                 goal.go_on(self.host.shared.evidence.now());
                 self.goal_rests = false;
-                self.begin_round();
+                self.begin_round(false);
             }
             (_, Some(_)) if !self.goal_rests => {
                 self.say("There is a goal already. End it first: /goal stop");
@@ -833,16 +842,16 @@ impl Desk {
                 Err(problem) => self.say(&problem),
                 Ok(goal) => {
                     (self.goal, self.goal_rests) = (Some(goal), false);
-                    self.begin_round();
+                    self.begin_round(true);
                 }
             },
         }
     }
 
     /// Shows the goal with its limits, and starts a round unless another turn runs.
-    fn begin_round(&mut self) {
+    fn begin_round(&mut self, begins: bool) {
         let Some(goal) = &self.goal else { return };
-        self.host.emit(EventBody::Goal { goal: goal.goal.clone() });
+        self.host.emit(EventBody::Goal { goal: goal.goal.clone(), begins });
         if self.running.is_none() {
             let words = goal.round("");
             self.start_round(words);
@@ -885,7 +894,7 @@ impl Desk {
         match after {
             After::Round(words) => {
                 let goal = goal.goal.clone();
-                self.host.emit(EventBody::Goal { goal });
+                self.host.emit(EventBody::Goal { goal, begins: false });
                 Some(words)
             }
             After::End { end, reason, proved } => {

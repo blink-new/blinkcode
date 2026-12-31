@@ -5,6 +5,7 @@ use crate::{
     all_output::AllOutput,
     choices,
     find::Find,
+    menu::{Kind, Menu},
     page::{Did, Sheet},
     transcript::{Detail, Direction, State, Tool},
 };
@@ -213,14 +214,28 @@ impl App {
         true
     }
 
-    /// A paste while somebody writes what to look for. Says whether it went there.
+    /// A paste while somebody writes what to look for: on the page of a call, in the conversation, or in the
+    /// earlier prompts. Says whether it went there.
     pub(super) fn paste_in_search(&mut self, text: &str) -> bool {
+        let line = text.trim().lines().next().unwrap_or_default();
+        let is_free = self.questions.is_empty() && self.page.is_none();
+        if let Some(reading) = self.reading.as_mut().filter(|reading| is_free && reading.is_typing) {
+            reading.query.type_text(line);
+            self.look_for_query();
+            return true;
+        }
+        let looks_back = |menu: &Menu| matches!(menu.kind, Kind::History | Kind::Turn);
+        if self.list_has_keyboard() && self.menu.as_ref().is_some_and(looks_back) {
+            self.draft.type_text(line);
+            self.search(self.draft.text().to_owned());
+            return true;
+        }
         let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty()) else { return false };
         let About::Call(call) = &mut page.about else { return false };
         if !call.find.is_typing {
             return false;
         }
-        call.find.query.type_text(text.trim().lines().next().unwrap_or_default());
+        call.find.query.type_text(line);
         call.find.look(&call.rows);
         call.find.start_at(page.scroll);
         if let Some(row) = call.find.row() {

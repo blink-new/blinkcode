@@ -118,7 +118,7 @@ impl Policy {
             return None;
         }
         self.refuse(host);
-        Some(format!("The sandbox doesn't allow {host}. This domain needs explicit approval."))
+        Some(format!("The sandbox doesn't allow {host}. Ask the person to allow this domain."))
     }
 
     /// Without asking anybody.
@@ -296,7 +296,7 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
             _ if !policy.0.rules.borrow().means(host) => {
                 policy.refuse(host);
                 return Err(format!(
-                    "`*` only allows public domains. Access to {host} needs explicit approval."
+                    "`*` allows only public domains, and {host} isn't one. Ask the person to allow this domain."
                 ));
             }
             _ => {}

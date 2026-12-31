@@ -390,16 +390,18 @@ impl SessionReader {
     }
 
     /// The points to rewind to, oldest first: the prompts that are part of the conversation now,
-    /// and each time the result of a swarm was written into the project.
+    /// each time the result of a swarm was written into the project, and the beginning of each goal.
     pub fn prompts(&self) -> Result<Vec<Prompt>> {
         let mut prompts = Vec::new();
-        let is_point = |p: &usize| matches!(self.kind(*p), Some(EventKind::Prompt | EventKind::Swarm));
+        let is_point =
+            |p: &usize| matches!(self.kind(*p), Some(EventKind::Prompt | EventKind::Swarm | EventKind::Goal));
         for range in replay::visible(self, self.len())? {
             for position in range.filter(is_point) {
                 for record in self.records(position..position + 1)? {
                     let text = match record.known() {
                         Some(EventBody::MessageAdded { message }) => said_by_person(message),
                         Some(EventBody::Swarm(SwarmStep::Applying)) => Some("/swarm apply".into()),
+                        Some(EventBody::Goal { goal, begins: true }) => Some(goal.as_command()),
                         _ => None,
                     };
                     if let Some(text) = text {

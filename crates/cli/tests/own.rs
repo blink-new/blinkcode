@@ -24,10 +24,14 @@ fn begin(stage: &Stage) -> Terminal {
 fn write(terminal: &Terminal, command: &str) {
     terminal.type_text("!").unwrap();
     terminal.wait_for("Run a command outside the sandbox").unwrap();
+    // All of it, or Enter is a part of what is still coming. The same words can stand in the conversation already,
+    // and a long command goes over several rows.
+    let close = |text: &str| text.split_whitespace().collect::<String>();
+    let whole = close(command);
+    let count = |screen: &str| close(screen).matches(&whole).count();
+    let before = count(&terminal.screen());
     terminal.type_text(command).unwrap();
-    // A long one goes over several rows.
-    let start: String = command.chars().take(40).collect();
-    wait_for_words(terminal, &start);
+    terminal.wait_until("the whole command", |screen| count(screen) > before).unwrap();
 }
 
 fn run(terminal: &Terminal, command: &str) {
@@ -74,7 +78,7 @@ async fn a_very_long_output_says_how_much_there_is() {
     let terminal = begin(&stage);
     run(&terminal, "seq 1 20000");
     let screen = terminal.wait_for("19984 more lines").unwrap();
-    assert!(screen.contains("19985") && !screen.contains("19984\n"), "{screen}");
+    assert!(screen.contains("19990") && !screen.contains("19989\n"), "{screen}");
     all_of_it_is_on_the_page(&terminal);
     drop(terminal);
     let terminal = open(&stage, &["--continue"], &[]);
@@ -163,13 +167,72 @@ async fn a_session_begins_with_the_first_command() {
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("To go on: blinkcode --resume").unwrap();
 
+    // Nobody has told the model yet, so it reads that with the first prompt, once.
     let terminal = open(&stage, &["--continue"], &[]);
     terminal.wait_for("42 apples").unwrap();
+    stage.model.push(Reply::text("I see apples."));
+    say(&terminal, "what was that?");
+    terminal.wait_for("I see apples.").unwrap();
+    let request = stage.asked().remove(0)["messages"].to_string();
+    assert_eq!(request.matches("<own-command>").count(), 1, "{request}");
+    assert!(request.contains("42 apples") && request.contains("what was that?"), "{request}");
     assert_eq!(leave(terminal), 0);
     let terminal = begin(&stage);
     terminal.type_text("/resume ").unwrap();
     let screen = terminal.wait_for("just now").unwrap();
-    assert!(screen.marks("! echo $((40 + 2)) apples"), "{screen}");
+    assert!(screen.marks("what was that?"), "{screen}");
+}
+
+/// The person edits a file with `!` while a command of the agent runs, in the same terminal. Undo takes back
+/// neither without asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_leaves_alone_what_the_person_ran_beside_the_agent() {
+    let wait = "until [ -e go ]; do sleep 0.02; done; echo two > agent.txt";
+    let stage =
+        Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": wait}))]), Reply::text("Done.")])
+            .await;
+    stage.write("notes.txt", "mine\n");
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "work");
+    terminal.wait_for("Run         until").unwrap();
+    // The hint of an own command has no place while a turn runs.
+    terminal.type_text("!echo more >> notes.txt; touch go").unwrap();
+    terminal.wait_for("touch go").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Done.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Leave everything as it is").unwrap();
+    let is_kept = |name: &str| screen.lines().any(|row| row.contains("Keep") && row.contains(name));
+    assert!(is_kept("notes.txt") && is_kept("agent.txt") && screen.contains("maybe by you"), "{screen}");
+    assert_eq!(stage.read("notes.txt"), "mine\nmore\n");
+}
+
+/// Nobody waits longer than the settings say, and the command goes on. Undo knows what it writes then.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_knows_what_a_command_writes_after_its_time() {
+    let wait = "echo early > early.txt; until [ -e go ]; do sleep 0.02; done; rm go; echo late > late.txt";
+    let stage = Stage::new([
+        Reply::tool_calls(&[("b", "Bash", json!({"command": wait}))]),
+        Reply::text("It takes a while."),
+        Reply::text("Now it is done."),
+    ])
+    .await;
+    let settings = json!({"commands": {"timeoutMs": 1000}}).to_string();
+    let args = ["--permission-mode", "bypass", "--settings", &settings];
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "work");
+    terminal.wait_for("It takes a while.").unwrap();
+    std::fs::write(stage.project.path().join("go"), "").unwrap();
+    terminal.wait_for("Now it is done.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Leave everything as it is").unwrap();
+    let is_there =
+        |verb: &str, name: &str| screen.lines().any(|row| row.contains(verb) && row.contains(name));
+    assert!(is_there("Remove", "early.txt") && is_there("Keep", "late.txt"), "{screen}");
 }
 
 /// F-0587: a sign of its own, a history of its own, and the way back.

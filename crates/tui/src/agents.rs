@@ -1,6 +1,7 @@
 //! The agents that work beside the main one, up to hundreds of them.
 
 use crate::{
+    app::Prompt,
     composer::Composer,
     format,
     look::signs::{self, Mark},
@@ -67,7 +68,7 @@ pub struct Agent {
     called: String,
     pub transcript: Transcript,
     /// What was typed for it and not sent.
-    pub draft: Composer,
+    pub prompt: Prompt,
 }
 
 #[derive(Debug, Default)]
@@ -268,7 +269,7 @@ impl Agent {
             heard: now,
             needs_you_since: now,
             transcript: Transcript::default(),
-            draft: Composer::default(),
+            prompt: Prompt::default(),
         }
     }
 

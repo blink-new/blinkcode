@@ -266,10 +266,10 @@ async fn without_a_network_the_sign_in_says_so_at_once() {
 #[tokio::test]
 async fn a_computer_without_a_keychain_is_told_in_words() {
     let stage = Stage::new([]).await;
-    let mut command = stage.command(&["login", "openai", "--with-key"]);
-    // The computer of the test may well have one, so nobody is at the bus it is asked at.
-    command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nobody/is/here");
-    let ended = stage.end(command, Some("sk-mine")).await;
+    let mut login = stage.command(&["login", "openai", "--with-key"]);
+    // The real way there, with nobody at its end.
+    login.env(KEYCHAIN, "system").env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
+    let ended = stage.end(login, Some("sk-mine")).await;
     assert_eq!(ended.code, Some(1), "{}", ended.stderr);
     assert!(
         ended.stderr.contains("this computer has none") && ended.stderr.contains("--in-file"),

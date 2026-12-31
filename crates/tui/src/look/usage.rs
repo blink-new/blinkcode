@@ -21,7 +21,8 @@ const STEPS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"
 /// All rows of the page below its title.
 pub fn rows(usage: &Usage, meter: &Meter, width: usize) -> Vec<Line> {
     let page = Page { usage, meter, width, names: if width < 60 { NARROW_NAMES } else { NAMES } };
-    let parts = if usage.has_details { page.details() } else { page.overview() };
+    let mut parts = if usage.has_details { page.details() } else { page.overview() };
+    parts.push(page.address());
     let mut out = Vec::new();
     for part in parts.into_iter().filter(|part| !part.is_empty()) {
         if !out.is_empty() {
@@ -123,9 +124,10 @@ impl Page<'_> {
         if self.in_dollars().is_some() {
             return Vec::new();
         }
-        let balance = self.usage.known_account().and_then(|account| account.balance);
-        let Some(balance) = balance.filter(|balance| *balance > 0.0) else { return Vec::new() };
-        let words = [(money(balance), TEXT), (format!("{GAP}{OWN_PRICE}, before your credits"), SOFT)];
+        let Some((balance, [next, then])) = self.usage.known_account().and_then(next_payer) else {
+            return Vec::new();
+        };
+        let words = [(money(balance), TEXT), (format!("{GAP}{next}"), SOFT), (then.to_owned(), SOFT)];
         vec![self.fitting("AI balance", &words)]
     }
 
@@ -137,6 +139,7 @@ impl Page<'_> {
         let tokens = format::count(total.input + total.output);
         let words = [
             (self.spent(), TEXT.bold()),
+            (who_paid(self.usage, self.meter.spent).to_owned(), SOFT),
             (format!("{GAP}{}", format::plural(prompts, "prompt", "prompts")), SOFT),
             (format!(", {}", format::elapsed(worked_ms)), SOFT),
             (format!(", {tokens} tokens"), SOFT),
@@ -202,6 +205,21 @@ impl Page<'_> {
         ]
     }
 
+    /// Where money is added. It is copied from here, so it is never cut.
+    fn address(&self) -> Vec<Line> {
+        let page = self.usage.known_account().and_then(|account| account.page.as_deref());
+        let Some(page) = page.filter(|_| self.usage.has_address) else { return Vec::new() };
+        let page = text::exact(page);
+        let mut out = Vec::new();
+        if self.names + text::width(&page) <= self.width {
+            out.push(self.row("Add money", &page, TEXT));
+        } else {
+            out.push(Line::new("Add money", SOFT));
+            wrap(&Line::new(&page, TEXT), self.width, &Line::default(), &Line::default(), &mut out);
+        }
+        out
+    }
+
     /// Where the tokens and the money went.
     fn details(&self) -> Vec<Vec<Line>> {
         let total = self.meter.total;
@@ -240,16 +258,21 @@ impl Page<'_> {
             let words = format!("{extra}, which stay when the others are new");
             out.push(vec![Line::new("Beside your plan", TEXT.bold()), Line::new(&words, SOFT)]);
         }
-        // Whoever pays in credits has spent no dollars, and three times nothing says nothing.
+        // Three times nothing says nothing.
         if let Some([today, week, month]) =
             account.and_then(|account| account.spent).filter(|spent| spent.iter().any(|usd| *usd > 0.0))
         {
             let [today, week, month] = [today, week, month].map(dollars);
             let words = format!("{today} today, {week} this week, {month} this month");
-            out.push(vec![
-                Line::new("Spent with this key, on any computer", TEXT.bold()),
-                Line::new(&words, SOFT),
-            ]);
+            let mut spent =
+                vec![Line::new("Spent with this key, on any computer", TEXT.bold()), Line::new(&words, SOFT)];
+            let has_credits = |account: &Account| {
+                account.allowance.is_some() || account.credits_left.is_some_and(|left| left > 0.0)
+            };
+            if account.is_some_and(has_credits) {
+                spent.push(Line::new("Credits count at their worth in dollars", SOFT));
+            }
+            out.push(spent);
         }
         out
     }
@@ -286,6 +309,24 @@ impl Page<'_> {
         line.push_line(words);
         cut(line, self.width)
     }
+}
+
+/// The service takes the balance first, and the credits of the plan for a call that it can't pay. So with money in
+/// it, this is what the next call is paid with. Without any there is nothing to say: only the credits are left.
+fn next_payer(account: &Account) -> Option<(f64, [&'static str; 2])> {
+    // No call starts on less.
+    const LEAST_CREDITS: f64 = 1.0;
+    let balance = account.balance.filter(|balance| *balance > 0.0)?;
+    let has_credits = account.credits_left.is_some_and(|left| left >= LEAST_CREDITS);
+    let then = if has_credits { ", then your plan credits" } else { "" };
+    Some((balance, ["pays next while it lasts", then]))
+}
+
+/// Credits that paid for all of it say where they came from, when somebody has a balance too.
+fn who_paid(usage: &Usage, spent: Spent) -> &'static str {
+    let has_both = usage.known_account().and_then(next_payer).is_some();
+    let is_all = spent.credits > 0.0 && spent.in_dollars == 0.0 && !spent.has_unknown;
+    if has_both && is_all { " from your plan" } else { "" }
 }
 
 /// `40 extra`, when there are any.
@@ -351,10 +392,8 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
             }
         }
         out.extend(
-            account
-                .balance
-                .filter(|balance| *balance > 0.0)
-                .map(|balance| format!("AI balance: {}", money(balance))),
+            next_payer(account)
+                .map(|(balance, [next, then])| format!("AI balance: {}, {next}{then}", money(balance))),
         );
     }
     if meter.window > 0 {
@@ -367,8 +406,9 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
     }
     let prompts = format::plural(meter.prompts, "prompt", "prompts");
     out.push(format!(
-        "This session: {}, {prompts}, {}",
+        "This session: {}{}, {prompts}, {}",
         meter.spent.text(),
+        who_paid(usage, meter.spent),
         format::elapsed(meter.worked_ms)
     ));
     if let Some(Some(week)) = &usage.week {
@@ -521,11 +561,55 @@ mod tests {
                 (", re", "resets Jan 14"),
                 ("+", "+ 40 extra"),
                 ("/c", "/compact makes room"),
-                ("pays", "before your credits"),
+                ("from", "from your plan"),
+                ("pays", "pays next while it lasts"),
+                (", then", ", then your plan credits"),
             ] {
                 assert!(!text.contains(part) || text.contains(whole), "{width}: {text}");
             }
         }
+    }
+
+    /// Who paid for the session and who pays next is only a question where there are two.
+    #[test]
+    fn only_what_can_pay_is_named() {
+        let with = |account: Account| {
+            let usage = usage(Some(account));
+            (text(&usage, &meter(19_000), 88), read_out(&usage, &meter(19_000)).join("\n"))
+        };
+        let (shown, heard) = with(Account { balance: Some(12.5), ..account() });
+        for text in [&shown, &heard] {
+            assert!(text.contains("0.8 credits from your plan"), "{text}");
+            assert!(text.contains("pays next while it lasts, then your plan credits"), "{text}");
+        }
+        let (shown, heard) = with(account());
+        assert!(![shown, heard].iter().any(|text| text.contains("from your plan") || text.contains("next")));
+        // Of less than one credit no call starts.
+        let used_up = Allowance { limit: 100.0, used: 100.0, new_on: None };
+        let used_up = Account {
+            allowance: Some(used_up),
+            credits_left: Some(0.4),
+            extra: None,
+            balance: Some(3.0),
+            ..account()
+        };
+        let (shown, heard) = with(used_up);
+        for text in [&shown, &heard] {
+            assert!(text.contains("pays next while it lasts") && !text.contains("then your"), "{text}");
+        }
+    }
+
+    /// The account counts in dollars, also what credits paid for. Whoever has some hears that.
+    #[test]
+    fn dollars_of_somebody_with_credits_are_explained() {
+        let details = |account: Account| {
+            let account = Account { spent: Some([0.12, 0.7, 1.84]), ..account };
+            text(&Usage { has_details: true, ..usage(Some(account)) }, &meter(19_000), 88)
+        };
+        let note = "Credits count at their worth in dollars";
+        assert!(details(account()).contains(&format!("$1.84 this month\n{note}\n")));
+        let dollars = Account { allowance: None, credits_left: Some(0.0), ..account() };
+        assert!(details(dollars.clone()).contains("$1.84 this month") && !details(dollars).contains(note));
     }
 
     /// What comes from the network fills its place in.

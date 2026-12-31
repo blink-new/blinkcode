@@ -247,8 +247,10 @@ async fn a_write_protected_file_is_not_forced() {
         ("Write", json!({"file_path": "a.txt", "content": "two\n"})),
     ];
     let got = call(&stage, &calls).await;
-    assert!(got[1].contains("write-protected") && got[1].contains("`p4 edit a.txt`"), "{}", got[1]);
-    assert!(got[2].contains("write-protected"), "{}", got[2]);
+    let warning = "a.txt is write-protected and hasn't changed. Use `p4 edit a.txt` in Perforce, or \
+                   ask the person before you remove the write protection.";
+    assert!(got[1].contains(warning), "Edit: {}", got[1]);
+    assert!(got[2].contains(warning), "Write: {}", got[2]);
     assert_eq!(stage.read("a.txt"), "one\n");
     assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
     protect(false);

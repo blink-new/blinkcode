@@ -6,9 +6,12 @@ use std::{
 use blinkcode_protocol::Secret;
 use tokio::sync::oneshot;
 
-use crate::long_secret::{self, Entries};
 #[cfg(target_os = "macos")]
-use crate::security_tool;
+use crate::security_tool as system;
+use crate::{
+    long_secret::{self, Entries},
+    stand_in,
+};
 
 /// Where the system keeps secrets: Keychain on macOS, Credential Manager on Windows, the Secret
 /// Service on Linux. Calls may block, and may never come back; [`ask`] deals with that.
@@ -23,27 +26,51 @@ pub trait Keychain: Send + Sync {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemKeychain;
 
+/// The keychain of Windows and of Linux desktops. macOS has a file of its own.
 #[cfg(not(target_os = "macos"))]
-impl SystemKeychain {
+mod system {
+    use super::{Arc, SystemKeychain, words};
+
     fn entry(account: &str) -> Result<keyring_core::Entry, String> {
         #[cfg(windows)]
         let store = windows_native_keyring_store::Store::new();
         #[cfg(not(windows))]
         let store = zbus_secret_service_keyring_store::Store::new();
-        let store: Arc<keyring_core::CredentialStore> = store.map_err(Self::why)?;
+        let store: Arc<keyring_core::CredentialStore> = store.map_err(why)?;
         keyring_core::Entry::new_in_store(&store, "blinkcode", account).map_err(words)
+    }
+
+    /// Most servers have no keychain, and what the system says about that is for nobody.
+    fn why(error: keyring_core::Error) -> String {
+        if SystemKeychain.is_there() { words(error) } else { "this computer has none".into() }
+    }
+
+    pub fn get(name: &str) -> Result<Option<String>, String> {
+        match entry(name)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(error) => Err(words(error)),
+        }
+    }
+
+    pub fn set(name: &str, value: &str) -> Result<(), String> {
+        entry(name)?.set_password(value).map_err(words)
+    }
+
+    pub fn remove(name: &str) -> Result<(), String> {
+        match entry(name)?.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(error) => Err(words(error)),
+        }
     }
 }
 
 impl SystemKeychain {
-    /// Most servers have no keychain, and what the system says about that is for nobody.
-    #[cfg(not(target_os = "macos"))]
-    fn why(error: keyring_core::Error) -> String {
-        if Self.is_there() { words(error) } else { "this computer has none".into() }
-    }
-
     /// Whether this computer has one, locked or not. Most servers have none. May block.
     pub fn is_there(self) -> bool {
+        if let Some(instead) = stand_in::here() {
+            return instead.is_there();
+        }
         #[cfg(all(unix, not(target_os = "macos")))]
         return zbus::block_on(has_secret_service()).unwrap_or(false);
         #[cfg(any(not(unix), target_os = "macos"))]
@@ -65,44 +92,21 @@ async fn has_secret_service() -> zbus::Result<bool> {
 
 /// What one entry takes, in units of UTF-16.
 #[cfg(target_os = "macos")]
-const MOST: usize = security_tool::MOST;
+const MOST: usize = system::MOST;
 #[cfg(not(target_os = "macos"))]
 const MOST: usize = if cfg!(windows) { 1_280 } else { usize::MAX };
 
-#[cfg(target_os = "macos")]
 impl Entries for SystemKeychain {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
-        security_tool::get(name)
+        stand_in::here().map_or_else(|| system::get(name), |instead| instead.get(name))
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
-        security_tool::set(name, value)
+        stand_in::here().map_or_else(|| system::set(name, value), |instead| instead.set(name, value))
     }
 
     fn remove(&self, name: &str) -> Result<(), String> {
-        security_tool::remove(name)
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-impl Entries for SystemKeychain {
-    fn get(&self, name: &str) -> Result<Option<String>, String> {
-        match Self::entry(name)?.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring_core::Error::NoEntry) => Ok(None),
-            Err(error) => Err(words(error)),
-        }
-    }
-
-    fn set(&self, name: &str, value: &str) -> Result<(), String> {
-        Self::entry(name)?.set_password(value).map_err(words)
-    }
-
-    fn remove(&self, name: &str) -> Result<(), String> {
-        match Self::entry(name)?.delete_credential() {
-            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-            Err(error) => Err(words(error)),
-        }
+        stand_in::here().map_or_else(|| system::remove(name), |instead| instead.remove(name))
     }
 }
 

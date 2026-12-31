@@ -272,7 +272,7 @@ fn fifty_thousand_sessions_are_listed_and_searched_at_once() {
         std::thread::sleep(Duration::from_millis(5));
     }
     println!("index made in the background in {:?}", begin.elapsed());
-    let size = fs::metadata(sessions.join("index-v1.sqlite")).unwrap().len();
+    let size = fs::metadata(sessions.join("index-v2.sqlite")).unwrap().len();
     println!("index: {} MB", size >> 20);
 
     let page = best(5, || assert_eq!(fresh().list(&here).unwrap().sessions.len(), 50));

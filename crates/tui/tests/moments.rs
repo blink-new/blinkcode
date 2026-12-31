@@ -416,15 +416,16 @@ fn a_stop_gives_back_what_was_queued() {
     let sent = format!("{:?}", person.sent());
     assert!(sent.contains(r"then run the tests\nand say how it went"), "one message, in their order: {sent}");
 
-    // What is being written stays as it is. The next Esc on an empty prompt takes the other one back.
+    // What is being written stays as it is. The other one is put aside, and nothing sends it.
     let mut person = working();
     queue(&mut person, "later");
     person.types("half a tho");
     let screen = stopped(&mut person);
-    assert!(screen.marks("half a tho") && screen.contains("Next        later"), "{screen}");
+    assert!(screen.marks("half a tho") && screen.contains("Saved the unsent message"), "{screen}");
+    assert!(!screen.contains("Next   "), "{screen}");
     person.ctrl('u');
-    let screen = person.press(Code::Escape);
-    assert!(screen.marks("later") && !screen.contains("Next   "), "{screen}");
+    let screen = person.ctrl('s');
+    assert!(screen.marks("later"), "{screen}");
     assert_eq!(person.sent(), []);
 }
 

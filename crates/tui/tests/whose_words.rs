@@ -1,0 +1,254 @@
+//! To whom the words in the prompt belong: each conversation has a prompt of its own, and nothing goes out that
+//! nobody sent.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't find its rows should fail")]
+
+mod support;
+
+use blinkcode_protocol::{Command, Part};
+use blinkcode_testkit::look::Marks as _;
+use blinkcode_tui::{Choice, Code, Effect, SessionReply, SessionWish};
+use serde_json::json;
+use support::*;
+
+/// What went to the main agent, as text.
+fn prompts(person: &mut Person) -> Vec<String> {
+    let words = |part: Part| if let Part::Text { text } = part { text } else { String::new() };
+    let prompt = |command| match command {
+        Command::Prompt { parts } => parts.into_iter().map(words).collect(),
+        other => format!("{other:?}"),
+    };
+    person.sent().into_iter().map(prompt).collect()
+}
+
+fn ends(person: &mut Person, outcome: &str) -> String {
+    person.sees(None, json!({"type": "turn_finished", "turn": 1, "outcome": outcome, "duration_ms": 900}));
+    person.screen()
+}
+
+/// From the main conversation into that of the first agent.
+fn goes_to_agent(person: &mut Person) -> String {
+    person.ctrl('t');
+    person.press(Code::Enter)
+}
+
+/// TUI-267: whatever is being written when the work stops, a queued prompt never goes out by itself after that,
+/// and it isn't lost.
+#[test]
+fn nothing_goes_out_by_itself_after_a_stop() {
+    for outcome in ["interrupted", "failed", "done"] {
+        let mut person = Person::with_agents(0);
+        person.types("delete the old one");
+        person.press(Code::Tab);
+        person.types("wait, wh");
+        person.press(Code::Escape);
+        assert_eq!(person.sent(), [Command::Interrupt]);
+        // It may have been done just then. Somebody wanted it to stop all the same.
+        let screen = ends(&mut person, outcome);
+        assert!(screen.marks("wait, wh") && !screen.contains("Next   "), "{outcome}: {screen}");
+        assert_eq!(prompts(&mut person), Vec::<String>::new(), "{outcome}");
+        person.types("y that one?");
+        person.press(Code::Enter);
+        assert_eq!(prompts(&mut person), ["wait, why that one?"], "{outcome}");
+        person.sees(None, json!({"type": "turn_started", "turn": 2}));
+        ends(&mut person, "done");
+        assert_eq!(prompts(&mut person), Vec::<String>::new(), "{outcome}");
+        assert!(person.ctrl('s').marks("delete the old one"), "{outcome}: {}", person.screen());
+    }
+}
+
+/// An agent has one turn, so nothing can wait for its next one. What waits for the main agent is neither shown
+/// nor taken back in the conversation of another.
+#[test]
+fn a_queued_prompt_belongs_to_the_main_agent() {
+    let mut person = Person::with_agents(1);
+    person.types("then run the tests");
+    assert!(person.press(Code::Tab).contains("Next        then run the tests"));
+    let screen = goes_to_agent(&mut person);
+    assert!(!screen.contains("then run the tests"), "{screen}");
+    person.types("be brief");
+    let screen = person.press(Code::Tab);
+    assert!(screen.marks("be brief") && screen.contains("enter send now"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::AgentMessage { agent_id: "a1".into(), text: "be brief".into() }]);
+    person.press(Code::Up);
+    ends(&mut person, "done");
+    assert_eq!(prompts(&mut person), ["then run the tests"]);
+}
+
+/// Whatever lies over a draft when somebody looks at another agent, the draft stays in its own conversation and
+/// is there again afterwards.
+#[test]
+fn a_draft_never_gets_into_the_conversation_of_another_agent() {
+    type Cover = fn(&mut Person);
+    let covers: [(&str, Cover, &[Code]); 4] = [
+        ("nothing", |_| {}, &[]),
+        ("a command", |person| drop(person.ctrl('p')), &[Code::Escape]),
+        ("an earlier prompt", |person| drop(person.press(Code::Up)), &[Code::Down]),
+        ("the history", |person| drop(person.ctrl('r')), &[]),
+    ];
+    for (what, cover, back) in covers {
+        let mut person = Person::with_agents(1);
+        person.types("an earlier one");
+        person.press(Code::Enter);
+        person.sent();
+        person.types("for the main one");
+        cover(&mut person);
+        goes_to_agent(&mut person);
+        let screen = person.press(Code::Down);
+        assert!(!screen.contains("for the main one"), "{what}: {screen}");
+        person.press(Code::Escape);
+        back.iter().for_each(|key| drop(person.press(*key)));
+        assert!(person.screen().marks("for the main one"), "{what}: {}", person.screen());
+        person.press(Code::Enter);
+        assert_eq!(prompts(&mut person), ["for the main one"], "{what}");
+    }
+}
+
+/// A look at another agent in the middle of a command makes no message of it.
+#[test]
+fn half_a_command_is_still_one_afterwards() {
+    let mut person = Person::with_agents(1);
+    person.types("/compa");
+    goes_to_agent(&mut person);
+    person.press(Code::Escape);
+    person.types("ct");
+    person.press(Code::Enter);
+    assert!(matches!(person.sent()[..], [Command::Compact { .. }]), "{}", person.screen());
+}
+
+/// A prompt that the main agent never read, and what was written to its plan, come back to its own prompt, also
+/// while another conversation is on the screen.
+#[test]
+fn what_comes_back_goes_to_the_agent_it_was_for() {
+    let mut person = Person::with_agents(1);
+    goes_to_agent(&mut person);
+    person.types("half a w");
+    let part = json!({"type": "text", "text": "delete the old tests"});
+    person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]]}));
+    assert!(person.screen().marks("half a w") && !person.screen().contains("delete"), "{}", person.screen());
+    person.ctrl('u');
+    assert!(person.press(Code::Escape).marks("delete the old tests"), "{}", person.screen());
+
+    let mut person = Person::with_agents(1);
+    goes_to_agent(&mut person);
+    person.sees(None, json!({"type": "plan_proposed", "request_id": "p", "plan": "1. Rename it."}));
+    person.screen();
+    person.waits(1_000);
+    person.press(Code::Escape);
+    person.types("not that file");
+    assert!(!person.press(Code::Escape).contains("not that file"), "{}", person.screen());
+    assert!(person.press(Code::Escape).marks("not that file"), "{}", person.screen());
+}
+
+/// Ctrl+C closes the search in the earlier prompts, and what was being written is there again.
+#[test]
+fn a_draft_comes_back_from_the_history() {
+    let mut person = Person::with_agents(0);
+    person.types("an earlier one");
+    person.press(Code::Enter);
+    person.sent();
+    person.types("half a tho");
+    person.ctrl('r');
+    person.types("earl");
+    assert!(person.ctrl('c').marks("half a tho"), "{}", person.screen());
+    assert_eq!(person.sent(), []);
+}
+
+/// The number of the newest question that a list has asked.
+fn asked(person: &mut Person) -> u64 {
+    let number = |effect| match effect {
+        Effect::FindSessions { asked, .. } | Effect::FindFiles { asked, .. } => Some(asked),
+        _ => None,
+    };
+    person.app.take_effects().into_iter().rev().find_map(number).unwrap()
+}
+
+fn session(id: &str, title: &str) -> Choice {
+    Choice { value: id.into(), label: Some(title.into()), ..Choice::default() }
+}
+
+/// The sessions that were opened.
+fn opened(person: &mut Person) -> Vec<SessionWish> {
+    let wish = |effect| if let Effect::Session(wish) = effect { Some(wish) } else { None };
+    person.app.take_effects().into_iter().filter_map(wish).collect()
+}
+
+/// Enter right behind the last letter: what the list still shows was found for other words. It waits for those
+/// that fit, and another key takes it back.
+#[test]
+fn enter_takes_only_what_fits_the_words() {
+    let looks = || {
+        let mut person = Person::new();
+        person.types("/resume ");
+        let first = asked(&mut person);
+        person.app.found_sessions(first, vec![session("ses_a", "alpha"), session("ses_b", "beta")]);
+        person.types("bet");
+        let second = asked(&mut person);
+        (person, second)
+    };
+    for key in [Code::Enter, Code::Tab] {
+        let (mut person, second) = looks();
+        person.press(key);
+        assert_eq!(opened(&mut person), [], "{key:?}");
+        person.app.found_sessions(second, vec![session("ses_b", "beta")]);
+        if key == Code::Tab {
+            assert!(person.screen().marks("/resume ses_b"), "{}", person.screen());
+            person.press(Code::Enter);
+        }
+        assert_eq!(opened(&mut person), [SessionWish::Open("ses_b".into())], "{key:?}");
+    }
+    // Marked by hand in the old list, and gone from the new one.
+    let (mut person, second) = looks();
+    for key in [Code::Down, Code::Up, Code::Enter] {
+        person.press(key);
+    }
+    person.app.found_sessions(second, vec![session("ses_b", "beta")]);
+    assert_eq!(opened(&mut person), []);
+    let (mut person, second) = looks();
+    person.press(Code::Enter);
+    person.types("x");
+    person.app.found_sessions(second, vec![session("ses_b", "beta")]);
+    let third = asked(&mut person);
+    person.app.found_sessions(third, Vec::new());
+    assert_eq!(opened(&mut person), []);
+}
+
+/// The same for the files behind an `@`.
+#[test]
+fn enter_takes_only_the_file_that_was_looked_for() {
+    let mut person = Person::new();
+    person.types("read @ma");
+    let first = asked(&mut person);
+    person.app.found(first, vec!["map.txt".into(), "main.rs".into()], true);
+    person.types("i");
+    let second = asked(&mut person);
+    let screen = person.press(Code::Enter);
+    assert!(screen.marks("read @mai") && person.sent().is_empty(), "{screen}");
+    person.app.found(second, vec!["main.rs".into()], true);
+    assert!(person.screen().marks("read @main.rs"), "{}", person.screen());
+    assert_eq!(person.sent(), []);
+}
+
+/// The way into another session takes a moment. Whatever was begun in it goes on.
+#[test]
+fn another_session_never_interrupts_what_was_begun_since() {
+    let own = |kind: &str| match kind {
+        "begins" => json!({"type": "own_started", "id": "own1", "command": "make"}),
+        _ => json!({"type": "own_finished", "id": "own1", "how": "ended", "exit_code": 0, "output": "",
+            "duration_ms": 5}),
+    };
+    let mut person = Person::with_agents(0);
+    person.sees(None, message("assistant", "Done."));
+    person.turn_ends();
+    person.types("/fork");
+    person.press(Code::Enter);
+    assert_eq!(opened(&mut person), [SessionWish::Fork]);
+    person.sees(None, own("begins"));
+    person.app.session_replied(Ok(SessionReply::Go("ses_2".into())));
+    assert_eq!(person.sent(), []);
+    assert!(person.screen().contains("Not now"), "{}", person.screen());
+    person.sees(None, own("ends"));
+    person.app.session_replied(Ok(SessionReply::Go("ses_2".into())));
+    assert_eq!(person.sent(), [Command::Shutdown]);
+}

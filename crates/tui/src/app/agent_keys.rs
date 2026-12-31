@@ -101,29 +101,32 @@ impl App {
         }
     }
 
-    /// Put another conversation on the screen. Each keeps its place and its draft.
+    /// Put another conversation on the screen. Each keeps its place and its prompt.
     pub(super) fn show_agent(&mut self, id: Option<String>) {
         if id == self.shown_agent {
             return;
         }
         self.selecting.clear();
         self.transcript.close_peeked();
+        self.close_list();
         // The one on screen goes back to where it is kept.
-        let (transcript, draft) = (std::mem::take(&mut self.transcript), std::mem::take(&mut self.draft));
+        let (transcript, prompt) =
+            (std::mem::take(&mut self.transcript), self.change_prompt(Prompt::default()));
         match self.shown_agent.take().and_then(|id| self.agents.get(&id)) {
-            Some(agent) => (agent.transcript, agent.draft) = (transcript, draft),
-            None => self.parked = (transcript, draft),
+            Some(agent) => (agent.transcript, agent.prompt) = (transcript, prompt),
+            None => self.parked = (transcript, prompt),
         }
         let next = match id.as_deref().and_then(|id| self.agents.get(id)) {
             Some(agent) => {
                 self.shown_agent = id;
-                (std::mem::take(&mut agent.transcript), std::mem::take(&mut agent.draft))
+                (std::mem::take(&mut agent.transcript), std::mem::take(&mut agent.prompt))
             }
             None => std::mem::take(&mut self.parked),
         };
-        (self.transcript, self.draft) = next;
+        self.transcript = next.0;
+        self.change_prompt(next.1);
         self.transcript.set_view(self.look.view);
-        (self.menu, self.reading, self.is_command) = (None, None, false);
+        self.reading = None;
     }
 
     /// A few of them, with what each does. False when there are more, or no room for it.

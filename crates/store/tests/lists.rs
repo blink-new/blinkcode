@@ -33,7 +33,7 @@ fn found(store: &Store, text: &str) -> Vec<String> {
 }
 
 fn index_file(place: &Place) -> std::path::PathBuf {
-    place.store.data().join("sessions/index-v1.sqlite")
+    place.store.data().join("sessions/index-v2.sqlite")
 }
 
 /// CC-732, CX-198, AG-032, STATE-002, STATE-031, STATE-043.
@@ -162,6 +162,80 @@ fn a_session_of_commands_alone_is_listed() {
     add(&session, user("and now?"));
     place.store.refresh_index().unwrap();
     listed("why does it fail?", 2);
+}
+
+/// What an earlier version made from the session files is made once more: it left out a session of commands
+/// alone. Nothing of it stays, because it holds what was said.
+#[test]
+fn what_an_earlier_version_made_is_made_again() {
+    let place = Place::new();
+    let session = place.store.create(new_in(&place.project)).unwrap();
+    add(&session, started(&place.project));
+    let id = session.id().clone();
+    add(&session, EventBody::OwnStarted { id: "a".into(), command: "make".into() });
+    drop(session);
+    place.store.refresh_index().unwrap();
+    let folder = sessions_folder(place.store.data());
+    // As 0.1.2 left both: the event is of no kind that counts, and the list doesn't have the session.
+    let offsets = folder.join(format!("{id}.idx"));
+    let mut bytes = fs::read(&offsets).unwrap();
+    bytes[7] = 2;
+    let last = bytes.len() - 24;
+    bytes[last + 20] = 0;
+    fs::write(&offsets, &bytes).unwrap();
+    let earlier = || {
+        let all = fs::read_dir(place.store.data().join("sessions")).unwrap().flatten();
+        all.filter(|entry| entry.file_name().to_string_lossy().starts_with("index-v1")).count()
+    };
+    let leave_earlier = |age: Duration| {
+        for ending in ["sqlite", "sqlite-wal", "1.sqlite"] {
+            let path = index_file(&place).with_file_name(format!("index-v1.{ending}"));
+            fs::write(&path, "what was said").unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - age).unwrap();
+        }
+    };
+    leave_earlier(Duration::ZERO);
+    fs::remove_file(index_file(&place)).unwrap();
+
+    let store = Store::open(place.store.data()).unwrap();
+    store.refresh_index().unwrap();
+    assert_eq!(titles(&store, &ListQuery::default()), ["! make"]);
+    assert_eq!(earlier(), 3, "a window of that version may still be open");
+    leave_earlier(Duration::from_secs(2 * 24 * 60 * 60));
+    store.refresh_index().unwrap();
+    assert_eq!(earlier(), 0);
+    leave_earlier(Duration::ZERO);
+    let gone = talk(&place, &place.project, &["erase me"]);
+    store.erase(&gone).unwrap();
+    assert_eq!(earlier(), 0, "nor does an erased session live on there");
+    drop(store.resume(&id).unwrap());
+    assert_eq!(fs::read(&offsets).unwrap()[7], 3, "whoever goes on writes it anew");
+}
+
+/// A version reads only what it wrote itself. One that knows more kinds of events was here, and is perhaps
+/// still open: this one lists the session whole, from its file, and leaves the other's list alone.
+#[test]
+fn what_a_later_version_made_is_not_read() {
+    let place = Place::new();
+    let id = talk(&place, &place.project, &["first question", "an answer", "second question"]);
+    let offsets = sessions_folder(place.store.data()).join(format!("{id}.idx"));
+    let mut bytes = fs::read(&offsets).unwrap();
+    bytes[7] += 1;
+    let entries = bytes.len() / 24 - 1;
+    (0..entries).for_each(|entry| bytes[24 + entry * 24 + 20] = 200);
+    fs::write(&offsets, &bytes).unwrap();
+    let theirs = index_file(&place).with_file_name("index-v3.sqlite");
+    fs::write(&theirs, "of a later version").unwrap();
+    for refreshed in [false, true] {
+        if refreshed {
+            place.store.refresh_index().unwrap();
+        }
+        let sessions = place.store.list(&ListQuery::default()).unwrap().sessions;
+        assert_eq!((sessions[0].title.as_str(), sessions[0].prompts), ("first question", 2));
+    }
+    assert_eq!(place.store.read(&id).unwrap().prompts().unwrap().len(), 2);
+    assert_eq!(fs::read(&theirs).unwrap(), b"of a later version");
 }
 
 /// STATE-002, STATE-033, STATE-168, STATE-169: the files are the truth.

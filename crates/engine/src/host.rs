@@ -25,7 +25,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
+    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict, Watch,
     asides::RunLimits,
     crew::{Crew, Touched, held_to},
     hooks::HookSet,
@@ -390,6 +390,8 @@ pub(crate) struct AgentHost {
     pub wanted: Mutex<Wanted>,
     /// Commands that go on after their call returned: id and title.
     pub background: Mutex<BTreeMap<String, String>>,
+    /// What they change is watched until they end.
+    pub behind: Mutex<BTreeMap<String, Box<dyn Watch>>>,
     /// The turn that runs now.
     pub turn: Mutex<CancellationToken>,
     /// A hook wants the turn to end, with its words for the person.
@@ -442,6 +444,7 @@ impl AgentHost {
                 todos: Mutex::default(),
                 wanted: Mutex::new(Wanted { model: String::new(), effort: None }),
                 background: Mutex::default(),
+                behind: Mutex::default(),
                 turn: Mutex::new(CancellationToken::new()),
                 stopped: Mutex::default(),
                 parent: None,
@@ -515,6 +518,9 @@ impl AgentHost {
     pub fn hear_background(&self, id: &str, note: String, ended: bool, kind: fn(String) -> Input) {
         let note = self.shared.masker.mask(&note).into_owned();
         let was_running = ended && lock(&self.background).remove(id).is_some();
+        if ended {
+            self.end_watch(id);
+        }
         if !note.is_empty() {
             self.deliver(kind(format!("Background command {id}: {note}")));
         }

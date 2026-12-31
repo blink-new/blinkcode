@@ -4,6 +4,7 @@
 
 mod support;
 
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Effect, Input, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
@@ -155,4 +156,23 @@ fn hints_can_be_clicked() {
     assert!(person.screen().contains("Step 12"), "{}", person.screen());
     click(&mut person, "ctrl+g opens it");
     assert!(person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Edit(_))));
+}
+
+/// What is being written has nothing to do with a command that is clicked. It stays, and none of it
+/// gets among the earlier prompts.
+#[test]
+fn a_clicked_command_leaves_the_draft_alone() {
+    let mut person = Person::with_agents(0);
+    let files = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 1, "lines_removed": 0});
+    let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+    let receipt = json!({"checks": [], "unproved": [], "files": files.clone(), "usage": usage});
+    person.sees(None, json!({"type": "turn_receipt", "turn": 1, "receipt": receipt}));
+    person.turn_ends();
+    person.app.set_in_folder(serde_json::from_value(files).unwrap());
+    person.app.take_effects();
+    person.types("not yet sent");
+    click(&mut person, "/diff");
+    let effects = person.app.take_effects();
+    assert!(matches!(effects[..], [Effect::Changes(_)]), "{effects:?}");
+    assert!(person.screen().marks("not yet sent"), "{}", person.screen());
 }

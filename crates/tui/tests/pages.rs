@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Effort};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{App, Code, Input, Options};
+use blinkcode_tui::{App, Code, Effect, Input, Mouse, MouseKind, Options, Server, ServerState};
 use serde_json::json;
 use support::*;
 
@@ -112,6 +112,49 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
     assert!(!person.press(Code::Escape).contains("a.txt"));
 }
 
+/// A file with more changes than the window has rows can be read to its end, and so can the files behind it. The
+/// mark follows, so Enter closes the one that is seen.
+#[test]
+fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
+    let file = |name: &str, lines: usize| {
+        let added: String = (1..=lines).map(|n| format!("+{name} line {n}\n")).collect();
+        format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,{lines} @@\n{added}")
+    };
+    let mut person = Person::with_agents(0);
+    let files: String = (1..=40).map(|n| file(&format!("f{n}.txt"), 2)).collect();
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(file("long.txt", 80) + &files));
+    person.screen();
+    person.waits(1_000);
+    person.screen();
+    let mut seen = person.press(Code::Enter);
+    (0..7).for_each(|_| seen.push_str(&person.press(Code::PageDown)));
+    for n in 1..=80 {
+        assert!(seen.contains(&format!("long.txt line {n}\n")), "{n}: {seen}");
+    }
+    // Whoever closes it from its middle still has it before them, and not another one.
+    (0..4).for_each(|_| drop(person.press(Code::PageUp)));
+    person.waits(1_000);
+    assert!(!person.screen().contains("Edit "), "{}", person.screen());
+    let closed = person.press(Code::Enter);
+    assert!(closed.marks("Edit        long.txt") && !closed.contains("line 3"), "{closed}");
+    person.waits(1_000);
+    person.screen();
+    let open = person.press(Code::Enter);
+    assert!(open.marks("Edit        long.txt") && open.contains("long.txt line 3"), "{open}");
+
+    let end = person.press(Code::End);
+    assert!(end.contains("f40.txt") && !end.contains("long.txt"), "{end}");
+    (0..2).for_each(|_| drop(person.press(Code::PageUp)));
+    let above = person.press(Code::Up);
+    assert!(
+        !above.contains("f40.txt") && !above.contains("long.txt"),
+        "an arrow goes on from there: {above}"
+    );
+    let wheel = Mouse { kind: MouseKind::WheelUp, col: 5, row: 9 };
+    (0..40).for_each(|_| person.app.input(Input::Mouse(wheel)));
+    assert!(person.screen().marks("Edit        long.txt"), "{}", person.screen());
+}
+
 /// What other tools have, with the whole of every command, before anything of it runs here.
 fn other(name: &str, target: &str, is_ticked: bool, problem: Option<&str>) -> serde_json::Value {
     json!({"name": name, "from": ["Claude Code", "Codex"], "target": target, "is_ticked": is_ticked,
@@ -150,14 +193,15 @@ fn the_servers_of_other_tools_are_added_with_two_keys() {
     ]));
     let page = person.screen();
     assert!(page.contains("Found in Claude Code and Codex"), "{page}");
-    assert!(page.contains("a tick all") && !page.contains("enter add"), "it was not read yet: {page}");
+    assert!(page.contains("a select all") && !page.contains("enter add"), "it was not read yet: {page}");
     person.waits(1_000);
-    assert!(person.screen().contains("enter add it"), "{}", person.screen());
+    assert!(person.screen().contains("enter add"), "{}", person.screen());
     let page = person.press(Code::Char('a'));
     let whole: String = page.split_whitespace().collect();
     assert!(
-        page.contains("enter add them")
-            && page.contains("2 ticked")
+        page.contains("enter add")
+            && page.contains("2 selected")
+            && page.contains("a clear all")
             && whole.contains(&command.replace(' ', "")),
         "to be read: {page}"
     );
@@ -168,11 +212,11 @@ fn the_servers_of_other_tools_are_added_with_two_keys() {
     person.waits(1_000);
     person.press(Code::Enter);
     assert_eq!(added(&mut person), [""; 0]);
-    person.app.servers_said(Ok("Added web, files. Their keys are in the system keychain".into()));
+    person.app.servers_said(Ok("Added web, files. Keys are in the system keychain.".into()));
     person.app.set_servers(here(&["files", "web"]));
     person.app.set_more_servers(more(&[other("broken", "", false, Some("It names no program"))]));
     let page = person.screen();
-    assert!(page.contains("Their keys are in the system keychain") && page.contains("starts when used"));
+    assert!(page.contains("Keys are in the system keychain.") && page.contains("starts when used"));
     assert!(page.marks("files"), "the first one: {page}");
     assert_eq!(person.press(Code::Escape).lines().filter(|row| row.contains("keychain")).count(), 0);
     assert_eq!(person.sent(), []);
@@ -190,7 +234,7 @@ fn a_and_enter_add_them_from_anywhere() {
     ]));
     assert!(person.screen().contains("1 more to add"), "{}", person.screen());
     person.waits(1_000);
-    assert!(person.press(Code::Char('a')).contains("enter add it"), "{}", person.screen());
+    assert!(person.press(Code::Char('a')).contains("enter add"), "{}", person.screen());
     person.waits(1_000);
     let page = person.press(Code::Enter);
     assert!(page.contains("Adding 1…"), "{page}");
@@ -382,4 +426,48 @@ fn the_context_fits_every_window() {
         person.screen();
         person.press(Code::Char('d'));
     }
+}
+
+/// Where no browser opens, the address is what somebody needs. It stands on the page, on both sides of it.
+#[test]
+fn the_address_for_money_can_be_read() {
+    use blinkcode_tui::usage::{Account, News};
+    let page = "https://cloud.example/ai/balance?workspace=wrk_1";
+    let mut person = Person::new();
+    person.types("/usage");
+    person.press(Code::Enter);
+    let account = Account { credits_left: Some(74.0), page: Some(page.into()), ..Account::default() };
+    person.app.learn_usage(News::Account(Some(account)));
+    assert!(!person.screen().contains(page), "it was not asked for: {}", person.screen());
+    assert!(person.press(Code::Char('a')).contains(page), "{}", person.screen());
+    assert!(person.press(Code::Char('d')).contains(page), "{}", person.screen());
+    let opened = person.app.take_effects().into_iter().any(|effect| effect == Effect::Open(page.into()));
+    assert!(opened, "a browser is asked for all the same");
+}
+
+/// Before the first word it is our own estimate and says so, and a server that is still starting has no number.
+/// Once it runs the agent looks again.
+#[test]
+fn the_context_before_the_first_word() {
+    let mut person = Person::new();
+    let server = |state: ServerState| Server { name: "mcp|slow".into(), state, ..Server::default() };
+    person.app.set_servers(vec![server(ServerState::Starting)]);
+    run(&mut person, "/context");
+    assert_eq!(person.sent(), [Command::Context]);
+    let mut report = filling();
+    report["report"]["is_estimate"] = true.into();
+    report["report"]["starting"] = json!(["mcp|slow"]);
+    person.sees(None, report.clone());
+    insta::assert_snapshot!(person.screen());
+    assert!(person.press(Code::Char('d')).contains("mcp|slow is starting"));
+    for cols in 1..130 {
+        person.size = (cols, 40);
+        person.screen();
+    }
+    assert_eq!(person.sent(), []);
+    person.app.set_servers(vec![server(ServerState::Ready)]);
+    assert_eq!(person.sent(), [Command::Context]);
+    person.sees(None, filling());
+    person.app.set_servers(vec![server(ServerState::Ready)]);
+    assert_eq!(person.sent(), [], "nothing is waited for any more");
 }

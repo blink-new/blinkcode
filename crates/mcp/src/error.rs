@@ -9,6 +9,11 @@ pub enum Error {
     /// Reading or writing the settings failed.
     #[error("{0}")]
     Settings(String),
+    /// The key in an entry, which no settings file may hold.
+    #[error(
+        "Couldn't save the server key: {0}. Try again or store the key in an environment variable and use `${{NAME}}`."
+    )]
+    KeyNotKept(String),
     /// Switched off, blocked by the company, or waiting for the person to trust or approve it.
     #[error("MCP server {server:?} can't run: {reason}")]
     NotAllowed { server: String, reason: String },

@@ -1,7 +1,7 @@
 //! The mouse chooses what the keys can choose.
 
 use super::*;
-use crate::{areas::Hit, find::Find, input::Mouse};
+use crate::{areas::Hit, commands, find::Find, input::Mouse};
 
 /// Two presses this close together are one gesture, and not a second thought.
 const DOUBLE_MS: u64 = 400;
@@ -31,8 +31,8 @@ impl App {
             }
             Hit::Item(at) => {
                 if let Some(menu) = &mut self.menu {
-                    menu.selected = at;
-                    self.take_item(true);
+                    menu.mark(at);
+                    self.menu_key(Key::new(Code::Enter));
                 }
             }
             Hit::Agent(id) => {
@@ -46,7 +46,10 @@ impl App {
             Hit::Newest => self.transcript.go_to_end(),
             Hit::Undo => self.commands.push(Command::PlanRewind { to_event: None }),
             Hit::List(command) if self.questions.is_empty() => self.type_command(command),
-            Hit::Run(command) if self.questions.is_empty() => drop(self.run_command(command)),
+            Hit::Run(command) if self.questions.is_empty() => {
+                self.is_answering = true;
+                self.carry_out(commands::read(command));
+            }
             Hit::Run(_) | Hit::List(_) => {}
         }
         true

@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{Hook, run::Done};
 
 /// What one hook, or all hooks of a moment together, said.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Said {
     /// The action must not happen, or what happened needs another look. For the model.
     pub block: Option<String>,
