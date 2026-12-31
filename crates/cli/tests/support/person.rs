@@ -146,3 +146,15 @@ pub fn mark(terminal: &Terminal, from: &str, to: &str) {
     let events = format!("\x1b[<0;{left};{top}M\x1b[<32;{right};{bottom}M\x1b[<0;{right};{bottom}m");
     terminal.send(events.as_bytes()).unwrap();
 }
+
+/// While somebody reads: up, one block for each key, until the mark stands on this one.
+#[track_caller]
+pub fn go_up_to(terminal: &Terminal, block: &str) {
+    let marked = |screen: &str| screen.lines().find(|row| row.contains('▸')).map(str::to_owned);
+    let mut screen = terminal.wait_for("▸").unwrap();
+    while !screen.contains(&format!("▸ {block}")) {
+        let before = marked(&screen);
+        terminal.press(Key::Up).unwrap();
+        screen = terminal.wait_until("the mark to move", |screen| marked(screen) != before).unwrap();
+    }
+}

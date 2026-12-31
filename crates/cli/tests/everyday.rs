@@ -48,14 +48,7 @@ async fn thoughts_are_folded_until_somebody_opens_them() {
     assert!(screen.contains("Thought") && !screen.contains("older than"), "{screen}");
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     terminal.press(Key::Ctrl('o')).unwrap();
-    terminal.wait_for("▸").unwrap();
-    for _ in 0..5 {
-        if terminal.screen().contains("▸ Thought") {
-            break;
-        }
-        terminal.press(Key::Up).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    go_up_to(&terminal, "Thought");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("The bridge is older than the road.").unwrap();
     terminal.press(Key::Enter).unwrap();
