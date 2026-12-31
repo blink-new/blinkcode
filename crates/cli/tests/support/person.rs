@@ -108,16 +108,46 @@ pub fn wait_for_bottom(terminal: &Terminal, words: &str) {
     terminal.wait_until(&format!("{words:?} at the bottom"), is_there).unwrap();
 }
 
+/// Column and row of the first letter of these words, or of the last one, where they stand first.
+fn place(screen: &str, words: &str, is_end: bool) -> Option<(usize, usize)> {
+    let (row, at, line) =
+        screen.lines().enumerate().find_map(|(row, line)| Some((row, line.find(words)?, line)))?;
+    let behind = if is_end { words.chars().count() - 1 } else { 0 };
+    Some((line[..at].chars().count() + behind + 1, row + 1))
+}
+
+/// Where something is, once it has stood there for a moment. A person, too, clicks only what stands still: what
+/// arrives between the look and the click moves the rows. Whoever ends a turn before the click has to wait for
+/// its end as well, for a busy machine can take longer than this from one row to the next.
+#[track_caller]
+fn standing<T: Copy + PartialEq>(terminal: &Terminal, what: &str, find: impl Fn(&str) -> Option<T>) -> T {
+    const STILL: Duration = Duration::from_millis(200);
+    let last = Cell::new((None, Instant::now()));
+    let is_still = |screen: &str| {
+        let found = find(screen);
+        if found != last.get().0 {
+            last.set((found, Instant::now()));
+        }
+        found.is_some() && last.get().1.elapsed() >= STILL
+    };
+    terminal.wait_until(&format!("{what} to stand still"), is_still).unwrap();
+    last.get().0.unwrap()
+}
+
 /// Press the button of the mouse on these words, where they stand first, and let it go.
+///
+/// It never clicks a second time by itself: what the first click opened moves the rows, too, and another one would
+/// close it again.
 #[track_caller]
 pub fn click(terminal: &Terminal, words: &str) {
-    let screen = terminal.screen();
-    let place = screen.lines().enumerate().find_map(|(row, line)| Some((row, line.find(words)?, line)));
-    let (row, at, line) = place.unwrap_or_else(|| panic!("{words:?} is not on the screen:\n{screen}"));
-    let col = line[..at].chars().count();
-    for end in ["M", "m"] {
-        terminal.send(format!("\x1b[<0;{};{}{end}", col + 1, row + 1).as_bytes()).unwrap();
-    }
+    let (col, row) = standing(terminal, &format!("{words:?}"), |screen| place(screen, words, false));
+    terminal.send(format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m").as_bytes()).unwrap();
+}
+
+/// Until nothing of the turn arrives any more.
+#[track_caller]
+pub fn turn_ends(terminal: &Terminal) {
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
 }
 
 /// What the program put into the clipboard last, through the terminal, as it does over SSH.
@@ -143,14 +173,8 @@ pub fn decoded(base64: &str) -> String {
 /// Mark with the mouse, from the first letter of `from` to the last one of `to`.
 #[track_caller]
 pub fn mark(terminal: &Terminal, from: &str, to: &str) {
-    let screen = terminal.screen();
-    let place = |words: &str, is_end: bool| {
-        let found = screen.lines().enumerate().find_map(|(row, line)| Some((row, line.find(words)?, line)));
-        let (row, at, line) = found.unwrap_or_else(|| panic!("{words:?} is not on the screen:\n{screen}"));
-        let behind = if is_end { words.chars().count() - 1 } else { 0 };
-        (line[..at].chars().count() + behind + 1, row + 1)
-    };
-    let ((left, top), (right, bottom)) = (place(from, false), place(to, true));
+    let both = |screen: &str| Some((place(screen, from, false)?, place(screen, to, true)?));
+    let ((left, top), (right, bottom)) = standing(terminal, &format!("{from:?} and {to:?}"), both);
     let events = format!("\x1b[<0;{left};{top}M\x1b[<32;{right};{bottom}M\x1b[<0;{right};{bottom}m");
     terminal.send(events.as_bytes()).unwrap();
 }
