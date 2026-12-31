@@ -676,7 +676,7 @@ async fn pasted_lines_are_one_prompt_in_the_plain_screen() {
     let stage = Stage::new([Reply::text("A strange mail.")]).await;
     let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
     terminal.wait_for("/help lists the commands").unwrap();
-    terminal.send(b"Hi,\n!touch by-plain\n/exit\n").unwrap();
+    terminal.send(b"Hi,\r!touch by-plain\r/exit\r").unwrap();
     terminal.wait_for("3 lines came at once").unwrap();
     let marked = person::pasted("Hi,\n!touch by-plain\n/exit");
     assert_asked(&stage, &terminal, "A strange mail.", &marked);
