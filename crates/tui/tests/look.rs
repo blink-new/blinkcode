@@ -441,9 +441,15 @@ mod several_agents {
         let said = press(&mut app, Code::Enter, false);
         assert!(said.contains("stops the work, also of 2 agents, and leaves"), "{said}");
         assert!(app.take_commands().is_empty());
-        app.set_time(9_500);
+        press(&mut app, Code::Char('c'), true);
+        assert_eq!(app.take_commands(), [Command::Shutdown], "it does what the words say");
+
+        // Without those words it stops the work first.
+        let mut app = self::app();
         press(&mut app, Code::Char('c'), true);
         assert_eq!(app.take_commands(), [Command::Interrupt]);
+        let said = press(&mut app, Code::Char('c'), true);
+        assert!(said.contains("ctrl+c again") && app.take_commands().is_empty(), "{said}");
         press(&mut app, Code::Char('c'), true);
         assert_eq!(app.take_commands(), [Command::Shutdown]);
     }

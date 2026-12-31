@@ -727,37 +727,43 @@ mod leaving {
         }
     }
 
-    /// S25: the terminal is already ours when the threads begin that read and write it. When the system gives us none,
-    /// the shell gets its terminal back all the same. macOS counts no threads there, so this limit is only one on Linux.
-    #[cfg(target_os = "linux")]
+    /// S25: when the start fails after the terminal was taken, the shell gets it back all the same. Without another
+    /// open file there is no log, and without a thread nobody reads the keys. macOS counts no threads there.
     #[test]
     fn by_a_start_that_fails_halfway() {
-        let home = tempfile::tempdir().unwrap();
-        // It runs in a shell of its own, because a limit can't be raised again.
-        let script = format!(
-            "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; \
-             /bin/bash -c 'ulimit -u 0; exec \"$0\" \"$@\"' {} {SESSIONS}/first-start.jsonl; \
-             echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; echo \"line=[$line]\"",
-            program().display()
-        );
-        let options = TerminalOptions {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), script],
-            cwd: home.path().into(),
-            env: environment(),
-            rows: 30,
-            cols: 100,
-        };
-        let played = Played { terminal: Terminal::start_with(options, light()).unwrap(), home };
-        let terminal = &played.terminal;
-        terminal.wait_for("code=").unwrap();
-        let screen = terminal.screen();
-        assert!(screen.contains("code=2"), "it is an error, and no panic\n{screen}");
-        terminal.wait_for("same settings").unwrap();
-        terminal.type_text("ls\r").unwrap();
-        terminal.wait_for("line=[ls]").unwrap();
-        let raw = raw(terminal);
-        assert!(raw.rfind("?1049l") > raw.rfind("?1049h"), "{raw:?}");
+        let limits: &[&str] =
+            if cfg!(target_os = "linux") { &["ulimit -n 5", "ulimit -u 0"] } else { &["ulimit -n 5"] };
+        for limit in limits {
+            let home = tempfile::tempdir().unwrap();
+            // In a shell of its own, because a limit can't be raised again. The two files that the start needs
+            // before that get the numbers 3 and 4, and there is no 5.
+            let script = format!(
+                "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; \
+                 /bin/bash -c 'exec 3<&- 4<&-; {limit}; exec \"$0\" \"$@\"' {} {SESSIONS}/first-start.jsonl; \
+                 echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; \
+                 echo \"line=[$line]\"",
+                program().display()
+            );
+            let options = TerminalOptions {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: home.path().into(),
+                env: environment(),
+                rows: 30,
+                cols: 100,
+            };
+            let played = Played { terminal: Terminal::start_with(options, light()).unwrap(), home };
+            let terminal = &played.terminal;
+            terminal.wait_for("code=").unwrap();
+            let screen = terminal.screen();
+            assert!(screen.contains("code=2"), "{limit}: it is an error, and no panic\n{screen}");
+            terminal.wait_for("same settings").unwrap();
+            terminal.type_text("ls\r").unwrap();
+            terminal.wait_for("line=[ls]").unwrap();
+            let raw = raw(terminal);
+            let (taken, given) = (raw.rfind("?1049h"), raw.rfind("?1049l"));
+            assert!(taken.is_some() && given > taken, "{limit}: it was taken, and given back: {raw:?}");
+        }
     }
 
     /// TUI-307: after SIGKILL nothing can clean up, so the next start does.

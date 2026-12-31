@@ -209,7 +209,7 @@ impl App {
             let mut rows = Vec::new();
             let none = Line::default();
             wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
-            rows.truncate(4);
+            rows.truncate(floor.saturating_sub(field_end + 1));
             for row in field_end..(field_end + rows.len() + 1).min(floor) {
                 screen.paint(place.mark, row, place.right, TEXT);
                 screen.areas.retain(|area| area.row != row);

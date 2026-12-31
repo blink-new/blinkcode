@@ -150,7 +150,9 @@ impl System {
             let path = log.map_or(Path::new("/dev/null"), |path| path);
             let path = CString::new(path.as_os_str().as_bytes())?;
             let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_CLOEXEC;
-            let log = check(libc::open(path.as_ptr(), flags, 0o600 as libc::c_uint))?;
+            let open = |path: &std::ffi::CStr| check(libc::open(path.as_ptr(), flags, 0o600 as libc::c_uint));
+            // The log is for us, so nobody is kept from their work without it.
+            let log = open(&path).or_else(|_| open(c"/dev/null"))?;
             let errors = check(libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3))?;
             check(libc::dup2(log, 2))?;
             libc::close(log);
