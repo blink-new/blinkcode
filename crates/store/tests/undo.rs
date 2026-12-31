@@ -1124,3 +1124,30 @@ fn what_lies_behind_a_link_that_stays_stays_too() {
     assert_eq!((work.get("src/a.txt"), work.get("src/deep/b.txt")), (b"before".to_vec(), b"before".to_vec()));
     assert_eq!(fs::read(theirs.path().join("a.txt")).unwrap(), b"theirs");
 }
+
+/// Another session's sandbox holds places in the project while its command runs. They are no change
+/// of ours, neither when they come nor when they go, unless somebody puts something in them. One
+/// that a killed run left was never there either.
+#[test]
+fn places_that_are_only_held_for_a_moment_are_no_change() {
+    let work = Work::new();
+    work.put("a.txt", "one");
+    // Whoever puts something in it makes it part of the project.
+    let is_held = |path: &Path| {
+        path.ends_with(".claude") && fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none())
+    };
+    work.journal.leave_out_held(std::sync::Arc::new(is_held));
+    let place = work.root.join(".claude");
+    fs::create_dir(&place).unwrap();
+    let prompt = work.prompt();
+    assert!(work.command(|| fs::remove_dir(&place).unwrap()).files.is_empty(), "there from the start");
+    assert!(work.command(|| fs::create_dir(&place).unwrap()).files.is_empty(), "it comes");
+    assert!(work.command(|| fs::remove_dir(&place).unwrap()).files.is_empty(), "it goes");
+    assert!(work.journal.plan_rewind(prompt, RewindScope::Files).unwrap().files.is_empty());
+
+    let changes = work.command(|| work.put(".claude/settings.json", "{}"));
+    let names: Vec<_> = changes.files.iter().map(|file| file.path.file_name().unwrap()).collect();
+    assert_eq!(names, [".claude", "settings.json"]);
+    work.back(prompt);
+    assert!(!work.exists(".claude"));
+}

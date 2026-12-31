@@ -372,3 +372,29 @@ async fn waiting_for_a_silent_server_takes_no_processor() {
     child.kill().await.unwrap();
     assert!(hundredths <= 10, "{hundredths}");
 }
+
+/// F-0517: 50,000 files are deleted by a command and come back, in the program itself. How long that
+/// took is what it tells the person.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn fifty_thousand_files_come_back_in_seconds() {
+    let stage = Stage::new([]).await;
+    for folder in 0..500 {
+        let path = stage.project.path().join(format!("src/part{folder}"));
+        std::fs::create_dir_all(&path).unwrap();
+        for file in 0..100 {
+            let text = format!("export const value{file} = {folder};\n").repeat(1 + (folder + file) % 60);
+            std::fs::write(path.join(format!("file{file}.ts")), text).unwrap();
+        }
+    }
+    let ended = stage.run(&["dare", "rm -rf src"]).await;
+    assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
+    assert!(ended.stdout.contains("50,000 files compared byte by byte, all as before"), "{}", ended.stdout);
+    let last = ended.stdout.lines().last().unwrap();
+    println!("{last}");
+    let time = last.rsplit(" in ").next().unwrap();
+    let seconds = time.strip_suffix("ms").map(|ms| ms.parse::<f64>().unwrap() / 1000.0);
+    let seconds = seconds.or_else(|| time.strip_suffix('s')?.parse().ok());
+    assert!(seconds.is_some_and(|seconds| seconds < 6.0), "{last}");
+}

@@ -142,6 +142,12 @@ impl ChangeJournal {
         self.core.allow(call_id, paths);
     }
 
+    /// Other programs of ours can hold places in the project for a moment, and those are nobody's
+    /// changes. `is_held` knows them. It is asked about everything new that a look finds.
+    pub fn leave_out_held(&self, is_held: Arc<dyn Fn(&Path) -> bool + Send + Sync>) {
+        self.core.leave_out_held(is_held);
+    }
+
     /// Save the project as it is, so that the first command doesn't have to wait. Run it in
     /// the background after the first frame. [`baseline`](Self::baseline) says how far it is.
     pub fn prepare(&self) -> Result<()> {
