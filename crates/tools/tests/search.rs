@@ -128,7 +128,14 @@ async fn glob_finds_the_newest_first() {
 async fn hidden_folders_are_not_searched() {
     let mut bench = project();
     let secret = bench.write("secrets/key.rs", "run\n").parent().unwrap().to_owned();
-    bench.confinement = Confinement::Sandbox { writable: vec![], unreadable: vec![secret], network: false };
+    bench.confinement = Confinement::Sandbox {
+        writable: vec![],
+        unreadable: vec![secret],
+        read_only: vec![],
+        readable: vec![],
+        unix_sockets: vec![],
+        network: false,
+    };
     assert!(!bench.ok("Grep", json!({"pattern": "run"})).await.contains("secrets"));
     assert!(!bench.ok("Glob", json!({"pattern": "*.rs"})).await.contains("secrets"));
     assert!(
