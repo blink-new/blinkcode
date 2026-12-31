@@ -74,16 +74,23 @@ pub async fn models_with(endpoint: &Endpoint, key: &Secret) -> Result<Vec<String
 /// The first sentence of what the provider says, which often has a part of the key in it.
 fn reason(message: &str, key: &Secret) -> Option<String> {
     let (_, says) = message.split_once(": ")?;
-    let first = says.split(['\n']).next()?.split(". ").next()?;
+    let first = says.lines().next()?.split(". ").next()?.split(" (").next()?;
     let key = key.expose().to_lowercase();
     let is_of_key = |word: &str| {
         let word = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
         word.len() >= MOST_OF_KEY && key.contains(&word)
     };
     let hides = |word: &&str| word.contains(['*', '•', '…', '[']) || word.contains("..") || is_of_key(word);
-    let words: Vec<_> = first.split_whitespace().filter(|word| !hides(word)).collect();
-    let words = words.join(" ");
-    let words = words.trim_end_matches([':', '.', ',', ' ']);
+    let mut words = String::new();
+    for word in first.split_whitespace() {
+        if hides(&word) {
+            words.truncate(words.trim_end_matches(':').len());
+        } else {
+            words.push_str(if words.is_empty() { "" } else { " " });
+            words.push_str(word);
+        }
+    }
+    let words = words.trim_end_matches([':', '.', ',']);
     (!words.is_empty() && words.chars().count() <= LONGEST_REASON).then(|| words.to_owned())
 }
 
@@ -104,21 +111,27 @@ pub fn to_begin(provider: &str, names: &[String]) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// As the providers wrote them on December 31, 2026, to a key that nobody has.
+    /// What the providers answered on December 31, 2026, when they were asked with this made-up key.
     #[test]
     fn a_reason_holds_nothing_of_the_key() {
-        let key = Secret::new("sk-proj-hello0123456789");
+        let key = Secret::new("sk-proj-hello0123456789hello");
         for (says, reason_is) in [
             (
-                "Incorrect API key provided: sk-proj-********6789. You can find your API key at \
+                "Incorrect API key provided: sk-proj-****************ello. You can find your API key at \
                  https://platform.openai.com/account/api-keys.",
                 Some("Incorrect API key provided"),
             ),
-            ("invalid x-api-key", Some("invalid x-api-key")),
             (
-                "Authentication Fails, Your api key: ****6789 is invalid",
-                Some("Authentication Fails, Your api key: is invalid"),
+                "Authentication Fails, Your api key: ****ello is invalid (request_id: 97b91d87-acf7-41f8)",
+                Some("Authentication Fails, Your api key is invalid"),
             ),
+            (
+                "Invalid API key: this is not an OpenRouter API key. OpenRouter keys start with \"sk-or-\".",
+                Some("Invalid API key: this is not an OpenRouter API key"),
+            ),
+            ("invalid x-api-key", Some("invalid x-api-key")),
+            ("token expired or incorrect", Some("token expired or incorrect")),
+            // Made up, for whoever writes more of it.
             ("The key hello0123456789 is unknown", Some("The key is unknown")),
             ("[hidden]", None),
         ] {
