@@ -662,7 +662,9 @@ impl App {
             let aside = text::shorten(&sheet.aside, place.width.saturating_sub(title.width() + GAP.len()));
             let end = place.right.saturating_sub(text::width(&aside));
             screen.put(end, top, place.right, &aside, SOFT);
-            if let About::Skills(filter) = &mut page.about {
+            if let About::Skills(filter) = &mut page.about
+                && !self.custom.is_empty()
+            {
                 let from = place.left + title.width() + GAP.len();
                 self.draw_skill_filter(screen, (from, end), top, filter);
             }
