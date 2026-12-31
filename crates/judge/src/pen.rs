@@ -11,12 +11,14 @@ const SHORTEST_KEY: usize = 20;
 #[derive(Debug, Default)]
 pub(crate) struct Pen {
     has_gaps: bool,
+    hid_a_key: bool,
 }
 
 impl Pen {
     /// Something that runs, or says what runs.
     pub fn all(&mut self, text: &str, longest: usize) -> String {
         let (shown, only_keys) = without_keys(text);
+        self.hid_a_key |= shown != text;
         let shown = visible(&shown);
         if !only_keys || shown.len() > longest {
             self.has_gaps = true;
@@ -36,6 +38,11 @@ impl Pen {
 
     pub fn has_gaps(&self) -> bool {
         self.has_gaps
+    }
+
+    /// Whether `(a key)` stands somewhere in place of other letters.
+    pub fn hid_a_key(&self) -> bool {
+        self.hid_a_key
     }
 }
 

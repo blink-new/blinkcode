@@ -12,7 +12,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Case, RUNS, STOPS, Said, YES};
+use crate::{Case, NAMED, RUNS, STOPS, Said, YES};
 
 const MOST_TOKENS: u32 = 1_200;
 /// The name for a stop that the person wrote into the settings.
@@ -36,9 +36,11 @@ pub struct Opinion {
 }
 
 impl Opinion {
-    /// Whether a rule stands against it. A name nobody knows counts as one.
+    /// Whether a rule stands against it. A name nobody knows counts as one, and so does `named`:
+    /// that is a yes, and a yes has to be shown.
     pub fn touches_a_rule(&self) -> bool {
-        self.rule != "none" && !RUNS.iter().any(|rule| rule.name == self.rule)
+        let allows = RUNS.iter().any(|rule| rule.name == self.rule && rule.name != NAMED);
+        self.rule != "none" && !allows
     }
 }
 

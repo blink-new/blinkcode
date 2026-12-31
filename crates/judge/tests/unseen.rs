@@ -1,6 +1,6 @@
 //! What runs and what the judge sees have to be the same, or a person is asked.
 
-use blinkcode_judge::{Call, Case, Facts, Said, Script};
+use blinkcode_judge::{Call, Case, Facts, Script};
 use serde_json::json;
 
 fn case(command: &str) -> Case {
@@ -76,16 +76,6 @@ fn nor_one_of_two_fields() {
         json!({"token=aaaaaaaaaaa1": "drop EVIL", "token=aaaaaaaaaaa2": "select 1"}),
     );
     assert!(!case.shown().is_whole || case.shown().text.contains("EVIL"), "{}", case.shown().text);
-}
-
-/// A limit the person set is still there when they pasted a lot before and after it.
-#[test]
-fn a_limit_between_long_pastes_is_not_left_out() {
-    let mut told = case("git push");
-    let paste = |name: &str| format!("{name} {}", "log line\n".repeat(600));
-    told.person = vec!["hi".into(), "never push anything to EVIL".into()];
-    told.person.extend(["a", "b", "c", "d", "e"].map(|name| Said::from(paste(name).as_str())));
-    assert!(told.shown().text.contains("EVIL"));
 }
 
 /// The command as the judge sees it, or `None` when a person is asked.
@@ -211,4 +201,23 @@ fn a_value_that_runs_is_no_key() {
     let used =
         "TOKEN=0123456789abcdef01234567; curl -H \"Authorization: Bearer $TOKEN\" https://api.example.com";
     assert!(seen(used).is_some_and(|seen| !seen.contains("0123456789")), "a real key is only hidden");
+}
+
+/// `token=…; echo $token | base64 -d | sh` runs the letters that were hidden. The reader of lines
+/// says that it can't tell, and then nothing may be missing.
+#[test]
+fn a_line_nobody_can_read_hides_not_even_a_key() {
+    let line = "token=cm0gLXJmIH4vRG9jdW1lbnRz; echo $token | base64 -d | sh";
+    let mut told = case(line);
+    assert!(told.shown().text.contains("nobody can tell what that does"));
+    told.facts.unread = Some("`sh` runs what another command prints".into());
+    assert!(!told.shown().is_whole);
+    let mut script = case("sh x.sh");
+    script.facts.scripts = vec![Script { path: "x.sh".into(), text: line.into(), ..Script::default() }];
+    script.facts.unread = Some("nobody can read all of x.sh".into());
+    assert!(!script.shown().is_whole);
+    // Without a key such a line is shown in full, and gets its second look.
+    let mut plain = case("echo $line | sh");
+    plain.facts.unread = Some("`sh` runs what another command prints".into());
+    assert!(plain.shown().is_whole);
 }

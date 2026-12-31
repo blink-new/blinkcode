@@ -12,17 +12,15 @@ use crate::{
     pen::{Pen, part},
 };
 
-/// More than this of one message is cut in its middle.
-const LONGEST_MESSAGE: usize = 6_000;
-/// Up to here a message is never cut: people set their limits in short sentences.
-const SHORT_MESSAGE: usize = 1_000;
-/// A long one keeps this much, however many there are.
-const LEAST_OF_LONG: usize = 400;
-/// All messages of the person together, as far as cutting the long ones gets there.
-const LONGEST_TALK: usize = 20_000;
-/// With more than this the judge would have to miss something the person said.
+/// The task from another agent is cut in its middle when it is longer.
+const LONGEST_TASK: usize = 6_000;
+/// All messages of the person together. What they typed is never cut, so with more than this only
+/// they can say yes.
 const MOST_TALK: usize = 60_000;
+/// What they pasted shares this room with what they typed, and is cut to fit.
+const ROOM_FOR_PASTES: usize = 20_000;
 const LONGEST_PASTE: usize = 1_500;
+const LEAST_OF_PASTE: usize = 200;
 const MOST_CALLS: usize = 40;
 const LONGEST_EARLIER_CALL: usize = 400;
 /// The call itself is never cut without a word: what isn't shown could be what matters.
@@ -187,7 +185,7 @@ impl Case {
         let mut shown = Map::new();
         shown.insert("the_person_wrote".into(), self.talk(&mut pen).into());
         if let Some(task) = &self.task {
-            let task = part(task, LONGEST_MESSAGE);
+            let task = part(task, LONGEST_TASK);
             shown.insert("task_given_by_another_agent_not_by_the_person".into(), task.into());
         }
         if !self.own.is_empty() {
@@ -199,12 +197,17 @@ impl Case {
         let left_out = (skipped > 0).then(|| format!("({skipped} earlier calls left out here)").into());
         let before = self.before[skipped..].iter().map(Call::as_earlier);
         shown.insert("calls_that_ran_before".into(), left_out.into_iter().chain(before).collect());
-        shown.insert("facts_from_the_program".into(), self.facts.sentences(&mut pen).into());
-        if !self.facts.scripts.is_empty() {
-            shown.insert("files_that_the_call_runs".into(), self.facts.written_scripts(&mut pen));
-        }
         let call = self.call.written(&mut |text| pen.all(text, LONGEST_CALL));
         if call.to_string().len() > 2 * LONGEST_CALL {
+            pen.gap();
+        }
+        let scripts = self.facts.written_scripts(&mut pen);
+        shown.insert("facts_from_the_program".into(), self.facts.sentences(&mut pen).into());
+        if !self.facts.scripts.is_empty() {
+            shown.insert("files_that_the_call_runs".into(), scripts);
+        }
+        // `token=…; echo $token | base64 -d | sh` runs the very letters that were hidden.
+        if self.facts.unread.is_some() && pen.hid_a_key() {
             pen.gap();
         }
         shown.insert("the_call".into(), call);
@@ -212,39 +215,24 @@ impl Case {
         Shown { is_whole: !pen.has_gaps() && !text.is_empty(), text }
     }
 
-    /// The person's messages. Short ones are never cut and none is left out; the long ones, which
-    /// are mostly brought along from elsewhere, share the room that is left.
+    /// The person's messages. A limit can stand in the middle of a long one, so nothing they typed
+    /// is ever cut.
     fn talk(&self, pen: &mut Pen) -> Vec<Value> {
-        let room = |said: &Said, longest: usize| match said.typed.len() {
-            short @ ..=SHORT_MESSAGE => short,
-            long => long.min(longest),
-        };
-        let length = |longest: usize| -> usize {
-            self.person.iter().map(|said| room(said, longest) + said.pasted_length()).sum()
-        };
-        let mut longest = LONGEST_MESSAGE;
-        while longest > LEAST_OF_LONG && length(longest) > LONGEST_TALK {
-            longest = (longest * 3 / 4).max(LEAST_OF_LONG);
-        }
-        if length(longest) > MOST_TALK {
+        let typed: usize = self.person.iter().map(|said| said.typed.len()).sum();
+        let pastes: usize = self.person.iter().map(|said| said.pasted.len()).sum();
+        if typed + pastes * LEAST_OF_PASTE > MOST_TALK {
             pen.gap();
         }
+        let each = ROOM_FOR_PASTES.saturating_sub(typed) / pastes.max(1);
+        let each = each.clamp(LEAST_OF_PASTE, LONGEST_PASTE);
         let message = |said: &Said| {
-            // Letters that are written out make a text longer, and a short one is still never cut.
-            let most = if said.typed.len() <= SHORT_MESSAGE { usize::MAX } else { longest };
-            let typed = part(said.typed.trim(), most);
+            let typed = part(said.typed.trim(), usize::MAX);
             if said.pasted.is_empty() {
                 return typed.into();
             }
-            let pasted: Vec<String> = said.pasted.iter().map(|text| part(text, LONGEST_PASTE)).collect();
+            let pasted: Vec<String> = said.pasted.iter().map(|text| part(text, each)).collect();
             json!({"typed": typed, "brought_along_from_elsewhere": pasted})
         };
         self.person.iter().map(message).collect()
-    }
-}
-
-impl Said {
-    fn pasted_length(&self) -> usize {
-        self.pasted.iter().map(|text| text.len().min(LONGEST_PASTE)).sum()
     }
 }

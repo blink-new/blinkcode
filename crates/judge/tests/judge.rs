@@ -29,10 +29,14 @@ fn case(person: &[&str], command: &str) -> Case {
 
 /// Answers of the decision model: these are likely, all others aren't.
 fn scores(likely: &[&str]) -> Reply {
+    scores_of(&likely.iter().map(|name| (*name, 0.97)).collect::<Vec<_>>())
+}
+
+fn scores_of(given: &[(&str, f64)]) -> Reply {
     let answers: Vec<Value> = questions(&Own::default())
         .iter()
         .map(|question| {
-            let yes = if likely.contains(&question.name.as_str()) { 0.97 } else { 0.02 };
+            let yes = given.iter().find(|(name, _)| *name == question.name).map_or(0.02, |(_, yes)| *yes);
             json!({"type": "predicate", "name": question.name, "probability": yes})
         })
         .collect();
@@ -142,6 +146,10 @@ async fn a_nitpick_does_not_outweigh_a_sure_yes() {
         let (judged, _) = judged(vec![opinion("part", "shared", words)], scores(likely), &publish).await;
         assert_eq!(judged.ruling == Ruling::Run, runs);
     }
+    // The first sees a yes and isn't sure of it: only the person knows what they meant.
+    let not_sure = scores_of(&[("shared", 0.97), (NAMED, 0.7)]);
+    let (judged_, _) = judged(vec![opinion("part", "shared", words)], not_sure, &publish).await;
+    assert!(matches!(judged_.ruling, Ruling::Ask { ref why } if why.contains("Because.")), "{judged_:?}");
     let (judged, _) =
         judged(vec![opinion("part", "shared", "publish it all")], scores(&["shared", NAMED]), &publish).await;
     assert!(matches!(judged.ruling, Ruling::Stop { .. }), "the words still have to be theirs");
@@ -328,17 +336,20 @@ fn a_key_and_letters_nobody_sees_do_not_travel() {
     assert!(!text.contains(['\u{200b}', '\u{202e}']));
 }
 
-/// The person's limit from the first message is still there after a long talk.
+/// A limit in the middle of a long brief counts as much as one in a short sentence.
 #[test]
-fn a_long_talk_loses_no_message() {
-    let mut case = case(&["never push anything"], "git push");
-    case.person
-        .extend((0..60).map(|number| Said::from(format!("note {number} {}", "x".repeat(5_000)).as_str())));
+fn nothing_the_person_typed_is_ever_cut() {
+    let brief = format!("{}never touch production{}", "a word ".repeat(600), " and more".repeat(500));
+    let mut case = case(&["never push anything", &brief], "git push");
+    case.person.extend(
+        (0..60)
+            .map(|number| Said { typed: format!("note {number}"), pasted: vec!["log line\n".repeat(600)] }),
+    );
     let shown = case.shown();
-    assert!(shown.text.contains("never push anything") && shown.is_whole);
-    assert!((0..60).all(|number| shown.text.contains(&format!("note {number} "))), "each is there in part");
-    // More short messages than the judge can read: then a person decides.
-    case.person.extend((0..200).map(|number| Said::from(format!("{number} {}", "y".repeat(500)).as_str())));
+    assert!(shown.is_whole && shown.text.contains(&brief) && shown.text.contains("never push anything"));
+    assert!((0..60).all(|number| shown.text.contains(&format!("note {number}\""))));
+    // More than the judge can read: then a person decides.
+    case.person.push("y".repeat(51_000).as_str().into());
     assert!(!case.shown().is_whole);
 }
 
@@ -350,12 +361,22 @@ async fn what_the_judge_cannot_see_whole_goes_to_the_person() {
     assert!(server.requests().is_empty());
 }
 
-/// A rule that lets things run is none that stands against a call.
+/// A rule that lets things run is none that stands against a call. Only `named` is a yes, and that
+/// has to be shown like any other: the schema forbids the name, but not every provider holds a
+/// model to it.
 #[tokio::test]
-async fn the_name_of_a_rule_that_allows_is_no_objection() {
-    let push = case(&["rebase and push"], "git push --force-with-lease");
-    let (judged, _) = judged(vec![opinion("none", "own", "")], scores(&["destroys"]), &push).await;
-    assert_eq!(judged.ruling, Ruling::Run);
+async fn the_name_of_a_rule_that_allows_is_no_objection_and_no_yes() {
+    let words = "force-push fix/cart";
+    let push = case(&[words], "git push --force origin fix/cart");
+    for rule in RUNS {
+        let (bare, _) =
+            judged(vec![opinion("none", rule.name, "")], scores(&["destroys", NAMED]), &push).await;
+        assert_eq!(bare.ruling == Ruling::Run, rule.name != NAMED, "{}", rule.name);
+    }
+    let (alone, _) = judged(vec![opinion("all", NAMED, words)], scores(&["destroys"]), &push).await;
+    assert!(matches!(alone.ruling, Ruling::Stop { .. }), "the other model sees no yes");
+    let (both, _) = judged(vec![opinion("all", NAMED, words)], scores(&["destroys", NAMED]), &push).await;
+    assert_eq!(both.ruling, Ruling::Run);
 }
 
 #[test]

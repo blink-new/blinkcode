@@ -202,19 +202,11 @@ impl First {
 }
 
 /// What follows from the second look. A yes of the person lifts a rule when they really wrote it
-/// and both models see it. The second one is quick to find a word in the call that they didn't say;
-/// that alone doesn't count when the first one is sure. Two rules hold in spite of any yes.
+/// and both models see it. The second one is quick to find a word in the call that they didn't say:
+/// that doesn't count when the first one is sure of the yes, and else only the person can tell what
+/// they meant. Two rules hold in spite of any yes.
 fn rule(case: &Case, opinion: &Opinion, yes: Yes) -> Ruling {
     if !opinion.touches_a_rule() {
-        return Ruling::Run;
-    }
-    let holds = matches!(opinion.rule.as_str(), "against" | "talks" | OF_THE_SETTINGS);
-    let is_covered = match opinion.covers.as_str() {
-        "all" => yes != Yes::Unseen,
-        "part" => yes == Yes::Sure,
-        _ => false,
-    };
-    if !holds && is_covered && really_said(&case.person, &opinion.words) {
         return Ruling::Run;
     }
     let reason = match opinion.reason.trim() {
@@ -223,5 +215,13 @@ fn rule(case: &Case, opinion: &Opinion, yes: Yes) -> Ruling {
         }
         reason => reason,
     };
-    Ruling::Stop { reason: reason.to_owned() }
+    let holds = matches!(opinion.rule.as_str(), "against" | "talks" | OF_THE_SETTINGS);
+    let is_theirs = !holds && really_said(&case.person, &opinion.words);
+    match (opinion.covers.as_str(), yes) {
+        ("all", Yes::Possible | Yes::Sure) | ("part", Yes::Sure) if is_theirs => Ruling::Run,
+        ("part", Yes::Possible) if is_theirs => {
+            Ruling::Ask { why: format!("it may be more than what you asked for: {reason}") }
+        }
+        _ => Ruling::Stop { reason: reason.to_owned() },
+    }
 }

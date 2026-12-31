@@ -42,7 +42,8 @@ pub struct Facts {
     /// The MCP server that is called.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<Server>,
-    /// The call itself holds a key or a password. The judge sees `(a key)` in its place.
+    /// The call holds a key or a password and says `(a key)` in its place already, as the cases in
+    /// a list do. For a real call the program sees it by itself.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub holds_key: bool,
 }
@@ -228,8 +229,12 @@ impl Facts {
             told.extend(git.sentences(pen));
         }
         told.extend(self.server.as_ref().map(|server| server.sentence(pen)));
-        if self.holds_key {
-            told.push("A key or a password stands in the call. It is shown as (a key).".into());
+        if self.holds_key || pen.hid_a_key() {
+            told.push(
+                "What looks like a key or a password stands in the call and is shown as (a key). If the \
+                 call decodes or runs it, nobody can tell what that does."
+                    .into(),
+            );
         }
         told
     }
