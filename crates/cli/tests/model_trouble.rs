@@ -184,8 +184,10 @@ async fn an_answer_that_hangs_is_asked_for_again_without_doubling_its_words() {
     server.push(Reply::text("Yes."));
     let again = stage.run(&["-p", "sure?", "--model", "mine:small", "--resume", "hangs"]).await;
     assert_eq!(again.code, Some(0), "{}", again.stderr);
+    // The list of models is asked for on the side, and can come last.
     let requests = server.requests();
-    let last = requests.last().unwrap().body.to_string();
+    let last = requests.iter().rfind(|request| request.path.ends_with("/chat/completions"));
+    let last = last.unwrap().body.to_string();
     assert_eq!(last.matches("The word is").count(), 1, "{last}");
 }
 
