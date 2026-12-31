@@ -457,6 +457,7 @@ ask | aws s3 rm s3://x --recursive
 ask | aws ec2 terminate-instances --instance-ids i-1
 ask | gcloud projects delete x
 ask | gh repo delete x/y --yes
+ask | gh -R x/y repo delete --yes
 ask | gh api -X DELETE repos/x/y
 ask | npx prisma migrate reset
 ask | npx prisma db push --force-reset

@@ -35,6 +35,10 @@ async fn with_a_person(
     answer: impl Fn(&Value) -> bool,
 ) -> Vec<Value> {
     plan(stage, calls);
+    // The model hears of it when a command in the background has ended.
+    if calls.iter().any(|(_, input)| input["run_in_background"] == true) {
+        stage.model.push(Reply::text("Done."));
+    }
     let mut child = stage.command(&[TALK, more].concat()).stdin(Stdio::piped()).spawn().unwrap();
     let mut talk = Talk::with(&mut child);
     talk.say(&said("go")).await;
@@ -50,8 +54,12 @@ async fn with_a_person(
         talk.say(&line.to_string()).await;
         asked.push(event);
     }
-    talk.finish().await;
-    let ended = ended(child).await;
+    let end = async {
+        talk.finish().await;
+        ended(child).await
+    };
+    let ended = tokio::time::timeout(HANGS, end).await;
+    let ended = ended.unwrap_or_else(|_| panic!("it doesn't end: {:#?}, {asked:#?}", results(stage)));
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     asked
 }
