@@ -13,3 +13,4 @@
 ### Fixed
 
 - An open list of thinking levels loses those the model does not have as soon as they are known.
+- `/theme` finds a theme of your own also when you press Enter before the files were read.
