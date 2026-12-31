@@ -11,7 +11,7 @@ use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{Action, Call, Evaluation, Hold, PermissionEngine, Places, RuleSet};
-use blinkcode_protocol::{Access, PermissionMode, RuleScope};
+use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
 
@@ -213,6 +213,13 @@ impl Permissions for Rules {
 
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
         self.engine().speaks_about(rule, &call(request))
+    }
+
+    fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
+        match request.access {
+            Access::Execute { command, cwd, .. } => self.engine().scripts(command, cwd),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Counts at once, and in later sessions when it was kept in a file.
