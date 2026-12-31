@@ -46,6 +46,14 @@ const PROTECTED_AT_HOME: &[&str] = &[
     "Library/LaunchAgents",
 ];
 
+/// What of these isn't in this project. Without a repository that includes the one there could be.
+#[cfg(target_os = "linux")]
+pub fn missing_in(project: &Path) -> Vec<&'static str> {
+    let all = PROTECTED.iter().chain(&[".git"]);
+    let is_missing = |place: &Path| place.symlink_metadata().is_err() || crate::is_placeholder(place);
+    all.copied().filter(|place| is_missing(&project.join(place))).collect()
+}
+
 /// Each of those with the folder it lies in, also where a variable has moved some of them.
 pub fn at_home() -> Vec<(PathBuf, &'static str)> {
     let homes = private::homes();
@@ -116,10 +124,8 @@ const SETTINGS: &[(&str, Filler, Yes)] = &[
     ("skills", Filler::Folder, Yes::Opens),
 ];
 
-/// Whoever writes a mark says which file to remove, and what is in the cache of a project runs
-/// there.
-const CACHE: &[(&str, Filler, Yes)] =
-    &[("locks", Filler::Folder, Yes::ChangesNothing), ("sandbox", Filler::Folder, Yes::ChangesNothing)];
+/// What is in the cache of a project runs there.
+const CACHE: &[(&str, Filler, Yes)] = &[("sandbox", Filler::Folder, Yes::ChangesNothing)];
 
 impl Kept {
     /// Ours. Naming it, or something in it, opens nothing. With `BLINKCODE_HOME` our data lies there
@@ -781,10 +787,10 @@ mod tests {
         assert!(plan.opened.is_empty(), "{:?}", plan.opened);
     }
 
-    /// A mark names a file to remove.
+    /// What is there runs in other projects.
     #[test]
-    fn work_in_our_cache_opens_no_locks() {
-        let (_keep, root) = folder(&["cache/locks/made"]);
+    fn work_in_our_cache_opens_none_of_a_project() {
+        let (_keep, root) = folder(&["cache/sandbox/project"]);
         let plan = Plan::new(&Wanted {
             cwd: &root.join("cache"),
             writable: &[root.join("cache")],
@@ -798,7 +804,7 @@ mod tests {
             lookup: &Lookup::default(),
         })
         .unwrap();
-        assert_eq!(plan.rule(&root.join("cache/locks/made/x")), Some(Rule::ReadOnly));
+        assert_eq!(plan.rule(&root.join("cache/sandbox/project/x")), Some(Rule::ReadOnly));
     }
 
     /// A folder that was allowed is a project of its own, with places to protect, and stays put.

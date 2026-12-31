@@ -165,7 +165,7 @@ pub(crate) struct Order {
     pub prompt: String,
     /// Files put behind the prompt, as if it had read them. A rule against one still counts.
     pub shows: Vec<PathBuf>,
-    /// What it hears before the last step it has.
+    /// What it hears before the last step it has, in place of the usual words.
     pub last_word: Option<String>,
     /// A few words for the screen. Empty shows the name of the kind.
     pub title: String,
@@ -196,6 +196,8 @@ struct Member {
     counted: bool,
     stop: CancellationToken,
     stopped_by_person: bool,
+    /// The person wants nobody to wait for it.
+    behind: CancellationToken,
 }
 
 impl Member {
@@ -207,6 +209,7 @@ impl Member {
         self.busy = true;
         self.stop = stop;
         self.stopped_by_person = false;
+        self.behind = CancellationToken::new();
         true
     }
 }
@@ -322,6 +325,21 @@ impl Crew {
         lock(&self.members).clear();
     }
 
+    pub fn send_behind(&self, id: &str) -> bool {
+        let members = lock(&self.members);
+        let member = members.get(id).filter(|member| member.busy);
+        member.map(|member| member.behind.cancel()).is_some()
+    }
+
+    /// Until the person sends this agent to the background, by its own id or by that of its call.
+    async fn sent_behind(&self, id: &str, by_call: impl Future<Output = ()>) {
+        let behind = lock(&self.members).get(id).map(|member| member.behind.clone()).unwrap_or_default();
+        tokio::select! {
+            () = behind.cancelled() => {}
+            () = by_call => {}
+        }
+    }
+
     pub fn no_agent(&self, id: &str) -> String {
         let known = lock(&self.members).keys().cloned().collect::<Vec<_>>().join(", ");
         let known =
@@ -354,6 +372,17 @@ fn rank(mode: PermissionMode) -> u8 {
 /// The mode that holds for an agent: its own wish, held to what the one above it has now.
 pub(crate) fn held_to(wish: Option<PermissionMode>, above: PermissionMode) -> PermissionMode {
     wish.filter(|wish| rank(*wish) < rank(above)).unwrap_or(above)
+}
+
+/// The text without what stands between `<name>` and `</name>`.
+fn without_part(text: &str, name: &str) -> String {
+    let end = format!("</{name}>");
+    match (text.find(&format!("<{name}>\n")), text.rfind(&end)) {
+        (Some(from), Some(to)) if from < to => {
+            format!("{}{}", text[..from].trim_end(), &text[to + end.len()..])
+        }
+        _ => text.to_owned(),
+    }
 }
 
 impl Order {
@@ -389,21 +418,50 @@ impl AgentHost {
         let background = request.background || self.is_background(&id);
         if background {
             let (host, name) = (Arc::clone(self), id.clone());
-            let title = format!("agent {id}: {}", request.description);
-            lock(&self.background).insert(id.clone(), title);
-            tokio::spawn(async move {
-                let report = host.run_member(&name, None).await;
-                host.take_report(&name, report);
-            });
+            self.leave_behind(&id, &request.description, async move { host.run_member(&name, None).await });
             return Ok(ToolOutput::text(format!(
                 "Agent {id} works in the background. You are told when it is done. Don't wait for it by asking; go \
                  on with other work, or end your answer."
             )));
         }
         let turn = lock(&self.turn).clone();
-        let report = self.run_member(&id, Some(turn)).await;
+        // It ends with the turn, or with its call, for as long as somebody waits for it.
+        let tie = CancellationToken::new();
+        let mut work = Box::pin({
+            let (host, name, tie) = (Arc::clone(self), id.clone(), tie.clone());
+            async move { host.run_member(&name, Some(tie)).await }
+        });
+        let (switches, call) = (&self.shared.switches, request.call_id.as_str());
+        let report = tokio::select! {
+            biased;
+            report = &mut work => report,
+            () = turn.cancelled() => { tie.cancel(); work.await }
+            () = switches.stopped(call) => { tie.cancel(); work.await }
+            () = self.shared.crew.sent_behind(&id, switches.sent_behind(call)) => {
+                self.leave_behind(&id, &request.description, work);
+                return Ok(ToolOutput::text(format!(
+                    "Agent {id} is not done. The person sent it to the background, where it goes on. You are told \
+                     when it is done. Don't wait for it by asking; go on with other work, or end your answer."
+                )));
+            }
+        };
         self.tell_finished(&id, &report);
         if report.ok() { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
+    }
+
+    /// Nobody waits for this agent any more. Its report wakes the one who started it.
+    fn leave_behind(
+        self: &Arc<Self>,
+        id: &str,
+        about: &str,
+        work: impl Future<Output = Report> + Send + 'static,
+    ) {
+        lock(&self.background).insert(id.to_owned(), format!("agent {id}: {about}"));
+        let (host, id) = (Arc::clone(self), id.to_owned());
+        tokio::spawn(async move {
+            let report = work.await;
+            host.take_report(&id, report);
+        });
     }
 
     /// The order for a skill or command that wants an agent of its own.
@@ -411,7 +469,9 @@ impl AgentHost {
         let crew = &self.shared.crew;
         let kind = match crew.definition(kind) {
             Ok(kind) => kind.clone(),
-            Err(_) if kind == Some(REVIEW) => review::kind(self.shared.reviewer.clone()),
+            Err(_) if kind == Some(REVIEW) => {
+                review::kind(self.shared.reviewer.clone(), review::STEPS_ON_REQUEST)
+            }
             Err(problem) => return Err(problem),
         };
         Ok(Order {
@@ -546,7 +606,17 @@ impl AgentHost {
         };
         let opening = opening.map(|own| (!own.trim().is_empty()).then_some(own)).unwrap_or_else(|| {
             let ours = if kind.without_instructions { &self.shared.facts } else { &self.shared.opening };
-            let all: Vec<String> = ours.iter().cloned().chain(host.about_folder()).collect();
+            // It hears only of what it can use.
+            let ours = ours.as_deref().map(|ours| {
+                if host.tools.has("Skill") { ours.to_owned() } else { without_part(ours, "skills") }
+            });
+            let kinds = host.tools.has(TASK).then(|| crew.describe());
+            let all: Vec<String> = ours
+                .into_iter()
+                .chain(kinds)
+                .chain(host.tools.describe_later())
+                .chain(host.about_folder())
+                .collect();
             (!all.is_empty()).then(|| all.join("\n\n"))
         });
         let limits = Limits { turns: kind.max_turns, ..Limits::default() };
@@ -560,8 +630,16 @@ impl AgentHost {
             }
             None => {
                 let mut agent = Agent::new(Arc::clone(&host), prompt.text(), opening, limits);
+                // Those that work alike share their start, and ask at the same address, where it is in the
+                // provider's cache. Agents with a copy of the project begin in another way than ours.
+                let shared = &self.shared;
+                let mark = match (shared.own_addresses, host.is_apart()) {
+                    (true, _) => "-",
+                    (false, true) => "-copies/",
+                    (false, false) => "/",
+                };
                 agent.conversation =
-                    self.shared.conversation.as_ref().map(|session| format!("{session}-{id}"));
+                    shared.conversation.as_ref().map(|session| format!("{session}{mark}{id}"));
                 agent
             }
         };
@@ -575,6 +653,7 @@ impl AgentHost {
             counted,
             stop: stop.child_token(),
             stopped_by_person: false,
+            behind: CancellationToken::new(),
         };
         lock(&crew.members).insert(id.clone(), member);
         let name = if title.is_empty() { kind.name } else { title };

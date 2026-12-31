@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, commands::Choice, fuzzy, trust::Trusted};
+use crate::{app::RESULTS, changes::Since, commands::Choice, fuzzy, trust::Trusted};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -21,8 +21,9 @@ pub trait Host: Send + Sync {
     }
 
     /// The models to choose from, and what to say about each. Asked once, after the first frame.
-    fn models(&self) -> Vec<Choice> {
-        Vec::new()
+    /// `show` takes what is known at once, with true when better ones are on their way, and then those.
+    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
+        show(Vec::new(), false);
     }
 
     /// Earlier sessions with these words in them, the last used first. Its value names a session.
@@ -34,6 +35,21 @@ pub trait Host: Send + Sync {
     /// the network.
     fn status(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// What changed in the folder, as Git writes it. Never asked about a turn.
+    fn changes(&self, _since: &Since) -> Result<String, String> {
+        Err("There is no repository here".into())
+    }
+
+    /// The file with the person's own keys. Empty when there is none.
+    fn shortcuts(&self) -> String {
+        String::new()
+    }
+
+    /// Keep that file.
+    fn save_shortcuts(&self, _text: &str) -> Result<(), String> {
+        Err("there is no place for them here".into())
     }
 
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.

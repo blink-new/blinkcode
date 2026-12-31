@@ -8,7 +8,7 @@ Cards are texts such as `AS`, `TD`, `9H`, `2C` (ranks `23456789TJQKA`, suits `CD
 
 ## `games/bowling.py`
 
-`Bowling()` counts one person's game: `roll(pins)`; `frames()` lists the sums after each frame that can be counted already; `score()` is the last of them, or 0; `is_over`; `frame` is the number of the frame that the next ball belongs to (1 to 10, `None` when it is over). A strike counts the next two balls, a spare the next one; the tenth frame has a third ball after a strike or a spare. More pins than stand, fewer than 0, and a ball after the end are errors. `best_possible()` is the highest score that can still be reached.
+`Bowling()` counts one person's game: `roll(pins)`; `frames()` lists the sums after each frame that can be counted already; `score()` is the last of them, or 0; `is_over`; `frame` is the number of the frame that the next ball belongs to (1 to 10, `None` when it is over). A strike counts the next two balls, a spare the next one; the tenth frame has a third ball after a strike or a spare. More pins than stand, fewer than 0, what is no whole number, and a ball after the end are errors. `best_possible()` is the highest score that can still be reached.
 
 ## `games/fleet.py`
 
@@ -20,7 +20,7 @@ Cards are texts such as `AS`, `TD`, `9H`, `2C` (ranks `23456789TJQKA`, suits `CD
 
 ## `games/words.py`
 
-`Board(words)` is a game with letters on an endless board; `words` are the allowed ones, in any case. `play(word, x, y, way)` lays a word from the square `(x, y)` to the `"right"` or `"down"` and gives its points: the first word may lie anywhere; each later one must use at least one letter that lies there and may lay at least one new one; letters that lie there must fit; every row of two or more letters that arises, along and across, must be an allowed word, the laid one as a whole row. Points: the values of the English Scrabble (`_` isn't used) of all letters of all words that are new or longer now, also of the letters that lay there; seven new letters or more at once give 50 more. `rows()` gives the smallest rectangle around all letters as texts, `.` for free, `[]` for an empty board.
+`Board(words)` is a game with letters on an endless board; `words` are the allowed ones, in any case. `play(word, x, y, way)` lays a word from the square `(x, y)` to the `"right"` or `"down"` and gives its points: the first word may lie anywhere; each later one must use at least one letter that lies there and must lay at least one new one; letters that lie there must fit; every row of two or more letters that arises, along and across, must be an allowed word, the laid one as a whole row. Points: the values of the English Scrabble (`_` isn't used) of all letters of all words that are new or longer now, also of the letters that lay there; seven new letters or more at once give 50 more. `rows()` gives the smallest rectangle around all letters as texts, `.` for free, `[]` for an empty board.
 
 ## `games/codes.py`
 

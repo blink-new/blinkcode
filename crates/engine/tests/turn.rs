@@ -178,11 +178,19 @@ async fn an_empty_answer_is_asked_for_again_twice_and_then_said() {
     let empty = || Script::new([words(" \n")], FinishReason::ToolCalls);
     let stage = Stage::new([empty(), say("Here I am")]);
     assert_eq!(outcome(&stage.play("hi").await), TurnOutcome::Done);
-    let stage = Stage::new([empty(), empty(), empty(), say("too late")]);
+    let stage = Stage::new((0..5).map(|_| empty()).chain([say("too late")]));
     let events = stage.play("hi").await;
     assert_eq!(outcome(&events), TurnOutcome::Failed);
     assert_eq!(errors(&events)[0].0, ErrorKind::EmptyAnswer);
-    assert_eq!(stage.requests().len(), 3);
+    assert_eq!(stage.requests().len(), 5);
+    let waits: Vec<u64> = events
+        .iter()
+        .filter_map(|event| match event.body {
+            EventBody::Retrying { delay_ms, .. } => Some(delay_ms),
+            _ => None,
+        })
+        .collect();
+    assert!(waits.len() == 4 && waits.iter().all(|wait| *wait > 0), "{waits:?}");
 }
 
 /// MODEL-152, MODEL-153
@@ -216,6 +224,21 @@ async fn a_call_written_as_text_is_never_run() {
     assert_eq!(stage.tools[0].count(), 0);
     assert_eq!(outcome(&events), TurnOutcome::Done);
     assert!(stage.requests()[1].messages.last().unwrap().plain_text().contains("wrote a tool call as text"));
+}
+
+/// Without tools such words are no answer, however often they come.
+#[tokio::test]
+async fn a_call_as_text_is_no_answer_where_there_are_no_tools() {
+    let as_text = || say("<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"bash\">\nls");
+    let stage = Stage::new([as_text(), say("I can't look.")]);
+    let events = stage.play("list").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let told = stage.requests()[1].messages.last().unwrap().plain_text();
+    assert!(told.contains("There are no tools here"), "{told}");
+
+    let stage = Stage::new([as_text(), as_text(), as_text()]);
+    let events = stage.play("list").await;
+    assert_eq!((outcome(&events), errors(&events)[0].0), (TurnOutcome::Failed, ErrorKind::EmptyAnswer));
 }
 
 /// MODEL-159

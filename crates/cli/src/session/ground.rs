@@ -22,8 +22,9 @@ use crate::headless::args::RunArgs;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
-/// The model list is asked for again when it is older than this.
-const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// The model list is asked for again when it is older than this. It holds the prices, and those are
+/// the gateway's to say.
+const MODELS_FRESH: Duration = Duration::from_secs(10 * 60);
 
 pub struct Ground<'a> {
     pub cli: &'a RunArgs,
@@ -105,9 +106,9 @@ async fn who_answers(
     priced: &[String],
 ) -> Result<Provider, Failure> {
     let settings = config.settings();
-    let named = cli.model.clone().or_else(|| settings.model.clone()).unwrap_or_else(|| DEFAULT_MODEL.into());
+    let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
     let provider = connect(cli, config, &named, notes).await?;
-    config.policy().model(&provider.name, &provider.model).map_err(usage)?;
+    config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
     let client = &provider.client;
     let own = format!("{}:", provider.name);
     let others = priced.iter().map(|name| name.strip_prefix(&own).unwrap_or(name));

@@ -13,14 +13,15 @@ use blinkcode_account::{Environment, Hosts, Profiles};
 use blinkcode_config::Paths;
 use blinkcode_update::Installation;
 
-use crate::{account::Failure, exit::Exit, out, session::swarm_homes};
+use crate::{account::Failure, exit::Exit, out, provider_key, session::swarm_homes};
 
 /// What we write in the two folders. Only these names are ever deleted, never a whole folder:
 /// `BLINKCODE_HOME` can be a folder with other things in it. A name that is missing here fails the
 /// test `nothing_of_ours_is_left_after_real_work`.
 const SETTINGS: [&str; 10] = [
     "settings.json",
-    "provider-keys.json",
+    // Where it was before it moved to the data folder.
+    provider_key::FILE,
     "AGENTS.md",
     "CLAUDE.md",
     "rules",
@@ -143,7 +144,10 @@ impl Plan {
             // A link that leads nowhere is there too.
             found.filter(|path| path.symlink_metadata().is_ok()).collect::<Vec<_>>()
         };
-        let (settings, mut data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        let (mut settings, mut data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        // They belong to what a person has set up, wherever they lie.
+        settings.extend(there(&paths.data, &[provider_key::FILE]));
+        settings.dedup();
         // Copies that a swarm worked in, with work in them that may be nowhere else.
         data.extend(Some(swarm_homes(&paths.data, None)).filter(|homes| homes.symlink_metadata().is_ok()));
         let cache = cache_folder().filter(|cache| !cache.starts_with(&paths.data));

@@ -13,6 +13,7 @@ use blinkcode_account::{
 };
 use blinkcode_config::{Config, Options, Paths, Severity};
 use blinkcode_net::{Net, Settings};
+use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::Masker;
 use blinkcode_update::{How, install_method, this_version};
 use serde_json::json;
@@ -176,7 +177,12 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         let state = if problem.severity == Severity::Hint { State::Note } else { State::Problem };
         found.add("settings", state, format!("{}: {}", problem.origin, problem.message));
     }
-    if config.problems().is_empty() {
+    let rules = RuleSet::from_config(&config);
+    for problem in rules.problems() {
+        let state = if problem.severity == Severity::Hint { State::Note } else { State::Problem };
+        found.add("settings", state, format!("{}: {}", problem.origin, problem.message));
+    }
+    if config.problems().is_empty() && rules.problems().is_empty() {
         found.add("settings", State::Good, "every file can be read");
     }
     for source in config.policy().sources() {

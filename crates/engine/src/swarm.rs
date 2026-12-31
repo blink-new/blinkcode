@@ -182,8 +182,9 @@ impl Team {
         };
         // Never more than the person wants.
         let chosen = lock(&self.host.wanted).effort;
-        let can_think_little = self.host.shared.parts.catalog.info(&order.model).has_low_effort;
-        let effort = order.effort.filter(|_| can_think_little);
+        // A model without this level would only say that it changes nothing, once for each worker.
+        let catalog = &self.host.shared.parts.catalog;
+        let effort = order.effort.filter(|most| catalog.effort(&order.model, Some(*most)) == Some(*most));
         let effort = effort.map(|most| chosen.map_or(most, |chosen| chosen.min(most)));
         AgentDefinition {
             name: name.into(),

@@ -285,6 +285,7 @@ dependencies = [
  "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
+ "blinkcode-permissions",
  "blinkcode-protocol",
  "blinkcode-sandbox",
  "blinkcode-store",
@@ -302,6 +303,7 @@ dependencies = [
  "jiff",
  "jsonschema",
  "rcgen",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -381,8 +383,10 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "blinkcode-swarm",
  "blinkcode-testkit",
+ "blinkcode-tools",
  "futures-core",
  "jiff",
  "regex",
@@ -476,6 +480,9 @@ name = "blinkcode-net"
 version = "0.1.0"
 dependencies = [
  "blinkcode-testkit",
+ "bytes",
+ "h2",
+ "http",
  "openssl-probe",
  "rcgen",
  "reqwest",
@@ -496,7 +503,9 @@ dependencies = [
  "blinkcode-protocol",
  "memchr",
  "proptest",
+ "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.27",
  "unicode-normalization",
@@ -515,11 +524,15 @@ name = "blinkcode-sandbox"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "blinkcode-api",
+ "blinkcode-config",
+ "blinkcode-net",
  "blinkcode-protocol",
  "libc",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -582,6 +595,7 @@ dependencies = [
  "blinkcode-net",
  "blinkcode-protocol",
  "blinkcode-sandbox",
+ "blinkcode-testkit",
  "encoding_rs",
  "globset",
  "grep-matcher",
@@ -593,6 +607,7 @@ dependencies = [
  "image",
  "memchr",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "similar 3.3.0",
@@ -616,6 +631,7 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
+ "vt100",
  "windows-sys 0.61.2",
 ]
 

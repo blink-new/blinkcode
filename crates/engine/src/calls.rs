@@ -8,7 +8,7 @@ use std::{
 
 use blinkcode_api::{Confinement, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, Decision, EventBody, Masker, PermissionMode, ToolCall, ToolContent, ToolResult,
+    Access, AnsweredBy, Decision, EventBody, Masker, PermissionMode, ToolCall, ToolContent, ToolResult,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -56,9 +56,9 @@ pub(crate) enum Plan {
 #[derive(Clone)]
 pub(crate) struct Ready {
     pub call: ToolCall,
-    tool: Arc<dyn Tool>,
+    pub tool: Arc<dyn Tool>,
     pub input: Value,
-    only_reads: bool,
+    pub only_reads: bool,
 }
 
 impl AgentHost {
@@ -172,6 +172,9 @@ impl AgentHost {
         if cancel.is_cancelled() {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         }
+        // From here on it can also be ended alone.
+        let held = self.shared.switches.hold(&id, cancel.child_token());
+        let cancel = held.stop.clone();
         let (live, mut pieces) = mpsc::unbounded_channel();
         let mut context = self.context(&id, live, &cancel);
         let mut access = match ready.tool.access(&ready.input, &context) {
@@ -285,6 +288,10 @@ impl AgentHost {
                     None => 0,
                 };
                 match outcome {
+                    // Whoever only looks works in a folder that can't be written, and tests can fail
+                    // for that reason alone.
+                    Ok(ToolOutput { exit_code: Some(code), .. })
+                        if *code != 0 && self.mode() == PermissionMode::Plan => {}
                     Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
                         evidence.ran(command, *code, &text_in(content), began, changed > 0);
                     }
@@ -296,7 +303,7 @@ impl AgentHost {
         }
     }
 
-    fn context(
+    pub(crate) fn context(
         self: &Arc<Self>,
         id: &str,
         live: mpsc::UnboundedSender<String>,
@@ -410,7 +417,7 @@ impl AgentHost {
     }
 
     /// Runs the tool, passes its live output on, and ends it soon after an interrupt.
-    async fn drive(
+    pub(crate) async fn drive(
         &self,
         ready: &Ready,
         context: ToolContext,
@@ -445,6 +452,9 @@ impl AgentHost {
         outcome
     }
 
+    /// Lets a call through, or says why not. After a yes the rules are asked once more: a
+    /// question can stay open for an hour, and meanwhile a link can lead elsewhere, a rule or the
+    /// mode can change. Then the yes was for something else.
     async fn permit(
         self: &Arc<Self>,
         ready: &Ready,
@@ -452,22 +462,49 @@ impl AgentHost {
         hook: Option<Permission>,
         cancel: &CancellationToken,
     ) -> Result<Confinement, ToolResult> {
+        let mut agreed: Option<Verdict> = None;
+        loop {
+            let check =
+                PermissionCheck { mode: self.mode(), ..self.check(&ready.call.name, &ready.input, access) };
+            let verdict = self.verdict(&check);
+            let is_agreed = agreed.as_ref().is_some_and(|agreed| agreed.asks_the_same(&verdict));
+            match &verdict {
+                Verdict::Deny { reason } => return Err(self.deny(ready, access, reason.clone())),
+                Verdict::Ask { confinement, .. } if is_agreed => return Ok(confinement.clone()),
+                // A hook that wants the person to decide wants it once.
+                Verdict::Allow { confinement, .. } if agreed.is_some() || hook != Some(Permission::Ask) => {
+                    return Ok(confinement.clone());
+                }
+                // The yes of a hook answers a question. It never beats a rule that says no.
+                Verdict::Ask { confinement, answered_by, .. }
+                    if hook == Some(Permission::Allow) && *answered_by <= AnsweredBy::Hook =>
+                {
+                    return Ok(confinement.clone());
+                }
+                _ => self.ask(ready, access, &verdict, cancel).await?,
+            }
+            agreed = Some(verdict);
+        }
+    }
+
+    /// Returns when the person, or a hook in their place, has said yes.
+    async fn ask(
+        self: &Arc<Self>,
+        ready: &Ready,
+        access: &Access,
+        verdict: &Verdict,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolResult> {
         let id = &ready.call.id;
-        let mode = self.mode();
-        let check = PermissionCheck { mode, ..self.check(&ready.call.name, &ready.input, access) };
-        let (reason, suggested_rule, destructive, confinement) = match self.verdict(&check) {
-            Verdict::Allow { confinement, .. } if hook == Some(Permission::Ask) => {
-                ("A hook wants you to decide.".into(), None, false, confinement)
+        // What the person refused holds for every agent below, without a new question. The main one
+        // may ask again, and then only the person answers.
+        let same = format!("{} {}", ready.call.name, ready.call.arguments);
+        let was_refused = lock(&self.shared.refused).contains(&same);
+        let (reason, suggested_rule, destructive, answered_by) = match verdict.clone() {
+            Verdict::Ask { reason, suggested_rule, destructive, answered_by, .. } => {
+                (reason, suggested_rule, destructive, answered_by)
             }
-            Verdict::Allow { confinement, .. } => return Ok(confinement),
-            Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
-            // The yes of a hook answers a question. It never beats a rule that says no.
-            Verdict::Ask { confinement, .. } if hook == Some(Permission::Allow) => {
-                return Ok(confinement);
-            }
-            Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
-                (reason, suggested_rule, destructive, confinement)
-            }
+            _ => ("A hook wants you to decide.".into(), None, false, AnsweredBy::Hook),
         };
         if self.shared.hooks.has("PermissionRequest") {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
@@ -475,17 +512,15 @@ impl AgentHost {
             if let Some(reason) = said.block {
                 return Err(self.deny(ready, access, format!("A hook of the person said no. {reason}")));
             }
-            if said.permission == Some(Permission::Allow) {
-                return Ok(confinement);
+            if said.permission == Some(Permission::Allow) && answered_by <= AnsweredBy::Hook {
+                return Ok(());
             }
         }
         if !self.shared.is_attended() {
             let reason = format!("It needs a person's permission, and nobody is here to give it. {reason}");
             return Err(self.deny(ready, access, reason));
         }
-        // What the person refused holds for every agent below, without a new question.
-        let same = format!("{} {}", ready.call.name, ready.call.arguments);
-        if self.id.is_some() && lock(&self.shared.refused).contains(&same) {
+        if self.id.is_some() && was_refused {
             let reason = "The person already said no to exactly this call in this session.".into();
             return Err(self.deny(ready, access, reason));
         }
@@ -503,7 +538,7 @@ impl AgentHost {
         match self.shared.ask_permission(self, question, cancel).await {
             None => Err(not_run(id)),
             Some(answered) => match answered.decision {
-                Decision::Allow | Decision::AllowAlways { .. } => Ok(confinement),
+                Decision::Allow | Decision::AllowAlways { .. } => Ok(()),
                 Decision::Deny { feedback } => {
                     lock(&self.shared.refused).insert(same);
                     Err(ToolResult::error(id, words_of_refusal(feedback)))

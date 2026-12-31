@@ -11,12 +11,12 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
 
-use crate::{Hook, Resume};
+use crate::{Hook, PersonShell, Resume};
 
 /// Everything a session is assembled from.
 #[derive(Clone)]
@@ -28,6 +28,8 @@ pub struct Parts {
     /// Only named at the start, and brought in when the model wants one.
     pub later_tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
+    /// For commands the person runs themselves. `None` when they can't.
+    pub person: Option<PersonShell>,
     pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
@@ -51,6 +53,7 @@ impl Parts {
             tools: Vec::new(),
             later_tools: Vec::new(),
             commands,
+            person: None,
             files,
             permissions,
             surroundings: Arc::new(Nothing),
@@ -70,6 +73,11 @@ pub trait ModelCatalog: Send + Sync {
     fn find(&self, name: &str) -> Result<String, String> {
         Ok(name.to_owned())
     }
+
+    /// The effort this model really works at when somebody chose this one, or none.
+    fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
+        chosen
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,8 +88,8 @@ pub struct ModelInfo {
     pub price: Option<Price>,
     /// Make the conversation smaller at this size, though the window is larger.
     pub compact_at: Option<u64>,
-    /// It can be asked to think little. Whoever asks one that can't hears that it changes nothing.
-    pub has_low_effort: bool,
+    /// Tell it after a change that nothing has checked it yet.
+    pub remind_to_check: bool,
 }
 
 impl Default for ModelInfo {
@@ -91,7 +99,7 @@ impl Default for ModelInfo {
             max_output_tokens: None,
             price: None,
             compact_at: None,
-            has_low_effort: false,
+            remind_to_check: false,
         }
     }
 }
@@ -297,6 +305,10 @@ pub enum Verdict {
         suggested_rule: Option<String>,
         /// It can destroy something, so a yes should take more than one careless key.
         destructive: bool,
+        /// Who may say yes, at the least.
+        answered_by: AnsweredBy,
+        /// What the call does, worked out by whoever asks, for a judge. Only in the mode `auto`.
+        facts: serde_json::Value,
         /// What applies when the person says yes.
         confinement: Confinement,
     },
@@ -304,6 +316,27 @@ pub enum Verdict {
         /// Told to the model, so it can find another way.
         reason: String,
     },
+}
+
+impl Verdict {
+    /// Whether a yes to this question is a yes to the other one too: the reason is the same, and
+    /// so are who may answer, what is known about the call, and the places it opens. What is hidden
+    /// may have changed, because that opens nothing.
+    pub(crate) fn asks_the_same(&self, other: &Self) -> bool {
+        let question = |verdict: &Self| match verdict {
+            Self::Ask { reason, destructive, answered_by, facts, confinement, .. } => {
+                let opens = match confinement {
+                    Confinement::None => None,
+                    Confinement::Sandbox { writable, readable, unix_sockets, network, .. } => {
+                        Some((writable.clone(), readable.clone(), unix_sockets.clone(), *network))
+                    }
+                };
+                Some((reason.clone(), *destructive, *answered_by, facts.clone(), opens))
+            }
+            _ => None,
+        };
+        matches!(self, Self::Ask { .. }) && question(self) == question(other)
+    }
 }
 
 /// Where recorded events go. The order of the calls is the order of the file.

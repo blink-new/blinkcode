@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use blinkcode_config::{Config, ModelSettings};
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::Client;
-use blinkcode_protocol::{Effort, Event, EventBody};
+use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
 use super::other_provider;
@@ -15,6 +15,8 @@ use crate::debug_log;
 pub struct Models {
     pub client: Client,
     pub settings: BTreeMap<String, ModelSettings>,
+    /// Somebody said for all models how full the context gets, which counts more than a profile.
+    pub has_own_share: bool,
     /// What the company allows.
     pub config: Arc<Config>,
     /// The provider of this session. It stays the same until the end.
@@ -27,14 +29,20 @@ impl ModelCatalog for Models {
             Some((provider, model)) if other_provider(&self.config, provider).is_some() => (provider, model),
             _ => (self.provider.as_str(), name),
         };
-        self.config.policy().model(provider, model).map_err(|refused| format!("{refused}."))?;
+        let model = self.client.full_name(model);
+        let there = if provider == self.provider { self.client.name_there(&model) } else { &model };
+        self.config.policy().model(provider, there).map_err(|refused| format!("{refused}."))?;
         if provider != self.provider {
             return Err(format!(
                 "This session is with {}. For {provider}, start another one with --model {name}.",
                 self.provider
             ));
         }
-        Ok(model.to_owned())
+        Ok(model)
+    }
+
+    fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
+        self.client.effort(model, chosen).level()
     }
 
     fn info(&self, model: &str) -> ModelInfo {
@@ -57,12 +65,14 @@ impl ModelCatalog for Models {
                 cached_input: prices.base.cache_read.unwrap_or(prices.base.input),
                 output: prices.base.output,
             }),
-            compact_at: own.and_then(|own| own.compact_at).or(self.client.profile(model).compact_at),
-            has_low_effort: {
-                let chosen =
-                    self.client.profile(model).choose_effort(Some(Effort::Low), known.efforts.as_deref());
-                chosen.as_str() == Some("low")
-            },
+            compact_at: own.and_then(|own| own.compact_at).or(self
+                .client
+                .profile(model)
+                .compact_at
+                .filter(|_| !self.has_own_share)),
+            remind_to_check: own
+                .and_then(|own| own.remind_to_check)
+                .unwrap_or(self.client.profile(model).remind_to_check),
         }
     }
 }

@@ -8,10 +8,10 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
 use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, Part, PermissionMode, Role, Schedule,
@@ -27,10 +27,11 @@ use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
     RewindWish, Spent, WentBack,
     agent::{Agent, from_program},
+    asides::RunLimits,
     compaction::ask_beside,
     crew::{Crew, TASK},
     goal::{After, Pursuit},
-    hooks::HookSet,
+    hooks::{Exports, HookSet},
     host::{AgentHost, Input, Shared, Wanted},
     lock,
     meter::Meter,
@@ -70,6 +71,9 @@ pub struct SessionOptions {
     /// session starts without it, and the first turn waits.
     pub opening_rest: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
     pub limits: Limits,
+    /// How long the whole run may take. Whoever starts the session ends it then; here the model
+    /// only hears of it in time.
+    pub max_time: Option<Duration>,
     pub compaction: Compaction,
     /// Whether a person can answer questions. Without one, what needs a question is refused.
     pub attended: bool,
@@ -105,6 +109,7 @@ impl SessionOptions {
             opening: None,
             opening_rest: None,
             limits: Limits::default(),
+            max_time: None,
             compaction: Compaction::default(),
             attended: false,
             retry: RetryPolicy::default(),
@@ -130,6 +135,9 @@ pub struct Agents {
     pub model: Option<String>,
     /// Like `opening`, without the instruction files, for agents that leave them out.
     pub facts: Option<String>,
+    /// Give each agent an address of its own at the provider, in place of a common one. Only to
+    /// measure what the common one is worth.
+    pub own_addresses: bool,
     /// The instruction files alone, for agents whose folder is not that of the session.
     pub instructions: Option<String>,
 }
@@ -142,6 +150,8 @@ pub struct Resume {
     pub todos: Vec<Todo>,
     /// The last plan the person said yes to.
     pub plan: Option<String>,
+    /// Where its shell was last.
+    pub folder: Option<String>,
     /// The number of the last turn.
     pub turn: u64,
     /// Limits go on counting from here.
@@ -178,6 +188,7 @@ impl Session {
             .into_iter()
             .flatten()
             .collect();
+        let for_agents = options.opening.clone();
         let all: Vec<String> = options.opening.into_iter().chain(lists.iter().cloned()).collect();
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
@@ -189,6 +200,7 @@ impl Session {
         let shared = Arc::new(Shared {
             outbox: Outbox::new(Arc::clone(&parts.log)),
             meter: Meter::new(options.limits, spent),
+            limits: RunLimits { usd: options.limits.usd, time: options.max_time, began: Instant::now() },
             usage: Mutex::new(resume.as_ref().map(|resume| resume.usage.clone()).unwrap_or_default()),
             masker: options.masker,
             retry: options.retry,
@@ -197,9 +209,11 @@ impl Session {
             plan: Mutex::default(),
             review: options.review,
             crew,
-            opening: opening.clone(),
+            opening: for_agents,
+            switches: Arc::default(),
             facts: options.agents.facts,
             lists,
+            own_addresses: options.agents.own_addresses,
             instructions: options.agents.instructions,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
@@ -252,6 +266,11 @@ impl Session {
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             *lock(&host.shared.plan) = resume.plan;
+            // A new shell begins in the folder of the session, wherever the old one was.
+            let begins = host.shared.cwd.display().to_string();
+            if resume.folder.is_some_and(|folder| folder != begins) {
+                host.emit(EventBody::FolderChanged { folder: begins });
+            }
             agent.resume(resume.messages, resume.turn);
         }
         if let Some(look) = options.second_look {
@@ -277,6 +296,7 @@ impl Session {
             goal,
             goal_rests: true,
             beside: JoinSet::new(),
+            own: JoinSet::new(),
         };
         desk.tell(Ok(changes));
         Self { orders, shared, task: tokio::spawn(desk.run()) }
@@ -329,13 +349,20 @@ impl Drop for Session {
 /// Gives every command the variables that hooks wrote for it.
 struct WithExports {
     inner: Arc<dyn CommandRunner>,
-    exported: Arc<Mutex<Vec<(String, String)>>>,
+    exported: Arc<Mutex<Exports>>,
 }
 
 #[async_trait::async_trait]
 impl CommandRunner for WithExports {
     async fn start(&self, mut request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
-        let mut env = lock(&self.exported).clone();
+        let mut env = {
+            let exported = lock(&self.exported);
+            let mut env = exported.own.clone();
+            if request.confinement != Confinement::None {
+                env.extend_from_slice(&exported.inside);
+            }
+            env
+        };
         env.append(&mut request.env);
         self.inner.start(CommandRequest { env, ..request }).await
     }
@@ -367,6 +394,8 @@ struct Desk {
     goal_rests: bool,
     /// Questions beside the work that are being answered.
     beside: JoinSet<()>,
+    /// Commands the person runs.
+    own: JoinSet<()>,
 }
 
 struct Running {
@@ -400,8 +429,12 @@ impl Desk {
                 done = finished(&mut self.running) => self.rest(done),
                 Some(_) = self.beside.join_next() => {}
                 () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
-                () = self.host.woken.notified(), if self.running.is_none() && !self.held => {
-                    self.start_if_needed();
+                Some(_) = self.own.join_next() => {}
+                () = self.host.woken.notified(), if self.running.is_none() => {
+                    self.take_in_own();
+                    if !self.held {
+                        self.start_if_needed();
+                    }
                 }
             }
         }
@@ -443,6 +476,21 @@ impl Desk {
             Command::Interrupt => self.end_loops(INTERRUPTED),
             Command::RetryNow => shared.try_now(),
             Command::Beside { question } => self.answer_beside(question),
+            Command::RunOwn(command) => {
+                self.own.spawn(Arc::clone(&self.host).run_own(command));
+            }
+            Command::Stop { id } => {
+                let found =
+                    shared.switches.stop(&id) || shared.crew.stop(&id) || self.host.kill_background(&id);
+                if !found {
+                    self.say(&format!("Nothing with the id {id} runs."));
+                }
+            }
+            Command::ToBackground { id } => {
+                if !shared.switches.send_behind(&id) && !shared.crew.send_behind(&id) {
+                    self.say(&format!("Nothing with the id {id} runs that anybody waits for."));
+                }
+            }
             Command::Usage => {
                 let report = lock(&shared.usage).clone();
                 self.host.emit(EventBody::Usage { report });
@@ -456,12 +504,18 @@ impl Desk {
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
             Command::SetPermissionMode { mode } => shared.set_mode(mode),
-            Command::SetModel { model } => {
-                lock(&self.host.wanted).model = model;
-                self.take_over_settings();
-                // A call that waits to be sent again goes to the new model now.
-                self.host.shared.try_now();
-            }
+            Command::SetModel { model } => match shared.parts.catalog.find(&model) {
+                Ok(model) => {
+                    lock(&self.host.wanted).model = model;
+                    self.take_over_settings();
+                    // A call that waits to be sent again goes to the new model now.
+                    self.host.shared.try_now();
+                }
+                Err(reason) => {
+                    let text = format!("The model stays as it was. {reason}");
+                    self.host.emit(EventBody::Notice { text });
+                }
+            },
             Command::SetEffort { effort } => {
                 lock(&self.host.wanted).effort = Some(effort);
                 self.take_over_settings();
@@ -556,6 +610,16 @@ impl Desk {
         }
     }
 
+    /// Commands the person ran while nobody works belong to the conversation at once, so they are
+    /// also there after a resume. Before the first prompt there is none yet, and they go with it.
+    fn take_in_own(&mut self) {
+        if let Some(agent) = self.resting.as_mut().filter(|agent| !agent.history.is_empty()) {
+            for text in self.host.take_own() {
+                agent.add(Message::user(text));
+            }
+        }
+    }
+
     fn start_if_needed(&mut self) {
         if self.host.has_work() {
             self.start();
@@ -571,9 +635,9 @@ impl Desk {
         let only_compact = {
             let inbox = lock(&self.host.inbox);
             inbox.iter().any(|input| matches!(input, Input::Compact(_)))
-                && inbox
-                    .iter()
-                    .all(|input| matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Look))
+                && inbox.iter().all(|input| {
+                    matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Own(_) | Input::Look)
+                })
         };
         let task = tokio::spawn(async move {
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
@@ -594,6 +658,7 @@ impl Desk {
         let next = self.after_goal_round(outcome, &agent.history.last_answer());
         self.resting = Some(agent);
         self.held = outcome != TurnOutcome::Done;
+        self.take_in_own();
         if let Some(words) = next {
             self.start_round(words);
             return;
@@ -773,6 +838,9 @@ impl Desk {
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
         }
         self.swarm.close(SHUTDOWN).await;
+        self.host.shared.switches.stop_all();
+        let own = async { while self.own.join_next().await.is_some() {} };
+        tokio::time::timeout(SHUTDOWN, own).await.ok();
         self.host.shared.crew.end(SHUTDOWN).await;
         self.host.end_hooks("other").await;
         if let Some(servers) = &self.host.shared.parts.servers {

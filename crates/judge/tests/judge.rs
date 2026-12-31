@@ -63,7 +63,7 @@ fn judge(server: &FakeModel) -> Judge {
         first: Some(First {
             client: client.clone(),
             model: "acme/decides".into(),
-            cutoffs: Cutoffs::default(),
+            cutoffs: Cutoffs::of("typesafe-ai/jev-1.16.0").expect("it was measured").clone(),
             keep_nothing: true,
             // Only against a hang: what is measured here is the order, not the time.
             patience: Duration::from_secs(20),

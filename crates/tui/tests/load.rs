@@ -264,7 +264,8 @@ mod live {
             let mut times: Vec<_> = (0..21)
                 .map(|_| {
                     let terminal = start(&format!("{SESSIONS}/first-start.jsonl"), answers.clone());
-                    terminal.wait_for("Ask for anything").unwrap()
+                    terminal.wait_for("Ask for anything").unwrap();
+                    terminal.elapsed()
                 })
                 .collect();
             times.sort();
@@ -294,6 +295,13 @@ mod live {
         };
         let terminal = Terminal::start_with(options, modern()).unwrap();
         terminal.wait_for("word500").unwrap();
+        // Over a slow line this is what a person waits for. Rows that only move up are moved by
+        // the terminal.
+        let (before, begun) = (terminal.raw_output().len(), Instant::now());
+        thread::sleep(Duration::from_secs(2));
+        let written = (terminal.raw_output().len() - before) as f64 / begun.elapsed().as_secs_f64() / 1024.0;
+        println!("written while text streams: {written:.0} KB a second, limit 40");
+        assert!(written < 40.0, "{written} KB a second");
         let mut typed = String::from("› ");
         let mut times = Vec::new();
         for letter in "thequickbrownfoxjumpsoverthelazydog".chars() {

@@ -5,7 +5,10 @@
 
 mod environment;
 mod grant;
+mod network;
 mod runner;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(unix)]
 mod folders;
@@ -18,19 +21,41 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as system;
 #[cfg(unix)]
+mod hello;
+#[cfg(unix)]
+mod neighbours;
+#[cfg(unix)]
 mod plan;
 #[cfg(unix)]
 mod private;
+#[cfg(unix)]
+mod proxy;
+#[cfg(all(test, unix))]
+mod proxy_tests;
 #[cfg(unix)]
 mod repository;
 #[cfg(unix)]
 mod running;
 #[cfg(unix)]
 mod spawn;
+#[cfg(unix)]
+mod upstream;
+
+/// Whether this is one of the empty folders, or files that say nothing, which the sandbox puts into
+/// a project on Linux while a command runs, also one of another session. Nobody has made it and it
+/// goes by itself, so what looks for changes in a project counts it as not there.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables, reason = "there are none"))]
+pub fn is_placeholder(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::is_placeholder(path);
+    #[cfg(not(target_os = "linux"))]
+    false
+}
 
 #[cfg(unix)]
-pub use folders::cache as cache_folder;
+pub use folders::{cache as cache_folder, shared as temporary_folder};
 pub use grant::Grant;
+pub use network::NetworkPolicy;
 #[cfg(unix)]
 pub use private::private_places;
 #[cfg(unix)]

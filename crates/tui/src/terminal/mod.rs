@@ -4,6 +4,7 @@ mod clipboard;
 mod editor;
 mod finder;
 mod inbox;
+mod inline;
 mod modes;
 mod notify;
 mod open;
@@ -28,6 +29,7 @@ use finder::Finder;
 pub use finder::Host;
 use inbox::{Batch, Message};
 pub use inbox::{Inbox, Message as Arrived, keep_end};
+use inline::Inline;
 use modes::Kind;
 use parser::{Answer, Parser, Report};
 #[cfg(unix)]
@@ -36,7 +38,7 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input,
+    Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input, shortcuts,
     theme::Wish,
 };
 
@@ -60,6 +62,8 @@ pub struct Setup {
     pub log: Option<PathBuf>,
     /// The file of earlier prompts.
     pub history: Option<PathBuf>,
+    /// Keep to the terminal's own scrollback instead of using the whole window.
+    pub inline: bool,
     pub host: Arc<dyn Host>,
 }
 
@@ -95,7 +99,7 @@ impl Setup {
         // Old versions of the terminal in GNOME print the codes of a link.
         let old_vte = variable("VTE_VERSION").parse::<u32>().is_ok_and(|version| version < 5_000);
         let links = !is_old && !old_vte && program != "Apple_Terminal";
-        Self { term, depth, links, log: None, history: None, host: Arc::new(Nobody) }
+        Self { term, depth, links, log: None, history: None, inline: false, host: Arc::new(Nobody) }
     }
 }
 
@@ -124,7 +128,10 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         return Err(io::Error::other("this terminal (TERM=dumb) can't show a screen. --plain works in it"));
     }
     restore_after_a_panic();
-    let kind = Kind::of(&setup.term);
+    let kind = match Kind::of(&setup.term) {
+        Kind::Modern if setup.inline => Kind::Inline,
+        kind => kind,
+    };
     let system = system::System::open(kind, setup.log.as_deref(), inbox)?;
     let (cols, rows) = system.size();
     let mut window = Window {
@@ -147,14 +154,27 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         is_first_read: true,
         finder: Finder::new(Arc::clone(&setup.host), inbox),
         host: Arc::clone(&setup.host),
+        shortcuts: String::new(),
         history: setup.history.clone(),
         title: String::new(),
         codes: Vec::new(),
+        inline: (kind == Kind::Inline).then(Inline::default),
     };
     window.read_history(&app);
+    window.read_shortcuts();
     let (host, models) = (Arc::clone(&setup.host), inbox.clone());
-    thread::spawn(move || models.system(Message::Models(host.models())));
+    thread::spawn(move || {
+        host.models(&mut |known, more_come| {
+            models.system(Message::Models(known, more_come));
+        });
+    });
     let result = window.run(&mut app, &mut send);
+    if let Some(inline) = window.inline.take() {
+        // Everything stays where it can be read, and the shell goes on below it.
+        window.writer.wait_until_free(Duration::from_millis(500));
+        let end = inline.end(&mut app, &window.screen, &window.theme, window.abilities);
+        let _ = system::write_all(&end);
+    }
     window.writer.stop();
     system.close(inbox);
     result
@@ -201,16 +221,22 @@ struct Window<'a> {
     finder: Finder,
     host: Arc<dyn Host>,
     history: Option<PathBuf>,
+    /// The file with the person's own keys, as it was read last.
+    shortcuts: String,
     title: String,
     /// Codes that aren't part of the picture. They go out in front of the next frame: written
     /// beside it they could land in the middle of one.
     codes: Vec<u8>,
+    inline: Option<Inline>,
 }
 
 impl Window<'_> {
     fn run(&mut self, app: &mut App, send: &mut dyn FnMut(Command)) -> io::Result<Ended> {
         let started = Instant::now();
-        if self.kind == Kind::Modern {
+        if self.inline.is_some() {
+            system::write_all(inline::QUESTION)?;
+        }
+        if self.kind.is_modern() {
             self.parser.expects_answers = true;
             system::write_all(modes::QUESTIONS)?;
         }
@@ -219,7 +245,14 @@ impl Window<'_> {
             // With a frame to come anyway, what arrives until then is drawn with it.
             let collects = self.is_dirty && !std::mem::take(&mut self.has_backlog);
             let batch = self.inbox.take(self.wait(started), collects);
-            app.set_time(self.clock.now());
+            let now = self.clock.now();
+            // A question takes an answer only from somebody who had the time to read it. When the
+            // program stood still for a while, a key from before that may still be on its way.
+            if app.is_about_to_settle(now) && self.has_keys(&batch) {
+                app.set_time_before_keys(now);
+            } else {
+                app.set_time(now);
+            }
             if let Some(ended) = self.handle(app, batch)? {
                 return Ok(ended);
             }
@@ -252,6 +285,42 @@ impl Window<'_> {
                             inbox.system(Message::Said(said));
                         });
                     }
+                    Effect::Changes(since) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let found = host.changes(&since);
+                            inbox.system(Message::Changes { since, found });
+                        });
+                    }
+                    Effect::SaveKey { key, action } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let old = host.shortcuts();
+                            let new = shortcuts::with(&old, &key, action)
+                                .and_then(|text| host.save_shortcuts(&text).map(|()| text));
+                            inbox.system(match new {
+                                Ok(text) => {
+                                    Message::Shortcuts(text, Some(format!("{key} is {action} from now on")))
+                                }
+                                Err(why) => {
+                                    Message::Shortcuts(old, Some(format!("{key} was not kept: {why}")))
+                                }
+                            });
+                        });
+                    }
+                    Effect::TakeClipboard => {
+                        let inbox = self.inbox.clone();
+                        thread::spawn(move || {
+                            inbox.system(match clipboard::take() {
+                                clipboard::Taken::Picture(bytes) => {
+                                    let files = Some(vec![attach::picture("from the clipboard", &bytes)]);
+                                    Message::Dropped { text: String::new(), files }
+                                }
+                                clipboard::Taken::Text(text) => Message::Pasted(text),
+                                clipboard::Taken::Nothing(why) => Message::Said(why),
+                            });
+                        });
+                    }
                     Effect::Status => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Status(host.status())));
@@ -274,6 +343,11 @@ impl Window<'_> {
                 self.draw(app);
             }
         }
+    }
+
+    /// Something was pressed and isn't handled yet, wherever it is.
+    fn has_keys(&self, batch: &Batch) -> bool {
+        !batch.bytes.is_empty() || self.parser.is_waiting() || self.system.has_input(self.inbox)
     }
 
     /// How long nothing needs to happen, if nothing arrives.
@@ -327,16 +401,47 @@ impl Window<'_> {
                     app.found_sessions(asked, sessions);
                     self.is_dirty = true;
                 }
-                Message::History(prompts) => app.set_history(prompts),
-                Message::Models(models) => app.set_models(models),
+                Message::History(prompts) => {
+                    app.set_history(prompts);
+                    self.is_dirty = true;
+                }
+                Message::Models(models, more_come) => {
+                    app.set_models(models, more_come);
+                    self.is_dirty = true;
+                }
                 Message::Look(look) => {
                     app.set_look(look);
+                    self.is_dirty = true;
+                }
+                Message::WithoutSandbox => {
+                    app.without_sandbox();
                     self.is_dirty = true;
                 }
                 Message::Preview { request_id, path, change } => {
                     app.preview(request_id, &path, &change);
                     self.is_dirty = true;
                 }
+                Message::Changes { since, found } => {
+                    app.show_changes(&since, found);
+                    self.is_dirty = true;
+                }
+                Message::Shortcuts(text, said) => {
+                    // Read again whenever the window comes to the front, and seldom different.
+                    if text != self.shortcuts {
+                        app.set_shortcuts(&text);
+                        self.shortcuts = text;
+                        self.is_dirty = true;
+                    }
+                    if let Some(said) = said {
+                        app.say(&said);
+                        self.is_dirty = true;
+                    }
+                }
+                Message::Pasted(text) => {
+                    app.input(Input::Paste(text));
+                    self.is_dirty = true;
+                }
+                Message::Commands(commands) => app.set_commands(commands),
                 Message::StatusLine(text) => {
                     app.set_status_line(&text);
                     self.is_dirty = true;
@@ -392,6 +497,7 @@ impl Window<'_> {
                         // While we were in the back the theme may have changed, or another
                         // terminal been attached.
                         self.refresh();
+                        self.read_shortcuts();
                     }
                     app.input(input);
                 }
@@ -408,6 +514,11 @@ impl Window<'_> {
             Answer::WholeFrames => self.abilities.whole_frames = true,
             Answer::SchemeChanged => self.codes.extend_from_slice(modes::COLOR_QUESTIONS),
             Answer::Attributes => self.parser.expects_answers = false,
+            Answer::Cursor(row) => {
+                if let Some(inline) = &mut self.inline {
+                    inline.cursor(row, &self.screen);
+                }
+            }
             Answer::Name(_) => {}
         }
         self.mix_colors();
@@ -424,11 +535,16 @@ impl Window<'_> {
 
     /// Ask for the colors again, and set the modes again that others may have reset.
     fn refresh(&mut self) {
-        if self.kind == Kind::Modern {
-            self.codes.extend_from_slice(modes::REFRESH);
+        if self.kind.is_modern() {
+            self.codes.extend_from_slice(self.kind.refresh());
             self.codes.extend_from_slice(modes::COLOR_QUESTIONS);
             self.is_dirty = true;
         }
+    }
+
+    fn read_shortcuts(&self) {
+        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+        thread::spawn(move || inbox.system(Message::Shortcuts(host.shortcuts(), None)));
     }
 
     /// The first frame doesn't wait for a file.
@@ -472,7 +588,7 @@ impl Window<'_> {
     /// The window's title, when it changed.
     fn show_title(&mut self, app: &App) {
         let title = app.title();
-        if title != self.title && self.kind == Kind::Modern {
+        if title != self.title && self.kind.is_modern() {
             self.codes.extend(notify::title(&title));
             self.title = title;
         }
@@ -511,16 +627,33 @@ impl Window<'_> {
         Ok(())
     }
 
+    /// Only what isn't part of the picture. The picture stays to be drawn.
+    fn write_codes(&mut self) {
+        self.drawn_at = Some(Instant::now());
+        if !self.codes.is_empty() {
+            self.writer.write(std::mem::take(&mut self.codes));
+        }
+    }
+
     fn draw(&mut self, app: &mut App) {
         let (cols, rows) = self.system.size();
+        if self.inline.as_mut().is_some_and(|inline| inline.is_waiting((cols, rows), &mut self.codes)) {
+            // Asked, and drawn as soon as the answer is here.
+            return self.write_codes();
+        }
         self.screen.resize(cols, rows);
         if app.colors() != self.wish {
             self.wish = app.colors();
             self.mix_colors();
         }
-        app.draw(&mut self.screen);
         let mut frame = std::mem::take(&mut self.codes);
-        self.screen.flush(&self.theme, self.abilities, &mut frame);
+        match &mut self.inline {
+            Some(inline) => inline.draw(app, &mut self.screen, &self.theme, self.abilities, &mut frame),
+            None => {
+                app.draw(&mut self.screen);
+                self.screen.flush(&self.theme, self.abilities, &mut frame);
+            }
+        }
         self.is_dirty = false;
         self.drawn_at = Some(Instant::now());
         if frame.is_empty() {

@@ -32,6 +32,7 @@ fn hook(event: &str, matcher: &str, command: &str) -> Hook {
         once: false,
         status: None,
         env: Vec::new(),
+        is_own: true,
     }
 }
 
@@ -165,6 +166,24 @@ async fn the_yes_of_a_hook_never_beats_a_rule_that_says_no() {
     std::sync::Arc::get_mut(&mut scene.stage.rules).unwrap().denies.push("Bash".into());
     scene.stage.play("list").await;
     assert_eq!(scene.stage.tools[0].count(), 0);
+}
+
+/// Deleting a home folder or a project takes a person, whatever a hook says.
+#[tokio::test]
+async fn a_hook_can_not_say_yes_to_what_only_a_person_may_allow() {
+    let before = json!({"hookSpecificOutput": {"permissionDecision": "allow"}});
+    let asked = json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}});
+    let mut scene = Scene::new([call(&[("c1", "Delete", "{}")]), say("done")], |folder| {
+        vec![
+            saving("PreToolUse", "*", &folder.join("x"), &before),
+            saving("PermissionRequest", "*", &folder.join("y"), &asked),
+        ]
+    })
+    .with(FakeTool::echo("Delete"));
+    scene.stage.attended = false;
+    scene.stage.rules.asks.lock().unwrap().push("Delete".into());
+    scene.stage.play("go").await;
+    assert_eq!((scene.stage.tools[0].count(), scene.told("y").len()), (0, 1));
 }
 
 /// CC-633, CC-645
