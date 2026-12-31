@@ -119,11 +119,12 @@ impl Net {
     /// The client for this address. It never follows a redirect: a key must not travel to a
     /// host nobody chose. See [`Net::redirected`].
     pub async fn client(&self, url: &str) -> Result<Client, NetError> {
-        let parsed = reqwest::Url::parse(url)
-            .map_err(|_| NetError::settings(format!("`{}` is not a web address.", failure::shown(url))))?;
+        let parsed = reqwest::Url::parse(url).map_err(|_| {
+            NetError::settings(format!("`{}` isn't a valid web address", failure::shown(url)))
+        })?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(NetError::settings(format!(
-                "`{}` must start with https:// or http://.",
+                "`{}` must start with https:// or http://",
                 failure::shown(url)
             )));
         }
@@ -194,7 +195,7 @@ impl Net {
             }
             Some(copy)
         };
-        let not_copied = || NetError::settings("The request could not be prepared.");
+        let not_copied = || NetError::settings("Couldn't prepare the request");
         let (client, line) = self.ready(route).await?;
         let first = client.execute(carried_by(1).ok_or_else(not_copied)?);
         if matches!(route, Route::Direct) {
@@ -315,7 +316,7 @@ impl Net {
         let (settings, line) = (self.0.settings.clone(), line.clone());
         tokio::task::spawn_blocking(move || build(&settings, route, line))
             .await
-            .map_err(|_| NetError::settings("The network could not be set up."))?
+            .map_err(|_| NetError::settings("Couldn't set up the network connection"))?
     }
 
     async fn get(&self, route: Route) -> Result<Client, NetError> {
@@ -391,7 +392,7 @@ fn build(settings: &Settings, route: Route, line: Line) -> Result<Client, NetErr
         builder = builder.connector_layer(line);
     }
     builder.build().map_err(|error| {
-        NetError::settings(format!("The network could not be set up: {}", failure::innermost(&error)))
+        NetError::settings(format!("Couldn't set up the network connection: {}", failure::innermost(&error)))
     })
 }
 
@@ -434,7 +435,7 @@ fn identity(path: &Path) -> Result<Identity, NetError> {
     let pem = fs::read(path).map_err(|e| NetError::file("client certificate", path, &e))?;
     Identity::from_pem(&pem).map_err(|_| {
         NetError::settings(format!(
-            "{} must hold a certificate and its private key, both as PEM.",
+            "{} must contain both a certificate and its private key in PEM format",
             path.display()
         ))
     })
@@ -455,7 +456,7 @@ fn proxies(settings: &Settings) -> Result<Vec<Proxy>, NetError> {
 
 fn not_a_proxy(name: &str, address: &str) -> NetError {
     NetError::settings(format!(
-        "The proxy in {name} is not an address: `{}`. It looks like http://proxy.example:3128.",
+        "Invalid proxy address in {name}: `{}`. Use a URL like http://proxy.example:3128.",
         failure::shown(address)
     ))
 }
@@ -475,7 +476,7 @@ fn roots_in(path: &Path) -> Result<Vec<Certificate>, NetError> {
     let good = all.filter(|der| RootCertStore::empty().add(der.clone()).is_ok());
     let roots: Vec<Certificate> = good.filter_map(|der| Certificate::from_der(&der).ok()).collect();
     if roots.is_empty() {
-        return Err(NetError::settings(format!("{} holds no certificate we can read.", path.display())));
+        return Err(NetError::settings(format!("Couldn't read a certificate from {}", path.display())));
     }
     Ok(roots)
 }
@@ -537,7 +538,7 @@ mod tests {
         let (without, with) =
             (failure::explain(url, &error, || false), failure::explain(url, &error, || true));
         assert_eq!((without.kind, with.kind), (FailureKind::Offline, FailureKind::UnknownName));
-        assert!(without.may_retry() && without.message.contains("no network"), "{without}");
+        assert!(without.may_retry() && without.message.contains("offline"), "{without}");
     }
 
     /// MODEL-069

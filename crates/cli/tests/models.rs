@@ -499,7 +499,7 @@ async fn each_failure_says_what_to_do_next() {
     let stage = Stage::new([]).await;
     settings(&stage, &json!({"providers": {"corp": {"baseUrl": "http://127.0.0.1:9/v1"}}}));
     let (retried, message) = first_failure(&stage, &["-p", "go", "--model", "corp:m"]).await;
-    let line = "Nothing answers at http://127.0.0.1:9/v1/chat/completions. Is the server running?";
+    let line = "Nothing is responding at http://127.0.0.1:9/v1/chat/completions. Is the server running?";
     assert!(retried && message.contains(line), "{message}");
 }
 

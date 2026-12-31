@@ -96,7 +96,7 @@ async fn an_authority_of_the_system_or_of_a_named_file_is_trusted() {
     assert!(code == Some(0) && text.contains("Plan: pro"), "in the system's store: {text}");
     let (code, text) = run(&other, None);
     assert!(
-        code == Some(1) && text.contains("The certificate of localhost"),
+        code == Some(1) && text.contains("certificate for localhost"),
         "an authority nobody knows: {text}"
     );
     for name in ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "BLINKCODE_CA_CERTS"] {
@@ -137,7 +137,7 @@ async fn sign_in_and_updates_trust_the_company_certificate_too() {
         assert!(code == Some(0) && text.contains(answer), "{command:?}: {text}");
         let (code, text) = run(&command, false);
         assert_eq!(code, Some(1), "{command:?}: {text}");
-        assert!(text.contains("The certificate of localhost"), "{command:?}: {text}");
+        assert!(text.contains("certificate for localhost"), "{command:?}: {text}");
     }
 }
 

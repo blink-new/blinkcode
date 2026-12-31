@@ -146,7 +146,7 @@ async fn neither_transport_goes_to_another_server() {
     bench.mcp.start();
     assert!(bench.failed("moved").await.0.contains("another address"));
     assert!(bench.failed("sse").await.0.contains("another server"));
-    assert!(bench.failed("away").await.0.contains("Nothing was sent there"));
+    assert!(bench.failed("away").await.0.contains("nothing was sent there"));
     assert!(thief.seen().is_empty(), "{:?}", thief.seen());
 }
 
@@ -258,7 +258,7 @@ async fn a_server_that_is_down_is_tried_again() {
     drop(web);
     let bench = bench(json!({"type": "http", "url": format!("http://127.0.0.1:{port}/")})).await;
     let (reason, _) = bench.failed("web").await;
-    assert!(reason.contains("Nothing answers"), "{reason}");
+    assert!(reason.contains("Nothing is responding"), "{reason}");
     let _web = Web::on(port, plain).await;
     bench.connected("web").await;
 }
@@ -287,7 +287,7 @@ async fn what_is_wrong_with_an_address_is_said_plainly() {
     for (name, reason) in [
         ("page", "there is no MCP server at this address (HTTP 404)"),
         ("key", "127.0.0.1 refuses us (HTTP 403). Check the key in its settings"),
-        ("bad", "`ftp://a.example` must start with https:// or http://."),
+        ("bad", "`ftp://a.example` must start with https:// or http://"),
     ] {
         assert_eq!(bench.failed(name).await.0, reason, "{name}");
         assert!(!format!("{:?}", bench.status(name)).contains("hunter2"));
