@@ -70,7 +70,7 @@ impl App {
             return self.new_key(action, key);
         }
         match self.shortcuts.press(key, self.now) {
-            Taken::Key(key) => self.known_key(key),
+            Taken::Key(mapped) => self.dispatch_key(mapped, mapped != key),
             Taken::Command(command) => {
                 self.type_command(&command);
                 self.menu = None;
@@ -100,6 +100,10 @@ impl App {
     }
 
     pub(super) fn known_key(&mut self, key: Key) {
+        self.dispatch_key(key, false);
+    }
+
+    fn dispatch_key(&mut self, key: Key, rebound: bool) {
         self.asked_for_older = false;
         if key.code == Code::Escape && self.stop_waiting() {
             return self.say("Stopped waiting for funds. Type “go on” when funds are available.");
@@ -135,6 +139,8 @@ impl App {
         } else if self.menu.is_some() && self.menu_key(key) {
         } else if self.panel.is_some() {
             self.panel_key(key);
+        } else if !rebound && key.ctrl && key.code == Code::Char('p') && self.draft.up_in_multiline() {
+            // A shortcut assigned to "commands" still opens the list, whatever the length of the draft.
         } else {
             self.prompt_key(key);
         }
@@ -2148,6 +2154,26 @@ mod tests {
         typed(&mut app, &letters("zebra"));
         app.found_sessions(app.asked, Vec::new());
         assert_eq!(said(&app), "No session matches");
+    }
+
+    /// 2K5: Ctrl+P follows the rows on screen, including lines that wrap. A custom shortcut still wins.
+    #[test]
+    fn ctrl_p_moves_up_in_a_multiline_prompt() {
+        let mut app = App::new(Options::default());
+        let key = Input::Key(Key { ctrl: true, ..Key::new(Code::Char('p')) });
+        typed(&mut app, &letters("abcd ef"));
+        app.draft.rows(5);
+        app.input(key.clone());
+        assert_eq!(app.draft.cursor(), 2);
+        app.input(key.clone());
+        assert_eq!(app.draft.cursor(), 2);
+        assert!(app.menu.is_none());
+        app.set_shortcuts(r#"{"ctrl+p":"aside","ctrl+e":"commands"}"#);
+        app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('e')) }));
+        assert!(app.has_covered_draft() && app.menu.is_some());
+        typed(&mut app, &[Code::Escape]);
+        app.input(key);
+        assert!(app.draft.is_empty());
     }
 
     /// What was being written waits while a key opens the commands, and one Esc brings it back.

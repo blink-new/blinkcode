@@ -596,11 +596,25 @@ impl Composer {
             .map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8))
     }
 
+    /// Ctrl+P stays in a multiline draft, even at the top. Before the first frame only hard breaks count.
+    pub fn up_in_multiline(&mut self) -> bool {
+        let rows = self.rows(if self.width == 0 { usize::MAX } else { self.width });
+        if rows.len() == 1 {
+            return false;
+        }
+        self.move_in(&rows, false);
+        true
+    }
+
     /// Up and Down by rows of the screen. False at the first or last row: then the key means
     /// the history.
     pub fn go_row(&mut self, down: bool) -> bool {
         let rows = self.rows(self.width.max(1));
-        let (col, row) = self.place(&rows);
+        self.move_in(&rows, down)
+    }
+
+    fn move_in(&mut self, rows: &[Row], down: bool) -> bool {
+        let (col, row) = self.place(rows);
         let Some(target) =
             (if down { row.checked_add(1) } else { row.checked_sub(1) }).and_then(|at| rows.get(at))
         else {
