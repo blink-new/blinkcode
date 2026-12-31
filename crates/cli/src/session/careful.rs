@@ -106,10 +106,14 @@ impl CarefulPermissions {
         if path.components().any(|part| part == Component::ParentDir) {
             return false;
         }
-        let existing = path.ancestors().find(|part| part.symlink_metadata().is_ok());
-        let Some(real) = existing.and_then(|part| part.canonicalize().ok()) else { return false };
+        let Some(real) = real_part(path) else { return false };
         self.roots.iter().filter_map(|root| root.canonicalize().ok()).any(|root| real.starts_with(root))
     }
+}
+
+/// The part of a path that exists, with its links followed.
+pub fn real_part(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find(|part| part.symlink_metadata().is_ok())?.canonicalize().ok()
 }
 
 /// Modes in which nothing leaves the sandbox, and nobody is asked whether it may.

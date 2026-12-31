@@ -1,6 +1,9 @@
 //! The arguments of a run and of a session, without the subcommands of the program.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use blinkcode_protocol::{Effort, PermissionMode};
 use clap::{Args, ValueEnum};
@@ -199,6 +202,37 @@ pub struct RunArgs {
     /// Say on stderr what happens
     #[arg(long)]
     pub verbose: bool,
+
+    /// What the person should know that happened before the session, such as a new worktree.
+    #[arg(skip)]
+    pub began: Vec<String>,
+
+    /// The program went into a worktree, so the person is somewhere else than the session.
+    #[arg(skip)]
+    pub in_worktree: bool,
+}
+
+impl RunArgs {
+    /// Names every file from the folder the person is in, because the program is about to go
+    /// into another one.
+    pub fn name_from(&mut self, folder: &Path) {
+        let files = [
+            &mut self.output_last_message,
+            &mut self.system_prompt_file,
+            &mut self.append_system_prompt_file,
+        ];
+        let files = files.into_iter().filter_map(Option::as_mut);
+        for path in files.chain(&mut self.add_dir).chain(&mut self.file).chain(&mut self.image) {
+            *path = folder.join(&*path);
+        }
+        // These are a file or JSON.
+        let texts = self.output_schema.iter_mut().chain(&mut self.agents);
+        for text in texts.chain(&mut self.settings).chain(&mut self.mcp_config) {
+            if let Some(path) = Some(folder.join(&*text)).filter(|path| path.is_file()) {
+                *text = path.to_string_lossy().into_owned();
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]

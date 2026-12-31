@@ -64,7 +64,8 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         messages,
         todos: replay.todos,
         plan: replay.plan,
-        folder: replay.folder,
+        // Where it was last: the shell, or else the session as a whole.
+        folder: replay.folder.or_else(|| replay.cwd.map(|cwd| cwd.display().to_string())),
         usage: replay.usage,
         turn: replay.turn,
         spent,

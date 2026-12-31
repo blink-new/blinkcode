@@ -256,7 +256,11 @@ impl Session {
             *lock(&host.shared.plan) = resume.plan;
             // A new shell begins in the folder of the session, wherever the old one was.
             let begins = host.shared.cwd.display().to_string();
-            if resume.folder.is_some_and(|folder| folder != begins) {
+            if let Some(was) = resume.folder.filter(|folder| *folder != begins) {
+                host.deliver(Input::Aside(format!(
+                    "The session goes on in {begins}. Before that it was in {was}. Look at a file here before you \
+                     rely on what you saw there."
+                )));
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
             agent.resume(resume.messages, resume.turn);

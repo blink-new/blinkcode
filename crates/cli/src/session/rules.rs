@@ -6,6 +6,7 @@ use super::{
     Draft, Ground,
     careful::CarefulPermissions,
     live::{self, LivePermissions},
+    main_folder,
     walls::{self, Walls},
 };
 
@@ -50,9 +51,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         let (roots, walls) = (roots.clone(), build(cautious));
         Arc::new(CarefulPermissions { roots, cautious, walls, commands_run_unasked })
     };
-    draft.parts.permissions = Arc::new(LivePermissions {
-        live: Arc::clone(&ground.live),
-        usual: rules(false),
-        careful: rules(true),
-    });
+    let permissions =
+        LivePermissions { live: Arc::clone(&ground.live), usual: rules(false), careful: rules(true) };
+    draft.parts.permissions = main_folder::left_alone(ground, Arc::new(permissions));
 }
