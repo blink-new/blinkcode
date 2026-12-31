@@ -98,8 +98,15 @@ impl App {
             None => folder.clone(),
         };
         let sandbox = match self.sandbox {
-            Some(true) => "On: commands reach only this folder, unless you let one out",
-            Some(false) => "Off: commands reach whatever you can",
+            Some(true) if self.mode == PermissionMode::Bypass => {
+                "On · commands can leave it without asking, if your settings allow (full access)"
+            }
+            Some(true) if self.mode == PermissionMode::Plan => {
+                "On · commands write only to a temporary folder"
+            }
+            Some(true) if self.mode == PermissionMode::DontAsk => "On · only a rule lets commands leave it",
+            Some(true) => "On · commands write only to allowed folders unless you or a rule approve more",
+            Some(false) => "Off · any command that runs can change anything you can",
             None => "",
         };
         let own = [

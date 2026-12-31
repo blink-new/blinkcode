@@ -126,11 +126,11 @@ pub struct RunArgs {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..), value_name = "N")]
     pub max_turns: Option<u32>,
 
-    /// Limit spending for this run, including subagents
+    /// Stop this run before it costs more than this, including subagents
     #[arg(long, value_parser = dollars, value_name = "DOLLARS")]
     pub max_budget_usd: Option<f64>,
 
-    /// Limit total input and output tokens
+    /// Stop this run after this many tokens, input and output together
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..), value_name = "N")]
     pub max_tokens: Option<u64>,
 

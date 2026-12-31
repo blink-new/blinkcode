@@ -220,7 +220,7 @@ async fn what_needs_thought_says_why() {
         ("own", true, false, "Only for this project"),
         ("open", false, false, "Not encrypted"),
         ("program", false, true, "Gets these variables: LOG"),
-        ("missing", false, false, "NOT_SET is not set"),
+        ("missing", false, false, "Set the missing environment variable NOT_SET"),
         ("helper", false, false, "to get its headers: ./get-headers.sh"),
         ("theirs", false, false, "Comes with this project's files"),
     ] {

@@ -137,25 +137,29 @@ pub(crate) fn keep<E>(
     write: impl Fn() -> Result<(), E>,
     read: impl Fn() -> Result<Option<Secret>, E>,
     delete: impl FnOnce() -> Result<(), E>,
+    is_damaged: impl Fn(&E) -> bool,
 ) -> Result<bool, E> {
-    let mut last = Ok(false);
     for _ in 0..TRIES {
         write()?;
         let start = Instant::now();
         while start.elapsed() < SETTLES {
-            let there = read();
-            let words = there.as_ref().ok().and_then(Option::as_ref).map_or("", Secret::expose);
+            let there = match read() {
+                // A part of it was lost, so it has to be written again.
+                Err(error) if is_damaged(&error) => break,
+                // This can be the person's no, and they aren't asked again.
+                there => there?,
+            };
+            let words = there.as_ref().map_or("", Secret::expose);
             if words == secret.expose() {
                 return Ok(true);
             }
             if !words.is_empty() && secret.expose().starts_with(words) {
                 return delete().map(|()| false);
             }
-            last = there.map(|_| false);
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    last
+    Ok(false)
 }
 
 /// All of our programs change the keychain of Windows one after the other, whatever entry it is about.

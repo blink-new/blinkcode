@@ -221,7 +221,7 @@ impl HookCommand for Checked {
                         let said = format!("The {} hook command ({what})", self.hook.event);
                         self.live.waits_for_a_yes(self.name(), sum, &said);
                     }
-                    format!("{what} is new or changed and needs your trust")
+                    format!("{what} is new or has changed and needs to be trusted")
                 }
             },
         )?;

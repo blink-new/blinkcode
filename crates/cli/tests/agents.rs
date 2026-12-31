@@ -318,7 +318,10 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     talk.say(&said("count")).await;
     let asked = talk.until("question_asked").await;
     let words = asked["questions"][0]["question"].as_str().unwrap();
-    assert!(words.contains("Let 3 agents work") && words.contains("test/cheap, which costs $1"), "{words}");
+    assert!(
+        words.contains("Let 3 agents work") && words.contains("test/cheap at $1 per million input tokens"),
+        "{words}"
+    );
     assert_eq!(cheap(), 0, "nothing started before the yes");
     let answer = |asked: &Value, words: &str| {
         json!({"type": "answer", "request_id": asked["request_id"], "answers": [words]}).to_string()
@@ -334,13 +337,13 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     talk.say(&said("count more")).await;
     let asked = talk.until("question_asked").await;
     let words = asked["questions"][0]["question"].as_str().unwrap();
-    assert!(words.contains("Let 4 agents work") && words.contains("The agents so far cost $"), "{words}");
+    assert!(words.contains("Let 4 agents work") && words.contains("Agents have averaged $"), "{words}");
     assert_eq!(cheap(), 6);
     talk.say(&answer(&asked, "At most 2")).await;
     assert_eq!(talk.until("result").await["result"], "Some.");
     assert_eq!(cheap(), 8);
     assert!(
-        stage.asked().last().unwrap()["messages"].to_string().contains("The person wants at most 2 agents")
+        stage.asked().last().unwrap()["messages"].to_string().contains("This session is limited to 2 agents")
     );
     talk.finish().await;
     assert_eq!(ended(child).await.code, Some(0));
@@ -350,7 +353,7 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     stage.model.push(Reply::text("Two of three."));
     let ended = stage.run(&["-p", "count", "--settings", &settings]).await;
     assert_eq!((ended.stdout.as_str(), cheap()), ("Two of three.\n", 10), "{}", ended.stderr);
-    assert!(stage.asked().last().unwrap()["messages"].to_string().contains("nobody is here to give it"));
+    assert!(stage.asked().last().unwrap()["messages"].to_string().contains("this run can't ask for it"));
 }
 
 /// AGENT-039: an agent can say what it likes. What it changed, and what it could not, is told by us.

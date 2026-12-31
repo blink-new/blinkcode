@@ -102,7 +102,7 @@ async fn a_hook_decides_about_a_call() {
     let other = stage.write("b.txt", "the second file");
     let answers = [
         (json!({"permissionDecision": "deny", "permissionDecisionReason": "not this one"}), "not this one"),
-        (json!({"permissionDecision": "ask"}), "needs a person's permission"),
+        (json!({"permissionDecision": "ask"}), "This needs approval"),
         (json!({"updatedInput": {"file_path": other}}), "the second file"),
     ];
     for (at, (answer, expected)) in answers.into_iter().enumerate() {

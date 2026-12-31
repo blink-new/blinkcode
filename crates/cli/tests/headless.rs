@@ -251,7 +251,7 @@ async fn what_needs_a_person_is_refused_and_listed() {
         (Some("Write"), Some("x"))
     );
     assert!(!path.exists());
-    assert!(last_text(&stage.asked()[1]).contains("nobody is here to give it"));
+    assert!(last_text(&stage.asked()[1]).contains("this run can't ask for it"));
 }
 
 /// F-0053, CC-048, CC-124, CX-048, MODEL-315

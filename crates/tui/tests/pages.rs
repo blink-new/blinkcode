@@ -306,7 +306,7 @@ fn filling() -> serde_json::Value {
     "model": "m", "window": 200_000, "summary_at": 180_000, "used": used, "parts": parts,
     "advice": [
         "`/compact` makes about 47k tokens of room and keeps a summary.",
-        "Your own set-up adds about 19k tokens to every request.",
+        "Your setup adds about 19k tokens to each request",
         "Keep in ~/code/orders/AGENTS.md what is always needed. The rest can be a skill, which is read when it is used.",
         "Switch off the MCP server mcp|github while you don't need it: `/mcp`",
     ]}})

@@ -159,14 +159,31 @@ enum Packing {
     Off,
 }
 
-/// Whether the service itself said this, in the form it has for errors. Then it has read the request.
-fn is_of_the_service(status: u16, said: &[u8]) -> bool {
+/// What a refusal says about a packed request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// It is in the form the service has for errors, about something else. So the request was read.
+    Read,
+    /// It can't be read. While a new version of the service is put in place, an older one may say so later on.
+    Unreadable,
+    /// Anybody may have said it, for any reason.
+    Nothing,
+}
+
+fn told(status: u16, said: &[u8]) -> Told {
     let text = String::from_utf8_lossy(said).to_lowercase();
     let is_about_reading =
         ["gzip", "encoding", "compress", "decode", "parse", "json"].iter().any(|word| text.contains(word));
-    let has_its_form = serde_json::from_slice::<Value>(said)
-        .is_ok_and(|said| said.get("error").is_some_and(Value::is_object));
-    has_its_form && status != 415 && !(matches!(status, 400 | 422) && is_about_reading)
+    let has_its_form = || {
+        serde_json::from_slice::<Value>(said)
+            .is_ok_and(|said| said.get("error").is_some_and(Value::is_object))
+    };
+    match status {
+        415 => Told::Unreadable,
+        400 | 422 if is_about_reading => Told::Unreadable,
+        _ if has_its_form() => Told::Read,
+        _ => Told::Nothing,
+    }
 }
 
 /// Those that a proxy gives for a request it can't read, and the ones for a fault of its own.
@@ -707,23 +724,26 @@ impl Client {
         Ok(Prepared { format, url, body, size: size + size / 8 + 4_096, names, origin, profile, model })
     }
 
-    /// A packed request failed, and not by a word of the service. Says whether the same one has to go out at
-    /// once as it is, because nobody knows yet that packing works here.
-    fn doubt_packing(&self, was_packed: bool) -> bool {
+    /// A packed request failed. Says whether the same one has to go out at once as it is: when somebody says
+    /// that it can't be read, or while nobody knows that packing works here. That is once for each request, for
+    /// nothing goes packed after it.
+    fn doubt_packing(&self, was_packed: bool, told: Told) -> bool {
         let mut learned = self.learned();
-        let is_first = was_packed && learned.packing == Packing::Untried;
-        if is_first {
+        // Another one that was on its way with this one may have found out already.
+        let is_unknown = matches!(learned.packing, Packing::Untried | Packing::Off);
+        let goes_again = was_packed && (told == Told::Unreadable || is_unknown);
+        if goes_again {
             learned.packing = Packing::Off;
-        } else if was_packed && learned.packing == Packing::Works {
+        } else if was_packed {
             learned.packing = Packing::Paused;
         }
-        is_first
+        goes_again
     }
 
     /// The service has answered.
     fn trust_packing(&self, was_packed: bool) {
         let mut learned = self.learned();
-        if was_packed || learned.packing == Packing::Paused {
+        if learned.packing == Packing::Paused || (was_packed && learned.packing == Packing::Untried) {
             learned.packing = Packing::Works;
         }
     }
@@ -767,14 +787,14 @@ impl Client {
         let mut response = match tokio::time::timeout(patience, self.ask(request, &prepared.url)).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
-                let was_unreadable = self.doubt_packing(is_packed);
+                let was_unreadable = self.doubt_packing(is_packed, Told::Nothing);
                 self.0.net.renew().await;
                 let error = place.unreachable(error);
                 tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
                 return Err(Refused { was_unreadable, ..error.into() });
             }
             Err(_) => {
-                let was_unreadable = self.doubt_packing(is_packed);
+                let was_unreadable = self.doubt_packing(is_packed, Told::Nothing);
                 self.0.net.renew().await;
                 let message = format!(
                     "{} didn't start responding within {} s ({})",
@@ -804,11 +824,12 @@ impl Client {
         let mut refusal = refusal(&response);
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
         refusal.sent = bytes;
-        let was_unreadable = if !is_page && is_of_the_service(status, &refusal.body) {
-            self.trust_packing(is_packed);
-            false
-        } else {
-            may_be_about_packing(status) && self.doubt_packing(is_packed)
+        let was_unreadable = match told(status, &refusal.body) {
+            Told::Read if !is_page => {
+                self.trust_packing(is_packed);
+                false
+            }
+            told => may_be_about_packing(status) && self.doubt_packing(is_packed, told),
         };
         let mut error = place.refused(&refusal);
         if is_without_tools(&refusal) {

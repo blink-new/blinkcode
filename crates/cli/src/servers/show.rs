@@ -64,13 +64,13 @@ pub async fn list(files: &Arc<ServerFiles>, as_json: bool) -> Result<Exit, Failu
 
 fn show(files: &ServerFiles, server: &ServerStatus) {
     let how = match server.state {
-        ServerState::Connecting => format!("no answer after {} s", FOR_A_PERSON.as_secs()),
+        ServerState::Connecting => format!("no response after {} s", FOR_A_PERSON.as_secs()),
         _ => state(&server.state, server.tools.len()),
     };
     out::line(&format!("{}: {how}", server.name));
     out::line(&format!("  {}  ({})", target(server), whose(server.scope)));
     for file in unused(files, server) {
-        out::line(&format!("  Not used, because this one is closer: {}", file.display()));
+        out::line(&format!("  Overridden server definition: {}", file.display()));
     }
 }
 

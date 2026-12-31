@@ -229,7 +229,7 @@ async fn only_what_leaves_the_sandbox_needs_a_person() {
     assert_eq!(got[0], "(no output)");
     assert_eq!(stage.read("a"), "ran\n");
     assert!(
-        got[1].contains("nobody is here to give it") && got[1].contains("outside the sandbox"),
+        got[1].contains("this run can't ask for it") && got[1].contains("outside the sandbox"),
         "{}",
         got[1]
     );
@@ -262,7 +262,7 @@ async fn a_plan_only_looks() {
     let calls = [hidden(&stage, "touch made"), outside("touch ~/made")];
     let got = call_with(&stage, &["-p", "go", "--permission-mode", "dontAsk"], &calls).await;
     assert!(stage.project.path().join("made").exists());
-    assert!(got[1].contains("in this mode nobody is asked"), "{}", got[1]);
+    assert!(got[1].contains("Allowed only doesn't ask for approval"), "{}", got[1]);
     assert!(!stage.home.path().join("made").exists());
 }
 

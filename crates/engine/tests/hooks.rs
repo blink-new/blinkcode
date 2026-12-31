@@ -113,7 +113,7 @@ async fn a_hook_sees_a_call_and_can_refuse_it() {
     let events = scene.stage.play("clean up").await;
     assert_eq!(scene.stage.tools[0].count(), 1);
     let refused = &results(&scene.stage.requests()[1])[0];
-    assert!(refused.is_error && text_of(refused).contains("A hook of the person refused this call"));
+    assert!(refused.is_error && text_of(refused).contains("A hook blocked this call"));
     assert!(text_of(refused).contains("never delete"));
     let before = &scene.told("before")[0];
     assert_eq!(before["hook_event_name"], "PreToolUse");
@@ -203,7 +203,7 @@ async fn a_hook_whose_yes_does_not_count_leaves_the_question_open() {
         let events = scene.stage.play("list").await;
         assert_eq!((scene.stage.tools[0].count(), scene.told("x").len()), (0, 2), "{event}");
         let told = events.iter().filter(
-            |event| matches!(&event.body, EventBody::Notice { text } if text.contains("doesn't count")),
+            |event| matches!(&event.body, EventBody::Notice { text } if text.contains("Only your company's rules can grant permission")),
         );
         assert_eq!(told.count(), 1, "{event}");
     }
@@ -536,7 +536,7 @@ async fn a_key_in_the_words_of_a_hook_goes_nowhere() {
     })
     .with(FakeTool::echo("Bash"));
     let events = scene.stage.play("go").await;
-    assert!(notices(&events).contains("PostToolBatch did not work"));
+    assert!(notices(&events).contains("PostToolBatch failed"));
     assert!(format!("{:?}", scene.stage.requests()[1]).contains("found "));
     let everything = format!("{events:?}{:?}", scene.stage.requests());
     assert!(!everything.contains("SECRETSECRET"));

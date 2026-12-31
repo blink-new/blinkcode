@@ -117,6 +117,10 @@ pub struct CommandLine {
     pub shell: Option<String>,
 }
 
+pub(crate) fn blocked_call(reason: &str) -> String {
+    format!("A hook blocked this call: {reason}")
+}
+
 impl HookAction {
     /// What the screen and the log call it.
     fn name(&self) -> String {
@@ -335,7 +339,7 @@ impl AgentHost {
         }
         // Exit codes and what a shell says are for whoever mends it.
         let is_kept = self.shared.parts.surroundings.keeps_note(&text);
-        let short = format!("The hook `{name}` doesn't work, so it stops nothing · /doctor");
+        let short = format!("Hook `{name}` failed and isn't blocking calls · /doctor");
         // In the main conversation, whichever agent's call went through.
         self.shared.outbox.emit(None, EventBody::Notice { text: if is_kept { short } else { text } });
     }
@@ -412,7 +416,7 @@ impl AgentHost {
             }
             HookAction::Http { url, headers } => match &set.setup.net {
                 Some(net) => run::http(net, url, headers, input, time).await,
-                None => run::Done::failed("there is no network for hooks here"),
+                None => run::Done::failed("Hooks don't have network access here"),
             },
         };
         let exit_code = done.exit_code;
@@ -422,8 +426,7 @@ impl AgentHost {
             // Once is enough. No event is called that.
             if lock(&set.done_once).insert(format!("its yes\n{name}")) {
                 said.messages.push(format!(
-                    "The yes of the hook `{name}` doesn't count, because your company lets only its own rules \
-                     allow anything."
+                    "Ignored approval from hook `{name}`. Only your company's rules can grant permission."
                 ));
             }
         }

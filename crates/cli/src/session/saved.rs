@@ -11,7 +11,7 @@ use blinkcode_store::{
 use tempfile::TempDir;
 
 use super::{Failure, failed, usage};
-use crate::headless::args::RunArgs;
+use crate::{headless::args::RunArgs, uninstall::cache_folder};
 
 pub struct Saved {
     pub store: Store,
@@ -65,7 +65,7 @@ fn earlier_command(CommandLeft { id, title, goes_on }: CommandLeft) -> EarlierCo
 /// What undo looks at. Our own folders can lie in the project, and what we write there is nobody's change.
 pub fn undo_limits(paths: &Paths) -> ChangeLimits {
     ChangeLimits {
-        own: vec![paths.data.clone(), blinkcode_sandbox::cache_folder()],
+        own: [paths.data.clone()].into_iter().chain(cache_folder()).collect(),
         stands_in: blinkcode_sandbox::is_placeholder,
         ..Default::default()
     }
