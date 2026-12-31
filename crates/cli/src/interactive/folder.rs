@@ -11,7 +11,7 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{
-    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted,
+    Choice, HeldBack, Help, HookRow, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted,
 };
 use ignore::WalkBuilder;
 
@@ -128,7 +128,7 @@ impl Host for Folder {
         self.waiting.status()
     }
 
-    fn hooks(&self) -> Vec<(String, String)> {
+    fn hooks(&self) -> Vec<HookRow> {
         self.waiting.hooks()
     }
 

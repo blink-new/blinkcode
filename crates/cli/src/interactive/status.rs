@@ -16,8 +16,6 @@ pub struct About {
     /// Its first line.
     pub start: Value,
     pub live: Arc<Live>,
-    /// The moment, and what runs then.
-    pub hooks: Vec<(String, String)>,
     /// With `--bare` nothing of the project is read, so nothing waits.
     pub is_bare: bool,
 }

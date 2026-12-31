@@ -8,6 +8,7 @@ mod commands;
 mod earlier;
 mod effort;
 mod folder;
+mod hooks;
 mod ideas;
 pub mod look;
 mod news;
@@ -212,8 +213,6 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
-    /// The moment, and what runs then.
-    hooks: Vec<(String, String)>,
     is_bare: bool,
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
@@ -232,7 +231,7 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, hooks, handles } =
+    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, handles } =
         assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -264,7 +263,6 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         commands: commands::of(skills),
         effort,
         start,
-        hooks,
         is_bare: args.bare,
         facts,
         config,
@@ -551,7 +549,6 @@ impl Current {
         let about = status::About {
             start: started.start.clone(),
             live: Arc::clone(&started.live),
-            hooks: std::mem::take(&mut started.hooks),
             is_bare: started.is_bare,
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));

@@ -35,6 +35,7 @@ use crate::{
     diff::Diff,
     format, fuzzy,
     goals::{self, Goals},
+    hooks::{self, HookRow},
     input::{Code, Input, Key},
     look::{foot, frame::Place, signs, wordmark},
     menu::Menu,
@@ -1234,17 +1235,8 @@ impl App {
     }
 
     /// The hooks that count, and all that the model was told beside the words of the person.
-    pub fn show_hooks(&mut self, hooks: &[(String, String)]) {
-        let mut page = String::new();
-        if hooks.is_empty() {
-            page.push_str("No hook runs in this session.\n");
-        } else {
-            page.push_str("| | |\n|---|---|\n");
-        }
-        for (event, what) in hooks {
-            let [event, what] = [event, what].map(|text| crate::pages::cell(text));
-            page.push_str(&format!("| {event} | {what} |\n"));
-        }
+    pub fn show_hooks(&mut self, rows: &[HookRow]) {
+        let mut page = hooks::page(rows);
         for (at, told) in self.transcript.told().enumerate() {
             if at == 0 {
                 page.push_str("\n**What the model was told beside your words**\n");

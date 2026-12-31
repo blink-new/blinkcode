@@ -556,7 +556,10 @@ pub fn run_plain(
     loop {
         let rows = match plain.wants.take() {
             Some(Asked::Status) => host.status(),
-            Some(Asked::Hooks) => host.hooks(),
+            Some(Asked::Hooks) => {
+                host.hooks().iter().for_each(|row| plain.say(text::prose(&row.in_words())));
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         rows.into_iter().for_each(|(name, value)| plain.say(text::prose(&format!("{name}: {value}"))));

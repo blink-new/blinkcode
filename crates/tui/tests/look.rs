@@ -149,9 +149,23 @@ fn the_context_is_a_page_with_what_can_be_done_first() {
     assert!(at("21k of 100k tokens are in use (21%)") < at("Your own set-up adds"), "{text}");
     assert!(at("Your own set-up adds") < at("instructions CLAUDE.md"), "{text}");
     assert!(text.contains("tools of the MCP server a|b"), "{text}");
-    app.show_hooks(&[("Stop".into(), "say done, from ~/.claude/settings.json".into())]);
+    let hook = |from: &str, when: &str, off: Option<&str>| blinkcode_tui::HookRow {
+        from: from.into(),
+        when: when.into(),
+        what: "say a|b".into(),
+        off: off.map(Into::into),
+    };
+    let mine = "Yours, ~/.claude/settings.json";
+    let rows = [
+        hook(mine, "PreToolUse Edit|Write", None),
+        hook("The plugin x", "Stop", None),
+        hook(mine, "Stop", Some("not there")),
+    ];
+    app.show_hooks(&rows);
     let text = page(&mut app);
-    assert!(text.contains("say done, from ~/.claude/settings.json"), "{text}");
+    let close = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let all = "Yours, ~/.claude/settings.json PreToolUse Edit|Write say a|b Stop say a|b not there The plugin x Stop say a|b";
+    assert!(close.contains(all), "those of one file stand together: {text}");
     assert!(!text.contains("What the model was told") && !text.contains("tokens are in use"), "{text}");
 }
 

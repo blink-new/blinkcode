@@ -51,6 +51,7 @@ use tempfile::TempDir;
 use crate::{exit::Exit, headless::args::RunArgs, out};
 pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
+pub use extensions::moment;
 pub use facts::{needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
@@ -149,8 +150,6 @@ pub struct Assembled {
     pub held: Vec<HeldBack>,
     /// Skills and the person's own commands.
     pub skills: Vec<Skill>,
-    /// The hooks that count: the moment, and what runs then.
-    pub hooks: Vec<(String, String)>,
     pub handles: Handles,
 }
 
@@ -162,9 +161,8 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { cli, notes, saved, config, live, waits, found, provider, .. } = ground;
+    let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
     notes.into_kept().into_iter().for_each(|note| live.take(note));
-    let hooks = extensions::in_words(&config, &found, cli.bare);
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
@@ -175,7 +173,6 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         live,
         held: waits,
         skills: found.skills().to_vec(),
-        hooks,
         handles,
     })
 }
