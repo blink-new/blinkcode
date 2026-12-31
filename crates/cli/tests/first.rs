@@ -170,7 +170,7 @@ async fn alone(stage: &Stage, args: &[&str], stdin: Option<&str>) -> Ended {
 async fn a_key_is_checked_when_it_is_saved_and_answers_at_the_next_start() {
     let (stage, other) = (Stage::new([]).await, gateway(&["z-ai/glm-5.4", "tiny"]).await);
     settings(&stage, &openrouter_at(&other));
-    let login = ["login", "openrouter", "--with-key", "--in-file"];
+    let login = ["login", "openrouter", "--with-key", "--save-in-file"];
     let kept = stage.home.path().join("blinkcode/data/provider-keys.json");
     let list = Reply::json(json!({"data": [{"id": "tiny"}, {"id": "z-ai/glm-5.4"}]}));
     other.route("/v1/models", refusal(401, "invalid_api_key"));
@@ -276,23 +276,27 @@ async fn whoever_has_a_saved_key_is_set_up() {
 async fn a_key_that_nobody_can_check_is_saved_with_a_word() {
     let stage = Stage::new([]).await;
     settings(&stage, &json!({"providers": {"openai": {"baseUrl": "http://127.0.0.1:9/v1"}}}));
-    let saved = alone(&stage, &["login", "openai", "--with-key", "--in-file"], Some("sk-proj-mine")).await;
+    let saved =
+        alone(&stage, &["login", "openai", "--with-key", "--save-in-file"], Some("sk-proj-mine")).await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     assert!(saved.stderr.contains("Couldn't check the key. OpenAI: "), "{}", saved.stderr);
-    let wrong = alone(&stage, &["login", "opnai", "--with-key", "--in-file"], Some("sk-proj-mine")).await;
+    let wrong =
+        alone(&stage, &["login", "opnai", "--with-key", "--save-in-file"], Some("sk-proj-mine")).await;
     assert_eq!(wrong.code, Some(2), "{}", wrong.stderr);
     assert!(wrong.stderr.contains("There is no provider \"opnai\"") && wrong.stderr.contains("openai"));
 }
 
-/// Three providers whose keys begin alike, the first of them listening. A key can't be taken back from the
-/// wrong one, so an Enter that belongs to the paste, or to the key itself, sends it to nobody.
+/// 3N3: a key can't be taken back from the wrong provider. Where nothing says whose it is, Enter sends it to nobody and
+/// says what to press. Where its shape speaks for one of them, that one is marked, and one Enter is enough.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
-async fn enter_after_a_key_sends_it_to_nobody() {
-    let key = "sk-0123456789abcdef0123456789abcdef";
-    for has_marks in [true, false] {
-        let (stage, other) = (Stage::new([]).await, gateway(&["gpt-6.2-sol", "tiny"]).await);
-        settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", other.url())}}}));
+async fn enter_after_a_key_sends_it_to_nobody_but_the_likely_one() {
+    let (made_up, of_deepseek) = ("sk-made-up-0123456789", "sk-0123456789abcdef0123456789abcdef");
+    for (key, has_marks) in [(made_up, true), (made_up, false), (of_deepseek, true), (of_deepseek, false)] {
+        let is_known = key == of_deepseek;
+        let (stage, other) = (Stage::new([]).await, gateway(&["deepseek-v4", "gpt-6.2-sol"]).await);
+        let provider = if is_known { "deepseek" } else { "openai" };
+        settings(&stage, &json!({"providers": {provider: {"baseUrl": format!("{}/v1", other.url())}}}));
         let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")]);
         terminal.wait_for("How do you want to connect?").unwrap();
         if has_marks {
@@ -301,26 +305,92 @@ async fn enter_after_a_key_sends_it_to_nobody() {
             // A terminal that puts no marks around a paste.
             terminal.type_text(key).unwrap();
         }
-        terminal.wait_for("35 characters, not shown").unwrap();
+        terminal.wait_for(&format!("{} characters, not shown", key.len())).unwrap();
         terminal.press(Key::Enter).unwrap();
-        // The mark begins at the last answer, which gives the key to nobody. An Enter more than the paste
-        // needed asks among all of them, and there it begins at the same one.
-        terminal.wait_for("Several begin like it").unwrap();
-        terminal.wait_for("4   Another one").unwrap();
-        terminal.wait_for("enter choose").unwrap();
-        terminal.press(Key::Up).unwrap();
-        terminal.press(Key::Down).unwrap();
+        terminal.wait_for("Whose key is this?").unwrap();
+        // This one belongs to the paste.
         terminal.press(Key::Enter).unwrap();
-        let screen = terminal.wait_for("Vercel AI Gateway").unwrap();
-        assert!(screen.contains("Whose key is this?") && screen.contains("Another one"), "{screen}");
-        assert_eq!(other.requests().len(), 0, "nobody has got it");
-        // Now somebody has chosen.
-        terminal.type_text("2").unwrap();
+        if is_known {
+            terminal.wait_for("It looks like a key of DeepSeek.").unwrap();
+            terminal.wait_for("enter choose").unwrap();
+            assert_eq!(other.requests().len(), 0, "nobody has got it");
+            // An Enter counts a second after the key was taken. Until then it can be pressed as often as one likes.
+            let press = |screen: &str| {
+                terminal.press(Key::Enter).unwrap();
+                !screen.contains("Whose key is this?")
+            };
+            terminal.wait_until("Enter to choose the one that is marked", press).unwrap();
+        } else {
+            terminal.wait_for("1 to 4 choose").unwrap();
+            let press = |screen: &str| {
+                terminal.press(Key::Enter).unwrap();
+                screen.contains("Press 1, 2, 3 or 4: whose key is it?")
+            };
+            terminal.wait_until("what to press", press).unwrap();
+            assert!(terminal.screen().contains("1   OpenAI"), "{}", terminal.screen());
+            // An arrow marks the first one, and after it no Enter is on its way any more.
+            terminal.press(Key::Down).unwrap();
+            terminal.wait_for("enter choose").unwrap();
+            assert_eq!(other.requests().len(), 0, "nobody has got it");
+            terminal.type_text("1").unwrap();
+        }
         terminal.wait_until("an empty prompt", is_idle).unwrap();
         let got = other.requests()[0].header("authorization").unwrap_or_default().to_owned();
         assert_eq!(got, format!("Bearer {key}"));
         assert_eq!(leave(terminal), 0);
     }
+}
+
+/// 3N3: the key of a provider that we don't know leads to one that somebody can get at once, and not to a file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_of_an_unknown_provider_leads_on() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL]);
+    terminal.wait_for("How do you want to connect?").unwrap();
+    // 3N2: a word is answered with what does something.
+    terminal.type_text("hello").unwrap();
+    terminal.wait_for("Choose 1, 2 or 3, or paste a key").unwrap();
+    terminal.paste("0123abcd.ef").unwrap();
+    terminal.wait_for("11 characters").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Another one").unwrap();
+    for _ in 0..11 {
+        terminal.press(Key::Down).unwrap();
+    }
+    let press = |screen: &str| {
+        terminal.press(Key::Enter).unwrap();
+        screen.contains("https://openrouter.ai/settings/keys")
+    };
+    terminal.wait_until("the way on", press).unwrap();
+    let screen = terminal.wait_for("Paste your API key").unwrap();
+    assert!(!screen.contains("baseUrl") && !screen.contains("settings first"), "{screen}");
+}
+
+/// 3N3: `--in-file` was read as "from a file", and a key as a part of the command stood on the screen once more.
+#[tokio::test]
+async fn a_key_or_a_file_behind_the_provider_is_told_where_it_goes() {
+    let stage = Stage::new([]).await;
+    let file = stage.write("my key.txt", "sk-in-a-file\n");
+    let from_file = alone(&stage, &["login", "openai", "--in-file", file.to_str().unwrap()], None).await;
+    assert_eq!(from_file.code, Some(2), "{}", from_file.stderr);
+    let line =
+        if cfg!(windows) { "blinkcode login openai --save-in-file --with-key" } else { "--with-key < '" };
+    assert!(
+        from_file.stderr.contains(line) && from_file.stderr.contains("my key.txt"),
+        "{}",
+        from_file.stderr
+    );
+    for args in [&["login", "openai", "sk-proj-typed"][..], &["login", "sk-proj-typed"]] {
+        let typed = alone(&stage, args, None).await;
+        assert_eq!(typed.code, Some(2), "{}", typed.stderr);
+        let is_told = typed.stderr.contains("Paste it instead") && !typed.stderr.contains("sk-proj-typed");
+        assert!(is_told, "{}", typed.stderr);
+    }
+    let help = alone(&stage, &["login", "--help"], None).await.stdout;
+    assert!(
+        help.contains("--save-in-file") && !help.contains(" --in-file") && !help.contains("MISPLACED"),
+        "{help}"
+    );
 }
 
 /// N11: a refused key is said in one line, nothing of it stands there, and the next one goes right where the
@@ -421,7 +491,7 @@ async fn a_computer_without_a_keychain_is_told_in_words() {
     let ended = stage.end(login, Some("sk-mine")).await;
     assert_eq!(ended.code, Some(1), "{}", ended.stderr);
     assert!(
-        ended.stderr.contains("this computer has none") && ended.stderr.contains("--in-file"),
+        ended.stderr.contains("this computer has none") && ended.stderr.contains("--save-in-file"),
         "{}",
         ended.stderr
     );

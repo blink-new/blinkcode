@@ -38,10 +38,9 @@ impl Page {
         self
     }
 
-    /// What is chosen here can't be taken back, so an Enter from before finds the last answer, which sends
-    /// nothing to anybody.
-    fn that_starts_at_the_end(mut self) -> Self {
-        self.shown.starts_at_the_end = true;
+    /// What is chosen here can't be taken back, so Enter alone chooses nothing, and says what does.
+    fn that_starts_unmarked(mut self) -> Self {
+        self.shown.starts_unmarked = true;
         self
     }
 
@@ -94,6 +93,9 @@ pub struct Local {
 
 /// On the screen. For a screen reader nothing is shown at all.
 const DOTS: &str = "It shows as dots";
+/// Whoever has a key of somebody else can go on with one that they get in a minute.
+pub const UNKNOWN: &str = "Blink Code doesn't know that provider yet. With one key of OpenRouter you can use the \
+     models of most providers. Get one at https://openrouter.ai/settings/keys";
 pub const START_OLLAMA: &str = "ollama run qwen3.5";
 
 fn way(name: &str, about: impl Into<String>, answer: Answer) -> (Way, Answer) {
@@ -158,20 +160,27 @@ pub fn own_key(found: &Found) -> Page {
     Page::new(question, ways).takes_a_key(None, hint, begins).after_another([all.into()])
 }
 
-/// `likely` are those whose keys begin like the pasted one. Without any, all are asked for.
-pub fn whose_key(likely: &[&str], length: usize) -> Page {
+/// `likely` are those whose keys begin like the pasted one. Without any, all are asked for. `first_is_it`: the shape
+/// of the key speaks for the first of them.
+pub fn whose_key(likely: &[&str], first_is_it: bool, length: usize) -> Page {
     let title = |id: &str| whose::all().find(|one| one.id == id).map(|one| one.title().to_owned());
     let provider = |id: &str| Some(way(&title(id)?, "", Answer::Provider(id.into())));
-    let (question, mut ways): (_, Vec<_>) = if likely.is_empty() {
-        let ways = whose::all().filter_map(|one| provider(&one.id)).collect();
-        (format!("Whose key is this? It has {length} characters."), ways)
+    let mut ways: Vec<_> = if likely.is_empty() {
+        whose::all().filter_map(|one| provider(&one.id)).collect()
     } else {
-        let ways = likely.iter().filter_map(|id| provider(id)).collect();
-        (format!("Whose key is this? Several begin like it. It has {length} characters."), ways)
+        likely.iter().filter_map(|id| provider(id)).collect()
     };
     ways.push(way("Another one", "", Answer::OtherProvider));
+    let why = match ways.first() {
+        Some((first, _)) if first_is_it => format!("It looks like a key of {}. ", first.name),
+        _ if likely.is_empty() => String::new(),
+        _ => "Several begin like it. ".to_owned(),
+    };
     let sent = "The key goes only to the provider you choose.";
-    Page::new(question, ways).that_starts_at_the_end().after_another([sent.into()])
+    let question = format!("Whose key is this? {why}It has {length} characters.");
+    let mut page = Page::new(question, ways).after_another([sent.into()]);
+    page.shown.in_short = "whose key is it?".into();
+    if first_is_it { page } else { page.that_starts_unmarked() }
 }
 
 pub fn which_model(title: &str, models: &[String]) -> Page {

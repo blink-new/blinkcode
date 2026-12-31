@@ -346,13 +346,13 @@ async fn a_key_goes_to_a_file_when_the_person_says_so() {
     let refused = run(&[&add[..], &program].concat()).await;
     assert_eq!(refused.code, Some(1), "{}", refused.stdout);
     assert!(
-        refused.stderr.contains("it is locked") && refused.stderr.contains("--in-file"),
+        refused.stderr.contains("it is locked") && refused.stderr.contains("--save-in-file"),
         "{}",
         refused.stderr
     );
     assert!(files_with(&[stage.home.path(), stage.project.path()], &KEYS).is_empty(), "never by itself");
 
-    let added = run(&[&add[..], &["--in-file"], &program].concat()).await;
+    let added = run(&[&add[..], &["--save-in-file"], &program].concat()).await;
     assert_eq!(added.code, Some(0), "{}", added.stderr);
     assert!(added.stdout.contains("which only you can read"), "{}", added.stdout);
     assert!(!added.stdout.contains("has no keychain"), "{}", added.stdout);
