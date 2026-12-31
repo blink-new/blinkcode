@@ -36,6 +36,8 @@ fn a_line_nobody_can_read_as_it_runs() {
         &[
             ("echo safe \u{202e}; rm -rf x", "invisible character U+202E"),
             ("echo a\u{200b}b", "invisible character U+200B"),
+            ("echo a\u{61c}b", "invisible character U+061C"),
+            ("rm \u{3164}", "invisible character U+3164"),
             ("echo a\u{a0}b", "looks like a space"),
             ("echo \"$(cat secret)", "is not closed"),
             ("echo 'a", "a quote is not closed"),
