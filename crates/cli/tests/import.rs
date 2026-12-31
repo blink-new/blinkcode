@@ -374,7 +374,8 @@ vim_mode_default = true
 async fn half_a_file_is_never_brought_over() {
     let stage = Stage::new([]).await;
     let broken = "model = \"gpt-5-codex\"\nmodel_reasoning_effort = \"high\"\n[hooks]\n[hooks.SessionStart]\n[[hooks.SessionStart]]\ntype = \"command\"\n";
-    let file = put(&stage, ".codex/config.toml", broken);
+    put(&stage, ".codex/config.toml", broken);
+    let file = stage.home.path().join(".codex").join("config.toml");
     stage.write("opencode.jsonc", "{\"compaction\": {\"auto\": false},}");
     let done = stage.run(&["import", "--yes"]).await;
     assert_eq!(done.code, Some(1), "{}{}", done.stdout, done.stderr);
