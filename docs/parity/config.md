@@ -144,7 +144,7 @@ How to read this list: [parity.md](../parity.md).
 |---|---|---|---|---|
 | F-0188 | A company sets what nobody can change, in one file or several | A refusal in it beats `--allowed-tools`; two files in `managed.d` add up | core | CC-930 CC-931 CX-226 OC-155 |
 | F-0189 | The policy can come from the management of Macs and Windows machines | On Windows a value in the registry, on macOS one in a profile, is named in `/status` and counts | common | CC-426 CC-564 CC-932 CC-934 |
-| F-0190 | The policy can come from the company's server and holds without a network for a time | After the first fetch it counts with the network cut off, until the time is over, and then the start is refused | common | CC-413 CC-933 |
+| F-0190 | The policy can come from the company's server and holds without a network for a time | After the first fetch it counts with the network cut off, the start says until when, and after that time it is refused | common | CC-413 CC-933 |
 | F-0191 | The policy can come from a program of the company | Its output counts, and its crash stops the start | niche | CC-452 CC-453 CC-454 CC-455 CC-935 |
 | F-0192 | A company file with a mistake stops the start and is named | The start ends with a message that names file and line, and an unknown value of a lock never opens it | common | CC-936 |
 | F-0193 | See which policy counts and where it comes from | `/status` and `doctor` name the source and what it takes away | common | CC-937 |

@@ -155,7 +155,7 @@ fn a_new_one_is_written_as_a_person_would() {
     assert!(world.read("config/settings.json").contains("\"input\": 3,"), "and not 3.0");
 
     let (origin, lines) = config.shown(&["providers", "local"]).unwrap();
-    assert!(origin.file.ends_with("settings.json") && origin.line == 3, "{origin:?}");
+    assert!(origin.file.ends_with("settings.json") && origin.line == 4, "{origin:?}");
     assert!(lines.trim_start().starts_with("\"local\": {") && lines.ends_with('}'), "{lines}");
 
     let path = vec!["providers".into(), "local".into()];

@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::LONGEST;
+use crate::place::{Folder, Place};
 use crate::{
     args::parse,
     tool::{Form, Shared, from_spec, lock, shown, spec},
@@ -94,7 +95,7 @@ impl Tool for Glob {
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let args: Args = parse(&self.spec, input.clone())?;
         let (folder, _) = Self::place(&args);
-        Ok(Access::Read { paths: vec![self.shared.ask_for(&folder.to_string_lossy(), context)?] })
+        Ok(Access::Read { paths: self.shared.ask_for(&folder.to_string_lossy(), context)? })
     }
 
     fn title(&self, input: &Value) -> String {
@@ -126,16 +127,28 @@ impl Tool for Glob {
     }
 }
 
-fn find(shared: &Shared, root: &Path, glob: &Wanted, context: &ToolContext) -> Result<ToolOutput, ToolError> {
+fn find(
+    shared: &Shared,
+    root: &Place,
+    glob: &Wanted,
+    context: &ToolContext,
+) -> Result<ToolOutput, ToolError> {
     let files = || {
-        crate::walk::files(root, shared.confinement(root, context), (shared.options.passes_over)(root, false))
+        let skips = (shared.options.passes_over)(root.real(), false);
+        crate::walk::files(root, shared.confinement(root.real(), context), skips)
     };
     let found = look(&files(), root, glob, LONGEST, context);
     if context.cancel.is_cancelled() {
         return Err(ToolError::Interrupted("the search was stopped".into()));
     }
+    // The walk goes by names, so only what is really below the place that was allowed is named.
+    let is_there = |path: &&PathBuf| {
+        let place = root.below((*path).clone());
+        let folder = place.real().parent().and_then(|folder| Folder::open(folder).ok());
+        folder.zip(place.real().file_name()).is_some_and(|(folder, name)| folder.has(name))
+    };
     let list = |paths: &[PathBuf]| {
-        paths.iter().map(|path| shared.shown(path, context)).collect::<Vec<_>>().join("\n")
+        paths.iter().filter(is_there).map(|path| shared.shown(path, context)).collect::<Vec<_>>().join("\n")
     };
     let mut text = list(&found.newest);
     if found.count > found.newest.len() {

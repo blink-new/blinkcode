@@ -69,3 +69,11 @@ def test_a_program_that_runs_no_commands_keeps_its_start_and_gets_no_number_for_
     assert "0 of 24 commands" in refused["problem"] and "Commands are not allowed." in refused["problem"]
     done = run.read("session", a_session([f"note {n:02d} line 80" for n in range(1, 25)]), program)
     assert "problem" not in done and done["step_ms"] == 500.0
+
+
+def test_a_region_that_moves_takes_its_lines_along():
+    """Our own screen moves what stands above the prompt, and writes only the cells that differ after it."""
+    raw = b"one\r\ntwo\r\nthree\r\nprompt\x1b[1;3r\x1b[2S\x1b[r\x1b[2;1Hfour"
+    assert Replay(raw, [(1, len(raw))]).screen_at() == "three\nfour\n\nprompt"
+    back = b"\x1b[1;3r\x1b[1T\x1b[r"
+    assert Replay(raw + back, [(1, len(raw + back))]).screen_at() == "three\nfour\nprompt"

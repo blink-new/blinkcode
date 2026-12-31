@@ -1,0 +1,220 @@
+//! Limits for a day and a month, over all sessions of this computer.
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::{path::PathBuf, sync::Arc};
+
+use blinkcode_testkit::{RecordedRequest, Reply};
+use serde_json::{Value, json};
+use support::{person::*, *};
+use tokio::sync::Barrier;
+
+fn finished(delta: Value, reason: &str, usd: Option<f64>) -> Reply {
+    let mut usage = json!({"prompt_tokens": 100, "completion_tokens": 10});
+    if let Some(usd) = usd {
+        usage["cost"] = usd.into();
+    }
+    Reply::chunks(vec![
+        json!({"id": "x", "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}),
+        json!({"id": "x", "choices": [], "usage": usage}),
+    ])
+}
+
+fn says(text: &str, usd: f64) -> Reply {
+    finished(json!({"content": text}), "stop", Some(usd))
+}
+
+/// Reads this file, for this price.
+fn reads(path: &std::path::Path, usd: f64) -> Reply {
+    let call = json!({"index": 0, "id": "c1", "function": {
+        "name": "Read", "arguments": json!({"file_path": path}).to_string()}});
+    finished(json!({"tool_calls": [call]}), "tool_calls", Some(usd))
+}
+
+fn settings(stage: &Stage, settings: &Value) -> PathBuf {
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, settings.to_string()).unwrap();
+    file
+}
+
+/// Calls of the model with its answers, without the questions for its list and price.
+fn asked(stage: &Stage) -> Vec<RecordedRequest> {
+    stage.model.requests().into_iter().filter(|request| request.method == "POST").collect()
+}
+
+/// As if the night were over: all that was spent was spent on an earlier day of the same month or
+/// the one before.
+fn a_day_passes(stage: &Stage) {
+    let file = stage.home.path().join("blinkcode/data/spending.json");
+    let mut book: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let days = book["days"].as_object().unwrap();
+    assert_eq!(days.len(), 1, "{book}");
+    book["days"] = json!({"2020-02-02": days.values().next().unwrap()});
+    std::fs::write(&file, book.to_string()).unwrap();
+}
+
+/// F-0218: a run that leaves no file is still in a limit: then only the sum is written.
+#[tokio::test]
+async fn a_run_that_leaves_nothing_is_counted_too() {
+    let stage = Stage::new([says("One.", 0.7), says("Two.", 0.7)]).await;
+    let count = stage.home.path().join("blinkcode/data/spending.json");
+    let quiet = ["-p", "a secret", "--no-session-persistence"];
+    assert_eq!(stage.run(&quiet).await.code, Some(0));
+    assert!(!count.exists(), "nobody needs it");
+    settings(&stage, &json!({"budget": {"dayUsd": 0.5}}));
+    assert_eq!(stage.run(&quiet).await.code, Some(0));
+    assert_eq!(stage.run(&quiet).await.code, Some(6));
+    let text = std::fs::read_to_string(count).unwrap();
+    assert!(!text.contains("secret") && !text.contains(MODEL), "{text}");
+}
+
+const JSON: [&str; 2] = ["--output-format", "json"];
+
+/// F-0218: what one session spent counts in the next. The work ends before the call that would
+/// cross the limit, keeps what it has, and goes on there with a higher limit or on a new day.
+#[tokio::test]
+async fn a_limit_for_a_day_holds_over_all_sessions() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "the heron\n");
+    settings(&stage, &json!({"budget": {"dayUsd": 1}}));
+    stage.model.push(says("One.", 0.85));
+    let ended = stage.run(&["-p", "first"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stderr.contains("85% of the limit for a day is spent: $0.85 of $1.00"), "{}", ended.stderr);
+
+    stage.model.push(reads(&path, 0.2));
+    let ended = stage.run(&[&["-p", "second", "--session-id", "second"], &JSON[..]].concat()).await;
+    assert_eq!(
+        (ended.code, &ended.result()["reason"]),
+        (Some(6), &json!("budget_limit")),
+        "{}",
+        ended.stderr
+    );
+    for said in
+        ["The limit of $1.00 for a day is reached: $1.05 was spent", "It holds until", "budget.dayUsd"]
+    {
+        assert!(ended.stderr.contains(said), "{said} in {}", ended.stderr);
+    }
+    assert_eq!(asked(&stage).len(), 2, "nothing was sent after that");
+    let doctor = stage.run(&["doctor"]).await;
+    assert!(doctor.stdout.contains("$1.05 of $1.00 today, $1.05 this month"), "{}", doctor.stdout);
+
+    settings(&stage, &json!({"budget": {"dayUsd": 2}}));
+    stage.model.push(says("Two.", 0.95));
+    let ended = stage.run(&["-p", "go on", "--resume", "second"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Two."), "{}", ended.stderr);
+    assert!(asked(&stage)[2].body.to_string().contains("the heron"), "what it had read is still there");
+
+    let ended = stage.run(&["-p", "go on", "--resume", "second"]).await;
+    assert_eq!((ended.code, asked(&stage).len()), (Some(6), 3), "{}", ended.stderr);
+    a_day_passes(&stage);
+    stage.model.push(says("Three.", 0.1));
+    let ended = stage.run(&["-p", "go on", "--resume", "second"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Three."), "{}", ended.stderr);
+}
+
+/// F-0218: two sessions at the same moment. The one that asks while the other's call is on its way
+/// counts that call too.
+#[tokio::test]
+async fn sessions_side_by_side_share_the_limit() {
+    let stage = Stage::new([says("Hi.", 0.0)]).await;
+    // This is about money and not about two first starts at once: what a project keeps is made here.
+    assert_eq!(stage.run(&["-p", "hi"]).await.code, Some(0));
+    let path = stage.write("a.txt", "a");
+    settings(&stage, &json!({"budget": {"monthUsd": 1}}));
+    // Both have asked before either gets its answer.
+    let gate = Arc::new(Barrier::new(2));
+    for _ in 0..2 {
+        stage.model.push(reads(&path, 0.6).waits_at(&gate));
+    }
+    // The first to end may still find room for one more call.
+    for _ in 0..2 {
+        stage.model.push(says("Done.", 0.0));
+    }
+    let run = || stage.run(&["-p", "go", "--output-format", "json"]);
+    let (one, two) = tokio::join!(run(), run());
+    let stopped = [&one, &two].into_iter().filter(|ended| ended.code == Some(6)).count();
+    assert!(stopped >= 1, "{}{}", one.stderr, two.stderr);
+    let after = stage.run(&["-p", "go"]).await;
+    assert_eq!(after.code, Some(6), "{}", after.stderr);
+    assert!(after.stderr.contains("for a month is reached: $1.20"), "{}", after.stderr);
+}
+
+/// F-0218: a person's limit is lifted in the settings and counts at once. The company's isn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_limit_of_ones_own_can_be_lifted() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "the heron\n");
+    settings(&stage, &json!({"budget": {"dayUsd": 1}}));
+    stage.model.push(reads(&path, 1.5));
+    let company = stage.home.path().join("company");
+    let more = [("BLINKCODE_TEST_SYSTEM_FOLDER", company.to_str().unwrap())];
+    let terminal = open(&stage, &[], &more);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "read it");
+    terminal.wait_for("Stopped at the budget").unwrap();
+    assert!(terminal.screen().contains("is reached"), "{}", terminal.screen());
+
+    settings(&stage, &json!({"budget": {"dayUsd": 3}}));
+    stage.model.push(says("It is about a heron.", 0.5));
+    say(&terminal, "go on");
+    terminal.wait_for("It is about a heron.").unwrap();
+    assert!(asked(&stage)[1].body.to_string().contains("the heron"));
+
+    std::fs::create_dir_all(&company).unwrap();
+    std::fs::write(company.join("managed.json"), r#"{"policy": {"spending": {"dayUsd": 1}}}"#).unwrap();
+    settings(&stage, &json!({"budget": {"dayUsd": 100}}));
+    say(&terminal, "once more");
+    terminal.wait_for("Your company set it").unwrap();
+    assert_eq!(asked(&stage).len(), 2);
+}
+
+/// F-0218: a price nobody knows is said and never counts as nothing. With a limit of the company
+/// such a model isn't used.
+#[tokio::test]
+async fn a_model_without_a_price_is_said_to_be_uncounted() {
+    let stage = Stage::new([]).await;
+    let base = format!("{}/v1", stage.model.url());
+    stage.model.route("/v1/models", Reply::json(json!({"data": []})));
+    // One that wants no key would be a server of one's own, which costs nothing.
+    let provider = json!({"baseUrl": base, "apiKeyEnv": "HERE_KEY"});
+    settings(&stage, &json!({"budget": {"dayUsd": 1}, "providers": {"here": provider}}));
+    stage.model.push(finished(json!({"content": "Hi."}), "stop", None));
+    let mut command = stage.command(&["-p", "go", "--model", "here:m"]);
+    command.env("HERE_KEY", "a-key");
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stderr.contains("not in the limit for a day: 1 so far today"), "{}", ended.stderr);
+
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    std::fs::write(company.join("managed.json"), r#"{"policy": {"spending": {"monthUsd": 50}}}"#).unwrap();
+    let as_employee = async |company: &std::path::Path| {
+        let mut command = stage.command(&["-p", "go", "--model", "here:m"]);
+        command.env("BLINKCODE_TEST_SYSTEM_FOLDER", company).env("HERE_KEY", "a-key");
+        stage.end(command, None).await
+    };
+    let ended = as_employee(&company).await;
+    assert_eq!((ended.code, asked(&stage).len()), (Some(6), 1), "{}", ended.stderr);
+    assert!(ended.stderr.contains("Nobody knows the price of this model"), "{}", ended.stderr);
+
+    // A price of one's own would make the limit last forever. The company's own word counts.
+    let free = json!({"input": 0, "output": 0});
+    let named = json!({"m": {"price": free}});
+    for own in [
+        json!({"models": {"here:m": {"price": free}}, "providers": {"here": provider}}),
+        json!({"providers": {"here": {"baseUrl": base, "apiKeyEnv": "HERE_KEY", "models": named}}}),
+    ] {
+        settings(&stage, &own);
+        let ended = as_employee(&company).await;
+        assert_eq!((ended.code, asked(&stage).len()), (Some(6), 1), "{}", ended.stderr);
+        assert!(ended.stderr.contains("The price of here:m in the settings is not used"), "{}", ended.stderr);
+    }
+    let priced = json!({"policy": {"spending": {"monthUsd": 50}}, "models": {"here:m": {"price": free}}});
+    std::fs::write(company.join("managed.json"), priced.to_string()).unwrap();
+    stage.model.push(finished(json!({"content": "Hi."}), "stop", None));
+    let ended = as_employee(&company).await;
+    assert_eq!((ended.code, asked(&stage).len()), (Some(0), 2), "{}", ended.stderr);
+}

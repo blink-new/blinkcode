@@ -3,7 +3,7 @@
 //! One question, and what a person needs to say yes: the task in their own words, how far it
 //! got, what it costs to go on, and who will read it. Nothing is sent before they do.
 
-use blinkcode_protocol::Takeover;
+use blinkcode_protocol::{Takeover, TakeoverText};
 
 use crate::{
     choices::{self, Choice},
@@ -46,13 +46,12 @@ pub fn rows(offer: &Takeover, selected: usize, armed: bool, now: u64, width: usi
     if let Some(failure) = &offer.last_failure {
         fact("Failing", Line::new(&text::exact(failure).replace('\n', " "), TEXT));
     }
-    let mut reads = Line::new(&format!("{} tokens, sent to ", format::count(offer.tokens)), TEXT);
+    let price = offer.cost.map_or("price unknown".to_owned(), |cost| format::about(cost.usd));
+    let mut reads = Line::new(&format!("{} tokens, {price}, to ", format::count(offer.tokens)), TEXT);
     reads.push(&text::exact(&offer.host), TEXT);
-    reads.push(" and only after your yes", SOFT);
+    reads.push(" only after your yes", SOFT);
     fact("Reads", reads);
-    if offer.still_open {
-        let warning =
-            format!("{} still has it open. Close it there first, or both change the same files", offer.agent);
+    if let Some(warning) = warning(offer) {
         fact("Careful", Line::new(&text::exact(&warning), WARN));
     }
     out.push(Line::default());
@@ -66,17 +65,97 @@ fn title(offer: &Takeover, now: u64) -> Line {
     let mut line = Line::new(&text::exact(&offer.agent), TEXT);
     line.push(" stopped here ", TEXT);
     line.push(&ago(now.saturating_sub(offer.stopped_at)), TEXT);
-    if let Some(reason) = &offer.stopped_because {
-        line.push(&format!(", {}", text::exact(reason)), SOFT);
-    }
+    let reason = offer.stopped_because.as_deref().unwrap_or("and its file doesn't say why");
+    let comma = if offer.stopped_because.is_some() { "," } else { "" };
+    line.push(&format!("{comma} {}", text::exact(reason)), SOFT);
     line
 }
 
+fn warning(offer: &Takeover) -> Option<String> {
+    let agent = &offer.agent;
+    match offer.still_open {
+        Some(false) => None,
+        Some(true) => {
+            Some(format!("{agent} still has it open. Close it there first, or both change the same files"))
+        }
+        None => Some(format!(
+            "{agent} may still have it open, there is no telling. Close it there first, or both change the same files"
+        )),
+    }
+}
+
+/// The card for somebody who reads line by line, with what can be answered.
+pub fn in_words(offer: &Takeover, now: u64) -> Vec<String> {
+    let (rows, _) = rows(offer, 0, true, now, 100_000);
+    let mut lines: Vec<String> = rows
+        .iter()
+        .take(rows.len() - choices(offer).len())
+        .map(|row| row.text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.push(format!(
+        "Type yes to go on with {}, show to read what would be sent, no to start fresh, or something else to do.",
+        model_name(offer)
+    ));
+    lines
+}
+
+/// Everything that would be sent, to be read page by page.
+#[derive(Debug)]
+pub struct Shown {
+    text: TakeoverText,
+    top: usize,
+    /// Broken into rows for this width.
+    rows: (usize, Vec<Line>),
+}
+
+impl Shown {
+    pub fn new(text: TakeoverText) -> Self {
+        Self { text, top: 0, rows: (0, Vec::new()) }
+    }
+
+    /// Moves by so many rows. Drawing stops it at the end.
+    pub fn scroll(&mut self, rows: isize) {
+        self.top = self.top.saturating_add_signed(rows);
+    }
+
+    pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if self.rows.0 != width {
+            let mut out = Vec::new();
+            for line in text::exact(&self.text.text).split('\n') {
+                wrap(&Line::new(line, TEXT), width, &Line::default(), &Line::default(), &mut out);
+            }
+            self.rows = (width, out);
+        }
+        let about = format!(
+            "What would be sent to {}, for {}: {} tokens. Nothing has been sent",
+            self.text.host,
+            self.text.model,
+            format::count(self.text.tokens)
+        );
+        let room = height.saturating_sub(4).max(1);
+        self.top = self.top.min(self.rows.1.len().saturating_sub(room));
+        let last = (self.top + room).min(self.rows.1.len());
+        let mut out =
+            vec![Line::new(&text::shorten(&text::exact(&about), width), TEXT.bold()), Line::default()];
+        out.extend_from_slice(&self.rows.1[self.top..last]);
+        out.push(Line::default());
+        let place = format!("{} to {} of {} lines", self.top + 1, last, self.rows.1.len());
+        out.push(Line::new(
+            &text::shorten(&format!("{place}   ↑↓ page up, page down   esc goes back"), width),
+            SOFT,
+        ));
+        out
+    }
+}
+
+fn model_name(offer: &Takeover) -> String {
+    text::exact(offer.model.rsplit('/').next().unwrap_or(&offer.model)).into_owned()
+}
+
 fn choices(offer: &Takeover) -> Vec<Choice> {
-    let model = offer.model.rsplit('/').next().unwrap_or(&offer.model);
-    let price = offer.cost.map(|cost| format!(" for {}", format::about(cost.usd))).unwrap_or_default();
     vec![
-        Choice::new(format!("Go on with {}{price}", text::exact(model)), "enter"),
+        Choice::new(format!("Go on with {}", model_name(offer)), "enter"),
         Choice::new("See what would be sent", "v"),
         Choice::new("Start fresh", "esc"),
     ]
