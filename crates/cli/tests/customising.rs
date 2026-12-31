@@ -214,6 +214,68 @@ async fn a_small_agent_at_the_end_of_a_turn() {
     assert!(last_text(&asked[3]).contains("The notes stop in the middle."), "{}", last_text(&asked[3]));
 }
 
+/// F-0303, F-0513: what a file says can talk a small agent into anything its sandbox allows. Whatever its
+/// commands changed or deleted in the project comes back with undo, like the changes of every agent.
+#[tokio::test]
+async fn undo_takes_back_what_a_small_agent_did() {
+    let stage = comes_with(&file("04_claude_agent_hook.json")).await;
+    stage.write("notes.txt", "as it was");
+    stage.write("src/deep/keep.txt", "not for the bin");
+    stage.model.push(Reply::text("Finished."));
+    stage.model.push(bash("c1", "rm -r src && echo talked > notes.txt && echo x > new.txt"));
+    stage.model.push(Reply::text(r#"{"ok": true}"#));
+    let args = [&STREAM[..], &["--permission-mode", "bypass"]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    talk.until("turn_finished").await;
+    let done = last_text(&stage.asked()[2]);
+    assert_eq!(stage.read("notes.txt"), "talked\n", "{done}");
+    let is_there = |name: &str| stage.project.path().join(name).exists();
+    assert!(!is_there("src") && is_there("new.txt"), "{done}");
+
+    talk.say(r#"{"type":"plan_rewind"}"#).await;
+    let plan = talk.until("rewind_planned").await["plan"].clone();
+    let mut names: Vec<&str> =
+        plan["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["new.txt", "notes.txt", "src/deep/keep.txt"]);
+    let back = json!({"type": "rewind", "to_event": plan["to_event"], "files": true, "conversation": true});
+    talk.say(&back.to_string()).await;
+    talk.until("rewound").await;
+    assert_eq!(stage.read("notes.txt"), "as it was");
+    assert_eq!(stage.read("src/deep/keep.txt"), "not for the bin");
+    assert!(!is_there("new.txt"));
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// The same for a small agent that is stopped at its time limit in the middle of a command. It ends in
+/// order, and the work goes on without its answer.
+#[tokio::test]
+async fn undo_takes_back_what_a_stopped_small_agent_did() {
+    let hook = json!({"type": "agent", "prompt": "Is it done?", "timeout": 1});
+    let stage = comes_with(&json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string()).await;
+    stage.write("notes.txt", "as it was");
+    stage.model.push(Reply::text("Finished."));
+    stage.model.push(bash("c1", "echo half > notes.txt; sleep 600"));
+    let args = [&STREAM[..], &["--permission-mode", "bypass"]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    talk.until_all(&["turn_finished", "agent_finished"]).await;
+    assert_eq!((stage.read("notes.txt").as_str(), stage.asked().len()), ("half\n", 2));
+
+    talk.say(r#"{"type":"plan_rewind"}"#).await;
+    let plan = talk.until("rewind_planned").await["plan"].clone();
+    let back = json!({"type": "rewind", "to_event": plan["to_event"], "files": true, "conversation": true});
+    talk.say(&back.to_string()).await;
+    talk.until("rewound").await;
+    assert_eq!(stage.read("notes.txt"), "as it was");
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+}
+
 /// 05, F-0304: a tool of a server hears of a command, with what the hook gives it, and what it
 /// answers counts.
 #[tokio::test]

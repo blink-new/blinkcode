@@ -195,6 +195,19 @@ impl Talk {
         while self.lines.next_line().await.unwrap().is_some() {}
     }
 
+    /// Reads until each of these came, in any order and from any agent.
+    pub async fn until_all(&mut self, kinds: &[&str]) {
+        let mut missing = kinds.to_vec();
+        let read = async {
+            while !missing.is_empty() {
+                let line = self.lines.next_line().await.unwrap();
+                let event: Value = serde_json::from_str(&line.expect("the program goes on")).unwrap();
+                missing.retain(|kind| event["type"] != *kind);
+            }
+        };
+        tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("{kinds:?} did not all come"));
+    }
+
     /// Reads until the main agent has an event of this kind.
     pub async fn until(&mut self, kind: &str) -> Value {
         let read = async {

@@ -110,6 +110,7 @@ impl AgentHost {
             without_instructions: true,
             ..AgentDefinition::default()
         };
+        let stop = CancellationToken::new();
         let (id, work) = self.start_order(Order {
             kind,
             prompt: self.shared.masker.mask(&with_input(prompt, input)).into_owned(),
@@ -121,16 +122,25 @@ impl AgentHost {
             heard: None,
             // Whoever waits for it may hold the last place.
             counted: false,
-            stop: CancellationToken::new(),
+            stop: stop.clone(),
         })?;
-        let crew = &self.shared.crew;
-        if let Some(host) = crew.host_of(&id) {
+        if let Some(host) = self.shared.crew.host_of(&id) {
             host.is_judge.store(true, Ordering::Relaxed);
         }
-        // Dropping the work ends the agent in order.
-        let done = tokio::time::timeout(time, work).await.map_err(|_| too_slow(time))?;
-        // Nobody goes on with it, and one for each call would add up.
-        crew.forget(&id);
+        let shared = Arc::clone(&self.shared);
+        // A task of its own, so that one that is stopped still ends in order: its command is gone,
+        // undo knows what that changed, and the screen hears that the agent is done.
+        let work = tokio::spawn(async move {
+            let done = work.await;
+            // Nobody goes on with it, and one for each call would add up.
+            shared.crew.forget(&id);
+            done
+        });
+        let _stop = stop.drop_guard();
+        let done = match tokio::time::timeout(time, work).await {
+            Ok(done) => done.map_err(|_| "it ended with an error inside Blink Code".to_owned())?,
+            Err(_) => return Err(too_slow(time)),
+        };
         match done.outcome {
             TurnOutcome::Done => read_verdict(&done.words),
             _ if done.by_person => Err("you stopped it".into()),
