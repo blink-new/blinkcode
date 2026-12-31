@@ -8,7 +8,7 @@ expression: "screen(\"undo\", 80, 32)"
 
           longer mentions them.
 
-      ?   Unchecked   Nothing was run to check this                    4.6s
+                                                                        4.6s
 
       ?   40 files go back, 1 stays yours, 1 can't
           Back to before “Clean up the project, there is too much old stuf…”

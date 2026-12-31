@@ -513,7 +513,12 @@ mod tests {
     #[test]
     fn a_receipt_survives_the_session_file() {
         let receipt = Receipt {
-            checks: vec![Check { command: "make test".into(), exit_code: 0, summary: None }],
+            checks: vec![Check {
+                command: "make test".into(),
+                exit_code: 0,
+                summary: None,
+                duration_ms: None,
+            }],
             unproved: vec!["the Windows build".into()],
             ..Receipt::default()
         };

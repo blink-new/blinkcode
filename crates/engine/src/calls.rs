@@ -232,7 +232,7 @@ impl AgentHost {
         {
             lock(&self.touched).ended(&self.shared.masker.mask(command), *code);
         }
-        self.note_evidence(&access, &outcome, began, watch).await;
+        self.note_evidence(&access, &outcome, (began, took), watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         lock(&self.touched).wrote(&written, !result.is_error);
         let after = self.after_call(&ready, &result, took, &cancel).await;
@@ -287,7 +287,7 @@ impl AgentHost {
         &self,
         access: &Access,
         outcome: &Result<ToolOutput, ToolError>,
-        began: u64,
+        (began, took): (u64, Duration),
         watch: Option<Box<dyn Watch>>,
     ) {
         // What an agent does in a copy proves nothing about the project.
@@ -309,7 +309,7 @@ impl AgentHost {
                     Ok(ToolOutput { exit_code: Some(code), .. })
                         if *code != 0 && self.mode() == PermissionMode::Plan => {}
                     Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
-                        evidence.ran(command, *code, &text_in(content), began, changed > 0);
+                        evidence.ran(command, *code, &text_in(content), began, changed > 0, took);
                     }
                     _ if changed > 0 => evidence.changed(),
                     _ => {}

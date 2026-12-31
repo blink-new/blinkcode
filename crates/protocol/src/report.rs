@@ -294,6 +294,8 @@ pub struct Check {
     /// Such as `12 passed`, read from its output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// What the fresh reviewer said.

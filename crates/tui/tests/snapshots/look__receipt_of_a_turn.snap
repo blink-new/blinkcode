@@ -24,8 +24,8 @@ expression: "screen(\"receipt\", 80, 34)"
 
           No wait is longer than self.longest.
 
-      ✓   5 passed    cargo test retry                               1m 12s
-          Passed      cargo clippy --all-targets
+      ✓   5 passed    cargo test retry                                 8.4s
+          Passed      cargo clippy --all-targets                       3.1s
           Review      Found one missed case, a date in the past. Fixed, with
                       a test.
           Unchecked   Dates with a time zone other than GMT

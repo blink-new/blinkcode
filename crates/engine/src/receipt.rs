@@ -5,6 +5,7 @@ use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
     sync::Mutex,
+    time::Duration,
 };
 
 use blinkcode_protocol::{
@@ -13,7 +14,7 @@ use blinkcode_protocol::{
 };
 
 use crate::{
-    checks::{Found, Kind, checks_in, claims, summary},
+    checks::{Found, Kind, checks_in, claims, is_missing, is_script, runs_again, summary},
     lock,
     meter::Reading,
 };
@@ -36,8 +37,6 @@ struct State {
     checks: Vec<Checked>,
     /// How many ran in the whole session, whatever became of them.
     checks_so_far: u64,
-    /// The last check that a change made worthless, and when it began.
-    outdated: Option<(String, u64)>,
     /// How files and checks stood whenever somebody looked, each as one number.
     stood: HashSet<u64>,
     /// At the last look they stood as never before.
@@ -53,6 +52,7 @@ struct Checked {
     /// The end of what it printed.
     said: String,
     began: u64,
+    took: Duration,
 }
 
 impl Checked {
@@ -114,15 +114,20 @@ impl Evidence {
         state.now += 1;
         state.last_change = state.now;
         let last = state.last_change;
-        if let Some(check) = state.checks.iter().rfind(|check| check.is_proof()) {
-            state.outdated = Some((short(&check.command), check.began));
-        }
         state.checks.retain(|check| check.began > last);
     }
 
     /// A command that began at `began` came to its end.
-    pub fn ran(&self, command: &str, exit_code: i32, output: &str, began: u64, changed_files: bool) {
-        let found = checks_in(command);
+    pub fn ran(
+        &self,
+        command: &str,
+        exit_code: i32,
+        output: &str,
+        began: u64,
+        changed_files: bool,
+        took: Duration,
+    ) {
+        let mut found = checks_in(command);
         if found.is_empty() {
             if changed_files {
                 self.changed();
@@ -135,16 +140,25 @@ impl Evidence {
         if began <= state.last_change {
             return;
         }
-        state.checks.retain(|check| check.command != command);
         let summary = found.iter().any(|found| found.kind == Kind::Tests).then(|| summary(output)).flatten();
-        state.checks.push(Checked {
-            command: command.into(),
-            exit_code,
-            found,
-            summary,
-            said: end_of(output),
-            began,
+        let summary = if exit_code != 0 && is_missing(command, output) { Some(None) } else { summary };
+        if is_script(command) {
+            let counts = summary.iter().flatten().next();
+            let is_told = counts.is_some_and(|counts| exit_code != 0 || !counts.contains("failed"));
+            found.iter_mut().for_each(|found| found.shown &= is_told);
+        }
+        let check =
+            Checked { command: command.into(), exit_code, found, summary, said: end_of(output), began, took };
+        let has_passed = exit_code == 0 && check.is_proof();
+        state.checks.retain(|old| {
+            let has_counts = matches!(old.summary, Some(Some(_)));
+            old.command != command
+                && !(has_passed
+                    && old.exit_code != 0
+                    && old.began < began
+                    && runs_again(command, &old.command, has_counts))
         });
+        state.checks.push(check);
     }
 
     /// What ran after the last change and what it said, for somebody who judges the work.
@@ -229,25 +243,15 @@ impl Evidence {
         reading: Reading,
     ) -> Receipt {
         let claims = self.unproved(answer).into_iter();
-        let mut unproved: Vec<String> =
-            claims.map(|(claim, _)| claim.trim_end_matches(['.', '!', '。']).to_owned()).collect();
+        let unproved = claims.map(|(claim, _)| claim.trim_end_matches(['.', '!', '。']).to_owned()).collect();
         let state = lock(&self.0);
-        // A change nobody looked at is no smaller a thing than a claim nobody can prove.
-        let is_checked = state.checks.iter().any(Checked::is_proof);
-        if unproved.is_empty() && state.last_change > from.now && !is_checked {
-            unproved.push(match &state.outdated {
-                Some((command, began)) if *began > from.now => {
-                    format!("`{command}` ran before the last change, and nothing after it")
-                }
-                _ => "Nothing was run to check the changes".into(),
-            });
-        }
         let ours = state.checks.iter().filter(|check| check.began > from.now && check.is_proof());
         let mut checks: Vec<Check> = ours
             .map(|check| Check {
                 command: check.command.clone(),
                 exit_code: check.exit_code,
                 summary: check.summary.clone().flatten(),
+                duration_ms: Some(check.took.as_millis() as u64),
             })
             .collect();
         checks.drain(..checks.len().saturating_sub(MOST_CHECKS));
@@ -322,6 +326,8 @@ impl Reading {
 mod tests {
     use super::*;
 
+    const TOOK: Duration = Duration::from_millis(300);
+
     fn proof(evidence: &Evidence, answer: &str) -> Vec<String> {
         evidence.unproved(answer).into_iter().map(|(_, why)| why).collect()
     }
@@ -331,8 +337,9 @@ mod tests {
         let evidence = Evidence::default();
         let says = "All tests pass.";
         assert_eq!(proof(&evidence, says), ["no command in this session showed that."]);
-        let run =
-            |command: &str, code, output: &str| evidence.ran(command, code, output, evidence.now(), false);
+        let run = |command: &str, code, output: &str| {
+            evidence.ran(command, code, output, evidence.now(), false, TOOK)
+        };
         run("cargo test", 0, "test result: ok. 3 passed; 0 failed");
         assert!(proof(&evidence, says).is_empty());
         assert!(proof(&evidence, "It compiles cleanly.").is_empty(), "tests had to be compiled");
@@ -354,12 +361,41 @@ mod tests {
         let evidence = Evidence::default();
         let began = evidence.now();
         evidence.changed();
-        evidence.ran("cargo test", 0, "", began, false);
+        evidence.ran("cargo test", 0, "", began, false, TOOK);
         assert_eq!(proof(&evidence, "Tests pass.").len(), 1);
-        evidence.ran("cargo test", 0, "", evidence.now(), true);
+        evidence.ran("cargo test", 0, "", evidence.now(), true, TOOK);
         assert!(proof(&evidence, "Tests pass.").is_empty(), "its own files don't count");
-        evidence.ran("sed -i s/a/b/ x", 0, "", evidence.now(), true);
+        evidence.ran("sed -i s/a/b/ x", 0, "", evidence.now(), true, TOOK);
         assert_eq!(proof(&evidence, "Tests pass.").len(), 1);
+    }
+
+    /// What failed only because of how it was started says nothing once the same tests passed.
+    #[test]
+    fn a_failure_goes_when_the_same_tests_pass_in_another_way() {
+        let evidence = Evidence::default();
+        let start = evidence.mark(0, Reading::default());
+        let run = |command: &str, code, output: &str| {
+            evidence.ran(command, code, output, evidence.now(), false, TOOK)
+        };
+        let shown = || {
+            let receipt = evidence.receipt(start, "", FileCount::default(), None, Reading::default());
+            let words = |check: Check| format!("{} {:?}", check.exit_code, check.summary);
+            receipt.checks.into_iter().map(words).collect::<Vec<_>>()
+        };
+        run("python3 -m doctest a/more.py", 1, "ImportError: attempted relative import\n[exit code 1]");
+        assert_eq!(shown(), ["1 None"]);
+        let script = "python3 -c \"import doctest, a.more as m; print(doctest.testmod(m))\"";
+        run(script, 0, "TestResults(failed=1, attempted=585)");
+        assert_eq!(shown(), ["1 None"], "its exit code hides what failed");
+        run(script, 0, "TestResults(failed=0, attempted=585)");
+        assert_eq!(shown(), ["0 Some(\"585 passed\")"]);
+        run("pytest tests/test_b.py", 1, "==== 1 failed, 2 passed in 0.1s ====");
+        run("pytest tests/test_c.py", 0, "==== 2 passed in 0.1s ====");
+        assert_eq!(shown().len(), 3, "other tests take nothing back");
+        run("PYTHONPATH=. pytest tests/test_b.py", 0, "==== 3 passed in 0.1s ====");
+        assert!(shown().iter().all(|check| check.starts_with('0')));
+        run("python3 -m pytest", 1, "/usr/bin/python3: No module named pytest");
+        assert_eq!(shown().len(), 3, "what isn't there checks nothing");
     }
 
     #[test]
@@ -373,11 +409,11 @@ mod tests {
             Receipt { cost: Some(Cost { usd: 0.0, reported: true }), ..Receipt::default() }
         );
         evidence.changed();
-        assert_eq!(receipt("Done.").unproved, ["Nothing was run to check the changes"]);
+        assert_eq!(receipt("Done."), receipt("Hello."), "nobody claimed anything");
         assert_eq!(receipt("Done. All tests pass.").unproved, ["All tests pass"]);
-        evidence.ran("pytest -k nothing", 0, "no tests ran in 0.01s", evidence.now(), false);
+        evidence.ran("pytest -k nothing", 0, "no tests ran in 0.01s", evidence.now(), false, TOOK);
         assert!(receipt("Done.").checks.is_empty());
-        evidence.ran("npm test", 1, "Tests: 1 failed, 4 passed, 5 total", evidence.now(), false);
+        evidence.ran("npm test", 1, "Tests: 1 failed, 4 passed, 5 total", evidence.now(), false, TOOK);
         let made = receipt("One test still fails.");
         assert_eq!((made.checks.len(), made.unproved.len()), (1, 0));
         assert_eq!(made.checks[0].summary.as_deref(), Some("4 passed, 1 failed"));
