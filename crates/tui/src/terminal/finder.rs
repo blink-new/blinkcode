@@ -10,7 +10,10 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, changes::Since, commands::Choice, fuzzy, servers::ServerOrder, trust::Trusted};
+use crate::{
+    app::RESULTS, changes::Since, commands::Choice, fuzzy, own_theme::ThemeFile, servers::ServerOrder,
+    trust::Trusted,
+};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -28,6 +31,21 @@ pub trait Host: Send + Sync {
 
     /// Earlier sessions with these words in them, the last used first. Its value names a session.
     fn sessions(&self, _query: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
+    /// Show these parts in the line under the prompt, from now on.
+    fn save_line(&self, _parts: &[String]) -> Result<(), String> {
+        Err("There are no settings here".into())
+    }
+
+    /// What to tell the model, so that it writes a line like this.
+    fn write_line(&self, _wish: &str) -> Result<String, String> {
+        Err("There are no settings here".into())
+    }
+
+    /// The themes that lie in files, the person's before those of the project.
+    fn themes(&self) -> Vec<ThemeFile> {
         Vec::new()
     }
 

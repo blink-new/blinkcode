@@ -28,6 +28,7 @@ mod markdown;
 mod menu;
 mod meter;
 mod own;
+mod own_theme;
 #[allow(dead_code, reason = "the view for providers is its first user")]
 mod pick;
 pub mod picture;
@@ -55,8 +56,10 @@ mod words;
 pub use app::{App, Effect, Look, Options, Sight};
 pub use changes::Since;
 pub use commands::{Choice, CustomCommand};
+pub use format::{count, dollars, elapsed};
 pub use history::{Earlier, count as count_prompts, forget as forget_prompts};
 pub use input::{Code, Input, Key, Mouse, MouseKind};
+pub use own_theme::ThemeFile;
 pub use plain::run_plain;
 pub use screen::{Abilities, Screen};
 pub use servers::{Server, ServerOrder, ServerState, ServerTool};

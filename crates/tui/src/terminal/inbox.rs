@@ -18,6 +18,7 @@ use crate::{
     changes::Since,
     commands::{Choice, CustomCommand},
     history::Earlier,
+    own_theme::ThemeFile,
     servers::Server,
     trust::{HeldBack, Trusted},
 };
@@ -41,6 +42,9 @@ pub enum Message {
         files: Vec<String>,
         is_first: bool,
     },
+    Themes(Vec<ThemeFile>),
+    /// For the model, from the person.
+    Words(String),
     Sessions {
         asked: u64,
         sessions: Vec<Choice>,

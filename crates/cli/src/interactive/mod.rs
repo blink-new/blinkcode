@@ -18,7 +18,7 @@ mod trust;
 
 use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
 
-use blinkcode_config::{Config, Paths};
+use blinkcode_config::Paths;
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_tui::{App, CustomCommand, Ended, HeldBack, Inbox, Look, Options, Setup, end_by, run_plain};
@@ -27,7 +27,7 @@ use effort::RealEffort;
 use folder::Folder;
 use servers::Desk;
 use tempfile::TempDir;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use trust::Waiting;
 
 use crate::{
@@ -160,9 +160,10 @@ struct Started {
     held: HeldBack,
     commands: Vec<CustomCommand>,
     effort: RealEffort,
-    /// What the person's own status line is told, and the settings that name its command.
+    /// What the person's own status line is told.
     facts: own_line::Facts,
-    config: Config,
+    /// Rings when the settings were written from the screen.
+    saved: Arc<Notify>,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -192,7 +193,8 @@ async fn start(args: RunArgs, waiting: Waiting, inbox: Inbox) -> Result<Started,
     before.extend(notes.into_iter().map(notice));
     let root = config.project().root.clone();
     let desk = handles.servers.map(|servers| Desk::open(servers, root, inbox));
-    let held = waiting.hold(config.clone(), held, start, desk);
+    let saved = Arc::new(Notify::new());
+    let held = waiting.hold(config, held, start, desk, Arc::clone(&saved));
     let commands = commands::of(skills);
     let held_by = handles.held_by;
     Ok(Started {
@@ -205,7 +207,7 @@ async fn start(args: RunArgs, waiting: Waiting, inbox: Inbox) -> Result<Started,
         commands,
         effort,
         facts,
-        config,
+        saved,
         _scratch: scratch,
     })
 }
@@ -298,7 +300,7 @@ async fn relay(
         commands: own,
         mut effort,
         mut facts,
-        config,
+        saved,
         _scratch,
     } = match start.await {
         Ok(started) => started,
@@ -324,7 +326,7 @@ async fn relay(
         });
     }
     let (tell, told) = watch::channel(facts.clone());
-    tokio::spawn(own_line::keep(config, told, inbox.clone()));
+    tokio::spawn(own_line::keep(Arc::clone(&live), saved, told, inbox.clone()));
     let mut is_leaving = false;
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     loop {

@@ -9,7 +9,7 @@ use std::{
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, ServerOrder, Since, Trusted};
+use blinkcode_tui::{Choice, Host, ServerOrder, Since, ThemeFile, Trusted};
 use ignore::WalkBuilder;
 
 use super::{changes, look, trust::Waiting};
@@ -122,6 +122,20 @@ impl Host for Folder {
 
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
+    }
+
+    fn save_line(&self, parts: &[String]) -> Result<(), String> {
+        look::save_line(&self.path, parts)?;
+        self.waiting.saved();
+        Ok(())
+    }
+
+    fn write_line(&self, wish: &str) -> Result<String, String> {
+        look::line_prompt(&self.path, wish)
+    }
+
+    fn themes(&self) -> Vec<ThemeFile> {
+        look::load(&self.path).map(|config| look::themes(&config)).unwrap_or_default()
     }
 
     fn save(&self, key: &str, value: &str) -> Result<(), String> {

@@ -387,6 +387,24 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::SaveLine(parts) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            if let Err(why) = host.save_line(&parts) {
+                                inbox.system(Message::Said(format!("Not kept: {why}")));
+                            }
+                        });
+                    }
+                    Effect::WriteLine(wish) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(host.write_line(&wish).map_or_else(Message::Said, Message::Words));
+                        });
+                    }
+                    Effect::FindThemes => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Themes(host.themes())));
+                    }
                     Effect::ShowPicture(small) => {
                         self.has_pictures = true;
                         self.codes.extend(small.codes());
@@ -493,6 +511,14 @@ impl Window<'_> {
                 }
                 Message::Sessions { asked, sessions } => {
                     app.found_sessions(asked, sessions);
+                    self.is_dirty = true;
+                }
+                Message::Themes(files) => {
+                    app.set_themes(&files);
+                    self.is_dirty = true;
+                }
+                Message::Words(words) => {
+                    app.send_words(words);
                     self.is_dirty = true;
                 }
                 Message::Paths { asked, paths } => {
@@ -690,7 +716,7 @@ impl Window<'_> {
 
     fn mix_colors(&mut self) {
         let ground = self.ground.0.zip(self.ground.1).map(|(text, paper)| Ground { text, paper });
-        let theme = Theme::wanted(self.wish, self.depth, ground);
+        let theme = Theme::wanted(&self.wish, self.depth, ground);
         if theme != self.theme {
             self.theme = theme;
             self.screen.forget();

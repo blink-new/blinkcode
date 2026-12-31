@@ -1,21 +1,22 @@
 //! The line of the person's own under the prompt: their command gets what is known about the
 //! session as JSON on standard input, and what it prints is shown with its colors and links.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::{Config, Program, Start};
 use blinkcode_protocol::{Event, EventBody, PermissionMode};
-use blinkcode_tui::Inbox;
+use blinkcode_tui::{self as tui, Inbox};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
-    sync::watch,
+    sync::{Notify, watch},
     time::{Instant, sleep, sleep_until, timeout},
 };
 
 use super::folder;
+use crate::session::Live;
 
 /// Changes that come close together are one.
 const SETTLED: Duration = Duration::from_millis(300);
@@ -97,6 +98,29 @@ impl Facts {
         true
     }
 
+    /// The ready parts, in the order of the settings. A name nobody knows is left out.
+    fn parts(&self, names: &[String]) -> String {
+        let part = |name: &String| {
+            let used = |of: u64| if self.window == 0 { 0 } else { of * 100 / self.window };
+            Some(match name.as_str() {
+                "folder" => self.folder.rsplit(['/', '\\']).next()?.to_owned(),
+                "branch" => folder::branch(Path::new(&self.folder))?,
+                "model" => self.model.rsplit('/').next()?.to_owned(),
+                "effort" => format!("effort {}", self.effort.as_ref()?),
+                "mode" => serde_json::to_value(self.mode).ok()?.as_str()?.to_owned(),
+                "context" => format!("{}% full", used(self.context)),
+                "left" => format!("{}% left", 100 - used(self.context).min(100)),
+                "cost" => tui::dollars(self.dollars),
+                "tokens" => format!("{} read, {} written", tui::count(self.input), tui::count(self.output)),
+                "time" => tui::elapsed(self.worked_ms),
+                "turns" => format!("{} {}", self.turns, if self.turns == 1 { "turn" } else { "turns" }),
+                "session" => self.session_id.clone(),
+                _ => return None,
+            })
+        };
+        names.iter().filter_map(part).collect::<Vec<_>>().join("   ")
+    }
+
     fn to_json(&self) -> Value {
         // Zero would say that it was free.
         let dollars = Some(self.dollars).filter(|usd| *usd > 0.0 || !self.has_unknown);
@@ -131,30 +155,38 @@ impl Facts {
     }
 }
 
-/// Runs the command of the settings whenever the facts change, and as often as the settings
-/// say, until the session is over.
-pub async fn keep(config: Config, mut facts: watch::Receiver<Facts>, inbox: Inbox) {
-    let Some(line) = config.settings().status_line.clone().filter(|line| !line.command.trim().is_empty())
-    else {
-        return;
-    };
-    let every = line.refresh_seconds.filter(|seconds| *seconds > 0).map(Duration::from_secs);
+/// Shows what the settings want whenever the facts change, when `saved` rings, and as often as the
+/// settings say, until the session is over.
+pub async fn keep(live: Arc<Live>, saved: Arc<Notify>, mut facts: watch::Receiver<Facts>, inbox: Inbox) {
     let mut has_failed = false;
+    let mut was_shown = false;
     loop {
+        let config = live.now();
+        let line = config.settings().status_line.clone().unwrap_or_default();
+        let every = line.refresh_seconds.filter(|seconds| *seconds > 0).map(Duration::from_secs);
         let now = facts.borrow_and_update().clone();
-        match run(&config, &line.command, &now).await {
-            Ok(text) => {
+        let text = if !line.command.trim().is_empty() {
+            Some(run(&config, &line.command, &now).await)
+        } else if line.parts.is_empty() {
+            was_shown.then(|| Ok(String::new()))
+        } else {
+            Some(Ok(now.parts(&line.parts)))
+        };
+        was_shown = !line.command.trim().is_empty() || !line.parts.is_empty();
+        match text {
+            None => {}
+            Some(Ok(text)) => {
                 let margin = " ".repeat(line.padding.unwrap_or(0).min(40) as usize);
                 let text: Vec<_> = text.trim_end().lines().map(|row| format!("{margin}{row}")).collect();
                 inbox.status_line(text.join("\n"));
                 has_failed = false;
             }
             // Once is enough: it would come again after every answer.
-            Err(why) if !has_failed => {
+            Some(Err(why)) if !has_failed => {
                 has_failed = true;
                 inbox.say(format!("Your status line didn't run: {why}"));
             }
-            Err(_) => {}
+            Some(Err(_)) => {}
         }
         let next = every.map(|every| Instant::now() + every);
         tokio::select! {
@@ -164,6 +196,7 @@ pub async fn keep(config: Config, mut facts: watch::Receiver<Facts>, inbox: Inbo
                 }
                 sleep(SETTLED).await;
             }
+            () = saved.notified() => {}
             () = async { sleep_until(next.unwrap_or_else(Instant::now)).await }, if next.is_some() => {}
         }
     }

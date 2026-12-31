@@ -601,10 +601,16 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Switch(session));
             }
-            Asked::Theme(name) => {
-                self.look.theme.clone_from(&name);
-                self.effects.push(Effect::Save { key: "screen.theme", value: name });
-            }
+            Asked::Line(words) if words.is_empty() => self.type_command("/statusline "),
+            Asked::Line(words) => self.change_line(words),
+            Asked::Theme(name) => match self.theme_named(&name) {
+                Ok(_) => {
+                    self.say_what_is_unreadable(&name);
+                    self.look.theme.clone_from(&name);
+                    self.effects.push(Effect::Save { key: "screen.theme", value: name });
+                }
+                Err(why) => self.say(&why),
+            },
             Asked::Changes(Since::Turn(turn)) => match self.transcript.changes_of_turn(turn) {
                 Some(files) => self.show_files(&Since::Turn(turn), files),
                 None => self.say("There is no such turn in this session"),
@@ -764,6 +770,9 @@ impl App {
                 return;
             }
             self.menu = Some(Menu::new(kind, from));
+            if self.is_choosing_theme() {
+                self.effects.push(Effect::FindThemes);
+            }
         }
         self.search(before[from..].to_owned());
     }
@@ -799,6 +808,21 @@ impl App {
             let row = |server: &Server| Item::new(&server.name, server.summary());
             return self.servers.iter().map(row).collect();
         }
+        if is("statusline", name) {
+            let shown = |part: &str| self.look.line_parts.iter().any(|shown| shown == part);
+            let row = |(part, what): &(&str, &str)| {
+                Item::new(*part, format!("{} {what}", if shown(part) { "✓" } else { " " }))
+            };
+            return commands::LINE_PARTS.iter().map(row).collect();
+        }
+        if is("theme", name) {
+            let builtin = commands::choices(name).iter().map(|(name, detail)| item(name, detail));
+            let own = self.themes.iter().map(|(file, read)| match read {
+                Ok(_) => item(&file.name, &file.place),
+                Err(why) => item(&file.name, why),
+            });
+            return builtin.chain(own).collect();
+        }
         if is("model", name) {
             return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
         }
@@ -823,6 +847,49 @@ impl App {
             Asked::Engine(Command::SetPermissionMode { mode }) => mode == self.mode,
             Asked::Theme(name) => name == self.look.theme || (name == "auto" && self.look.theme.is_empty()),
             _ => false,
+        }
+    }
+
+    /// A part comes and goes with the same words, and the list stays open for the next one. Other words
+    /// are what somebody wants to have written.
+    fn change_line(&mut self, words: String) {
+        if !commands::LINE_PARTS.iter().any(|(part, _)| *part == words) {
+            return self.effects.push(Effect::WriteLine(words));
+        }
+        let parts = &mut self.look.line_parts;
+        match parts.iter().position(|part| *part == words) {
+            Some(at) => drop(parts.remove(at)),
+            None => parts.push(words),
+        }
+        self.effects.push(Effect::SaveLine(self.look.line_parts.clone()));
+        self.type_command("/statusline ");
+    }
+
+    /// Words of the program for the model, on behalf of the person.
+    pub fn send_words(&mut self, words: String) {
+        self.send_parts(vec![Part::Text { text: words }]);
+    }
+
+    /// Some words of a theme from a file can't be read. They are shown stronger, and that is said.
+    fn say_what_is_unreadable(&mut self, name: &str) {
+        let Some((_, Ok(theme))) = self.themes.iter().find(|(file, _)| file.name == name) else { return };
+        let faint = [&theme.dark, &theme.light].into_iter().flat_map(|side| side.unreadable(None));
+        let mut parts: Vec<String> = faint.map(|(what, found)| format!("{what} ({found:.1} : 1)")).collect();
+        parts.sort();
+        parts.dedup();
+        if !parts.is_empty() {
+            let said = format!(
+                "In the theme {name} some words can't be read on their background: {}. They are shown stronger",
+                parts.join(", ")
+            );
+            self.transcript.note(&said, WARN);
+        }
+    }
+
+    /// What the list holds has changed while it is open.
+    pub(super) fn list_again(&mut self) {
+        if let Some(query) = self.menu.as_ref().map(|menu| menu.query.clone()) {
+            self.search(query);
         }
     }
 
@@ -916,7 +983,7 @@ impl App {
                 is_mcp
                     || matches!(
                         builtin.name,
-                        "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys"
+                        "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys" | "statusline"
                     ),
             )
         });
