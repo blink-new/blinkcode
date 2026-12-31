@@ -201,6 +201,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - `Grep` and `Glob` leave out what a rule refuses, wherever it is, and `Grep` leaves out files with keys unless the call names them.
 - A rule that is added or taken out in an editor counts at the next call. So does a place in `sandbox.readOnly` or `sandbox.unreadable`.
 - `sandbox.readOnly` keeps a place as it is, and `sandbox.unreadable` keeps it from being read. No command in the sandbox gets through, whatever it says, and no formatter. A command that names such a place is refused with the reason. `Edit` and `Write` ask before they change a read-only place, and `bypass` doesn't let them. Outside the sandbox nothing keeps such a place, so while there is one, only a person says yes to a command there that does more than read, in `bypass` too.
+- `sandbox.readable` opens a single place where keys and logins are kept, such as `~/.aws/config`: for commands in the sandbox and for `Read` and `Grep` alike, and never for writing. `sandbox.network.unixSockets` lets commands talk to a program outside. Both open something, so they count only in your own settings and the company's, never in a file of a project. What `sandbox.unreadable` or a rule closes stays closed, and so does our own folder.
 
 **What each mode does with a command**, after refusals, questions and permissions:
 

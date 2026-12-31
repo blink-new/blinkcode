@@ -991,13 +991,84 @@ async fn a_yes_takes_no_variable_of_the_project_outside() {
 async fn a_setting_without_effect_is_named() {
     let stage = Stage::apart().await;
     stage.model.push(Reply::text("Done."));
-    let set = r#"{"sandbox": {"readable": ["~/.aws"], "network": {"allowedDomains": ["a.example"]}}}"#;
+    let set = r#"{"sandbox": {"network": {"allowedDomains": ["a.example"]}}}"#;
     let ended = stage.run(&["-p", "go", "--settings", set]).await;
-    assert!(
-        ended.stderr.contains("no effect in this version: sandbox.readable, sandbox.network"),
-        "{}",
-        ended.stderr
+    assert!(ended.stderr.contains("sandbox.network has no effect in this version"), "{}", ended.stderr);
+}
+
+/// F-0471. Single places are opened, for reading and for writing, and closed. A file of the project opens none.
+#[tokio::test]
+async fn single_places_are_opened_and_closed_for_commands() {
+    let stage = Stage::apart().await;
+    at_home(&stage, ".aws/config", "region\n");
+    at_home(&stage, ".aws/credentials", "key\n");
+    at_home(&stage, "opened/old", "old\n");
+    stage.write("closed.txt", "closed\n");
+    stage.write("peek.py", "import os; print(open(os.path.expanduser('~/.aws/credentials')).read())\n");
+    let own = json!({
+        "sandbox": {"readable": ["~/.aws/config"], "writable": ["~/opened"], "unreadable": ["closed.txt"]},
+    });
+    at_home(&stage, "blinkcode/settings.json", &own.to_string());
+    let of_project = json!({"sandbox": {"readable": ["~/.aws/credentials"]}});
+    stage.write(".blinkcode/settings.json", &of_project.to_string());
+    let aws = |name: &str| stage.home.path().join(".aws").join(name);
+    let calls = [
+        run("cat ~/.aws/config"),
+        // Our rules can't read such a script, so only the walls can hold this.
+        run("python3 peek.py"),
+        run("cat closed.txt"),
+        run("echo new > ~/opened/new && cat ~/opened/new"),
+        run("echo new > other && cat other"),
+        // The tools that read files open the same, and no more. Nothing opens it for writing.
+        ("Read", json!({"file_path": aws("config")})),
+        ("Grep", json!({"pattern": "region", "path": aws("config"), "output_mode": "content"})),
+        ("Read", json!({"file_path": aws("credentials")})),
+        ("Write", json!({"file_path": aws("config"), "content": "changed"})),
+        run("echo changed > ~/.aws/config"),
+    ];
+    plan(&stage, &calls);
+    let ended = stage.run(&[GO, &["--trust"]].concat()).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let got = results(&stage);
+    assert_eq!(
+        (got[0].as_str(), got[3].as_str(), got[4].as_str()),
+        ("region\n", "new\n", "new\n"),
+        "{got:#?}"
     );
+    assert!(
+        got[1].contains("[exit code 1]") && !got[1].contains("key\n") && !got[2].contains("closed\n"),
+        "{got:#?}"
+    );
+    assert!(got[5].contains("region") && got[6].contains("region") && !got[7].contains("key\n"), "{got:#?}");
+    assert!(got[7].contains("`sandbox.readable` doesn't open it"), "{}", got[7]);
+    assert_eq!(std::fs::read_to_string(aws("config")).unwrap(), "region\n", "{got:#?}");
+    let told = "sandbox.readable counts only in your own settings";
+    assert!(ended.stderr.contains(told), "{}", ended.stderr);
+}
+
+/// F-0474, the part about sockets: a program outside answers a command that may talk to it, and no other.
+#[tokio::test]
+async fn a_named_socket_of_a_program_outside_is_reached() {
+    let stage = Stage::apart().await;
+    // Short, because the name of a socket has room for 104 bytes.
+    let folder = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+    let at = folder.path().join("s");
+    let listener = std::os::unix::net::UnixListener::bind(&at).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = std::io::Write::write_all(&mut { stream }, b"hello from outside");
+        }
+    });
+    let ask = format!(
+        "python3 -c 'import socket; s = socket.socket(socket.AF_UNIX); s.connect(\"{}\"); print(s.recv(99))'",
+        at.display()
+    );
+    let got = call(&stage, &[run(&ask)]).await;
+    assert!(!got[0].contains("hello"), "{}", got[0]);
+    let own = json!({"sandbox": {"network": {"unixSockets": [at.display().to_string()]}}});
+    at_home(&stage, "blinkcode/settings.json", &own.to_string());
+    let got = call(&stage, &[run(&ask)]).await;
+    assert!(got[0].contains("hello from outside"), "{}", got[0]);
 }
 
 /// The program in a terminal, with the home and the project of the stage.
