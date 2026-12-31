@@ -314,20 +314,6 @@ impl WaitsFor {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_question_in_a_list_steers_no_terminal() {
-        let question =
-            serde_json::json!({"question": "Which\none?\u{1b}]52;c;eA==\u{7}", "header": "x", "options": []});
-        let questions = vec![serde_json::from_value(question).unwrap()];
-        let waits_for = WaitsFor::Questions { request_id: "q".into(), questions };
-        assert_eq!(waits_for.in_short(), "Which one?]52;c;eA==");
-    }
-}
-
 fn waits_for(body: &EventBody) -> Option<WaitsFor> {
     match body {
         EventBody::PermissionRequested { request_id, call, access, reason, destructive, .. } => {
@@ -378,5 +364,19 @@ fn line_of(body: &EventBody) -> String {
             questions.first().map(|question| meta::one_line(&question.question)).unwrap_or_default()
         }
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_in_a_list_steers_no_terminal() {
+        let question =
+            serde_json::json!({"question": "Which\none?\u{1b}]52;c;eA==\u{7}", "header": "x", "options": []});
+        let questions = vec![serde_json::from_value(question).unwrap()];
+        let waits_for = WaitsFor::Questions { request_id: "q".into(), questions };
+        assert_eq!(waits_for.in_short(), "Which one?]52;c;eA==");
     }
 }

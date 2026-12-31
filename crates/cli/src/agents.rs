@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use blinkcode_store::{ExportOptions, LiveSession, SessionState, Store, WaitsFor};
+use blinkcode_store::{ExportOptions, LiveSession, SessionState, Store};
 use serde_json::{Value, json};
 
 use crate::{
