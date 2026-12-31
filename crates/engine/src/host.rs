@@ -672,6 +672,6 @@ impl SessionHost for AgentHost {
     }
 
     async fn sent_to_background(&self, call_id: &str) {
-        self.shared.switches.sent_behind(call_id).await;
+        self.shared.switches.sent_behind(self.id.as_deref(), call_id).await;
     }
 }

@@ -174,10 +174,10 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
-    /// A provider refuses every request with the results of these calls in it, so they are not
-    /// sent any more.
+    /// A provider refuses every request with the results in this message, so they are not sent any
+    /// more. It is named by the number of its event, because ids of calls can come twice.
     Withheld {
-        call_ids: Vec<String>,
+        message: u64,
     },
     /// The shell of the main agent is in this folder now. The next command begins there, one of
     /// the person too.

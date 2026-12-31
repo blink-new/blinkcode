@@ -443,8 +443,8 @@ impl AgentHost {
             biased;
             report = &mut work => report,
             () = turn.cancelled() => { tie.cancel(); work.await }
-            () = switches.stopped(call) => { tie.cancel(); work.await }
-            () = self.shared.crew.sent_behind(&id, switches.sent_behind(call)) => {
+            () = switches.stopped(self.id.as_deref(), call) => { tie.cancel(); work.await }
+            () = self.shared.crew.sent_behind(&id, switches.sent_behind(self.id.as_deref(), call)) => {
                 self.leave_behind(&id, &request.description, work);
                 return Ok(ToolOutput::text(format!(
                     "Agent {id} is not done. The person sent it to the background, where it goes on. You are told \

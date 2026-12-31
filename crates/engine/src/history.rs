@@ -37,7 +37,8 @@ struct Entry {
 /// Results that were taken out, and what stood there.
 #[derive(Debug)]
 pub(crate) struct Withheld {
-    pub calls: Vec<String>,
+    /// The number of the event of the message. One of an earlier program has none.
+    pub number: Option<u64>,
     at: usize,
     was: Arc<Message>,
 }
@@ -251,16 +252,9 @@ impl History {
         let at = self.entries.iter().rposition(|entry| entry.message.role != Role::User)?;
         let entry = self.entries.get_mut(at).filter(|entry| entry.message.role == Role::Tool)?;
         let was = Arc::clone(&entry.message);
-        let calls: Vec<String> = was
-            .parts
-            .iter()
-            .filter_map(
-                |part| if let Part::ToolResult(result) = part { Some(result.call_id.clone()) } else { None },
-            )
-            .collect();
-        Arc::make_mut(&mut entry.message).withhold(&calls);
+        Arc::make_mut(&mut entry.message).withhold();
         entry.tokens = estimate_message(&entry.message);
-        Some(Withheld { calls, at, was })
+        Some(Withheld { number: entry.number, at, was })
     }
 
     /// They were not what the provider refused.
@@ -271,11 +265,15 @@ impl History {
         }
     }
 
-    /// The names of the tools behind these calls, each once.
-    pub fn tools_of(&self, calls: &[String]) -> Vec<String> {
-        let made = self.entries.iter().rev().flat_map(|entry| entry.message.tool_calls());
-        let names: BTreeSet<&str> =
-            made.filter(|call| calls.contains(&call.id)).map(|call| call.name.as_str()).collect();
+    /// The names of the tools whose results these are, each once.
+    pub fn tools_of(&self, withheld: &Withheld) -> Vec<String> {
+        // The calls stand in the message before.
+        let calls = withheld.at.checked_sub(1).and_then(|before| self.entries.get(before));
+        let names: BTreeSet<&str> = calls
+            .iter()
+            .flat_map(|entry| entry.message.tool_calls())
+            .map(|call| call.name.as_str())
+            .collect();
         names.into_iter().map(str::to_owned).collect()
     }
 
