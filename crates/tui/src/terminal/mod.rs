@@ -455,7 +455,7 @@ impl Window<'_> {
                 Message::Resized => self.is_dirty = true,
                 Message::Continued => {
                     self.screen.forget();
-                    self.refresh();
+                    self.take_back(app);
                 }
                 Message::Suspend => self.suspend(app)?,
                 Message::Signal(signal) => return Ok(Some(Ended::Signal(signal))),
@@ -567,7 +567,7 @@ impl Window<'_> {
                     if let Input::Focus(is_front) = input {
                         self.host.in_front(is_front);
                     }
-                    if input == Input::Focus(true) {
+                    if input == Input::Focus(true) && app.is_away() {
                         // While we were in the back the theme may have changed, or another
                         // terminal been attached.
                         self.refresh();
@@ -678,6 +678,15 @@ impl Window<'_> {
         }
     }
 
+    /// Another program had the terminal, and may have switched the focus reports off as well.
+    fn take_back(&mut self, app: &mut App) {
+        app.forget_focus();
+        if self.kind.is_modern() {
+            self.codes.extend_from_slice(modes::FOCUS_REPORTS);
+        }
+        self.refresh();
+    }
+
     fn read_shortcuts(&self) {
         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
         thread::spawn(move || inbox.system(Message::Shortcuts(host.shortcuts(), None)));
@@ -717,7 +726,7 @@ impl Window<'_> {
         self.asked.clear();
         self.screen.forget();
         self.is_dirty = true;
-        self.refresh();
+        self.take_back(app);
         app.edited(result);
         Ok(())
     }
@@ -758,7 +767,7 @@ impl Window<'_> {
             self.asked.clear();
             self.screen.forget();
             self.is_dirty = true;
-            self.refresh();
+            self.take_back(app);
         } else {
             app.say("Nothing could wake it up again from here, so it goes on");
         }

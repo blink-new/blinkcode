@@ -393,7 +393,7 @@ mod told_of_focus {
         terminal.press(Key::Enter).unwrap();
         assert_eq!(played.commands(1)[0]["request_id"], "p1");
         terminal.wait_for("npm ci").unwrap();
-        terminal.wait_until("the second question to take answers", |screen| screen.contains("enter")).unwrap();
+        terminal.wait_for("enter").unwrap();
         terminal.type_text("1").unwrap();
         assert_ne!(played.commands(2)[1]["request_id"], "p1");
     }

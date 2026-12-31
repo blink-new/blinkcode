@@ -30,10 +30,12 @@ impl App {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),
             Input::Mouse(mouse) => self.mouse(mouse),
+            // Told again, it is no news, and nobody did anything.
+            Input::Focus(is_front) if self.is_in_front == Some(is_front) => {}
             Input::Focus(is_front) => {
                 self.questions.key_pressed(self.now);
                 self.focused_at = is_front.then_some(self.now);
-                self.is_away = !is_front;
+                self.is_in_front = Some(is_front);
             }
             Input::PasteKey => self.effects.push(Effect::TakeClipboard),
         }

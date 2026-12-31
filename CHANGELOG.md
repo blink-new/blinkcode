@@ -13,6 +13,7 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ### Fixed
 
+- In Ghostty, and in tmux with `focus-events on`, a question before a command took no answer: Enter did nothing, and `1` went into the prompt. The program and the terminal told each other about the focus without end, also while nothing happened.
 - With `--plain`, pasted lines are one prompt. Before, each line was one, and a line with `/exit` or `yes` in it had an effect.
 - An effort that is chosen right after the first start is shown.
 

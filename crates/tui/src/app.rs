@@ -206,8 +206,8 @@ pub struct App {
     /// The mode that was asked for last, until the engine says which one holds.
     wanted_mode: Option<PermissionMode>,
     focused_at: Option<u64>,
-    /// The window is in the back, as far as the terminal says.
-    is_away: bool,
+    /// The window is in front, or in the back. `None` until the terminal says so.
+    is_in_front: Option<bool>,
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
@@ -405,7 +405,7 @@ impl App {
             escaping_until: 0,
             wanted_mode: None,
             focused_at: None,
-            is_away: false,
+            is_in_front: None,
             places: Places::default(),
             reading: None,
             tokens_this_turn: 0,
@@ -740,9 +740,19 @@ impl App {
         }
     }
 
+    /// The window is in the back, as far as the terminal says.
+    pub fn is_away(&self) -> bool {
+        self.is_in_front == Some(false)
+    }
+
+    /// Nobody told us where the person went while another program had the terminal.
+    pub fn forget_focus(&mut self) {
+        self.is_in_front = None;
+    }
+
     /// Only for somebody who looks elsewhere, and once for each thing.
     fn notify(&mut self, text: String) {
-        if self.is_away {
+        if self.is_away() {
             self.effects.push(Effect::Notify(text));
         }
     }
