@@ -35,6 +35,12 @@ impl Meter {
         Self { budget, ..Self::default() }
     }
 
+    /// Nothing was used yet, and the conversation is as full as it is.
+    pub fn begin_anew(&mut self) {
+        let Self { context, window, budget, .. } = *self;
+        *self = Self { context, window, budget, ..Self::default() };
+    }
+
     pub fn add(&mut self, agent: Option<&str>, model: &str, usage: Usage, cost: Option<Cost>) {
         let known = self.parts.iter_mut().find(|(who, what, ..)| who.as_deref() == agent && what == model);
         match known {

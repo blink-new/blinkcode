@@ -29,6 +29,7 @@ pub fn events(session_id: &str) -> Vec<Event> {
     }
     bring_outputs_back(&reader, &mut records);
     let mut out: Vec<Event> = records.into_iter().filter_map(to_event).collect();
+    say_where_the_copy_ends(&mut out, reader.copied());
     // The page of `/context` was asked for then. Now it would lie over the conversation.
     let is_past = |body: &EventBody| {
         matches!(body, EventBody::Context { .. }) || plan_credits::is_old_explanation(body)
@@ -80,6 +81,18 @@ fn say_what_is_missing(record: &mut Record) {
             display.remove("left_out");
         }
     }
+}
+
+/// The screen counts what a session used. In a copy that begins after the last event of the other one.
+fn say_where_the_copy_ends(events: &mut Vec<Event>, last: u64) {
+    let end = events.partition_point(|event| event.seq <= last);
+    let start = events[..end].iter().find(|event| matches!(event.body, EventBody::SessionStarted { .. }));
+    let Some(mut start) = start.cloned() else { return };
+    if let EventBody::SessionStarted { session_id, forked_from, .. } = &mut start.body {
+        *forked_from = Some(session_id.clone());
+    }
+    (start.seq, start.at) = (last, events[end - 1].at);
+    events.insert(end, start);
 }
 
 /// The program ended while something waited for the person. Nobody listens to an answer now.
