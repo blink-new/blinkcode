@@ -151,6 +151,9 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
         out::error("Canceled. Nothing changed.");
         return Ok(Exit::Failed);
     };
+    if !from_pipe {
+        out::note(&format!("Asking {} whether this key works …", endpoint.title()));
+    }
     let models = match models_with(&endpoint, &key).await {
         Ok(models) => models,
         Err(problem) if problem.is_refused => {

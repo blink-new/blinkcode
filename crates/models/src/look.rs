@@ -548,6 +548,8 @@ impl Visitor<'_> {
             let error = body.get("error").unwrap_or(body);
             error.as_str().or_else(|| error.get("message")?.as_str())
         });
+        // Google answers a wrong key with 400.
+        let is_about_the_key = words.is_some_and(|words| words.to_lowercase().contains("api key"));
         let words = words.map(|words| self.masker.mask(words).chars().take(200).collect::<String>());
         let says = words.map(|words| format!(": {words}")).unwrap_or_default();
         match heard.status.as_u16() {
@@ -555,6 +557,9 @@ impl Visitor<'_> {
                 Some(Trouble::new(Kind::NeedsKey, format!("The server requires a key{says}")))
             }
             401 => Some(Trouble::new(Kind::WrongKey, format!("The server rejected this key{says}"))),
+            400 if is_about_the_key && self.asked.key.is_some() => {
+                Some(Trouble::new(Kind::WrongKey, format!("The server rejected this key{says}")))
+            }
             402 | 403 => Some(Trouble::new(Kind::NotAllowed, format!("This key doesn't allow that{says}"))),
             407 => Some(Trouble::new(Kind::InBetween, "The proxy requires a username and password")),
             429 | 500..=599 => Some(Trouble::new(

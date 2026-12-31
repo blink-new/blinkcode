@@ -25,6 +25,10 @@ pub async fn find(config: &Config, environment: &Environment) -> Option<Result<O
         // A Blink model has a slash before any colon.
         let (provider, _) = model.split_once(':').filter(|(provider, _)| !provider.contains('/'))?;
         let endpoint = other_provider(config, provider)?;
+        // Whom a company forbids gets nothing, not even the question whether the key works.
+        if let Err(refused) = config.policy().provider(provider) {
+            return Some(Err(refused.into()));
+        }
         let found = provider_key::of(config, environment, &endpoint).await;
         return Some(found.map(|found| Other { endpoint, model: Some(model.clone()), found }));
     }

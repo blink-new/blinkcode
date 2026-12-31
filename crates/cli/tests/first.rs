@@ -180,6 +180,12 @@ async fn a_key_is_checked_when_it_is_saved_and_answers_at_the_next_start() {
     assert!(!kept.exists(), "and it is not saved");
 
     other.route("/v1/models", list);
+    let before = other.requests().len();
+    let blinks = alone(&stage, &login, Some(NEW)).await;
+    assert_eq!(blinks.code, Some(3), "{}{}", blinks.stdout, blinks.stderr);
+    assert!(blinks.stderr.contains("That's a Blink key. Blink Code never sends it to OpenRouter."));
+    assert_eq!((other.requests().len(), kept.exists()), (before, false), "nobody has got it");
+
     let saved = alone(&stage, &login, Some("sk-or-v1-mine")).await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     assert!(saved.stdout.contains("New sessions use openrouter:z-ai/glm-5.4."), "{}", saved.stdout);

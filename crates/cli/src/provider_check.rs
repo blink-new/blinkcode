@@ -1,5 +1,6 @@
 //! Asks a provider whether a key works, which costs nothing, and which model to begin with.
 
+use blinkcode_account::ProviderKeyError;
 use blinkcode_models::{
     Endpoint,
     look::{Asked, Kind, look_at},
@@ -36,6 +37,11 @@ pub struct Problem {
 /// The models that can work, as the provider lists them. None where it doesn't say.
 pub async fn models_with(endpoint: &Endpoint, key: &Secret) -> Result<Vec<String>, Problem> {
     let title = endpoint.title();
+    // It opens the whole account at Blink, and goes nowhere else.
+    if key.expose().trim().starts_with("blnk_") {
+        let words = ProviderKeyError::BlinkKey(title.to_owned()).to_string();
+        return Err(Problem { words, is_refused: true });
+    }
     let unknown = |words: String| Problem { words, is_refused: false };
     let base_url = endpoint
         .base_url
