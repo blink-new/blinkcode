@@ -63,6 +63,9 @@ const SAME_CUTS: usize = 3;
 /// After two lost answers of at least this price the person decides.
 const DEAR_USD: f64 = 1.0;
 
+/// "In zero seconds" is taken at its word this often in a row. Whoever goes on saying it is only busy.
+const AT_ONCE: u32 = 3;
+
 /// Without a network we look for one at least this often.
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
 
@@ -70,6 +73,10 @@ const LOOK_AGAIN: Duration = Duration::from_secs(10);
 #[derive(Debug, Default)]
 pub(crate) struct Failures {
     pub count: u32,
+    /// How often in a row the provider said "at once".
+    at_once: u32,
+    /// How often we waited, which is what our own waits grow by.
+    waits: u32,
     /// When it failed first.
     since: Option<Instant>,
     cuts: Vec<Duration>,
@@ -127,6 +134,11 @@ impl Failures {
         }
         self.since.get_or_insert_with(Instant::now);
         self.count += 1;
+        self.at_once = if error.retry_after() == Some(Duration::ZERO) { self.at_once + 1 } else { 0 };
+        if (1..=AT_ONCE).contains(&self.at_once) {
+            return Next::Wait(Duration::ZERO);
+        }
+        self.waits += 1;
         Next::Wait(self.wait(policy, error.retry_after()))
     }
 
@@ -155,7 +167,7 @@ impl Failures {
     /// the same moment.
     fn wait(&self, policy: &RetryPolicy, asked: Option<Duration>) -> Duration {
         let doubled =
-            policy.first_wait.saturating_mul(1 << (self.count - 1).min(20)).min(policy.longest_wait);
+            policy.first_wait.saturating_mul(1 << (self.waits - 1).min(20)).min(policy.longest_wait);
         match asked {
             None => doubled / 2 + doubled.mul_f64(random()),
             Some(asked) => {
@@ -246,6 +258,20 @@ mod tests {
         failures.since = Instant::now().checked_sub(RetryPolicy::default().at_least);
         let end = failures.next(&RetryPolicy::default(), &busy(None), None, 0.0);
         assert_eq!(end, Next::GiveUp(Some("It was sent 12 times.".into())));
+    }
+
+    /// A provider that says "at once" is taken at its word, but not for ever.
+    #[test]
+    fn at_once_is_at_once_three_times() {
+        let mut failures = Failures::default();
+        let mut wait = |asked: u64| wait_after(&mut failures, Some(Duration::from_secs(asked)));
+        let first: Vec<Duration> = (0..5).map(|_| wait(0)).collect();
+        assert_eq!(first[..3], [Duration::ZERO; 3]);
+        // Our own waits begin where they always do.
+        assert!((250..=1_750).contains(&first[3].as_millis()), "{first:?}");
+        assert!((500..=2_000).contains(&first[4].as_millis()), "{first:?}");
+        assert!(wait(5) >= Duration::from_secs(5));
+        assert_eq!(wait(0), Duration::ZERO, "it said something else in between");
     }
 
     /// MODEL-240: "busy, wait one second", again and again. The waits grow all the same, and nobody
