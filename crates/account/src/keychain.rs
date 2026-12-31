@@ -85,40 +85,61 @@ impl Keychain for SystemKeychain {
     }
 
     fn write(&self, account: &str, secret: &Secret) -> Result<(), String> {
+        #[cfg(windows)]
+        let _alone = alone();
         long_secret::write(self, account, secret.expose(), MOST)
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
+        #[cfg(windows)]
+        let _alone = alone();
         long_secret::remove(self, account)
     }
 }
 
-/// How long a value that was written may take until it is there.
-const SETTLES: Duration = Duration::from_secs(3);
+/// How long to look for a value that was written, and how often to write it. The keychain of Windows
+/// says yes to a write and loses it when another program writes its own at that moment: 5 of 1,800 in
+/// a trial, three of them for good.
+const SETTLES: Duration = Duration::from_millis(500);
+const TRIES: usize = 6;
 
-/// Whether `secret` is there after it was written. Some keychains cut a long value without a word, and
-/// that of Windows may show what was there before for a moment. A cut one is taken away again. Anything
-/// else is not ours to delete.
-pub(crate) fn is_kept<E>(
+/// Writes `secret` until it is there. False when it never was. Some keychains cut a long value without a
+/// word; that one is taken away again. Anything else is not ours to delete.
+pub(crate) fn keep<E>(
     secret: &Secret,
+    write: impl Fn() -> Result<(), E>,
     read: impl Fn() -> Result<Option<Secret>, E>,
     delete: impl FnOnce() -> Result<(), E>,
 ) -> Result<bool, E> {
-    let start = Instant::now();
-    loop {
-        let there = read();
-        let words = there.as_ref().ok().and_then(Option::as_ref).map_or("", Secret::expose);
-        if words == secret.expose() {
-            return Ok(true);
+    let mut last = Ok(false);
+    for _ in 0..TRIES {
+        write()?;
+        let start = Instant::now();
+        while start.elapsed() < SETTLES {
+            let there = read();
+            let words = there.as_ref().ok().and_then(Option::as_ref).map_or("", Secret::expose);
+            if words == secret.expose() {
+                return Ok(true);
+            }
+            if !words.is_empty() && secret.expose().starts_with(words) {
+                return delete().map(|()| false);
+            }
+            last = there.map(|_| false);
+            std::thread::sleep(Duration::from_millis(10));
         }
-        if !words.is_empty() && secret.expose().starts_with(words) {
-            return delete().map(|()| false);
-        }
-        if start.elapsed() >= SETTLES {
-            return there.map(|_| false);
-        }
-        std::thread::sleep(Duration::from_millis(10));
     }
+    last
+}
+
+/// All of our programs change the keychain of Windows one after the other, whatever entry it is about.
+/// Let go when it is dropped. Without the file the write is tried all the same.
+#[cfg(windows)]
+fn alone() -> Option<std::fs::File> {
+    let of_person = std::env::var_os("LOCALAPPDATA").map(|folder| std::path::Path::new(&folder).join("Temp"));
+    let folder = of_person.unwrap_or_else(std::env::temp_dir);
+    let mut open = std::fs::OpenOptions::new();
+    let file = open.create(true).truncate(false).write(true).open(folder.join("blinkcode-keychain.lock"));
+    file.and_then(|file| file.lock().map(|()| file)).ok()
 }
 
 /// Some of these errors carry the secret itself, so only their kind is told.

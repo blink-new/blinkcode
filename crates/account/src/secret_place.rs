@@ -16,7 +16,7 @@ use blinkcode_protocol::Secret;
 
 use crate::{
     Keychain, SystemKeychain,
-    keychain::is_kept,
+    keychain::keep,
     profiles::{make_private_folder, save_private},
 };
 
@@ -183,13 +183,12 @@ impl SecretPlace {
             if let Err(error) = noted {
                 return Ok(Err(NotKept::File(error.to_string())));
             }
-            let there = || vault.read(&entry);
-            let done = vault.write(&entry, &value).and_then(|()| {
-                if is_kept(&value, there, || vault.delete(&entry))? {
-                    return Ok(());
-                }
-                Err(VaultError::Refused("it did not keep what was written".into()))
-            });
+            let write = || vault.write(&entry, &value);
+            let done = match keep(&value, write, || vault.read(&entry), || vault.delete(&entry)) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(VaultError::Refused("it did not keep what was written".into())),
+                Err(error) => Err(error),
+            };
             if done == Err(VaultError::Missing) {
                 fs::remove_file(&name).ok();
             }
@@ -311,10 +310,12 @@ mod tests {
         entries.flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
     }
 
-    /// Shows what was there before for a while, as the one of Windows does, or something else for ever.
+    /// Loses writes, and shows what was there before for a while, as the one of Windows does.
     #[derive(Default)]
     struct Slow {
         now: Memory,
+        /// So many writes are said to be done and lost.
+        loses: Mutex<usize>,
         before: Mutex<Option<String>>,
         shows_before: Mutex<usize>,
     }
@@ -330,6 +331,11 @@ mod tests {
         }
 
         fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError> {
+            let mut left = self.loses.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Ok(());
+            }
             self.now.write(account, secret)
         }
 
@@ -339,13 +345,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_value_that_is_not_there_yet_is_not_lost() {
+    async fn a_value_that_is_late_or_lost_is_kept_all_the_same() {
         let data = tempfile::tempdir().unwrap();
         let vault = Arc::new(Slow::default());
         let place = SecretPlace::new(Some(vault.clone()), data.path());
         for (before, value) in [(None, "first"), (Some("first"), "second")] {
             *vault.before.lock().unwrap() = before.map(str::to_owned);
             *vault.shows_before.lock().unwrap() = 5;
+            *vault.loses.lock().unwrap() = 2;
             place.save_in_keychain("a", &Secret::new(value)).await.unwrap();
             assert_eq!(place.read("a").await.unwrap().unwrap().expose(), value);
         }
