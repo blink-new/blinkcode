@@ -305,7 +305,8 @@ settings! {
 
     /// How shell commands run.
     pub struct Commands {
-        /// Milliseconds until a command is stopped, unless the model asks for another limit.
+        /// Milliseconds until a command moves to the background, where it goes on. The model can ask for
+        /// another limit.
         timeout_ms "timeoutMs": Option<u64> = Replace, Trusted;
         /// How many characters of output the model gets.
         max_output "maxOutput": Option<u64> = Replace, Anyone;
