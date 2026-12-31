@@ -62,6 +62,9 @@ impl Tool for Shell {
         input["command"].to_string()
     }
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        if input["refuses"] == true {
+            return Err(ToolError::Failed("not beside another one".into()));
+        }
         let secrets = context.session.take_secrets(&context.call_id);
         assert!(context.session.take_secrets(&context.call_id).is_empty(), "a second time there are none");
         let said: Vec<&str> = secrets.iter().map(|(_, value)| value.expose()).collect();
@@ -275,6 +278,18 @@ async fn giving_a_secret_for_a_command_is_the_yes_for_it() {
     assert_eq!(told[1], "ran with [hidden]");
     assert!(told[2].contains("There is no secret KEY"), "it counted once: {told:?}");
     scene.assert_nothing_shows();
+}
+
+/// A command that never started has used nothing up, so nobody has to type it again.
+#[tokio::test]
+async fn a_command_that_did_not_start_leaves_the_secret() {
+    let mut refused = runs("one");
+    refused.1["refuses"] = json!(true);
+    let mut scene =
+        scene(&[asks(json!({"command": "one"})), refused, runs("one"), runs("one")], None, |_| {});
+    assert_eq!(scene.play([Answer::Give(Keep::Command)]).await.len(), 1);
+    assert_eq!(scene.ran(), with(&["one"]));
+    assert!(scene.told()[3].contains("There is no secret KEY"), "{:?}", scene.told());
 }
 
 /// F-0691. No mode, no rule and no hook says yes in place of the person.

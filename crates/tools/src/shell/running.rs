@@ -22,6 +22,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    beside::{Beside, Place},
     clean::{Cleaner, Found},
     output::Output,
 };
@@ -119,6 +120,7 @@ pub struct Start {
     pub secrets: Vec<String>,
     /// Takes them out of all it prints, before anything is shown or saved.
     pub hidden: Vec<Masker>,
+    pub place: Place,
 }
 
 /// Keep fresh text for a reader small: what is older is in the file.
@@ -156,6 +158,7 @@ impl Running {
             log: start.log,
             limit: start.limit,
             keep_running: start.keep_running,
+            place: Some(start.place),
         };
         tokio::spawn(driver.drive(input_of));
         running
@@ -314,6 +317,8 @@ struct Driver {
     log: Option<File>,
     limit: Option<Duration>,
     keep_running: bool,
+    /// Among the commands that run.
+    place: Option<Place>,
 }
 
 impl Drop for Driver {
@@ -378,7 +383,7 @@ impl Driver {
             self.settle();
         }
         // Before anyone hears of the end: whoever does may ask for the port or the lock.
-        drop(self.command.take());
+        drop((self.command.take(), self.place.take()));
         let told = {
             let facts = lock(&self.running.facts);
             self.running.phase.send_replace(Phase::Ended(code));
@@ -651,6 +656,7 @@ pub struct Shells {
     next: OnceLock<AtomicU64>,
     stop: CancellationToken,
     pub keep_running: bool,
+    pub beside: Beside,
 }
 
 impl Drop for Shells {
@@ -663,7 +669,13 @@ impl Drop for Shells {
 
 impl Shells {
     pub fn new(keep_running: bool) -> Self {
-        Self { all: Mutex::default(), next: OnceLock::new(), stop: CancellationToken::new(), keep_running }
+        Self {
+            all: Mutex::default(),
+            next: OnceLock::new(),
+            stop: CancellationToken::new(),
+            keep_running,
+            beside: Beside::default(),
+        }
     }
 
     pub fn token(&self) -> CancellationToken {

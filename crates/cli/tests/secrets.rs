@@ -231,24 +231,61 @@ async fn no_list_of_programs_shows_it() {
     assert!(results(&stage)[0].contains("had it"), "{:?}", results(&stage));
 }
 
-/// A command in the background can't look into the one that has it. Outside of the sandbox the system
-/// lets every program of the person do that, which shows that the test looks at the right place.
+/// F-0692. A command in the sandbox can't look into the one that has it, because each has a list of
+/// processes of its own. The twin outside, which reads another command, shows that the test looks at the right
+/// place.
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn no_command_beside_it_can_look_into_it() {
-    for (reason, is_seen) in [(None, false), (Some("the test wants it"), true)] {
-        let stage = stage().await;
-        let look = "until [ -e started ]; do sleep 0.05; done; \
-                    (cat /proc/[0-9]*/environ; ps axwwE) 2>/dev/null | tr '\\0' '\\n' > seen; touch go";
-        let mut beside = json!({"command": look, "run_in_background": true});
+async fn no_command_in_the_sandbox_can_look_into_it() {
+    let look = "until [ -e started ]; do sleep 0.05; done; \
+                cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' > seen; touch go";
+    let wait = "touch started; until [ -e go ]; do sleep 0.05; done; true";
+    let beside = |reason: Option<&str>| {
+        let mut call = json!({"command": look, "run_in_background": true});
         if let Some(reason) = reason {
-            beside["unconfined_reason"] = json!(reason);
+            call["unconfined_reason"] = json!(reason);
         }
-        let wait = "touch started; until [ -e go ]; do sleep 0.05; done; echo \"${STRIPE_KEY:0:3}\"";
-        play(&stage, &[], &[("Bash", beside), with_secret(wait)]).await;
-        let seen = stage.read("seen");
-        assert!(!seen.is_empty());
-        assert_eq!(seen.contains(VALUE), is_seen, "with the reason {reason:?}");
-    }
+        ("Bash", call)
+    };
+    let stage = self::stage().await;
+    play(&stage, &[], &[beside(None), with_secret(wait)]).await;
+    assert!(stage.read("seen").contains("HOME=") && !stage.read("seen").contains(VALUE));
+
+    let stage = self::stage().await;
+    let twin = format!("MARK=of_the_twin bash -c '{wait}'");
+    let twin = ("Bash", json!({"command": twin, "unconfined_reason": "the test wants it"}));
+    play(&stage, &[], &[beside(Some("the test wants it")), twin]).await;
+    assert!(stage.read("seen").contains("MARK=of_the_twin"));
+}
+
+/// F-0692. Outside of the sandbox, and on macOS everywhere, one program can read the variables of
+/// another. So none runs beside one that has a secret, whichever comes first.
+#[tokio::test]
+async fn nobody_who_could_look_runs_beside_it() {
+    let stage = stage().await;
+    let reason = json!("the test wants it");
+    let outside = |command: &str| ("Bash", json!({"command": command, "unconfined_reason": reason}));
+    let mut server = outside("echo up; sleep 600");
+    server.1["run_in_background"] = json!(true);
+    let mut with_it = with_secret("echo up; sleep 600");
+    with_it.1["run_in_background"] = json!(true);
+    let stop = |id: &str| ("KillShell", json!({"shell_id": id}));
+    let calls = [
+        server,
+        with_secret("touch one"),
+        stop("shell_1"),
+        with_it,
+        outside("touch two"),
+        run("echo a command in the sandbox"),
+        stop("shell_3"),
+        outside("echo free again"),
+    ];
+    let (_, got) = play(&stage, &[], &calls).await;
+    assert!(got[1].contains("could read the secret") && got[1].contains("shell_1"), "{got:#?}");
+    assert!(got[4].contains("A command with a secret runs"), "{got:#?}");
+    assert_eq!(got[5].contains("a command in the sandbox"), cfg!(target_os = "linux"), "{got:#?}");
+    assert!(got[7].contains("free again"), "{got:#?}");
+    assert!(["one", "two"].iter().all(|file| !stage.project.path().join(file).exists()));
 }
 
 /// When we crash, the system must not write our memory to the disk.

@@ -1,5 +1,6 @@
 //! Commands: running them, keeping them going in the background, and telling the model.
 
+mod beside;
 mod clean;
 mod output;
 mod running;
@@ -238,6 +239,10 @@ impl Bash {
             lost.sort();
             lost.dedup();
         }
+        let has_secret = !args.secrets.is_empty();
+        let Some(place) = shells.beside.enter(has_secret, beside::can_look(is_confined)) else {
+            return Err(self.not_beside(has_secret));
+        };
         let secrets = context.session.take_secrets(&context.call_id);
         if let Some(name) = args.secrets.iter().find(|name| !secrets.iter().any(|(given, _)| given == *name))
         {
@@ -283,10 +288,28 @@ impl Bash {
             keep_running,
             secrets: names,
             hidden,
+            place,
         };
         let running = Running::start(command, start, shells.token());
         shells.keep(Arc::clone(&running));
         Ok(running)
+    }
+
+    /// Why a command can't run beside those that run already.
+    fn not_beside(&self, has_secret: bool) -> ToolError {
+        let shells = &self.shared.shells;
+        let running = list(shells);
+        ToolError::Failed(if has_secret {
+            format!(
+                "Another command runs that could read the secret from this one. Nothing was run. {running} Wait \
+                 until it has ended, or stop it with KillShell."
+            )
+        } else {
+            format!(
+                "A command with a secret runs, and this one could read it there. Nothing was run. {running} Wait \
+                 until it has ended, or stop it with KillShell. Two that need each other can be one command."
+            )
+        })
     }
 
     /// A new file only the person can read, in the folder of the outputs. When the command may not

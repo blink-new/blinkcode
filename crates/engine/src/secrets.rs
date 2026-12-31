@@ -116,6 +116,7 @@ impl Allowed {
     }
 }
 
+#[derive(Clone)]
 struct Held {
     value: Secret,
     keep: Keep,
@@ -140,7 +141,7 @@ pub(crate) struct Secrets {
     masker: Masker,
     held: Mutex<BTreeMap<String, Held>>,
     /// Allowed, and not yet taken by the tool. By the number of the call.
-    handed: Mutex<BTreeMap<String, Vec<(String, Secret)>>>,
+    handed: Mutex<BTreeMap<String, Vec<(String, Held)>>>,
     /// The person said no to these, and has said nothing since.
     declined: Mutex<BTreeSet<String>>,
     /// Without it the run can't go on, and nobody is there to give it.
@@ -323,20 +324,28 @@ impl Secrets {
             return;
         }
         let mut held = lock(&self.held);
-        let mut values = Vec::new();
+        let mut handed = Vec::new();
         for name in &want.names {
-            let Some(one) = held.get_mut(name) else { continue };
-            one.once = None;
-            values.push((name.clone(), one.value.clone()));
-            if one.keep == Keep::Command {
-                held.remove(name);
-            }
+            let one = match held.get(name) {
+                Some(one) if one.keep == Keep::Command => held.remove(name),
+                other => other.cloned(),
+            };
+            handed.extend(one.map(|one| (name.clone(), one)));
         }
-        lock(&self.handed).insert(call_id.to_owned(), values);
+        lock(&self.handed).insert(call_id.to_owned(), handed);
     }
 
     pub fn take(&self, call_id: &str) -> Vec<(String, Secret)> {
-        lock(&self.handed).remove(call_id).unwrap_or_default()
+        let handed = lock(&self.handed).remove(call_id).unwrap_or_default();
+        handed.into_iter().map(|(name, one)| (name, one.value)).collect()
+    }
+
+    /// The call is over. When its tool took nothing, no command ran, and the person doesn't have to
+    /// type it again.
+    pub fn give_back(&self, call_id: &str) {
+        for (name, one) in lock(&self.handed).remove(call_id).unwrap_or_default() {
+            lock(&self.held).entry(name).or_insert(one);
+        }
     }
 
     /// Asks the person, unless the secret is there.

@@ -216,8 +216,7 @@ impl AgentHost {
             self.shared.secrets.hand_over(&id, secrets);
         }
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
-        // What the tool left is nobody's.
-        drop(self.shared.secrets.take(&id));
+        self.shared.secrets.give_back(&id);
         let took = started.elapsed();
         self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
