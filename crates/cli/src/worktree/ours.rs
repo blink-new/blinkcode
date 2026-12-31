@@ -88,6 +88,17 @@ impl Ours {
         all
     }
 
+    /// Those whose removal was cut off after Git had forgotten them. Our note goes last, so it is
+    /// still there and names the branch.
+    fn unfinished(repository: &Repository) -> Vec<Self> {
+        let here = repository.common.join("worktrees");
+        let notes = fs::read_dir(&repository.ours.notes).into_iter().flatten().flatten();
+        let notes =
+            notes.filter_map(|file| serde_json::from_slice::<Note>(&fs::read(file.path()).ok()?).ok());
+        let ours = notes.filter(|note| note.entry.parent() == Some(&here) && !note.entry.exists());
+        ours.map(|note| Self { root: note.root.clone(), entry: note.entry.clone(), note }).collect()
+    }
+
     fn read(notes: &Path, entry: &Path) -> Option<Self> {
         let note: Note = serde_json::from_slice(&fs::read(place_of(notes, entry)).ok()?).ok()?;
         let root = root_in(entry)?;
@@ -235,6 +246,7 @@ impl Ours {
         if with_branch && repository.has_branch(&self.note.branch) {
             repository.git(&["branch", "-q", "-D", &self.note.branch])?;
         }
+        // Last of what we know, so that the next start can finish what a kill cuts off here.
         fs::remove_file(place_of(&repository.ours.notes, &self.entry)).ok();
         // Links are removed and never followed. What is left is swept up later.
         fs::remove_dir_all(&going).ok();
@@ -290,6 +302,21 @@ pub fn sweep(repository: &Repository) {
             // The next start tries again.
             ours.remove(repository, true).ok();
         }
+    }
+    for ours in Ours::unfinished(repository) {
+        let Some(_turn) = try_one_at_a_time(repository) else { return };
+        if ours.entry.exists() {
+            continue;
+        }
+        let branch = &ours.note.branch;
+        let has_nothing = ours.commits(repository).is_ok_and(|commits| commits == 0);
+        if has_nothing
+            && repository.has_branch(branch)
+            && repository.git(&["branch", "-q", "-D", branch]).is_err()
+        {
+            continue;
+        }
+        fs::remove_file(place_of(&repository.ours.notes, &ours.entry)).ok();
     }
 }
 

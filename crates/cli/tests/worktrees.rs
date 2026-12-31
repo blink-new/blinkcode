@@ -600,6 +600,9 @@ async fn what_killed_sessions_left_is_swept_up() {
     }
     fs::write(shop.trees().join("work/x"), "x").unwrap();
     fs::create_dir(shop.trees().join(".going-old-1")).unwrap();
+    // One was killed while it swept: Git has forgotten the worktree, and its branch is still there.
+    git(&shop.app, &["worktree", "remove", "--force", shop.trees().join("c").to_str().unwrap()]);
+    assert!(shop.has_branch("blinkcode/c"));
     let next = shop.command(&["-p", "go", "--worktree", "next"]);
     let swept = async || {
         let names = || {
