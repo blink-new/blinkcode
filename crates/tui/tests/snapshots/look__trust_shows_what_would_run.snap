@@ -3,13 +3,13 @@ source: crates/tui/tests/look.rs
 expression: of_any_version(&shown)
 ---
 
-    █■█■▛ Blink Code
-    █ ■ █
+      B   Blink Code
 
 
 
 
-          This project brings 2 things that would run
+
+      ?   This project brings 2 things that would run
           They are off. Everything else works meanwhile
 
           Hook        ./scripts/format.sh                    after each edit

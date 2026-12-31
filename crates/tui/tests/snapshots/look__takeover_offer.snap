@@ -3,8 +3,8 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"takeover\", 80, 24)"
 ---
 
-    █■█■▛ Blink Code    ~/code/orders  /  main
-    █ ■ █
+      B   Blink Code    ~/code/orders  /  main
+
 
       ?   Claude Code stopped here 6 minutes ago, at its usage limit
 

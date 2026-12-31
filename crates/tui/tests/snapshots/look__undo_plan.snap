@@ -3,14 +3,14 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"undo\", 80, 32)"
 ---
 
-    █■█■▛ orders  /  main     41 files changed  +6 −2.9k   /diff turn  /undo
-    █ ■ █ Clean up the project, there is too much old stuff in it.
+      B   orders  /  main     41 files changed  +6 −2.9k   /diff turn  /undo
+          Clean up the project, there is too much old stuff in it.
 
           longer mentions them.
 
       ?   Unchecked   Nothing was run to check this         4.6s  ·  $0.001
 
-          40 files go back, 1 stays yours, 1 can't
+      ?   40 files go back, 1 stays yours, 1 can't
           Back to before “Clean up the project, there is too much old stuf…”
 
           Restore     .env                           not in Git, was deleted

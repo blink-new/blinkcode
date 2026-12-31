@@ -3,8 +3,8 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"receipt\", 80, 34)"
 ---
 
-    █━█━▛ orders  /  main        2 files changed  +40 −2   /diff turn  /undo
-    █━━━█ The client ignores Retry-After when the server sends a date. Fix …
+      B   orders  /  main        2 files changed  +40 −2   /diff turn  /undo
+          The client ignores Retry-After when the server sends a date. Fix …
 
 
           header_secs only reads a number, so a date becomes no wait at all.

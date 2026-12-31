@@ -3,8 +3,8 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"plan\", 60, 24)"
 ---
 
-  █■█■▛ Blink Code    ~/code/orders  /  main
-  █ ■ █ Orders that time out are charged …  ↑ 1 more  pgup
+    B   Blink Code    ~/code/orders  /  main
+        Orders that time out are charged …  ↑ 1 more  pgup
 
         Search      idempotencyKey                 1 match
 
