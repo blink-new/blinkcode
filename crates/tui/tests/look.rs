@@ -139,15 +139,20 @@ fn the_context_is_a_page_with_what_can_be_done_first() {
         "parts":[{"kind":"instructions","name":"CLAUDE.md","tokens":12000},{"kind":"server","name":"a|b","tokens":9000}],
         "advice":["Your own set-up adds about 21000 tokens to every request: CLAUDE.md 12000, the MCP server a|b 9000."]}}"#;
     app.event(serde_json::from_str::<Event>(context).unwrap());
-    app.show_hooks(&[("Stop".into(), "say done, from ~/.claude/settings.json".into())]);
-    let mut screen = Screen::new(80, 40);
-    app.settle_for_picture(&mut screen);
-    let text = screen.text();
+    let page = |app: &mut App| {
+        let mut screen = Screen::new(80, 40);
+        app.settle_for_picture(&mut screen);
+        screen.text()
+    };
+    let text = page(&mut app);
     let at = |words: &str| text.find(words).unwrap_or_else(|| panic!("{words}: {text}"));
     assert!(at("21k of 100k tokens are in use (21%)") < at("Your own set-up adds"), "{text}");
     assert!(at("Your own set-up adds") < at("instructions CLAUDE.md"), "{text}");
-    assert!(at("tools of the MCP server a|b") < at("say done, from ~/.claude/settings.json"), "{text}");
-    assert!(!text.contains("What the model was told"), "{text}");
+    assert!(text.contains("tools of the MCP server a|b"), "{text}");
+    app.show_hooks(&[("Stop".into(), "say done, from ~/.claude/settings.json".into())]);
+    let text = page(&mut app);
+    assert!(text.contains("say done, from ~/.claude/settings.json"), "{text}");
+    assert!(!text.contains("What the model was told") && !text.contains("tokens are in use"), "{text}");
 }
 
 /// The receipt says `u undo`: the key does it, and a word that begins with u is only a word.
