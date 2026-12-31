@@ -604,10 +604,11 @@ async fn a_company_file_that_breaks_makes_the_session_careful() {
 }
 
 /// The walls of a session stand from its start. Whoever makes them stricter in the middle hears
-/// that it counts from the next one, and doesn't believe it holds already.
+/// that it counts from the next one, and doesn't believe it holds already. Places that are closed
+/// count at once, so nothing is said about them.
 #[tokio::test]
 async fn new_walls_count_from_the_next_session_and_that_is_said() {
-    let stage = Stage::new([Reply::text("One."), Reply::text("Two."), Reply::text("Three.")]).await;
+    let stage = Stage::new(["One.", "Two.", "Three.", "Four."].map(Reply::text)).await;
     let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
     let child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
     let mut child = child;
@@ -616,12 +617,18 @@ async fn new_walls_count_from_the_next_session_and_that_is_said() {
     talk.until("result").await;
     let file = stage.home.path().join("blinkcode/settings.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, r#"{"sandbox": {"allowUnconfined": false}}"#).unwrap();
-    for text in ["two", "three"] {
+    let closed = r#""readOnly": ["vendor"], "unreadable": ["secrets"]"#;
+    std::fs::write(&file, format!("{{\"sandbox\": {{{closed}}}}}")).unwrap();
+    talk.say(&said("two")).await;
+    talk.until("result").await;
+    let only_closed = stage.asked().len();
+    std::fs::write(&file, format!("{{\"sandbox\": {{{closed}, \"allowUnconfined\": false}}}}")).unwrap();
+    for text in ["three", "four"] {
         talk.say(&said(text)).await;
         talk.until("result").await;
     }
     talk.finish().await;
     let stderr = ended(child).await.stderr;
+    assert_eq!(only_closed, 2);
     assert_eq!(stderr.matches("count from the next session").count(), 1, "{stderr}");
 }

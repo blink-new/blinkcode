@@ -33,7 +33,11 @@ impl Live {
             Ok(Some(new)) => {
                 state.broken = None;
                 let old = std::mem::replace(&mut state.config, Arc::new(new));
-                if old.settings().sandbox != state.config.settings().sandbox {
+                let (mut before, now) = (old.settings().sandbox.clone(), &state.config.settings().sandbox);
+                // These two count at the next call, as rules do.
+                before.read_only.clone_from(&now.read_only);
+                before.unreadable.clone_from(&now.unreadable);
+                if before != *now {
                     state.news.push("The new settings of `sandbox` count from the next session.".into());
                 }
                 let known = |text: &String| said(&old).any(|old| old == *text);

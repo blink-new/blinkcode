@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
+use blinkcode_protocol::{Access, PermissionMode, RuleScope, Scripts};
 #[cfg(test)]
 use blinkcode_swarm::Claim;
 use blinkcode_swarm::{CopyFiles, Place as Copy};
@@ -63,7 +63,7 @@ impl Permissions for InCopy {
     }
 
     /// As they are in the copy, because those are the ones that run.
-    fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
+    fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Scripts, String> {
         self.rules.scripts(request)
     }
 

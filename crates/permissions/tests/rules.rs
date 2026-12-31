@@ -1043,3 +1043,16 @@ fn the_strictest_reason_says_who_may_answer() {
     let got = world.run(&world_open, AcceptEdits, "cp README.md .git/hooks/pre-commit");
     assert_eq!((got.action, got.answered_by), (Ask, AnsweredBy::Hook), "{}", got.reason);
 }
+
+/// Between the decision and the search a command puts a link in the place of the folder.
+#[test]
+fn a_search_leaves_out_private_places_when_its_folder_was_swapped() {
+    let world = World::new();
+    let engine = std::sync::Arc::new(world.engine(RuleSet::new(), true));
+    let key = world.home.join(".ssh/id_rsa");
+    assert!(engine.passes_over(&world.home, true)(&key) && engine.passes_over(&world.home, false)(&key));
+    let moved = world.out.join("home");
+    std::fs::rename(&world.home, &moved).unwrap();
+    std::os::unix::fs::symlink(&world.out, &world.home).unwrap();
+    assert!(engine.passes_over(&world.home, false)(&key), "judged by the name it was given");
+}

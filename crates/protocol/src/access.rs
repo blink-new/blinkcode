@@ -51,6 +51,15 @@ pub enum PermissionMode {
     Bypass,
 }
 
+/// The code that a command runs, as far as anybody can tell before it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scripts {
+    pub sums: Vec<ScriptSum>,
+    /// What these scripts start that nobody could follow, such as `npx`, each once. A yes says nothing
+    /// about it. What a program in another language loads isn't in here, because nobody looks for it.
+    pub unchecked: Vec<String>,
+}
+
 /// A file with code that a command runs, as it is now. A yes that lasts is for exactly that.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ScriptSum {
