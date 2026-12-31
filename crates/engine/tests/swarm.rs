@@ -617,7 +617,7 @@ async fn the_main_agent_knows_the_state_and_no_worker_pauses() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     };
-    tokio::time::timeout(support::HANGS, on_disk).await.expect("a lands");
+    tokio::time::timeout(Duration::from_secs(10), on_disk).await.expect("a lands");
     session.send(prompt_of("How is it going? The word is hunter2.")).await;
     session.idle().await;
     let main = world.requests_of("Working folder").pop().unwrap();
