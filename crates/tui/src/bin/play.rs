@@ -18,8 +18,8 @@ use std::{
 
 use blinkcode_protocol::{Command, Effort, Event};
 use blinkcode_tui::{
-    App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen,
-    ServerOrder, Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
+    App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Model, Options,
+    Price, Screen, ServerOrder, Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
