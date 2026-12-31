@@ -1973,6 +1973,40 @@ mod tests {
         }
     }
 
+    /// 80 columns are the usual window. There every command says whole what it does, by each of its names, and so
+    /// do the names of other programs, on the start page and in a conversation.
+    #[test]
+    fn what_a_command_does_is_never_cut_in_80_columns() {
+        for is_start in [true, false] {
+            let mut app = App::new(Options::default());
+            if !is_start {
+                app.event(Event { seq: 1, at: 0, agent_id: None, body: EventBody::TurnStarted { turn: 1 } });
+            }
+            let is_whole = |app: &mut App, what: &str| {
+                let mut screen = Screen::new(80, 24);
+                app.draw(&mut screen);
+                let text = screen.text();
+                assert!(text.contains(what) && !text.contains('…'), "{what}: {text}");
+            };
+            typed(&mut app, &letters("/"));
+            for builtin in BUILTINS {
+                is_whole(&mut app, builtin.description);
+                typed(&mut app, &[Code::Down]);
+            }
+            let ours = BUILTINS
+                .iter()
+                .map(|builtin| ([&[builtin.name], builtin.also].concat(), builtin.description));
+            let others = commands::ELSEWHERE.iter().map(|(names, why)| (names.to_vec(), *why));
+            for (names, what) in ours.chain(others) {
+                for name in names {
+                    app.draft.clear();
+                    typed(&mut app, &letters(&format!("/{name}")));
+                    is_whole(&mut app, what);
+                }
+            }
+        }
+    }
+
     /// The list is as high as what is in it, and says how many more there are.
     #[test]
     fn the_list_has_no_empty_rows_and_counts_all() {
