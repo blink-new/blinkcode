@@ -150,14 +150,15 @@ fn the_servers_of_other_tools_are_added_with_two_keys() {
     ]));
     let page = person.screen();
     assert!(page.contains("Found in Claude Code and Codex"), "{page}");
-    assert!(page.contains("a tick all") && !page.contains("enter add"), "it was not read yet: {page}");
+    assert!(page.contains("a select all") && !page.contains("enter add"), "it was not read yet: {page}");
     person.waits(1_000);
-    assert!(person.screen().contains("enter add it"), "{}", person.screen());
+    assert!(person.screen().contains("enter add"), "{}", person.screen());
     let page = person.press(Code::Char('a'));
     let whole: String = page.split_whitespace().collect();
     assert!(
-        page.contains("enter add them")
-            && page.contains("2 ticked")
+        page.contains("enter add")
+            && page.contains("2 selected")
+            && page.contains("a clear all")
             && whole.contains(&command.replace(' ', "")),
         "to be read: {page}"
     );
@@ -168,11 +169,11 @@ fn the_servers_of_other_tools_are_added_with_two_keys() {
     person.waits(1_000);
     person.press(Code::Enter);
     assert_eq!(added(&mut person), [""; 0]);
-    person.app.servers_said(Ok("Added web, files. Their keys are in the system keychain".into()));
+    person.app.servers_said(Ok("Added web, files. Keys are in the system keychain.".into()));
     person.app.set_servers(here(&["files", "web"]));
     person.app.set_more_servers(more(&[other("broken", "", false, Some("It names no program"))]));
     let page = person.screen();
-    assert!(page.contains("Their keys are in the system keychain") && page.contains("starts when used"));
+    assert!(page.contains("Keys are in the system keychain.") && page.contains("starts when used"));
     assert!(page.marks("files"), "the first one: {page}");
     assert_eq!(person.press(Code::Escape).lines().filter(|row| row.contains("keychain")).count(), 0);
     assert_eq!(person.sent(), []);
@@ -190,7 +191,7 @@ fn a_and_enter_add_them_from_anywhere() {
     ]));
     assert!(person.screen().contains("1 more to add"), "{}", person.screen());
     person.waits(1_000);
-    assert!(person.press(Code::Char('a')).contains("enter add it"), "{}", person.screen());
+    assert!(person.press(Code::Char('a')).contains("enter add"), "{}", person.screen());
     person.waits(1_000);
     let page = person.press(Code::Enter);
     assert!(page.contains("Adding 1…"), "{page}");

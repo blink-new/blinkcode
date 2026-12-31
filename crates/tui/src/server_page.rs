@@ -157,7 +157,7 @@ impl ServerPage {
                     sheet.apart.push(sheet.rows.len());
                     sheet.rows.push(Line::default());
                 }
-                let title = if at < found { self.title() } else { "Some to begin with".to_owned() };
+                let title = if at < found { self.title() } else { "Suggested servers".to_owned() };
                 sheet.apart.push(sheet.rows.len());
                 sheet.rows.push(Line::new(&text::shorten(&title, width), SOFT));
             }
@@ -166,22 +166,21 @@ impl ServerPage {
             columns.of_other(other, *tick, row == marked, &mut sheet.rows);
         }
         if sheet.choices.is_empty() && self.more.is_some() {
-            let words = "There are no servers here. blinkcode mcp add brings one";
+            let words = "No servers configured. Run `blinkcode mcp add` to add one.";
             wrap(&Line::new(words, TEXT), width, &Line::default(), &Line::default(), &mut sheet.rows);
         }
         let ticked = self.ticks.iter().filter(|tick| **tick).count();
         sheet.enter = match self.enter(marked, here) {
             Enter::Open(_) => "open",
-            Enter::Tick => "tick",
-            Enter::Add(which) if which.len() == 1 => "add it",
-            Enter::Add(_) => "add them",
+            Enter::Tick => "select",
+            Enter::Add(_) => "add",
             Enter::Nothing => "",
         };
         let could = self.can_tick().filter(|can| *can).count();
         if self.is_adding {
             sheet.aside = format!("Adding {ticked}…");
         } else if ticked > 0 {
-            sheet.aside = format!("{ticked} ticked");
+            sheet.aside = format!("{ticked} selected");
         } else if could > 0 && !here.is_empty() {
             // They can stand below the last row that fits.
             sheet.aside = format!("{could} more to add");
@@ -189,8 +188,8 @@ impl ServerPage {
         if could > 0 {
             let is_one =
                 marked.checked_sub(here.len()).is_some_and(|at| self.can_tick().nth(at) == Some(true));
-            sheet.keys.extend(is_one.then_some((' ', "tick")));
-            sheet.keys.push(('a', if self.has_all() { "tick none" } else { "tick all" }));
+            sheet.keys.extend(is_one.then_some((' ', "toggle")));
+            sheet.keys.push(('a', if self.has_all() { "clear all" } else { "select all" }));
         }
         sheet
     }
@@ -215,18 +214,21 @@ impl ServerPage {
 /// Why a server doesn't work, in a few words. The whole reason stands in its own view.
 fn in_short(why: &str) -> String {
     const LONGEST: usize = 48;
-    const KNOWN: [(&str, &str); 11] = [
-        ("was not found. Is it installed", "not installed"),
-        ("can't be found. Check your connection", "address not found"),
-        ("This computer has no network", "no network"),
-        ("Nothing answers at", "nothing answers there"),
-        ("took too long to answer", "no answer"),
-        ("did not answer within ", "no answer within "),
-        ("stopped with exit code ", "stopped with exit code "),
-        ("refuses us (HTTP ", "refused the key (HTTP "),
-        ("refuses the request (HTTP ", "refused the request (HTTP "),
-        ("no MCP server at this address (HTTP ", "no MCP server there (HTTP "),
-        ("has a problem of its own (HTTP ", "error on their side (HTTP "),
+    const KNOWN: [(&str, &str); 14] = [
+        ("Check that it's installed and on PATH.", "program not found"),
+        ("Check your connection or verify ", "address not found"),
+        ("This computer is offline", "offline"),
+        ("Nothing is responding at ", "no response"),
+        ("Couldn't connect to ", "connection failed"),
+        ("Lost the connection to ", "connection lost"),
+        ("didn't respond in time", "timed out"),
+        ("No response after ", "no response after "),
+        ("Server exited with code ", "exit code "),
+        ("denied access (HTTP ", "access denied (HTTP "),
+        ("rejected the request (HTTP ", "request rejected (HTTP "),
+        ("No MCP server at this address (HTTP ", "no MCP server here (HTTP "),
+        ("returned a server error (HTTP ", "server error (HTTP "),
+        ("is rate-limiting requests right now", "rate limit reached"),
     ];
     for (reason, short) in KNOWN {
         if let Some((_, rest)) = why.split_once(reason) {
@@ -234,7 +236,7 @@ fn in_short(why: &str) -> String {
             let end = if short.ends_with("(HTTP ") {
                 rest.find(')').map(|at| at + 1)
             } else {
-                rest.find([':', ';', ','])
+                rest.find([':', ';', ',', ')'])
             };
             let rest = if short.ends_with(' ') { &rest[..end.unwrap_or(rest.len())] } else { "" };
             return format!("{short}{}", rest.trim_end_matches('.'));
@@ -410,21 +412,33 @@ mod tests {
     fn a_dead_server_says_why_in_a_few_words() {
         for (why, short) in [
             (
-                "the program \"/home/me/bin/figma\" was not found. Is it installed, and in PATH?",
-                "not installed",
+                "Couldn't find \"/home/me/bin/figma\". Check that it's installed and on PATH.",
+                "program not found",
             ),
-            ("api.example.com refuses the request (HTTP 400)", "refused the request (HTTP 400)"),
+            ("api.example.com rejected the request (HTTP 400)", "request rejected (HTTP 400)"),
             (
-                "api.example.com refuses us (HTTP 401). Check the key in its settings",
-                "refused the key (HTTP 401)",
+                "api.example.com denied access (HTTP 403). Check the key in the server settings.",
+                "access denied (HTTP 403)",
             ),
             (
-                "The name a.example can't be found. Check your connection, or the address a.example.",
-                "address not found",
+                "No MCP server at this address (HTTP 404). Check the server URL.",
+                "no MCP server here (HTTP 404)",
             ),
-            ("it did not answer within 30 s: connections?", "no answer within 30 s"),
-            ("it stopped with exit code 1: no DATABASE_URL", "stopped with exit code 1"),
-            ("it refused to start: a very long sentence of somebody else", "refused to start"),
+            ("api.example.com returned a server error (HTTP 502)", "server error (HTTP 502)"),
+            ("api.example.com is rate-limiting requests right now", "rate limit reached"),
+            ("Couldn't find a.example. Check your connection or verify a.example.", "address not found"),
+            ("This computer is offline, so it can't reach a.example", "offline"),
+            ("Nothing is responding at localhost:3000. Is the server running?", "no response"),
+            ("Couldn't connect to a.example: connection refused", "connection failed"),
+            ("Lost the connection to a.example: connection reset", "connection lost"),
+            ("a.example didn't respond in time", "timed out"),
+            ("No response after 30 s", "no response after 30 s"),
+            ("Server exited with code 1", "exit code 1"),
+            (
+                "This server starts outside the project (Server exited with code 2). Use `./a` or set `cwd`.",
+                "exit code 2",
+            ),
+            ("Server refused to start: the full error", "Server refused to start"),
             (&"x".repeat(80), "failed"),
         ] {
             assert_eq!(in_short(why), short, "{why}");
@@ -432,16 +446,16 @@ mod tests {
         let server = |name: &str, scope: &str| Server {
             name: name.into(),
             scope: scope.into(),
-            state: ServerState::Failed("it did not answer within 30 s".into()),
+            state: ServerState::Failed("No response after 30 s".into()),
             last_output: vec!["connections?".into()],
             ..Server::default()
         };
         let page = ServerPage::default();
         let shown = drawn(&page, &[server("a", "yours"), server("b", "yours, in this project")], 0, 100);
-        assert!(shown.contains("no answer within 30 s") && !shown.contains("connections"), "{shown}");
+        assert!(shown.contains("no response after 30 s") && !shown.contains("connections"), "{shown}");
         assert!(!shown.contains("yours"), "it would stand on every row: {shown}");
-        let shown = drawn(&page, &[server("a", "yours"), server("b", "of the project")], 0, 100);
-        assert!(shown.contains("yours") && shown.contains("of the project"), "{shown}");
+        let shown = drawn(&page, &[server("a", "yours"), server("b", "project")], 0, 100);
+        assert!(shown.contains("yours") && shown.contains("project"), "{shown}");
     }
 
     #[test]

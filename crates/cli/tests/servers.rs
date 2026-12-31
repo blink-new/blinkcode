@@ -735,7 +735,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
 
     // The page behind it is there again, and changes while one looks at it.
     let fails = |screen: &str| screen.contains("failed") && screen.contains("not ready yet");
-    terminal.wait_for("Server exited with code 1").unwrap();
+    terminal.wait_for("exit code 1").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     look(&terminal);
@@ -766,7 +766,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     terminal.wait_for("Still without.").unwrap();
     assert!(!knows(2), "{}", stage.asked()[2]);
     look(&terminal);
-    assert!(is_chosen(&terminal.screen(), "1   Enable server permanently"), "{}", terminal.screen());
+    assert!(is_chosen(&terminal.screen(), "1   Enable server across sessions"), "{}", terminal.screen());
 }
 
 /// Somebody with servers elsewhere and none here hears once that they can come over.
@@ -793,10 +793,14 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
 
     // One key ticks them all, and Enter brings them. The program was never ticked by itself.
     say(&terminal, "/mcp");
-    let screen = terminal.wait_for("enter add it").unwrap();
+    let screen = terminal.wait_for("enter add").unwrap();
     assert!(screen.contains("Found in Claude Code") && screen.contains("/no/such/a"), "{screen}");
     terminal.type_text("a").unwrap();
-    terminal.wait_for("enter add them").unwrap();
+    terminal
+        .wait_until("both servers selected", |screen| {
+            screen.contains("2 selected") && screen.contains("enter add")
+        })
+        .unwrap();
     terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("Added ").unwrap();
     assert!(!screen.contains("Found in"), "{screen}");
