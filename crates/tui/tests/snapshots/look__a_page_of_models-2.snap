@@ -24,4 +24,4 @@ expression: "screen_after(\"receipt\", (60, 24), ask_for_a_model)"
 
         ← → thinks    enter switch    esc cancel
 
-        V4.1 Flash  high  Ask first          5% of context
+        V4.1 Flash  high  ▸▸ Ask first on       5% context

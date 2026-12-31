@@ -25,6 +25,8 @@ pub struct Start<'a> {
     pub model: &'a str,
     pub payer: &'a str,
     pub is_signed_out: bool,
+    /// The page before the first session: nothing runs yet, so there is no model to name.
+    pub is_before: bool,
     /// What came with the version that runs for the first time.
     pub news: &'a str,
     /// What the project brings and may not run yet.
@@ -100,15 +102,21 @@ impl Head {
         let width = self.beside.width;
         match self.size {
             Size::Name => {
-                let mut first = start.runs_on(width);
+                let mut first =
+                    if start.is_before { start.folder(width, TEXT) } else { start.runs_on(width) };
                 let version = version();
                 let gap = width.saturating_sub(first.line.width() + version.len());
                 first.line.push(&" ".repeat(gap), TEXT);
                 first.line.push(&version, SOFT);
-                vec![(wordmark::HEIGHT + 1, first), (wordmark::HEIGHT + 2, start.folder(width, TEXT))]
+                let mut out = vec![(wordmark::HEIGHT + 1, first)];
+                if !start.is_before {
+                    out.push((wordmark::HEIGHT + 2, start.folder(width, TEXT)));
+                }
+                out
             }
             Size::Letter => {
-                vec![(1, start.name()), (3, start.runs_on(width)), (5, start.folder(width, TEXT))]
+                let runs_on = if start.is_before { Drawn::default() } else { start.runs_on(width) };
+                vec![(1, start.name()), (3, start.folder(width, TEXT)), (5, runs_on)]
             }
             Size::Sign => vec![(0, start.name()), (1, start.folder(width, TEXT.bold()))],
         }
@@ -182,7 +190,7 @@ pub fn place(cols: usize, widest: usize) -> Place {
     if cols < WHOLE {
         return Place::new(cols, widest.min(WHOLE - HANG));
     }
-    let whole = WHOLE.min(cols - 2).min(widest.max(20) + HANG);
+    let whole = WHOLE.min(cols - 2).min(widest.clamp(20, WHOLE) + HANG);
     let mark = (cols - whole) / 2;
     Place { mark, left: mark + HANG, right: mark + whole, width: whole - HANG }
 }
@@ -271,7 +279,12 @@ fn keys(width: usize) -> Drawn {
         ("@", " files", letter('@')),
         ("/", " commands", letter('/')),
         ("?", " help", letter('?')),
-        ("alt+p", " model", Hit::List("/model ")),
+        // On a Mac most terminals write a letter for this key, unless somebody has set them otherwise.
+        if cfg!(target_os = "macos") {
+            ("/model", " to change it", Hit::List("/model "))
+        } else {
+            ("alt+p", " model", Hit::List("/model "))
+        },
         ("esc esc", " go back", Hit::Run("/undo")),
     ];
     let wide = GAP.len() + 1;

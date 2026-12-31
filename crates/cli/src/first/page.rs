@@ -99,7 +99,7 @@ pub fn ways(found: &Found) -> Page {
         ),
     };
     let own = match &found.variables[..] {
-        [] => "OpenAI, Anthropic, DeepSeek, OpenRouter and more".into(),
+        [] => "OpenAI, Anthropic, OpenRouter and others".into(),
         [one] => format!("{} is set, for {}", one.name, one.title),
         [one, others @ ..] => format!("{} and {} more are set", one.name, others.len()),
     };
