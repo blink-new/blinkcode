@@ -61,11 +61,10 @@ impl Page<'_> {
             out.push(self.plan());
         }
         out.push(self.context());
-        if self.usage.payer == Some(Payer::Blink) {
-            out.push(self.balance());
-        }
         out.push(vec![self.session()]);
         out.push(self.week());
+        // Whether these two are there is known last, so they stand where they move nothing.
+        out.push(self.balance());
         out.extend(
             self.usage.known_account().and_then(|account| account.key.as_ref()).map(|key| self.key(key)),
         );
@@ -86,14 +85,12 @@ impl Page<'_> {
             return vec![self.row(name, &left.unwrap_or_else(|| "none".to_owned()), TEXT), Line::default()];
         };
         let left = (allowance.limit - allowance.used).max(0.0);
-        let mut words = Line::new(&format!("{} of {} left", credits(left), credits(allowance.limit)), TEXT);
-        if let Some(day) = &allowance.new_on {
-            words.push(&format!(", new on {day}"), SOFT);
-        }
-        if let Some(extra) = extra.filter(|extra| *extra > 0.0) {
-            words.push(&format!(", + {} extra", credits(extra)), SOFT);
-        }
-        vec![self.bar(name, allowance.used / allowance.limit, "used"), self.named("", &words)]
+        let words = [
+            (format!("{} of {} left", credits(left), credits(allowance.limit)), TEXT),
+            (allowance.new_on.as_ref().map(|day| format!(", resets {day}")).unwrap_or_default(), SOFT),
+            (extra_words(*extra).map(|extra| format!(", + {extra}")).unwrap_or_default(), SOFT),
+        ];
+        vec![self.bar(name, allowance.used / allowance.limit, "used"), self.fitting("", &words)]
     }
 
     fn context(&self) -> Vec<Line> {
@@ -101,27 +98,23 @@ impl Page<'_> {
         if window == 0 {
             return vec![self.row("Context", "Empty", SOFT)];
         }
-        let mut words = Line::new(&format!("{} of {}", format::count(context), format::count(window)), TEXT);
-        if context > 0 {
-            words.push(", /compact makes room", SOFT);
-        }
-        vec![self.bar("Context", context as f64 / window as f64, "full"), self.named("", &words)]
+        let room = if context * 2 >= window { ", /compact makes room" } else { "" };
+        let words = [
+            (format!("{} of {}", format::count(context), format::count(window)), TEXT),
+            (room.to_owned(), SOFT),
+        ];
+        vec![self.bar("Context", context as f64 / window as f64, "full"), self.fitting("", &words)]
     }
 
+    /// Only when there is money in it.
     fn balance(&self) -> Vec<Line> {
-        let mut words = Line::default();
-        match self.usage.known_account().and_then(|account| account.balance) {
-            Some(balance) => {
-                // An amount above nothing is never shown as nothing.
-                let is_little = balance > 0.0 && balance < 0.01;
-                let shown = if is_little { "less than $0.01".to_owned() } else { format!("${balance:.2}") };
-                words.push(&shown, TEXT);
-                words.push(&format!("{GAP}pays the provider's own price, before your credits"), SOFT);
-            }
-            None if self.usage.account.is_none() => words.push("…", SOFT),
-            None => return Vec::new(),
-        }
-        vec![self.named("AI balance", &words)]
+        let balance = self.usage.known_account().and_then(|account| account.balance);
+        let Some(balance) = balance.filter(|balance| *balance > 0.0) else { return Vec::new() };
+        let words = [
+            (money(balance), TEXT),
+            (format!("{GAP}pays the provider's own price, before your credits"), SOFT),
+        ];
+        vec![self.fitting("AI balance", &words)]
     }
 
     fn session(&self) -> Line {
@@ -129,15 +122,14 @@ impl Page<'_> {
         if prompts == 0 {
             return self.row("This session", "Nothing yet", SOFT);
         }
-        let mut words = Line::new(&self.spent(), TEXT.bold());
         let tokens = format::count(total.input + total.output);
-        let what = [
-            format::plural(prompts, "prompt", "prompts"),
-            format::elapsed(worked_ms),
-            format!("{tokens} tokens"),
+        let words = [
+            (self.spent(), TEXT.bold()),
+            (format!("{GAP}{}", format::plural(prompts, "prompt", "prompts")), SOFT),
+            (format!(", {}", format::elapsed(worked_ms)), SOFT),
+            (format!(", {tokens} tokens"), SOFT),
         ];
-        words.push(&format!("{GAP}{}", what.join(", ")), SOFT);
-        self.named("This session", &words)
+        self.fitting("This session", &words)
     }
 
     /// Without any price the tokens say more than "no price".
@@ -171,24 +163,30 @@ impl Page<'_> {
             bars.push("  ", TEXT);
             labels.push("  ", TEXT);
         }
-        bars.push(&format!(" {}", spent.text()), TEXT.bold());
-        let mut used = Line::default();
-        for (model, share) in models.iter().take(2) {
-            used.push(if used.is_empty() { "" } else { GAP }, TEXT);
-            used.push(&text::exact(model), TEXT);
-            used.push(&format!(" {}", percent(*share)), SOFT);
+        let total = spent.text();
+        // An amount is never cut. Where there is no place for it beside the bars it stands before the models.
+        let is_beside = self.names + bars.width() + 1 + text::width(&total) <= self.width;
+        if is_beside {
+            bars.push(&format!(" {total}"), TEXT.bold());
         }
-        vec![self.named(name, &bars), self.named("", &labels), self.named("", &used)]
+        let mut words = vec![(if is_beside { String::new() } else { total }, TEXT.bold())];
+        for (model, share) in models.iter().take(2) {
+            let gap = if words.iter().all(|(words, _)| words.is_empty()) { "" } else { GAP };
+            let share = if models.len() > 1 { format!(" {}", percent(*share)) } else { String::new() };
+            words.push((format!("{gap}{}{share}", text::exact(model)), SOFT));
+        }
+        let used = self.fitting("", &words);
+        vec![self.named(name, &bars), self.named("", &labels), used]
     }
 
     fn key(&self, key: &KeyLimit) -> Vec<Line> {
-        let mut words = Line::new(&format!("{} of {} left", dollars(key.left), dollars(key.limit)), TEXT);
-        if let Some(day) = &key.new_on {
-            words.push(&format!(", new on {day}"), SOFT);
-        }
+        let words = [
+            (format!("{} of {} left", dollars(key.left), dollars(key.limit)), TEXT),
+            (key.new_on.as_ref().map(|day| format!(", resets {day}")).unwrap_or_default(), SOFT),
+        ];
         vec![
             self.bar("Limit of key", 1.0 - key.left / key.limit.max(f64::EPSILON), "used"),
-            self.named("", &words),
+            self.fitting("", &words),
         ]
     }
 
@@ -225,15 +223,19 @@ impl Page<'_> {
             }
             out.push(who);
         }
-        if let Some([today, week, month]) = self.usage.known_account().and_then(|account| account.spent) {
-            let words = format!(
-                "{} today, {} this week, {} this month",
-                dollars(today),
-                dollars(week),
-                dollars(month)
-            );
+        let account = self.usage.known_account();
+        if let Some(extra) = account.and_then(|account| extra_words(account.extra)) {
+            let words = format!("{extra}, which stay when the others are new");
+            out.push(vec![Line::new("Beside your plan", TEXT.bold()), Line::new(&words, SOFT)]);
+        }
+        // Whoever pays in credits has spent no dollars, and three times nothing says nothing.
+        if let Some([today, week, month]) =
+            account.and_then(|account| account.spent).filter(|spent| spent.iter().any(|usd| *usd > 0.0))
+        {
+            let [today, week, month] = [today, week, month].map(dollars);
+            let words = format!("{today} today, {week} this week, {month} this month");
             out.push(vec![
-                Line::new("Spent with this key, wherever it is used", TEXT.bold()),
+                Line::new("Spent with this key, on any computer", TEXT.bold()),
                 Line::new(&words, SOFT),
             ]);
         }
@@ -261,7 +263,7 @@ impl Page<'_> {
         line.push(&FULL.repeat(filled), style);
         line.push(&EMPTY.repeat(room - filled), FAINT);
         line.push(&format!("{GAP}{words}"), if share >= NEARLY { style.bold() } else { TEXT.bold() });
-        line
+        cut(line, self.width)
     }
 
     fn row(&self, name: &str, words: &str, style: Style) -> Line {
@@ -272,6 +274,18 @@ impl Page<'_> {
         self.row("", words, style)
     }
 
+    /// Each part stands there whole or not at all. The first one always does.
+    fn fitting(&self, name: &str, parts: &[(String, Style)]) -> Line {
+        let mut words = Line::default();
+        for (part, style) in parts {
+            if !words.is_empty() && self.names + words.width() + text::width(part) > self.width {
+                break;
+            }
+            words.push(part, *style);
+        }
+        self.named(name, &words)
+    }
+
     fn named(&self, name: &str, words: &Line) -> Line {
         let mut line = Line::new(&format!("{name:<0$}", self.names), SOFT);
         line.push_line(words);
@@ -279,10 +293,20 @@ impl Page<'_> {
     }
 }
 
+/// `40 extra`, when there are any.
+fn extra_words(extra: Option<f64>) -> Option<String> {
+    extra.filter(|extra| *extra > 0.0).map(|extra| format!("{} extra", credits(extra)))
+}
+
+/// A balance to the cent. An amount above nothing is never shown as nothing.
+fn money(balance: f64) -> String {
+    if balance > 0.0 && balance < 0.01 { "less than $0.01".to_owned() } else { format!("${balance:.2}") }
+}
+
 /// Whole percents. A little is never none, and nearly all is never all.
 fn percent(share: f64) -> String {
     let number = share * 100.0;
-    if number > 0.0 && number < 1.0 { "1%".to_owned() } else { format!("{}%", number.floor()) }
+    if number > 0.0 && number < 1.0 { "1%".to_owned() } else { format!("{}%", (number + 1e-6).floor()) }
 }
 
 fn cut(line: Line, width: usize) -> Line {
@@ -302,7 +326,7 @@ fn columns(left: &[(&str, Style)], right: &[(&str, Style)], width: usize) -> Lin
 }
 
 /// The same for somebody who hears the screen or looks at it in the scrollback: words, no bars.
-pub fn in_words(usage: &Usage, meter: &Meter) -> Vec<String> {
+pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
     let mut out = Vec::new();
     let account = usage.known_account();
     let payer = payer(usage);
@@ -312,7 +336,7 @@ pub fn in_words(usage: &Usage, meter: &Meter) -> Vec<String> {
     if let Some(account) = account {
         match &account.allowance {
             Some(allowance) => {
-                let day = allowance.new_on.as_ref().map(|day| format!(", new on {day}"));
+                let day = allowance.new_on.as_ref().map(|day| format!(", resets {day}"));
                 out.push(format!(
                     "Plan credits: {} used, {} of {} left{}",
                     percent(allowance.used / allowance.limit),
@@ -331,7 +355,12 @@ pub fn in_words(usage: &Usage, meter: &Meter) -> Vec<String> {
                 out.extend(account.credits_left.map(|left| format!("Plan credits: {} left", credits(left))))
             }
         }
-        out.extend(account.balance.map(|balance| format!("AI balance: ${balance:.2}")));
+        out.extend(
+            account
+                .balance
+                .filter(|balance| *balance > 0.0)
+                .map(|balance| format!("AI balance: {}", money(balance))),
+        );
     }
     if meter.window > 0 {
         out.push(format!(
@@ -360,7 +389,13 @@ pub fn in_words(usage: &Usage, meter: &Meter) -> Vec<String> {
 
 /// `/status`: what the screen knows itself, the account and how full the conversation is. The rest is one key
 /// away.
-pub fn status(status: &Status, own: &[(&str, &str)], meter: &Meter, width: usize) -> Vec<Line> {
+pub fn status(
+    status: &Status,
+    own: &[(&str, &str)],
+    servers: &str,
+    meter: &Meter,
+    width: usize,
+) -> Vec<Line> {
     let usage = Usage::default();
     let page = Page { usage: &usage, meter, width, names: if width < 60 { NARROW_NAMES } else { NAMES } };
     let more = status.more.as_deref().unwrap_or_default();
@@ -372,8 +407,12 @@ pub fn status(status: &Status, own: &[(&str, &str)], meter: &Meter, width: usize
         out
     };
     let is_account = |name: &str| name == "Sign-in";
+    // Of what comes from outside, these belong to the first look.
+    const FIRST: [&str; 3] = ["Session", "Come back", "Instructions"];
     if status.has_details {
-        let rest = more.iter().filter(|(name, value)| !is_account(name) && !value.is_empty());
+        let rest = more
+            .iter()
+            .filter(|(name, value)| !is_account(name) && !FIRST.contains(&&**name) && !value.is_empty());
         return rest.flat_map(|(name, value)| rows_of(name, value)).collect();
     }
     let mut out: Vec<Line> = own
@@ -381,9 +420,147 @@ pub fn status(status: &Status, own: &[(&str, &str)], meter: &Meter, width: usize
         .filter(|(_, value)| !value.is_empty())
         .flat_map(|(name, value)| rows_of(name, value))
         .collect();
-    let account = more.iter().find(|(name, _)| is_account(name)).map_or("…", |(_, value)| value);
-    out.extend(rows_of("Account", account));
+    let sign_in = more.iter().find(|(name, _)| is_account(name)).map_or("…", |(_, value)| value);
+    let account = match (&status.workspace, sign_in.split_once(", ")) {
+        (Some(workspace), Some((_, key))) => format!("{workspace}, {key}"),
+        _ => sign_in.to_owned(),
+    };
+    out.extend(rows_of("Account", &account));
+    let first = more.iter().filter(|(name, value)| FIRST.contains(&&**name) && !value.is_empty());
+    out.extend(first.flat_map(|(name, value)| rows_of(name, value)));
+    if !servers.is_empty() {
+        out.extend(rows_of("Servers", servers));
+    }
     out.push(Line::default());
     out.extend(page.context());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use blinkcode_protocol::{Cost, PaidInCredits};
+
+    use super::*;
+    use crate::usage::{Allowance, News};
+
+    fn meter(context: u64) -> Meter {
+        let mut meter = Meter::new(None);
+        (meter.context, meter.window, meter.prompts, meter.worked_ms) = (context, 200_000, 6, 185_000);
+        let usage = blinkcode_protocol::Usage {
+            input: 20_000,
+            cache_read: 15_000,
+            output: 900,
+            ..Default::default()
+        };
+        let paid = Some(PaidInCredits { credits: 0.4, whole: true });
+        meter.add(None, "a/one", usage, Some(Cost { paid, ..Cost::reported(0.1) }));
+        meter.add(Some("reviewer"), "b/two", usage, Some(Cost { paid, ..Cost::reported(0.1) }));
+        meter
+    }
+
+    fn account() -> Account {
+        let allowance = Allowance { limit: 1_500.0, used: 570.0, new_on: Some("Jan 14".into()) };
+        Account {
+            plan: Some("Max".into()),
+            allowance: Some(allowance),
+            credits_left: Some(970.0),
+            extra: Some(40.0),
+            balance: Some(0.0),
+            spent: Some([0.0; 3]),
+            ..Account::default()
+        }
+    }
+
+    fn usage(account: Option<Account>) -> Usage {
+        let days = ["Fri", "Sat", "Sun", "Mon", "Tue", "Wed", "Thu"]
+            .into_iter()
+            .zip([1.0, 4.0, 0.0, 2.0, 8.0, 0.1, 3.0]);
+        let spent = crate::format::Spent { usd: 4.6, credits: 18.1, ..Default::default() };
+        let week = Week {
+            days: days.map(|(day, value)| (day.to_owned(), value)).collect(),
+            spent,
+            models: vec![("Model One".into(), 0.71), ("Model Two".into(), 0.29)],
+        };
+        let mut usage = Usage::default();
+        for news in [News::Payer(Payer::Blink), News::Account(account), News::Week(Some(week))] {
+            usage.learn(news);
+        }
+        usage
+    }
+
+    fn text(usage: &Usage, meter: &Meter, width: usize) -> String {
+        let rows = rows(usage, meter, width);
+        assert!(rows.iter().all(|row| row.width() <= width), "{width}: {rows:?}");
+        rows.iter().map(|row| row.text.trim_end().to_owned() + "\n").collect()
+    }
+
+    #[test]
+    fn what_is_left_is_seen_at_one_glance() {
+        insta::assert_snapshot!(text(&usage(Some(account())), &meter(19_000), 88));
+        insta::assert_snapshot!("narrow", text(&usage(Some(account())), &meter(19_000), 50));
+        let details = Usage { has_details: true, ..usage(Some(account())) };
+        insta::assert_snapshot!("details", text(&details, &meter(19_000), 88));
+    }
+
+    /// Something is never cut in its middle, however narrow it gets.
+    #[test]
+    fn a_part_is_there_whole_or_not_at_all() {
+        let usage = usage(Some(Account { balance: Some(12.5), ..account() }));
+        for width in 20..110 {
+            let text = text(&usage, &meter(150_000), width);
+            for (part, whole) in [
+                (", re", "resets Jan 14"),
+                ("+", "+ 40 extra"),
+                ("/c", "/compact makes room"),
+                ("pays", "before your credits"),
+            ] {
+                assert!(!text.contains(part) || text.contains(whole), "{width}: {text}");
+            }
+        }
+    }
+
+    /// What comes from the network fills its place in.
+    #[test]
+    fn nothing_moves_when_the_account_answers() {
+        let mut asked = usage(None);
+        asked.account = None;
+        let before = text(&asked, &meter(19_000), 88);
+        let place = |text: &str, name: &str| text.lines().position(|row| row.starts_with(name));
+        let mut few = account();
+        (few.allowance, few.balance) = (None, Some(3.0));
+        few.key = Some(KeyLimit { limit: 5.0, left: 1.0, new_on: None });
+        for answer in [None, Some(account()), Some(few)] {
+            let after = text(&usage(answer), &meter(19_000), 88);
+            for name in ["Plan credits", "Context", "This session", "Last 7 days"] {
+                assert_eq!(place(&before, name), place(&after, name), "{name}\n{after}");
+            }
+        }
+    }
+
+    /// Only what somebody has said stands there.
+    #[test]
+    fn nothing_is_made_up() {
+        let old = Account { allowance: None, extra: None, ..account() };
+        let shown = text(&usage(Some(old)), &meter(19_000), 88);
+        assert!(
+            shown.contains("970 left") && !shown.contains("used") && !shown.contains("AI balance"),
+            "{shown}"
+        );
+        let own = Usage { payer: Some(Payer::Other("anthropic, ANTHROPIC_API_KEY".into())), ..usage(None) };
+        let shown = text(&own, &meter(19_000), 88);
+        assert!(!shown.contains("Plan credits") && shown.contains("Context"), "{shown}");
+        assert_eq!(payer(&own), "anthropic, ANTHROPIC_API_KEY");
+        let mut late = account();
+        late.allowance = Some(Allowance { limit: 100.0, used: 130.0, new_on: None });
+        let shown = text(&usage(Some(late)), &meter(19_000), 88);
+        assert!(
+            shown.contains("100% used") && shown.contains("0 of 100 left") && !shown.contains("resets"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn whoever_hears_it_gets_the_same() {
+        insta::assert_snapshot!(read_out(&usage(Some(account())), &meter(19_000)).join("\n"));
+    }
 }

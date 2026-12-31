@@ -354,7 +354,10 @@ pub enum Effect {
     /// Read the themes from files; answer with [`App::set_themes`].
     FindThemes,
     /// Ask who pays, how much is left and what was spent; answer with [`App::learn_usage`].
-    Usage,
+    Usage {
+        /// Also what was spent in the last days.
+        days: bool,
+    },
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].

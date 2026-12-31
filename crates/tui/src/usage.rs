@@ -39,6 +39,8 @@ pub struct Account {
     pub spent: Option<[f64; 3]>,
     /// Where money is added.
     pub page: Option<String>,
+    /// Who pays, by name.
+    pub workspace: Option<String>,
 }
 
 /// The credits of this period.
@@ -97,5 +99,7 @@ impl Usage {
 pub struct Status {
     /// Names and values from outside the screen, once they are there.
     pub more: Option<Vec<(String, String)>>,
+    /// Who pays, once the account has said it.
+    pub workspace: Option<String>,
     pub has_details: bool,
 }

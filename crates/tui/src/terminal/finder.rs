@@ -64,8 +64,9 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
-    /// Tell what `/usage` shows, each part as soon as it is known. It may wait for the network.
-    fn usage(&self, _tell: &(dyn Fn(News) + Sync)) {}
+    /// Tell who pays and what the account says, and with `days` what was spent in the last ones. Each part as
+    /// soon as it is known. It may wait for the network.
+    fn usage(&self, _days: bool, _tell: &(dyn Fn(News) + Sync)) {}
 
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}

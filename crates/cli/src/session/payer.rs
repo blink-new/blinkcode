@@ -168,6 +168,7 @@ impl Payer {
             }),
             spent: Some([info.spent_today.0, info.spent_this_week.0, info.spent_this_month.0]),
             page: page.map(|page| page.to_string()),
+            workspace: standing.workspace.map(|workspace| workspace.name),
         })
     }
 

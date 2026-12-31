@@ -493,9 +493,9 @@ impl Window<'_> {
                             inbox.system(Message::Said(said));
                         });
                     }
-                    Effect::Usage => {
+                    Effect::Usage { days } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || host.usage(&|news| inbox.system(Message::Usage(news))));
+                        thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
                     }
                     Effect::Status => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());

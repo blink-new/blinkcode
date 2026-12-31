@@ -35,7 +35,7 @@ impl App {
     /// `/usage`. What this session knows is there at once, and the rest is asked for.
     pub(super) fn show_usage(&mut self) {
         self.open_page(Page::new("Usage", About::Usage(Box::default())));
-        self.effects.push(Effect::Usage);
+        self.effects.push(Effect::Usage { days: true });
     }
 
     /// Something new for that page, when it is still open.
@@ -43,14 +43,20 @@ impl App {
         if let News::Week(Some(week)) = &mut news {
             week.models.iter_mut().for_each(|(model, _)| *model = self.model_title(model));
         }
-        if let Some(About::Usage(usage)) = self.page.as_mut().map(|page| &mut page.about) {
-            usage.learn(news);
+        match self.page.as_mut().map(|page| &mut page.about) {
+            Some(About::Usage(usage)) => usage.learn(news),
+            Some(About::Status(status)) => {
+                if let News::Account(Some(account)) = news {
+                    status.workspace = account.workspace;
+                }
+            }
+            _ => {}
         }
     }
 
     pub(super) fn open_status(&mut self) {
         self.open_page(Page::new("This session", About::Status(Status::default())));
-        self.effects.push(Effect::Status);
+        self.effects.extend([Effect::Status, Effect::Usage { days: false }]);
     }
 
     /// What only the outside knows about the session.
@@ -81,7 +87,12 @@ impl App {
             ("Mode", foot::mode_name(self.mode)),
             ("Sandbox", sandbox),
         ];
-        usage_look::status(status, &own, &self.meter, width)
+        let servers = match (self.servers.iter().filter(|server| server.works()).count(), self.servers.len())
+        {
+            (_, 0) => String::new(),
+            (works, all) => format!("{works} of {all} connected"),
+        };
+        usage_look::status(status, &own, &servers, &self.meter, width)
     }
 
     /// What stands on it now, in a window with room for so many columns.
