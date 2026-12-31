@@ -761,13 +761,16 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> (Line, String) {
     keys.push(("esc", "back"));
     let mut line = choices::keys_of(&keys, width);
     let more = match page.below() {
-        0 => return line,
+        0 => return (line, String::new()),
         below => format!("{below} more ↓"),
     };
     let fits = |line: &Line| line.width() + GAP.len() + text::width(&more) <= width;
     if !fits(&line) && page.choices == 0 {
         // How much there is below says that it scrolls.
-        line = choices::keys_of(&keys[1..], width);
+        let shorter = choices::keys_of(&keys[1..], width);
+        if fits(&shorter) {
+            line = shorter;
+        }
     }
     if fits(&line) {
         line.push(&" ".repeat(width - line.width() - text::width(&more)), TEXT);
