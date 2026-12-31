@@ -403,6 +403,8 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
         terminal.type_text("/clear").unwrap();
         terminal.wait_for_marked("/clear").unwrap();
         terminal.press(Key::Enter).unwrap();
+        // What comes in one piece with Enter is taken for a paste, and that stays in the prompt.
+        std::thread::sleep(Duration::from_millis(20));
         let words = "none of these words is lost on the way";
         for word in words.split_inclusive(' ') {
             terminal.type_text(word).unwrap();
