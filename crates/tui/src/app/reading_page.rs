@@ -2,10 +2,14 @@
 
 use super::*;
 use crate::{
+    choices,
     find::Find,
     page::{Did, Sheet},
     transcript::{Direction, State, Tool},
 };
+
+/// Cells for what is looked for. The keys make room for it.
+const LEAST_WORDS: usize = 12;
 
 /// The call that a page is about, and its rows for the width they were made for.
 #[derive(Debug)]
@@ -158,15 +162,24 @@ impl App {
 
     /// The row at the foot of the page while something is looked for.
     pub(super) fn draw_find(&self, screen: &mut Screen, place: &Place, row: usize, find: &mut Find) {
-        let keys = if find.is_typing { "" } else { "   n next   N back   esc ends it" };
-        let count = find.count();
-        let count = format!("{count}{}", if count.contains(" of ") { keys } else { "" });
-        let from = place.right.saturating_sub(text::width(&count));
+        let mut foot = Line::new(&find.count(), SOFT);
+        let has_places = foot.text.contains(" of ") && !find.is_typing;
+        let keys: &[(&str, &str)] = if has_places {
+            &[("n", "next"), ("N", "back"), ("esc", "close search")]
+        } else {
+            &[("esc", "close search")]
+        };
+        let keys = choices::keys_of(keys, place.width.saturating_sub(foot.width() + 4 + LEAST_WORDS));
+        if !foot.is_empty() && !keys.is_empty() {
+            foot.push("    ", TEXT);
+        }
+        foot.push_line(&keys);
+        let from = place.right.saturating_sub(foot.width());
         let end = screen.put(place.left, row, from, "/", ACCENT.bold());
         let rows = find.query.rows(from.saturating_sub(end + 2).max(1));
         let (col, at) = find.query.place(&rows);
         screen.put_line(end, row, from, &rows[at].line);
-        screen.put(from, row, place.right, &count, SOFT);
+        screen.put_line(from, row, place.right, &foot);
         if find.is_typing {
             screen.cursor = Some(((end + col).min(screen.cols() - 1), row));
         }

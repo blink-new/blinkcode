@@ -472,3 +472,18 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
         terminal.wait_until("an empty prompt", is_idle).unwrap();
     }
 }
+
+/// `/agents` shows the agents that the person has written, before any of them has worked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_of_the_person_are_on_a_page() {
+    let stage = Stage::new([]).await;
+    let file = stage.home.path().join(".claude/agents/critic.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "---\nname: critic\ndescription: Finds faults in a change.\n---\nFind them.")
+        .unwrap();
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask first").unwrap();
+    say(&terminal, "/agents");
+    let screen = terminal.wait_for("Finds faults in a change.").unwrap();
+    assert!(screen.contains("critic") && screen.contains("explore"), "{screen}");
+}

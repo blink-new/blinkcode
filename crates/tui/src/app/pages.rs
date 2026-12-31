@@ -159,6 +159,7 @@ impl App {
                 keys: vec![('d', if status.has_details { "overview" } else { "details" })],
                 ..Sheet::default()
             },
+            About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
             About::Call(call) => self.call_sheet(call, width),
         }
     }
@@ -226,6 +227,7 @@ impl App {
                 | About::Usage(_)
                 | About::Status(_)
                 | About::Settings(_)
+                | About::Keys
                 | About::Call(_),
                 _,
             ) => {}
@@ -405,7 +407,12 @@ impl App {
         let is_high = screen.rows() >= HIGH;
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= 20));
         let head = if self.is_inline || !is_high { 0 } else { self.draw_header(screen, place) };
-        let sheet = self.sheet(&mut page.about, place.width);
+        let mut sheet = self.sheet(&mut page.about, place.width);
+        if let About::Changes(files) = &page.about
+            && files.get(page.selected).is_some_and(|file| file.open == Some(true))
+        {
+            sheet.enter = "closes it";
+        }
         // The title and the keys, each with a blank row. In a very low window only the content.
         let height = bottom.saturating_sub(head);
         let around = if height >= 8 { 2 } else { 0 };

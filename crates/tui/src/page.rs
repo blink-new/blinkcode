@@ -28,6 +28,8 @@ pub enum About {
     Usage(Box<Usage>),
     /// What the session runs on.
     Status(Status),
+    /// The keys, in as many columns as there is room for.
+    Keys,
     /// All of one call of the conversation.
     Call(Box<Call>),
     /// What people change most.

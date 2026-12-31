@@ -47,7 +47,7 @@ pub const BUILTINS: &[Builtin] = &[
         "agents",
         &["tasks", "subagents", "list-agents", "bashes", "ps"],
         "",
-        "The agents that work beside the main one",
+        "The kinds of agents there are, yours and ours. ctrl+t: those at work",
     ),
     builtin("steps", &["todos", "todo"], "", "The steps of the work above the prompt, or away"),
     builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
@@ -99,7 +99,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("schedule", &[], "17:30 what", "Send a prompt later or every day, and see what is planned"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
-    builtin("search", &["find"], "words", "Search this conversation, and copy from it"),
+    builtin("search", &["find"], "words", "Go through the whole conversation: search it, and copy from it"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
     builtin("new", &["clear", "reset"], "", "Begin a new session. This one is kept"),
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
@@ -380,6 +380,8 @@ pub enum Asked {
     Redo,
     Plan,
     Agents,
+    /// The kinds of agents that can be started.
+    Kinds,
     Steps,
     View(View),
     /// How far the goal is.
@@ -428,7 +430,8 @@ pub fn read(line: &str) -> Asked {
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
         "statusline" => Asked::Line(rest.to_owned()),
-        "agents" => Asked::Agents,
+        "agents" if !matches!(name, "agents" | "subagents") => Asked::Agents,
+        "agents" => Asked::Kinds,
         "steps" => Asked::Steps,
         // Its other names are the views themselves.
         "view" => {

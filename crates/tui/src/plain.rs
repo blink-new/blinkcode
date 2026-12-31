@@ -482,6 +482,7 @@ impl Plain {
                 | Asked::Redo
                 | Asked::Plan
                 | Asked::Agents
+                | Asked::Kinds
                 | Asked::Steps
                 | Asked::View(_)
                 | Asked::Trust
@@ -532,7 +533,7 @@ fn in_words(question: &Question) -> Vec<String> {
 impl Permission {
     /// The whole question, with everything that would run or change.
     fn in_words(&self) -> Vec<String> {
-        let mut lines = vec![format!("Permission needed: {}", self.title(400, 0).text.trim())];
+        let mut lines = vec![format!("Permission needed: {}", self.title("", 400, 0).text.trim())];
         let mut subject = Vec::new();
         self.places(100_000, &mut subject);
         self.subject(None, 100_000, &mut subject);

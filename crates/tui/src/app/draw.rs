@@ -73,6 +73,7 @@ impl App {
         if self.is_searching() {
             self.go_on_searching();
         }
+        self.rest_the_clock();
         let is_free = self.questions.is_empty();
         if let Some(panel) = &mut self.panel {
             // The offer stands where the conversation is, and the others where the prompt is.
@@ -148,6 +149,7 @@ impl App {
         let first = self.draw_header(screen, place);
         self.draw_transcript(screen, place, first, bottom);
         self.draw_request(screen, place, first);
+        self.draw_way_down(screen, place, bottom);
         if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_), .. })) {
             screen.fade(bottom);
         }
@@ -356,23 +358,28 @@ impl App {
         }
     }
 
-    /// Typing narrows the list down.
+    /// The keys of the list, or what narrows it down. It isn't the prompt and doesn't look like it.
     fn draw_agent_filter(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let can_stop = self.can_stop_marked();
         let Some(list) = &mut self.agent_list else { return bottom };
-        let pad = usize::from(screen.rows() >= HIGH);
-        let top = frame::field(screen, place, bottom, (1, pad), signs::PROMPT);
-        let rows = list.filter.rows(place.width);
-        let (col, at) = list.filter.place(&rows);
-        if list.filter.is_empty() {
-            let keys = "Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back";
-            let keys = Line::new(&text::shorten(keys, place.width.saturating_sub(1)), SOFT);
-            screen.put_line(place.left + 1, top + pad, place.right, &keys);
-            screen.highlight(place.left, top + pad, place.right, Paper::Field);
-        } else {
-            frame::put_in_field(screen, place, top + pad, &rows[at].line);
+        let row = bottom.saturating_sub(1);
+        let mut keys = vec![("↑↓", "move"), ("enter", "open"), ("type", "to filter"), ("esc", "back")];
+        if can_stop {
+            keys.insert(2, ("ctrl+x", "stop"));
         }
-        screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + pad));
-        top
+        if list.filter.is_empty() {
+            put_row(screen, place, row, &choices::keys_of(&keys, place.width));
+            return row;
+        }
+        let end = screen.put(place.left, row, place.right, "Filter  ", ACCENT.bold());
+        let back = choices::keys_of(&[("esc", "back")], place.width);
+        let right = place.right.saturating_sub(back.width());
+        let rows = list.filter.rows(right.saturating_sub(end + 2).max(1));
+        let (col, at) = list.filter.place(&rows);
+        screen.put_line(end, row, right, &rows[at].line);
+        screen.put_line(right, row, place.right, &back);
+        screen.cursor = Some(((end + col).min(screen.cols() - 1), row));
+        row
     }
 
     /// Prompts for after this turn, over the line, where they were typed.
@@ -627,6 +634,7 @@ impl App {
         let first = self.draw_header(screen, place);
         // The folder is said when nobody can see it, or when it is another one.
         self.questions.set_folder((first > 0).then(|| self.folder.clone()));
+        self.questions.root.clone_from(&self.folder);
         let panel = self.question_panel(place, bottom.saturating_sub(first + 2));
         let top = bottom.saturating_sub(panel.rows.len());
         self.draw_transcript(screen, place, first, top);
@@ -647,6 +655,10 @@ impl App {
         let (Some(spot), true) = (self.places.spots.first(), first > 0 && self.agent_list.is_none()) else {
             return;
         };
+        // With the next prompt in sight nobody asks what the rows above it belong to.
+        if self.places.spots.iter().any(|spot| self.transcript.is_prompt(spot.item)) {
+            return;
+        }
         let Some((request, parts)) = self.transcript.above(spot.item) else { return };
         let hint = format!("↑ {parts} more  pgup");
         let mut room = place.width;
@@ -656,6 +668,17 @@ impl App {
             room = room.saturating_sub(text::width(&hint) + 2);
         }
         screen.put(place.left, 2, place.right, &text::shorten(&request, room), Style::ink(Ink::Past));
+    }
+
+    /// Somebody has scrolled up, so what is new comes below the window.
+    fn draw_way_down(&self, screen: &mut Screen, place: &Place, bottom: usize) {
+        const DOWN: &str = "↓ end";
+        if !self.transcript.is_scrolled() || self.agent_list.is_some() || self.reading.is_some() {
+            return;
+        }
+        let from = place.right.saturating_sub(text::width(DOWN));
+        screen.put(from, bottom.saturating_sub(1), place.right, DOWN, SOFT);
+        screen.areas.push(Area::new(bottom.saturating_sub(1), from..place.right, Hit::Newest));
     }
 
     /// The question in `height` rows: at least a little of the conversation stays above it.
@@ -736,7 +759,9 @@ impl App {
             Some(_) => Some(("ctrl+b", " to background", back)),
             None => self.waits_to_retry().then(|| ("enter", " to try now", Code::Enter.into())),
         };
-        for (name, does, key) in [("esc", escape, Code::Escape.into())].into_iter().chain(more) {
+        // Over the list of agents they do something else, and the last row says what.
+        let keys = [("esc", escape, Code::Escape.into())].into_iter().chain(more);
+        for (name, does, key) in keys.filter(|_| self.agent_list.is_none()) {
             if end + GAP.len() + 1 + name.len() + does.len() > place.right {
                 break;
             }
@@ -788,6 +813,18 @@ impl App {
         }
         // No event says that a try has begun. Once its time has come, the silence is its own.
         self.state(turn.since, turn.retry.as_ref().map_or(turn.heard, |retry| retry.at))
+    }
+
+    /// While somebody is asked, the time is theirs and not that of the turn.
+    fn rest_the_clock(&mut self) {
+        if !self.questions.is_empty() {
+            self.asked_since.get_or_insert(self.now);
+        } else if let Some(since) = self.asked_since.take()
+            && let Some(turn) = &mut self.turn
+        {
+            let waited = self.now.saturating_sub(since);
+            (turn.since, turn.heard) = (turn.since + waited, (turn.heard + waited).min(self.now));
+        }
     }
 
     /// The agent whose conversation is on screen.

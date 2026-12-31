@@ -124,6 +124,10 @@ impl Agents {
         self.all.iter().filter(|agent| agent.ended.is_none()).count()
     }
 
+    pub fn count(&self) -> usize {
+        self.all.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.all.is_empty()
     }

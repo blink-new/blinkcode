@@ -138,7 +138,7 @@ fn a_search_on_the_page_counts_every_place() {
         "{typing}"
     );
     let found = person.press(Code::Enter);
-    assert!(found.contains("1 of 7   n next   N back"), "{found}");
+    assert!(found.contains("1 of 7    n next    N back    esc close search"), "{found}");
     let second = person.types("n");
     assert!(second.contains("2 of 7") && second.contains("line 20: an error"), "{second}");
     assert!(person.types("nn").contains("4 of 7"));
