@@ -419,10 +419,10 @@ pub fn run_plain(
             plain.line(&line, now);
         }
         for message in batch.system {
-            if let Arrived::Held(held) = message
-                && !held.things.is_empty()
-            {
-                plain.say(trust::notice(&held));
+            match message {
+                Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
+                Arrived::WithoutSandbox => plain.say("There is no sandbox here."),
+                _ => {}
             }
         }
         if batch.closed {
