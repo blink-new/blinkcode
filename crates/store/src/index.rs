@@ -110,8 +110,12 @@ pub enum IndexState {
     Unavailable,
 }
 
-/// Another version uses another file, so two versions can run side by side.
-const NAME: &str = "index-v1";
+/// Another version uses another file, so two versions can run side by side. The number goes up when a
+/// session is read in another way, so that all of them are read once more.
+const NAME: &str = "index-v2";
+/// The same of earlier versions. They hold what was said in sessions.
+const EARLIER: [&str; 1] = ["index-v1"];
+const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const PAGE: usize = 50;
 /// More of one message than this is not searched.
 const MOST_TEXT: usize = 32 * 1024;
@@ -305,7 +309,7 @@ impl Index {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The file in use: `index-v1.sqlite`, or the last `index-v1.<n>.sqlite` after damage.
+    /// The file in use: `index-v2.sqlite`, or the last `index-v2.<n>.sqlite` after damage.
     fn file(&self) -> PathBuf {
         let last = (1..).take_while(|n| self.numbered(*n).exists()).last();
         last.map_or_else(|| self.dir.join(format!("{NAME}.sqlite")), |n| self.numbered(n))
@@ -395,7 +399,27 @@ impl Index {
         })
     }
 
+    /// Those of earlier versions go when nobody has used them for `unused`. Until then a window of such a
+    /// version may still be open. It makes its own again when it misses it.
+    fn drop_earlier(&self, unused: Duration) {
+        let is_earlier = |path: &PathBuf| {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            EARLIER.iter().any(|earlier| name.strip_prefix(earlier).is_some_and(|rest| rest.starts_with('.')))
+        };
+        let entries = fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|entry| entry.path());
+        let all: Vec<PathBuf> = entries.filter(is_earlier).collect();
+        let is_unused = |path: &PathBuf| {
+            let time = fs::metadata(path).and_then(|meta| meta.modified());
+            time.is_ok_and(|time| time.elapsed().is_ok_and(|since| since >= unused))
+        };
+        if all.iter().all(is_unused) {
+            all.iter().for_each(|path| drop(fs::remove_file(path)));
+        }
+    }
+
     pub fn remove(&self, id: &SessionId) -> Result<()> {
+        // It must not live on in one of them.
+        self.drop_earlier(Duration::ZERO);
         self.with(|db| {
             let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             drop_session(&transaction, id.as_str())?;
@@ -447,7 +471,9 @@ impl Index {
             }
             transaction.execute("INSERT OR REPLACE INTO facts VALUES ('complete', 1)", [])?;
             transaction.commit()
-        })
+        })?;
+        self.drop_earlier(A_DAY);
+        Ok(())
     }
 
     fn read_all(&self, all: &[(Paths, u64, SystemTime)], known: &HashMap<String, Known>) -> Result<()> {

@@ -167,7 +167,7 @@ async fn told(stage: &Stage) -> (f64, u64, f64) {
 async fn no_session_is_missing_because_of_the_index() {
     let stage = Stage::new([]).await;
     let (folder, files) = seven_dollars(&stage).await;
-    let index = folder.join("index-v1.sqlite");
+    let index = folder.join("index-v2.sqlite");
     let all = (7.0, 0, 4.0);
     assert_eq!(told(&stage).await, all, "a good one");
     let last = id_of(&files[2]);
