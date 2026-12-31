@@ -176,18 +176,43 @@ async fn a_model_without_a_price_is_said_to_be_uncounted() {
     let stage = Stage::new([]).await;
     let base = format!("{}/v1", stage.model.url());
     stage.model.route("/v1/models", Reply::json(json!({"data": []})));
-    settings(&stage, &json!({"budget": {"dayUsd": 1}, "providers": {"here": {"baseUrl": base}}}));
+    // One that wants no key would be a server of one's own, which costs nothing.
+    let provider = json!({"baseUrl": base, "apiKeyEnv": "HERE_KEY"});
+    settings(&stage, &json!({"budget": {"dayUsd": 1}, "providers": {"here": provider}}));
     stage.model.push(finished(json!({"content": "Hi."}), "stop", None));
-    let ended = stage.run(&["-p", "go", "--model", "here:m"]).await;
+    let mut command = stage.command(&["-p", "go", "--model", "here:m"]);
+    command.env("HERE_KEY", "a-key");
+    let ended = stage.end(command, None).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     assert!(ended.stderr.contains("not in the limit for a day: 1 so far today"), "{}", ended.stderr);
 
     let company = stage.home.path().join("company");
     std::fs::create_dir_all(&company).unwrap();
     std::fs::write(company.join("managed.json"), r#"{"policy": {"spending": {"monthUsd": 50}}}"#).unwrap();
-    let mut command = stage.command(&["-p", "go", "--model", "here:m"]);
-    command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
-    let ended = stage.end(command, None).await;
+    let as_employee = async |company: &std::path::Path| {
+        let mut command = stage.command(&["-p", "go", "--model", "here:m"]);
+        command.env("BLINKCODE_TEST_SYSTEM_FOLDER", company).env("HERE_KEY", "a-key");
+        stage.end(command, None).await
+    };
+    let ended = as_employee(&company).await;
     assert_eq!((ended.code, asked(&stage).len()), (Some(6), 1), "{}", ended.stderr);
     assert!(ended.stderr.contains("Nobody knows the price of this model"), "{}", ended.stderr);
+
+    // A price of one's own would make the limit last forever. The company's own word counts.
+    let free = json!({"input": 0, "output": 0});
+    let named = json!({"m": {"price": free}});
+    for own in [
+        json!({"models": {"here:m": {"price": free}}, "providers": {"here": provider}}),
+        json!({"providers": {"here": {"baseUrl": base, "apiKeyEnv": "HERE_KEY", "models": named}}}),
+    ] {
+        settings(&stage, &own);
+        let ended = as_employee(&company).await;
+        assert_eq!((ended.code, asked(&stage).len()), (Some(6), 1), "{}", ended.stderr);
+        assert!(ended.stderr.contains("The price of here:m in the settings is not used"), "{}", ended.stderr);
+    }
+    let priced = json!({"policy": {"spending": {"monthUsd": 50}}, "models": {"here:m": {"price": free}}});
+    std::fs::write(company.join("managed.json"), priced.to_string()).unwrap();
+    stage.model.push(finished(json!({"content": "Hi."}), "stop", None));
+    let ended = as_employee(&company).await;
+    assert_eq!((ended.code, asked(&stage).len()), (Some(0), 2), "{}", ended.stderr);
 }

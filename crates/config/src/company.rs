@@ -170,7 +170,7 @@ mod tests {
             Shape::Whole(_) | Shape::Number => 7.into(),
             Shape::List(item) => vec![sample(item)].into(),
             Shape::Choice(choices) => choices.last().unwrap().name.into(),
-            Shape::Map(_) => serde_json::json!({}),
+            Shape::Map(_) | Shape::Names(_) => serde_json::json!({}),
             Shape::Object(fields) => {
                 Value::Object(fields.iter().map(|field| (field.key.into(), sample(&field.shape))).collect())
             }

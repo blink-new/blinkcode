@@ -102,6 +102,12 @@ impl Config {
             .collect()
     }
 
+    /// The company limits what is spent, for a day or a month. Then only it says what a model
+    /// costs: with a price of one's own a limit could be made to last forever.
+    pub fn has_companys_limit(&self) -> bool {
+        [Period::Day, Period::Month].into_iter().any(|period| self.companys_limit(period).is_some())
+    }
+
     fn companys_limit(&self, period: Period) -> Option<(f64, String)> {
         let by_policy = self.policy().sources().iter().filter_map(|source| {
             let spending = &source.policy.spending;

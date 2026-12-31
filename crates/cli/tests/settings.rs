@@ -476,13 +476,17 @@ async fn only_versions_of_the_company_start() {
 /// providers that keep nothing, and a limit nobody watches is named.
 #[tokio::test]
 async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
-    let office = Office::new([Reply::text("from here")]).await;
-    let here = json!({"baseUrl": format!("{}/v1", office.stage.model.url())});
+    let task = json!({"description": "Count", "prompt": "Count the cats.", "model": "nickname"});
+    let replies =
+        [Reply::text("from here"), Reply::tool_calls(&[("c1", "Task", task)]), Reply::text("alone")];
+    let office = Office::new(replies).await;
+    let models = json!({"nickname": {"id": "big:cloud"}});
+    let here = json!({"baseUrl": format!("{}/v1", office.stage.model.url()), "models": models});
     let looks_like_it = json!({"baseUrl": "http://localhost.example.com/v1"});
     let own = json!({"providers": {"here": here, "there": looks_like_it}});
     office.put("blinkcode/settings.json", own.to_string());
     office.put("company/managed.json", r#"{"policy": {"zeroDataRetentionOnly": true, "offlineHours": 5}}"#);
-    for model in ["a/model", "there:m", "here:big-cloud"] {
+    for model in ["a/model", "there:m", "here:big-cloud", "here:nickname"] {
         let ended = office.run(&["-p", "hi", "--model", model]).await;
         assert_eq!(ended.code, Some(2), "{model}: {}", ended.stderr);
         assert!(ended.stderr.contains("only providers that keep nothing"), "{model}: {}", ended.stderr);
@@ -493,6 +497,13 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     assert!(ended.stderr.contains("offlineHours` has no effect without"), "{}", ended.stderr);
     let tools = office.stage.asked()[0]["tools"].to_string();
     assert!(!tools.contains("WebSearch"), "a search would leave this computer");
+
+    // An agent isn't a way around it.
+    let ended = office.run(&["-p", "hi", "--model", "here:m"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "alone"), "{}", ended.stderr);
+    let asked = office.stage.asked();
+    assert_eq!(asked.len(), 3, "the agent asked nobody");
+    assert!(asked[2].to_string().contains("only providers that keep nothing"), "{}", asked[2]);
 }
 
 /// F-0109: one run without the question, and nothing of it is kept.

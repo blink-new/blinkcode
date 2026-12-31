@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use blinkcode_config::{Config, ModelSettings, Price};
+use blinkcode_config::{Config, Level, ModelSettings, Price};
 use blinkcode_models::{ClientOptions, Own, Prices, Rates};
 use blinkcode_protocol::Effort;
 use serde_json::Value;
@@ -20,15 +20,41 @@ pub fn check(cli: &RunArgs, config: &Config, notes: &Notes) {
     }
     own_providers::problems(config).into_iter().for_each(|text| notes.add(text));
     let of_providers = settings.providers.iter().flat_map(|(provider, own)| {
-        own.models.iter().map(move |(name, model)| (format!("{provider}:{name}"), &model.price))
+        own.models.iter().map(move |(name, model)| {
+            let path = ["providers", provider, "models", name, "price"];
+            (format!("{provider}:{name}"), &model.price, counted(config, &path, &model.price))
+        })
     });
-    let single = settings.models.iter().map(|(name, model)| (name.clone(), &model.price));
-    for (name, price) in single.chain(of_providers) {
-        if *price != Price::default() && prices(price).is_none() {
+    let single = settings.models.iter().map(|(name, model)| {
+        (name.clone(), &model.price, counted(config, &["models", name, "price"], &model.price))
+    });
+    for (name, price, counted) in single.chain(of_providers) {
+        if *price != counted {
+            notes.add(format!(
+                "The price of {name} in the settings is not used: your company limits what is spent, so only it says what a model costs."
+            ));
+        } else if *price != Price::default() && prices(price).is_none() {
             notes.add(format!(
                 "The price of {name} in the settings needs both `input` and `output`, so it is not used."
             ));
         }
+    }
+}
+
+/// Under a limit of the company only what the company itself wrote.
+fn counted(config: &Config, path: &[&str], price: &Price) -> Price {
+    if !config.has_companys_limit() {
+        return price.clone();
+    }
+    let by_company = |key: &str, rate: Option<f64>| {
+        let origin = config.origin_at(&[path, &[key]].concat());
+        rate.filter(|_| origin.is_some_and(|origin| origin.level == Level::Company))
+    };
+    Price {
+        input: by_company("input", price.input),
+        output: by_company("output", price.output),
+        cached_input: by_company("cachedInput", price.cached_input),
+        cache_write: by_company("cacheWrite", price.cache_write),
     }
 }
 
@@ -41,13 +67,14 @@ pub fn settings(config: &Config, provider: &str) -> BTreeMap<String, ModelSettin
         let known = ModelSettings {
             context_window: model.context_window,
             max_output_tokens: model.max_output_tokens,
-            price: model.price.clone(),
+            price: counted(config, &["providers", provider, "models", name, "price"], &model.price),
             extra_fields: model.extra_fields.clone(),
             ..ModelSettings::default()
         };
         all.insert(name.clone(), known);
     }
     for (name, model) in &settings.models {
+        let price = counted(config, &["models", name, "price"], &model.price);
         let name = name.strip_prefix(provider).and_then(|rest| rest.strip_prefix(':')).unwrap_or(name);
         let known = all.entry(name.to_owned()).or_default();
         let mut extra_fields = std::mem::take(&mut known.extra_fields);
@@ -55,7 +82,7 @@ pub fn settings(config: &Config, provider: &str) -> BTreeMap<String, ModelSettin
         *known = ModelSettings {
             context_window: model.context_window.or(known.context_window),
             max_output_tokens: model.max_output_tokens.or(known.max_output_tokens),
-            price: if model.price == Price::default() { known.price.clone() } else { model.price.clone() },
+            price: if price == Price::default() { known.price.clone() } else { price },
             extra_fields,
             ..model.clone()
         };

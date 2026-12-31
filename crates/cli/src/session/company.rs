@@ -2,7 +2,7 @@
 //! stops the start or is named: none is passed over in silence.
 
 use blinkcode_config::Config;
-use blinkcode_models::Endpoint;
+use blinkcode_models::{Endpoint, is_passed_on};
 use blinkcode_update::{Version, this_version};
 
 /// Whether this version of the program may be used, and how to get one that may.
@@ -23,9 +23,7 @@ pub fn may_start(config: &Config) -> Result<(), String> {
 /// With a rule against providers that keep something, only a model on this computer is sure to
 /// fulfil it: no provider tells us in its answers what it keeps.
 pub fn keeps_nothing(config: &Config, endpoint: &Endpoint, model: &str) -> Result<(), String> {
-    // Ollama passes these on to its own computers.
-    let is_passed_on = model.ends_with("-cloud") || model.ends_with(":cloud");
-    if !config.policy().zero_data_retention_only() || is_here(endpoint) && !is_passed_on {
+    if !config.policy().zero_data_retention_only() || endpoint.stays_here() && !is_passed_on(model) {
         return Ok(());
     }
     Err(format!(
@@ -38,22 +36,6 @@ pub fn keeps_nothing(config: &Config, endpoint: &Endpoint, model: &str) -> Resul
 pub fn may_search(config: &Config) -> bool {
     let policy = config.policy();
     !policy.zero_data_retention_only() && ["tavily", "brave"].iter().all(|name| policy.provider(name).is_ok())
-}
-
-/// Every address of it leads to this computer.
-fn is_here(endpoint: &Endpoint) -> bool {
-    let address = |text: &str| {
-        let text = endpoint.resolve(text, "", |name| std::env::var(name).ok()).ok()?;
-        url::Url::parse(&text).ok()
-    };
-    let mut addresses = endpoint.addresses().map(address).peekable();
-    addresses.peek().is_some()
-        && addresses.all(|url| match url.as_ref().and_then(url::Url::host) {
-            Some(url::Host::Domain(name)) => name == "localhost",
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        })
 }
 
 /// What the company wrote and has no effect as it stands.
