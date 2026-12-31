@@ -24,6 +24,7 @@ mod field;
 mod foreign_keys;
 pub mod format;
 mod fuzzy;
+mod goals;
 mod history;
 mod input;
 mod look;

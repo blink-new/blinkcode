@@ -51,6 +51,45 @@ impl App {
                 }
                 sheet
             }
+            About::Goal => {
+                let (rows, aside, moves) = self.goals.page(self.now, width);
+                Sheet { rows, aside, moves, ..Sheet::default() }
+            }
+            About::Planned { only_loops } => {
+                let mut sheet = Sheet { enter: "takes it away", ..Sheet::default() };
+                for schedule in self.goals.plans(*only_loops) {
+                    sheet.choices.push(sheet.rows.len());
+                    goals::plan_rows(schedule, self.now, width, &mut sheet.rows);
+                    sheet.rows.push(Line::default());
+                }
+                if sheet.choices.is_empty() {
+                    sheet.rows.push(Line::new("Nothing is planned any more.", SOFT));
+                }
+                sheet
+            }
+        }
+    }
+
+    /// The names of what an open page lists, in its order. Empty when none is open.
+    pub(super) fn listed_plans(&self) -> Vec<String> {
+        match self.page.as_ref().map(|page| &page.about) {
+            Some(About::Planned { only_loops }) => {
+                self.goals.plans(*only_loops).iter().map(|schedule| schedule.id.clone()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// One comes or goes by itself while somebody reads the list. The mark stays with its plan, and what stands
+    /// under it now has to be read again before Enter takes it away.
+    pub(super) fn follow_plans(&mut self, before: &[String]) {
+        let now = self.listed_plans();
+        if let Some(page) = self.page.as_mut().filter(|_| now != before) {
+            page.quiet.begin_again(self.now);
+            let marked = before.get(page.selected);
+            if let Some(at) = marked.and_then(|marked| now.iter().position(|id| id == marked)) {
+                page.selected = at;
+            }
         }
     }
 
@@ -63,7 +102,11 @@ impl App {
                     file.open = Some(file.open != Some(true));
                 }
             }
-            (About::Words(_) | About::Changes(_), _) => {}
+            (About::Planned { .. }, Did::Choice(at)) => {
+                let marked = self.listed_plans().into_iter().nth(at);
+                self.commands.extend(marked.map(|id| Command::Schedule { words: format!("stop {id}") }));
+            }
+            (About::Words(_) | About::Changes(_) | About::Goal | About::Planned { .. }, _) => {}
         }
     }
 

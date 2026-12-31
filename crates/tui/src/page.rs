@@ -12,6 +12,10 @@ pub enum About {
     Words(Box<Document>),
     /// Changed files. One that is open shows its lines.
     Changes(Vec<Tool>),
+    /// The goal, and how far it is.
+    Goal,
+    /// The prompts that will come by themselves.
+    Planned { only_loops: bool },
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.

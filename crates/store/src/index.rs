@@ -14,7 +14,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use blinkcode_protocol::{EventBody, Role, Usage};
+use blinkcode_protocol::{EventBody, Goal, Role, Schedule, Usage};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::{
@@ -772,6 +772,18 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
                 if !text.trim().is_empty() {
                     texts.push((record.seq, text));
                 }
+            }
+            // The person's words too, though no message holds them: a session with nothing else is one to
+            // go on with.
+            Some(
+                EventBody::Goal { goal: Goal { text, rounds: 0, .. } }
+                | EventBody::Scheduled { schedule: Schedule { prompt: text, rounds: 0, .. } },
+            ) => {
+                prompts += 1;
+                if first_prompt.is_empty() {
+                    first_prompt = meta::one_line(text);
+                }
+                texts.push((record.seq, text.clone()));
             }
             Some(EventBody::UsageUpdated { usage, cost, .. }) if record.seq > header.copied() => {
                 summary.usage += *usage;
