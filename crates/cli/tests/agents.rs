@@ -373,7 +373,7 @@ async fn what_an_agent_changed_is_told_by_us() {
     assert!(report.contains(&facts) && report.contains("outside.ts.\n\n<agent-report"), "{report}");
 }
 
-/// AGENT-098: twenty agents work when the program is killed. The next one shows none of them as
+/// AGENT-098, AGENT-100: twenty agents work when the program is killed. The next one shows none of them as
 /// running, the model hears which were cut off, and one call goes on with an agent that has the same
 /// rights as before and remembers its work.
 #[tokio::test]
@@ -440,6 +440,63 @@ async fn agents_of_a_killed_program_can_be_gone_on_with() {
     assert!(remembers.contains("Count basket 1.") && remembers.contains("seven plums"), "{remembers}");
     assert!(remembers.contains("How many was it?"), "{remembers}");
     assert!(tools(again).contains(&"Read") && !tools(again).contains(&"Write"), "{:?}", tools(again));
+}
+
+/// One that goes on after a kill gets the rights that hold now: the tools its kind has today, the
+/// mode and the rules of this run. When its kind is gone, nobody knows what it may do, and it stays
+/// where it is.
+#[tokio::test]
+async fn an_agent_that_goes_on_has_the_rights_of_today() {
+    let stage = Stage::new([]).await;
+    let file = stage.write("plums.txt", "seven plums");
+    let kind = |tools: &[&str]| {
+        json!({"maker": {"description": "Makes files.", "prompt": "You make files.", "tools": tools}})
+            .to_string()
+    };
+    let never = Arc::new(Barrier::new(100));
+    let more = json!({"prompt": "Write down the plums.", "subagent_type": "maker"});
+    stage.model.push(start(&[task("c1", more)]));
+    let read = Reply::tool_calls(&[("r1", "Read", json!({"file_path": file}))]);
+    stage.model.answer_to("Write down the plums.", read);
+    stage.model.answer_to("seven plums", Reply::text("never").waits_at(&never));
+    let all = kind(&["Read", "Write", "Bash"]);
+    let args = [&STREAM[..], &["--permission-mode", "bypass", "--agents", &all]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    let id = talk.until("session_started").await["session_id"].as_str().unwrap().to_owned();
+    stage.until_asked(3).await;
+    assert!(tools(&stage.asked()[2]).contains(&"Bash"), "it had it before");
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
+
+    let again = || {
+        Reply::tool_calls(&[(
+            "again",
+            "Task",
+            json!({"description": "x", "prompt": "Go on.", "resume": "a1"}),
+        )])
+    };
+    let write = json!({"file_path": "notes.txt", "content": "seven"});
+    stage.model.push(again());
+    stage.model.answer_to("Go on.", Reply::tool_calls(&[("w", "Write", write)]));
+    stage.model.answer_to("Not allowed", Reply::text("I may not."));
+    stage.model.push(Reply::text("Done."));
+    let less = kind(&["Read", "Write"]);
+    let before = stage.asked().len();
+    let resume = ["-p", "go on", "--resume", &id, "--permission-mode", "default"];
+    let ended = stage.run(&[&resume[..], &["--agents", &less]].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(!stage.project.path().join("notes.txt").exists());
+    let asked = &stage.asked()[before..];
+    let now = asked.iter().find(|request| last_text(request).contains("Go on.")).unwrap();
+    assert!(now["messages"].to_string().contains("seven plums"), "{now}");
+    assert!(tools(now).contains(&"Write") && !tools(now).contains(&"Bash"), "{:?}", tools(now));
+
+    stage.model.push(again());
+    stage.model.push(Reply::text("Done."));
+    stage.run(&resume).await;
+    let refused = last_text(&stage.asked().pop().unwrap());
+    assert!(refused.contains("Agent a1 was of the kind maker, which is gone."), "{refused}");
 }
 
 /// AGENT-157: where a shell is belongs to one agent.
