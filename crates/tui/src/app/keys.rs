@@ -1571,6 +1571,10 @@ impl App {
             Code::Char('y') if counts && is_first && self.questions.takes_y() => {
                 self.questions.answer(Decision::Allow)
             }
+            Code::Char('1'..='9') if is_first && self.questions.is_next_step() => {
+                self.questions.key_pressed(self.now);
+                None
+            }
             _ => {
                 self.questions.key_pressed(self.now);
                 // Alt+y is also how Esc and a quick y arrive.
