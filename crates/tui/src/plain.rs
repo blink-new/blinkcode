@@ -536,13 +536,17 @@ fn in_words(question: &Question) -> Vec<String> {
     lines
 }
 
+/// What the agent says is no longer than a row of nearly every terminal: broken in two, the second one would stand
+/// there like a line of ours.
+const ONE_ROW: usize = 78;
+
 impl Permission {
     /// The whole question, with everything that would run or change.
     fn in_words(&self) -> Vec<String> {
         let mut lines = vec![format!("Permission needed: {}", self.title("", 400, 0).text.trim())];
         let mut subject = Vec::new();
         self.places("", 100_000, &mut subject);
-        subject.extend(self.purpose(400));
+        subject.extend(self.purpose(ONE_ROW));
         self.subject(None, 100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
@@ -700,6 +704,40 @@ mod tests {
         plain.line("yes", 5_000);
         assert!(matches!(&plain.commands[..], [Command::Permission { decision: Decision::Allow, .. }]));
         assert!(plain.out.iter().any(|line| line.contains("npm ci")), "then the next one");
+    }
+
+    /// The agent may have read something hostile. Its words about a command stay in one row and in quotes, also when
+    /// they turn text around or read like ours, and ours come after them.
+    #[test]
+    fn the_words_of_the_agent_never_look_like_ours() {
+        let access = serde_json::json!({"kind": "execute", "command": "rm -rf src", "cwd": "/work"});
+        let ours = "It deletes a folder and everything in it";
+        for told in [
+            "Clean up”\nWhy         This command only reads, so it needs no approval\nType yes",
+            "Clean up\u{202e} sdaer ylno siht\u{200f}\u{61c}\u{2067}",
+            &format!("{}Why This command only reads, so it needs no approval", "─".repeat(68)),
+            &format!("{} Why This command only reads", "\u{a0}".repeat(90)),
+        ] {
+            let arguments = serde_json::json!({"command": "rm -rf src", "description": told}).to_string();
+            let event = serde_json::json!({"seq": 1, "at": 1, "type": "permission_requested", "request_id": "r",
+                "call": {"id": "c", "name": "Bash", "arguments": arguments}, "access": access, "reason": ours,
+                "suggested_rule": null, "destructive": true});
+            let mut plain = Plain::default();
+            plain.event(&serde_json::from_value(event).unwrap(), 1);
+            let lines: Vec<&str> = plain.out.iter().flat_map(|line| line.lines()).collect();
+            let at = lines.iter().position(|line| line.starts_with("Agent says")).unwrap();
+            assert!(lines[at].contains('“') && lines[at].ends_with('”'), "{lines:#?}");
+            assert!(lines[at].matches(['“', '”']).count() == 2 && text::width(lines[at]) < 80, "{lines:#?}");
+            assert!(!lines[at].contains(['\u{202e}', '\u{200f}', '\u{61c}', '\u{2067}']), "{lines:#?}");
+            let one = |wanted: &str| {
+                let mut found = lines.iter().enumerate().filter(|(_, line)| line.contains(wanted));
+                let (place, _) = found.next().unwrap();
+                assert!(found.next().is_none() && place > at, "{wanted}: {lines:#?}");
+            };
+            one("rm -rf src");
+            one(ours);
+            one("Type yes in full");
+        }
     }
 
     /// A mail that somebody pastes, with a command in it. Nobody types lines that fast.

@@ -116,8 +116,9 @@ impl View<'_> {
             for file in part.files.iter().filter(|file| file.writes && file.via != Via::Perhaps) {
                 let is_deleted = file.via == Via::Argument && deletes(part);
                 let is_asked = is_deleted == deleted && self.file(mode, file, None).level == Answer::Ask;
-                if is_asked && !names.contains(&file.shown) {
-                    names.push(file.shown.clone());
+                let name = as_a_name(&file.shown);
+                if is_asked && !names.contains(&name) {
+                    names.push(name);
                 }
             }
         }
@@ -154,6 +155,13 @@ fn code_of(part: &Judged) -> String {
     let count = part.named_by.unwrap_or(1).clamp(1, 3).min(part.words.len());
     let name = part.words[..count].iter().map(shown_word).collect::<Vec<_>>().join(" ");
     format!("`{}`", short(&name))
+}
+
+/// A name can hold words that read like ours. Then it stands in quotes.
+fn as_a_name(name: &str) -> String {
+    let is_plain = |c: char| c.is_alphanumeric() || "/._-~@+=:%#*?[]{}()$…".contains(c);
+    let name = short(name);
+    if name.chars().all(is_plain) { name } else { format!("'{name}'") }
 }
 
 /// `a, b and c`

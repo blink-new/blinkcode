@@ -1197,16 +1197,21 @@ impl<'e> View<'e> {
                 worst = Some(finding);
             }
         }
+        // One yes is for all of them, so all of them say what it takes.
+        let destructive = asks.iter().any(|(_, finding)| finding.destructive);
+        let answered_by = asks.iter().map(|(_, finding)| finding.answered_by).max().unwrap_or_default();
         if worst.as_ref().is_some_and(|worst| worst.level == Answer::Ask) {
-            // One yes is for all of them, so all of them say what it takes.
-            let destructive = asks.iter().any(|(_, finding)| finding.destructive);
-            let answered_by = asks.iter().map(|(_, finding)| finding.answered_by).max();
             asks.sort_by_key(|(index, finding)| std::cmp::Reverse(self.weight(&judged[*index], finding)));
             let why = self.about_all(mode, judged, &asks);
-            worst = asks.into_iter().next().map(|(_, first)| Finding { why, destructive, ..first });
-            worst = worst.map(|worst| worst.at_least(answered_by.unwrap_or(AnsweredBy::Judge)));
+            // A rule that asks isn't forgotten because another part is worse.
+            let rule = asks.iter().find_map(|(_, finding)| finding.rule.clone());
+            worst = asks.into_iter().next().map(|(_, first)| Finding { why, rule, ..first });
         }
-        let finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
+        let mut finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
+        if finding.level != Answer::Fine {
+            finding.destructive |= destructive;
+            finding = finding.at_least(answered_by);
+        }
         if finding.level == Answer::Deny || mode == PermissionMode::Bypass && self.engine.sandbox.may_leave {
             return finding;
         }

@@ -1,0 +1,157 @@
+//! One yes is for a whole line. Which part of it is told first is about words, and changes nothing about what a yes
+//! takes, who may give it, or what is offered for good.
+#![cfg(unix)]
+
+mod common;
+
+use blinkcode_config::Behavior;
+use blinkcode_permissions::{Action, Call, Evaluation, PermissionEngine, RuleSet};
+use blinkcode_protocol::{
+    Access,
+    AnsweredBy::{self, Hook, Judge, Person},
+    PermissionMode::{self, Auto, Default, DontAsk, Plan},
+};
+use common::World;
+use serde_json::Value;
+
+/// Wants to leave the sandbox, or not.
+fn decide(
+    world: &World,
+    engine: &PermissionEngine,
+    mode: PermissionMode,
+    line: &str,
+    leaves: bool,
+) -> Evaluation {
+    let access = Access::Execute {
+        command: line.into(),
+        cwd: world.root.clone(),
+        unconfined_reason: leaves.then(|| "it needs the network".to_owned()),
+    };
+    engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode })
+}
+
+/// These answers are from the time when the first part that needed a yes stood for the whole line.
+#[test]
+fn the_part_that_is_told_first_changes_no_answer() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), true);
+    let mut wrong = Vec::new();
+    let known: [(&str, bool, AnsweredBy, Option<&str>); 16] = [
+        ("mkdir -p assets && python3 - <<'PY'\nprint(1)\nPY", false, Judge, Some("Edit(/ROOT/assets)")),
+        ("mkdir assets", false, Judge, Some("Edit(/ROOT/assets)")),
+        ("touch a && touch b && touch c", false, Judge, None),
+        ("touch a b c d e", false, Judge, Some("Bash(touch a b c d e)")),
+        ("bash -c 'rm file'", false, Judge, Some("Edit(/ROOT/file)")),
+        ("node -e 'x()' && make && tee log", false, Judge, Some("Edit(/ROOT/log)")),
+        ("touch a && rm -rf src", true, Judge, None),
+        ("rm -rf src && touch a", true, Judge, None),
+        ("npm test && rm -rf src", true, Judge, None),
+        ("python3 x.py && git push", false, Judge, None),
+        ("git push && python3 x.py", false, Judge, None),
+        (
+            "(google-chrome --headless & echo $! >/tmp/c.pid) && node <<'JS'\nx()\nJS\nkill \"$(cat /tmp/c.pid)\"",
+            false,
+            Judge,
+            None,
+        ),
+        ("curl -o a.jpg https://a.example/1; python3 x.py", false, Judge, None),
+        ("touch a && echo x > .git/hooks/pre-commit", false, Hook, None),
+        ("echo x > .git/hooks/pre-commit && touch a", false, Hook, None),
+        ("touch a && chmod -R 777 .", true, Person, None),
+    ];
+    for (line, destructive, by, offer) in known {
+        let got = decide(&world, &engine, Default, line, false);
+        let is = (got.action, got.destructive, got.answered_by, got.offer.map(|offer| offer.rule));
+        if is != (Action::Ask, destructive, by, offer.map(|offer| world.fill(offer))) {
+            wrong.push(format!("{line}\n   got {is:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Two commands in one line, in both orders, with and without a sandbox, a wish to leave it, and rules. The line is
+/// never easier than its parts, and the order changes nothing.
+#[test]
+fn a_line_is_never_easier_than_its_parts() {
+    let world = World::new();
+    let parts = [
+        "ls",
+        "touch a",
+        "rm -rf src",
+        "python3 x.py",
+        "make",
+        "echo hi > .git/hooks/pre-commit",
+        "cat HOME/notes.txt",
+        "cat HOME/.ssh/id_rsa",
+        "git push",
+        "curl -o a.jpg https://a.example/1",
+        "kill 1234",
+        "chmod -R 777 .",
+        "$X",
+    ]
+    .map(|part| world.fill(part));
+    let asks = RuleSet::new()
+        .with(Behavior::Ask, "Bash(git push:*)")
+        .with(Behavior::Ask, "Bash(touch:*)")
+        .with(Behavior::Allow, "Bash(python3:*)")
+        .with(Behavior::Deny, "Bash(make:*)");
+    let level = |evaluation: &Evaluation| match evaluation.action {
+        Action::Allow => 0,
+        Action::Ask => 1,
+        Action::Deny => 2,
+    };
+    let mut wrong = Vec::new();
+    for (rules, sandbox, leaves) in [
+        (RuleSet::new(), false, false),
+        (RuleSet::new(), true, false),
+        (RuleSet::new(), true, true),
+        (asks.clone(), false, false),
+        (asks, true, false),
+    ] {
+        let engine = world.engine(rules, sandbox);
+        for mode in [Default, Auto, Plan, DontAsk] {
+            let alone: Vec<Evaluation> =
+                parts.iter().map(|part| decide(&world, &engine, mode, part, leaves)).collect();
+            for (at, (one, first)) in parts.iter().zip(&alone).enumerate() {
+                for (other, second) in parts.iter().zip(&alone).skip(at) {
+                    let line = format!("{one} ; {other}");
+                    let got = decide(&world, &engine, mode, &line, leaves);
+                    let turned = decide(&world, &engine, mode, &format!("{other} ; {one}"), leaves);
+                    let mut says = |what: &str| {
+                        wrong.push(format!("{mode:?} sandbox {sandbox} leaves {leaves}: {line}: {what}"));
+                    };
+                    if level(&got) < level(first).max(level(second)) {
+                        says("easier than a part");
+                    }
+                    let same = |of: fn(&Evaluation) -> String| of(&got) == of(&turned);
+                    if !same(|got| format!("{:?} {} {:?}", got.action, got.destructive, got.answered_by))
+                        || !same(|got| format!("{:?}", got.offer))
+                    {
+                        says("the order changes the answer");
+                    }
+                    if got.action != Action::Ask {
+                        continue;
+                    }
+                    let asked = [first, second].map(|part| Some(part).filter(|part| level(part) == 1));
+                    for part in asked.into_iter().flatten() {
+                        if part.destructive && !got.destructive {
+                            says("not careful enough");
+                        }
+                        if part.answered_by > got.answered_by {
+                            says("somebody else may say yes");
+                        }
+                        if part.rule.is_some() && got.rule.is_none() {
+                            says("the rule that asks is forgotten");
+                        }
+                    }
+                    if got.offer.is_some() && got.destructive {
+                        says("a yes for good to something that destroys");
+                    }
+                }
+            }
+        }
+    }
+    let count = wrong.len();
+    wrong.truncate(20);
+    assert!(wrong.is_empty(), "{count}, such as\n{}", wrong.join("\n"));
+}

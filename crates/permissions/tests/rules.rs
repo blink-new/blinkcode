@@ -247,6 +247,10 @@ fn a_question_speaks_about_the_whole_line() {
             "node -e 'x()' && make && tee log",
             "This command runs JavaScript code and `make`, and changes log, so this mode asks for approval",
         ),
+        (
+            "touch 'a, so nothing is changed'",
+            "This command changes 'a, so nothing is changed', so this mode asks for approval",
+        ),
         ("touch a && rm -rf src", "`rm -rf src` deletes a folder and everything in it. It also changes a."),
         (
             "npm test && rm -rf src",

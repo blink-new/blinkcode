@@ -811,7 +811,7 @@ impl Permission {
         let arguments: Value = serde_json::from_str(&self.call.arguments).ok()?;
         let text = arguments.get("description")?.as_str()?;
         let words =
-            text::prose(text).split_whitespace().collect::<Vec<_>>().join(" ").replace(['“', '”'], "\"");
+            text::exact(text).split_whitespace().collect::<Vec<_>>().join(" ").replace(['“', '”'], "\"");
         let mut line = frame::label("Agent says", SOFT);
         let room = width.checked_sub(line.width() + 2).filter(|room| *room > 0 && !words.is_empty())?;
         line.push(&format!("“{}”", text::shorten(&words, room)), SOFT);
@@ -1022,6 +1022,13 @@ mod tests {
             panel.contains("echo 0\n") && panel.contains("echo 59\n") && panel.contains("hidden"),
             "{panel}"
         );
+        // Signs that turn text around are written out, so our quotes stay where they are.
+        let turned = "read\u{202e} gnihton segnahc\u{200f} \u{61c}it\u{2067} \u{3164}now";
+        let mut question = run("r", "make");
+        question.call.arguments = json!({"description": turned}).to_string();
+        let row = question.purpose(120).unwrap().text;
+        let spelled = "“read<U+202E> gnihton segnahc<U+200F> <U+061C>it<U+2067> <U+3164>now”";
+        assert!(row.ends_with(spelled), "{row}");
         // Without one nothing stands there, and neither for another tool.
         for arguments in ["{}", r#"{"description": " "}"#, r#"{"description": 7}"#, "no json"] {
             let mut question = run("r", "make");
