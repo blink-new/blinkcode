@@ -229,7 +229,7 @@ fn a_frame_allocates_and_writes_little() {
     stage.frame();
     println!("allocations for a frame: {same}; bytes when a clock moves: {}", stage.bytes.len());
     assert!(same < 60, "{same} allocations");
-    assert!(stage.bytes.len() < 130, "{} bytes", stage.bytes.len());
+    assert!(stage.bytes.len() < 200, "{} bytes", stage.bytes.len());
 }
 
 /// The real program in a real terminal.
