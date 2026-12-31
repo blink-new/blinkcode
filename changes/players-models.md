@@ -8,3 +8,4 @@
 
 - A model that doesn't exist is refused at once with the nearest name, and no longer taken until the next prompt fails.
 - Esc in a list such as `/model`, `/effort`, `/theme` or `/keys` leaves no command in the prompt.
+- `/model` and a name typed right after the start always opens the list, and Enter waits until the models are there.

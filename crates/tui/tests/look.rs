@@ -871,6 +871,35 @@ fn a_list_that_is_left_leaves_no_command() {
     assert_eq!(app.take_commands(), []);
 }
 
+/// L2: somebody types faster than the models come. The list is there at once, and Enter waits for them.
+#[test]
+fn a_model_named_before_the_list_came_is_found() {
+    use blinkcode_protocol::Command;
+    use blinkcode_tui::Code;
+    let asked = |then: &[Code]| {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.set_models(Vec::new(), true);
+        typed(&mut app, "/model opus 5.6");
+        assert!(shown(&mut app, 120, 36).contains("are still coming"));
+        then.iter().for_each(|code| press(&mut app, *code));
+        assert_eq!(app.take_commands(), [], "nobody knows yet what is meant");
+        app
+    };
+    let opus = Command::SetModel { model: "anthropic/claude-opus-5.6".into() };
+    let mut app = asked(&[Code::Enter]);
+    app.set_models(many_models(), false);
+    assert_eq!(app.take_commands(), [opus]);
+    // Whoever went on after Enter hasn't decided yet.
+    let mut app = asked(&[Code::Enter, Code::Backspace]);
+    app.set_models(many_models(), false);
+    assert_eq!(app.take_commands(), []);
+    assert!(shown(&mut app, 120, 36).contains("Claude Opus 5.6"));
+    // Where there is no list at all the name counts as it is.
+    let mut app = asked(&[Code::Enter]);
+    app.set_models(Vec::new(), false);
+    assert_eq!(app.take_commands(), [Command::SetModel { model: "opus 5.6".into() }]);
+}
+
 /// F10: the arrows move in what is typed, up to its beginning, and tab says how long it thinks.
 #[test]
 fn a_model_is_chosen_with_its_level() {

@@ -202,6 +202,8 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// Enter was pressed for a model before anybody knew which there are.
+    enter_waits: bool,
     /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
     /// unless somebody has set them otherwise.
     has_alt: bool,
@@ -496,6 +498,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
+            enter_waits: false,
             has_alt: !cfg!(target_os = "macos"),
             payer: String::new(),
             is_signed_out: false,

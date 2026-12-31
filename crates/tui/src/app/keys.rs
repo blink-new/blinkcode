@@ -1088,6 +1088,9 @@ impl App {
             None if self.menu.is_none() => self.offer_what_follows("model"),
             None => {}
         }
+        if !(self.models.is_empty() && more_come) && std::mem::take(&mut self.enter_waits) {
+            self.menu_key(Key::new(Code::Enter));
+        }
     }
 
     /// Open the list of what may follow this command, when the prompt ends right behind it.
@@ -1229,6 +1232,13 @@ impl App {
     fn menu_key(&mut self, key: Key) -> bool {
         if key.code == Code::Tab && self.places.has_models && self.is_choosing_model() {
             self.next_level(!key.shift);
+            return true;
+        }
+        self.enter_waits = key.code == Code::Enter
+            && self.is_choosing_model()
+            && self.models.is_empty()
+            && self.more_models_come;
+        if self.enter_waits {
             return true;
         }
         let Some(menu) = &mut self.menu else { return false };
