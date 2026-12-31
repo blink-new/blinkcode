@@ -21,6 +21,7 @@ pub fn of(skills: Vec<Skill>) -> Vec<CustomCommand> {
             description: "Ask a new agent to review your changes".into(),
         });
     }
-    commands.sort_by(|a, b| a.name.cmp(&b.name));
+    // Capitals would all come before the first small letter, and nobody looks for a name there.
+    commands.sort_by_cached_key(|command| (command.name.to_lowercase(), command.name.clone()));
     commands
 }
