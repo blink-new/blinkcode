@@ -501,7 +501,7 @@ impl AgentHost {
                 let store = &self.shared.secrets;
                 match store.question(want, access, &confinement, self.shared.attended).await {
                     Ok(Question::Named) => {}
-                    Ok(Question::Settled(verdict)) => card = verdict,
+                    Ok(Question::Settled(verdict)) => card = verdict.map(|verdict| *verdict),
                     Ok(Question::Ask(wanted)) => {
                         let is_shown = shown.as_ref().is_some_and(|shown| opens_no_more(shown, &confinement));
                         secret = (!is_shown).then_some(wanted);

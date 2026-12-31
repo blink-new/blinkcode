@@ -144,7 +144,7 @@ pub(crate) enum Question {
     /// Nobody is there, and they named the secrets when they started the run.
     Named,
     /// They said yes to exactly this already. A card that was just answered also showed this verdict.
-    Settled(Option<Verdict>),
+    Settled(Option<Box<Verdict>>),
     Ask(SecretUse),
 }
 
@@ -272,7 +272,7 @@ impl Secrets {
             if is_settled {
                 let cards = want.names.iter().filter_map(theirs).filter_map(|held| held.card.as_ref());
                 let mut cards = cards.filter(|(allowed, _)| allowed.is_for(&wanted));
-                return Ok(Question::Settled(cards.next().map(|(_, verdict)| verdict.clone())));
+                return Ok(Question::Settled(cards.next().map(|(_, verdict)| Box::new(verdict.clone()))));
             }
         }
         // Typing is no command of its own, so there is nothing to say yes to for longer.
