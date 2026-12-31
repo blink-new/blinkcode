@@ -663,7 +663,7 @@ mod tests {
     /// MODEL-266
     #[test]
     fn money_errors_link_to_where_money_helps() {
-        let link = "https://developers.blink.new/ai/balance?workspace=wsp_1";
+        let link = "https://cloud.blink.new/ai/balance?workspace=wsp_1";
         let error = |code: &str| {
             let body = json!({"error": {"message": format!("Add money at {link}."), "code": code}});
             match refused(402, body.to_string()) {
