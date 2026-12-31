@@ -28,8 +28,9 @@ pub struct Offered {
     pub problem: Option<String>,
 }
 
-/// Asks every provider at once. One without a key is not there.
-pub async fn offered(cli: &RunArgs, config: &Config) -> Vec<Offered> {
+/// Asks every provider at once. One without a key is not there. `tell` gets what there is so far, after each
+/// answer, Blink's first: one that is slow holds up nobody's models but its own.
+pub async fn offered(cli: &RunArgs, config: &Config, mut tell: impl FnMut(&[Offered])) -> Vec<Offered> {
     let own = config.settings().providers.keys().cloned();
     let known = Endpoint::presets().iter().map(|preset| preset.id.clone());
     let mut names: BTreeSet<String> = own.chain(known).collect();
@@ -45,7 +46,10 @@ pub async fn offered(cli: &RunArgs, config: &Config) -> Vec<Offered> {
         .collect();
     let mut all = Vec::new();
     for answer in asked {
-        all.extend(answer.await.ok().flatten());
+        if let Some(one) = answer.await.ok().flatten() {
+            all.push(one);
+            tell(&all);
+        }
     }
     all
 }

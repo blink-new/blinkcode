@@ -1040,6 +1040,20 @@ fn the_level_of_the_model_itself_can_stay() {
     assert!(!shown(&mut app, 120, 36).contains("/effort"));
 }
 
+/// The list of the levels may be open before anybody knows which ones the model has.
+#[test]
+fn an_open_list_of_levels_loses_those_the_model_has_not() {
+    use serde_json::json;
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.event(says(json!({"type": "model_changed", "model": "zai/glm-5.4"})));
+    app.event(says(json!({"type": "effort_changed", "effort": "high"})));
+    typed(&mut app, "/effort ");
+    assert!(shown(&mut app, 120, 36).contains("minimal"));
+    app.set_models(many_models(), false);
+    let screen = shown(&mut app, 120, 36);
+    assert!(screen.marks("high") && !screen.contains("minimal"), "{screen}");
+}
+
 /// F19: both lists have the same levels under the same names, and say which one is on.
 #[test]
 fn the_levels_have_one_set_of_names() {
