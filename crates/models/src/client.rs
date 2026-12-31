@@ -159,6 +159,16 @@ enum Packing {
     Off,
 }
 
+fn how_to_start(provider: &str) -> Option<&'static str> {
+    Some(match provider {
+        "ollama" => "Start it with `ollama serve`, or open the app.",
+        "lmstudio" => "Start it with `lms server start`, or in the app.",
+        "llamacpp" => "Start it with `llama-server -m <model file>`.",
+        "vllm" => "Start it with `vllm serve <model>`.",
+        _ => return None,
+    })
+}
+
 /// What a refusal says about a packed request.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Told {
@@ -517,6 +527,7 @@ impl Client {
             url: safe_address(url),
             model: model.to_owned(),
             sign_in: self.how_to_sign_in(key.is_some()),
+            start: how_to_start(&self.0.endpoint.id),
             masker: Masker::new(
                 key.cloned().into_iter().chain(self.fetched_headers().values().map(Secret::new)),
             ),
