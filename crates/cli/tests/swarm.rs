@@ -14,7 +14,7 @@ use support::*;
 
 /// The beginning of what each role reads first.
 const LEAD: &str = "You split one large job";
-const REVIEWER: &str = "You are the first to see it as a whole";
+const REVIEWER: &str = "There is only this one look";
 
 fn worker(name: &str) -> String {
     format!("# Your part: {name}\n")
@@ -23,7 +23,7 @@ fn worker(name: &str) -> String {
 fn part(name: &str, after: &[&str]) -> Value {
     json!({
         "name": name, "goal": format!("Repair {name}."), "files": [format!("{name}/**")],
-        "check": format!("sh {name}/test.sh"), "after": after,
+        "check": format!("sh {name}/test.sh"), "after": after, "lines": 2_000,
     })
 }
 
@@ -123,9 +123,11 @@ async fn three_broken_packages_are_repaired_side_by_side() {
     review_finds_nothing(&stage);
     let before = everything(stage.project.path());
 
-    let ended =
-        swarm(&stage, &["Repair all", "--yes", "--json", "--worker-model", "test/small", "--budget", "2"])
-            .await;
+    let ended = swarm(
+        &stage,
+        &["Repair all", "--yes", "--anyway", "--json", "--worker-model", "test/small", "--budget", "2"],
+    )
+    .await;
     let end = result(&ended);
     assert_eq!(
         (ended.code, &end["landed"], &end["phase"]),
@@ -271,7 +273,8 @@ async fn nothing_starts_before_a_yes() {
     let before = everything(stage.project.path());
     let ended = swarm(&stage, &["Repair all"]).await;
     assert_eq!(ended.code, Some(2), "{}", ended.stderr);
-    for words in ["a/**", "check: sh b/test.sh", "perhaps $", "stops at $3.00"] {
+    for words in ["a/**", "check: sh b/test.sh", "Roughly: The swarm probably takes about", "stops at $3.00"]
+    {
         assert!(ended.stdout.contains(words), "{words} is missing in {}", ended.stdout);
     }
     assert!(ended.stderr.contains("Nothing was started"));
@@ -305,6 +308,31 @@ async fn a_person_answers_the_plan() {
     terminal.press(Key::Enter).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 0);
     assert_eq!(stage.read("a/value"), "bad\n", "it waits for --apply");
+}
+
+/// F-0242 for a job that splits and is small all the same: the plan says that one agent does it about
+/// as soon, for less, and `--yes` starts nothing. The person can still have it.
+#[tokio::test]
+async fn a_job_that_one_agent_does_as_soon_is_left_to_one() {
+    let stage = three_broken().await;
+    let small = |name: &str| {
+        let mut part = part(name, &[]);
+        part["lines"] = json!(5);
+        part
+    };
+    let plan = json!([small("a"), small("b"), small("c")]);
+    proposes(&stage, plan.clone(), None);
+    let ended = swarm(&stage, &["Repair all", "--yes"]).await;
+    assert_eq!((ended.code, stage.asked().len()), (Some(1), 1), "{}", ended.stderr);
+    for words in ["One agent does this about as soon", "times the price", "blinkcode -p", "--anyway"] {
+        assert!(ended.stderr.contains(words), "{words} is missing in {}", ended.stderr);
+    }
+
+    proposes(&stage, plan, None);
+    ["a", "b", "c"].iter().for_each(|name| repairs(&stage, name));
+    review_finds_nothing(&stage);
+    let ended = swarm(&stage, &["Repair all", "--yes", "--anyway"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
 }
 
 /// F-0242
@@ -377,7 +405,7 @@ async fn a_swarm_goes_on_after_the_limit_and_a_new_start() {
     does(&stage, "a", [reads("r1", "a/value"), writes("w1", "a/value", "good\n"), dear]);
     ["b", "c"].iter().for_each(|name| repairs(&stage, name));
     review_finds_nothing(&stage);
-    let ended = swarm(&stage, &["Repair all", "--yes", "--json", "--budget", "1"]).await;
+    let ended = swarm(&stage, &["Repair all", "--yes", "--anyway", "--json", "--budget", "1"]).await;
     let end = result(&ended);
     assert_eq!(
         (ended.code, &end["landed"], &end["phase"]),

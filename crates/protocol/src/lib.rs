@@ -28,5 +28,5 @@ pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
 pub use report::{Receipt, RewindPlan, Takeover};
 pub use schedule::{Schedule, When};
 pub use secret::{MaskStream, Masker, Secret};
-pub use swarm::{Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};
+pub use swarm::{Swarm, SwarmEstimate, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};
 pub use usage::{Cost, Usage};

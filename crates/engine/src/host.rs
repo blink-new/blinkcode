@@ -335,6 +335,10 @@ pub(crate) struct AgentHost {
     pub always_background: bool,
     /// Told when its first answer begins.
     pub heard: Mutex<Option<Arc<Notify>>>,
+    /// Files to put behind the first words it gets.
+    pub shows: Mutex<Vec<PathBuf>>,
+    /// What it hears before the last step it has.
+    pub last_word: Option<String>,
     /// What the next request holds because of a skill or a server, in tokens.
     pub extras: Mutex<BTreeMap<(ContextKind, String), u64>>,
     /// What was sent last, to go on from in another place.
@@ -380,6 +384,8 @@ impl AgentHost {
                 own_mode: None,
                 always_background: false,
                 heard: Mutex::default(),
+                shows: Mutex::default(),
+                last_word: None,
                 extras: Mutex::default(),
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),

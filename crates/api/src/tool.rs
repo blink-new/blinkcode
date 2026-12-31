@@ -33,6 +33,12 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Whether the work of the agent is done once this call went well, and every other call of the
+    /// same answer too. It is not asked for more words then.
+    fn ends_work(&self) -> bool {
+        false
+    }
+
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError>;
 }
 

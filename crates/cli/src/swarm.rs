@@ -33,6 +33,10 @@ pub struct Arguments {
     #[arg(short = 'y', long)]
     yes: bool,
 
+    /// Start also when one agent would be done about as soon
+    #[arg(long)]
+    anyway: bool,
+
     /// Print the result as one JSON object
     #[arg(long)]
     json: bool,
@@ -292,6 +296,15 @@ impl Run<'_> {
         // The plan is the result when nothing comes after it.
         let show = if is_all && !self.arguments.json { out::line } else { out::note };
         show(&prose(&described(plan)));
+        // Without prices there is no estimate, and no reason to advise against it.
+        let is_worth_it = plan.estimate.is_none_or(|both| both.is_sooner()) || self.arguments.anyway;
+        if self.arguments.yes && !is_worth_it {
+            out::note(
+                "Nothing was started, because one agent does this about as soon. Run it with blinkcode -p \"…\", or \
+                 add --anyway.",
+            );
+            return Then::End(Exit::Failed);
+        }
         if self.arguments.yes {
             return Then::Send(start);
         }
@@ -299,8 +312,9 @@ impl Run<'_> {
             out::note("Nothing was started. Add --yes to start such a plan without a question.");
             return Then::End(Exit::Usage);
         }
-        let question =
-            format!("Start {}, at most ${:.2}? [y/N] ", counted(plan.tasks.len(), "task"), plan.budget_usd);
+        let anyway = if is_worth_it { "" } else { " all the same" };
+        let tasks = counted(plan.tasks.len(), "task");
+        let question = format!("Start {tasks}{anyway}, at most ${:.2}? [y/N] ", plan.budget_usd);
         let answer = tokio::select! {
             answer = tokio::task::spawn_blocking(move || out::ask(&question)) => answer,
             _ = tokio::signal::ctrl_c() => {
@@ -412,13 +426,13 @@ fn described(plan: &SwarmPlan) -> String {
     if let Some(check) = &plan.check {
         text.push_str(&format!("\n  The whole: {check}\n"));
     }
-    let likely = plan.likely_usd.map_or(String::new(), |(low, high)| {
-        format!(" · perhaps ${low:.2} to ${high:.2}, which nobody has measured yet")
-    });
     text.push_str(&format!(
-        "\n  Lead {} · workers {}, {} at once{likely} · stops at ${:.2}",
+        "\n  Lead {} · workers {}, {} at once · stops at ${:.2}",
         plan.lead, plan.worker, plan.writers, plan.budget_usd
     ));
+    if let Some(both) = &plan.estimate {
+        text.push_str(&format!("\n  Roughly: {}", blinkcode_swarm::advice(both)));
+    }
     text
 }
 

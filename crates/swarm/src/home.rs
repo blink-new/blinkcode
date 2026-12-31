@@ -8,7 +8,8 @@
 use std::{
     collections::BTreeSet,
     ffi::OsStr,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
@@ -16,7 +17,7 @@ use std::{
 use blinkcode_config::git;
 use blinkcode_protocol::report::FileCount;
 
-use crate::copying;
+use crate::{Claim, copying};
 
 /// Folders that are never part of anybody's work, also in a project that forgot to ignore them.
 const NEVER_WORK: [&str; 5] = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"];
@@ -35,6 +36,13 @@ const RESULT_COPY: &str = "result";
 const AS_IT_IS: &str = "* -text !eol !filter !ident !working-tree-encoding !merge !diff\n";
 /// So much of a file with a conflict is shown.
 const LONGEST_CONFLICT: usize = 6_000;
+
+/// So many files of a copy are shown to its worker at the start, so large each and all together.
+const SHOWN: usize = 12;
+const SHOWN_FILE: u64 = 48 << 10;
+const SHOWN_BYTES: u64 = 96 << 10;
+/// A pattern that covers more files than this is a border and no reading list.
+const SHOWN_OF_A_PATTERN: usize = 6;
 
 /// The folder of one swarm.
 pub struct Home {
@@ -228,6 +236,37 @@ impl Home {
         self.git(&["update-ref", &start_of(copy), commit]).map(drop)
     }
 
+    /// The files of a copy that a worker is shown at the start: those that are its own and there
+    /// already, then those the plan names. Nothing is said about what is left out, because the
+    /// worker can still read it.
+    pub fn to_show(&self, copy: &str, own: &[String], others: &[String]) -> Outcome<Vec<PathBuf>> {
+        let known: Vec<String> = names(&self.in_copy(copy, &["ls-files", "-z"])?).collect();
+        let mut wanted: Vec<&String> = Vec::new();
+        for (text, most) in
+            own.iter().map(|text| (text, SHOWN_OF_A_PATTERN)).chain(others.iter().map(|text| (text, 1)))
+        {
+            let Ok(claim) = Claim::parse(text) else { continue };
+            let covered: Vec<&String> =
+                known.iter().filter(|name| claim.covers(name)).take(most + 1).collect();
+            if covered.len() <= most {
+                wanted.extend(covered);
+            }
+        }
+        let (root, _) = self.place(copy);
+        let mut left = SHOWN_BYTES;
+        let mut shown: Vec<PathBuf> = Vec::new();
+        for path in wanted.into_iter().map(|name| root.join(name)) {
+            let size =
+                fs::symlink_metadata(&path).ok().filter(fs::Metadata::is_file).map(|about| about.len());
+            let Some(size) = size.filter(|size| *size <= left.min(SHOWN_FILE)) else { continue };
+            if shown.len() < SHOWN && !shown.contains(&path) && is_text(&path) {
+                left -= size;
+                shown.push(path);
+            }
+        }
+        Ok(shown)
+    }
+
     /// What stands in a copy now, as a commit on top of where it began.
     pub fn work(&self, copy: &str) -> Outcome<Work> {
         let start = self.commit_of(&start_of(copy))?;
@@ -239,6 +278,19 @@ impl Home {
         }
         let commit = self.commit(&tree, Some(&start), copy)?;
         Ok(Work { commit: Some(commit), changes })
+    }
+
+    /// Remembers a copy as it stands now, for [`back_to`](Self::back_to).
+    pub fn mark(&self, copy: &str) -> Outcome<String> {
+        self.in_copy(copy, &["add", "-A", "--", "."])?;
+        Ok(line(self.in_copy(copy, &["write-tree"])?))
+    }
+
+    /// Takes everything back that changed in a copy since `mark`. What Git ignores stays, so the next
+    /// check doesn't build everything again.
+    pub fn back_to(&self, copy: &str, mark: &str) -> Outcome<()> {
+        self.in_copy(copy, &["read-tree", "-u", "--reset", mark])?;
+        self.in_copy(copy, &["clean", "-q", "-ffd"]).map(drop)
     }
 
     /// Brings a commit onto the result, to be checked there. It counts only after [`keep`].
@@ -752,6 +804,13 @@ fn look_inside(project: &Path, name: &str) -> (Vec<String>, bool) {
 
 fn fills_itself(folder: &str) -> bool {
     NEVER_WORK.contains(&folder) || MADE_AGAIN.contains(&folder)
+}
+
+/// As far as its beginning tells.
+fn is_text(path: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = fs::File::open(path).and_then(|file| file.take(1_024).read_to_end(&mut start));
+    read.is_ok() && !start.contains(&0)
 }
 
 fn start_of(copy: &str) -> String {

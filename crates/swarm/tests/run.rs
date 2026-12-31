@@ -431,6 +431,7 @@ async fn the_review_finds_what_the_checks_did_not() {
         "repairs",
         [act(|scene| async move {
             assert!(scene.words.contains("1. a.txt:1: says it is wrong"), "{}", scene.words);
+            assert_eq!(scene.shows, ["a.txt"], "what the finding names, and not all that landed");
             scene.write("a.txt", "ok\n");
         })],
     );
@@ -677,4 +678,103 @@ async fn a_plan_that_waited_over_a_restart_keeps_its_limit() {
     stage.say_yes();
     stage.finished().await;
     assert_eq!(*stage.crew.limit.lock().unwrap(), 3.0);
+}
+
+/// A worker is shown its files and those the plan names, and ends with its check. One that fails
+/// there goes on, and nobody counts that as a try. What it leaves for the next one arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_sees_what_it_needs_and_ends_with_its_check() {
+    let stage = Stage::new(&[("a.txt", "old"), ("type.txt", "T"), ("far.txt", "")]);
+    let mut plan = parts(&[("a", &[]), ("b", &[]), ("c", &["a"])]);
+    plan["tasks"][0]["reads"] = json!(["type.txt", "not-there.txt", "../outside.txt"]);
+    plan["tasks"][2]["reads"] = json!(["a.txt"]);
+    stage.does(
+        "a",
+        [act(|scene| async move {
+            assert_eq!(scene.shows, ["a.txt", "type.txt"]);
+            scene.write("a.txt", "half");
+            let error = scene.call("Land", json!({})).await.unwrap_err().to_string();
+            assert!(error.contains("exit code 1") && error.contains("expected ok in a.txt"), "{error}");
+            assert_eq!(scene.read("left-by-check"), "", "that is no work of theirs");
+            assert_eq!(scene.read("a.txt"), "half", "and this is");
+            scene.write("a.txt", "ok");
+            scene.call("Land", json!({"note": " The type is T2 now. "})).await.unwrap();
+        })],
+    );
+    stage.does(
+        "b",
+        [act(|scene| async move {
+            assert!(scene.shows.is_empty() && !scene.words.contains("stand below"), "{}", scene.words);
+            scene.write("b.txt", "ok");
+            scene.call("Land", json!({})).await.unwrap();
+        })],
+    );
+    stage.does(
+        "c",
+        [act(|scene| async move {
+            assert_eq!(scene.shows, ["a.txt"], "made by the part before it");
+            assert!(scene.words.contains("The type is T2 now."), "{}", scene.words);
+            scene.write("c.txt", "ok");
+        })],
+    );
+    stage.does("review", [finds(&[])]);
+    stage.start(plan).await;
+    let end = stage.finished().await;
+    assert_eq!(end.count(TaskState::Landed), 3);
+    let reports: Vec<&str> = end.progress.iter().map(|now| now.report.as_str()).collect();
+    assert_eq!(reports, ["The type is T2 now.", "", "I am done."]);
+    assert_eq!(count(&stage.steps(), |step| matches!(step, SwarmStep::TaskReturned { .. })), 0);
+}
+
+/// Somebody who looked for all the steps there are and shows nothing has found nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_without_a_finding_is_an_answer() {
+    let stage = Stage::new(&[("x", "")]);
+    stage.does("a", [writes("a.txt", "ok\n")]);
+    stage.does("b", [writes("b.txt", "ok\n")]);
+    stage.does("review", [ends(TurnOutcome::TurnLimit)]);
+    stage.start(parts(&[("a", &[]), ("b", &[])])).await;
+    let review = stage.finished().await.review.unwrap();
+    assert!(review.passed && review.summary == "Nothing found in 10 steps.", "{review:?}");
+    assert!(stage.tries("repairs").is_empty());
+}
+
+/// A provider that refuses calls because there are too many gets fewer: nobody new starts until the
+/// number of those at work is below what it can take.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_refuses_gets_fewer_at_once() {
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let stage = Stage::new(&[("x", "")]);
+    let gate = |name: &'static str| {
+        act(move |scene| async move {
+            if name == "a" {
+                scene.crew.until(|crew| crew.busy.load(Ordering::SeqCst) == 4).await;
+                scene.crew.refusals.store(3, Ordering::SeqCst);
+            } else if ["b", "c", "d"].contains(&name) {
+                scene.crew.until(|crew| crew.refusals.load(Ordering::SeqCst) == 3).await;
+            } else {
+                assert!(scene.crew.busy.load(Ordering::SeqCst) <= 4);
+            }
+            scene.write(&format!("{name}.txt"), "ok");
+        })
+    };
+    names.iter().for_each(|name| stage.does(name, [gate(name)]));
+    stage.does("review", [finds(&[])]);
+    let plan: Vec<(&str, &[&str])> = names.iter().map(|name| (*name, &[][..])).collect();
+    stage.start(parts(&plan)).await;
+    assert_eq!(stage.finished().await.count(TaskState::Landed), 6);
+}
+
+/// The person hears before the start what one agent would take.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_says_what_one_agent_would_take() {
+    let stage = Stage::new(&[("x", "")]);
+    stage.plan(parts(&[("a", &[]), ("b", &[])])).await;
+    let small = stage.state().unwrap().plan.estimate.unwrap();
+    assert!(!small.is_sooner() && small.alone_usd > 0.0, "{small:?}");
+    let mut large = parts(&[("a", &[]), ("b", &[]), ("c", &[]), ("d", &[])]);
+    large["tasks"].as_array_mut().unwrap().iter_mut().for_each(|task| task["lines"] = json!(800));
+    stage.plan(large).await;
+    let large = stage.state().unwrap().plan.estimate.unwrap();
+    assert!(large.is_sooner(), "{large:?}");
 }

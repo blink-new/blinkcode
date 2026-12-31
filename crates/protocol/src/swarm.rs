@@ -34,6 +34,26 @@ pub struct SwarmPlan {
     /// A guess, from least to most. Absent when a price isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub likely_usd: Option<(f64, f64)>,
+    /// What this plan and one agent alone would take. Absent when a price isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<SwarmEstimate>,
+}
+
+/// The same job done both ways, worked out from the plan before anything starts. Rough: it is there
+/// to choose between the two, not to promise either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SwarmEstimate {
+    pub swarm_seconds: f64,
+    pub alone_seconds: f64,
+    pub swarm_usd: f64,
+    pub alone_usd: f64,
+}
+
+impl SwarmEstimate {
+    /// Clearly, and not by a little: at least a third of the time is saved.
+    pub fn is_sooner(&self) -> bool {
+        self.swarm_seconds * 3.0 <= self.alone_seconds * 2.0
+    }
 }
 
 /// One part of the job, for one agent.
@@ -46,6 +66,12 @@ pub struct SwarmTask {
     /// `src/orders/**`. Without any it only reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Files of others it has to see, such as the type it uses. They are shown to it at the start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// How many lines it will write or change, as far as the lead can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u32>,
     /// The command that proves it. Only a task that reads can do without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,

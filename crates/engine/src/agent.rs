@@ -564,7 +564,13 @@ impl Agent {
     /// Adds the files and other things the person named with `@`, as they are now.
     async fn bring_mentions(&self, mut inputs: Vec<Input>) -> Vec<Input> {
         // The task of an agent is written by a model, which can read files itself.
-        if self.host.id.is_none() {
+        if self.host.id.is_some() {
+            if let Some(Input::Prompt(parts)) =
+                inputs.iter_mut().find(|input| matches!(input, Input::Prompt(_)))
+            {
+                parts.extend(self.host.show_files().await);
+            }
+        } else {
             for input in &mut inputs {
                 if let Input::Prompt(parts) = input {
                     let attached = self.host.attach_mentions(parts).await;
@@ -739,6 +745,9 @@ impl Agent {
                 }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     self.ask_for_quiet(&error);
+                    if matches!(error, ModelError::RateLimited { .. }) {
+                        self.host.purses.was_refused();
+                    }
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
                         Next::Wait(delay) => {
                             self.host.emit(EventBody::Retrying {
@@ -880,6 +889,9 @@ impl Agent {
         let done = host.run_calls(calls, &mut self.guard, cancel).await;
         // A plan that was approved is told of in its own result.
         self.hear_of_plan_mode();
+        if self.limits.turns.is_some_and(|most| tries.calls + 1 == most) {
+            self.notes.extend(self.host.last_word.clone());
+        }
         self.add_results(done.results);
         if cancel.is_cancelled() {
             return Step::Stop(Stop::Interrupted);
@@ -899,7 +911,7 @@ impl Agent {
                 url: None,
             });
         }
-        Step::Again
+        if done.is_over { Step::Done } else { Step::Again }
     }
 
     /// Notes go inside the last result: text of its own behind the results makes some models

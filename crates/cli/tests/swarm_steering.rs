@@ -18,7 +18,7 @@ use tokio::{
 
 const TALK: [&str; 5] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
 const LEAD: &str = "You split one large job";
-const REVIEWER: &str = "You are the first to see it as a whole";
+const REVIEWER: &str = "There is only this one look";
 
 /// The program, spoken to line by line.
 struct Program {
@@ -84,7 +84,11 @@ impl Program {
 
 fn steps(events: &[Value]) -> Vec<String> {
     let steps = events.iter().filter(|event| event["type"] == "swarm" || event["type"] == "notice");
-    steps.map(|event| format!("{} {} {}", event["step"], event["task"], event["text"])).collect()
+    let told = |event: &Value| {
+        let words = ["text", "reason", "output"].map(|name| event[name].as_str().unwrap_or_default());
+        format!("{} {} {}", event["step"], event["task"], words.concat())
+    };
+    steps.map(told).collect()
 }
 
 /// Parts that each write `<name>.txt`, where the check looks for `good`.

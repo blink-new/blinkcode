@@ -6,6 +6,7 @@
 
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -162,6 +163,10 @@ pub(crate) struct Crew {
 pub(crate) struct Order {
     pub kind: AgentDefinition,
     pub prompt: String,
+    /// Files put behind the prompt, as if it had read them. A rule against one still counts.
+    pub shows: Vec<PathBuf>,
+    /// What it hears before the last step it has.
+    pub last_word: Option<String>,
     /// A few words for the screen. Empty shows the name of the kind.
     pub title: String,
     /// Wins over the model of the kind.
@@ -418,6 +423,8 @@ impl AgentHost {
             opening: None,
             tools: Vec::new(),
             heard: None,
+            shows: Vec::new(),
+            last_word: None,
             counted: true,
             stop: lock(&self.turn).clone(),
         })
@@ -456,6 +463,8 @@ impl AgentHost {
             opening: None,
             tools: Vec::new(),
             heard: None,
+            shows: Vec::new(),
+            last_word: None,
             counted: true,
             stop: CancellationToken::new(),
         };
@@ -469,7 +478,20 @@ impl AgentHost {
     fn enlist(self: &Arc<Self>, order: Order) -> Result<String, String> {
         let crew = &self.shared.crew;
         let task = order.task();
-        let Order { kind, prompt: words, title, model, place, opening, tools, heard, counted, stop } = order;
+        let Order {
+            kind,
+            prompt: words,
+            title,
+            model,
+            place,
+            opening,
+            tools,
+            heard,
+            counted,
+            stop,
+            shows,
+            last_word,
+        } = order;
         let using = lock(&self.wanted).clone();
         let model = match model {
             Some(name) => self.shared.parts.catalog.find(&name)?,
@@ -508,6 +530,8 @@ impl AgentHost {
             host.place = place;
             host.purses = purses;
             host.heard = Mutex::new(heard);
+            host.shows = Mutex::new(shows);
+            host.last_word = last_word;
             host.wanted = Mutex::new(Wanted { model: model.clone(), effort });
             host.parent = Some(Arc::clone(self));
             host.depth = self.depth + 1;

@@ -10,7 +10,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -37,6 +37,8 @@ use tokio_util::sync::CancellationToken;
 pub struct Scene {
     pub agent: String,
     pub words: String,
+    /// What it is shown at the start, named from its copy.
+    pub shows: Vec<String>,
     pub place: Option<Place>,
     pub tools: Vec<Arc<dyn Tool>>,
     pub stop: CancellationToken,
@@ -127,6 +129,8 @@ pub struct Inner {
     pub checks: Mutex<Vec<String>>,
     pub spent: Mutex<f64>,
     pub limit: Mutex<f64>,
+    /// Calls that the provider didn't take.
+    pub refusals: AtomicU64,
     changed: Notify,
     pub runs_nothing: AtomicBool,
     /// A file that a rule closes in the person's folder.
@@ -174,9 +178,15 @@ impl Crew for Fake {
         let agent = format!("a{}", self.0.last.fetch_add(1, Ordering::SeqCst) + 1);
         let title = if order.role == Role::Lead { "lead".into() } else { order.title.clone() };
         self.0.hired.lock().unwrap().push((title.clone(), order.model, order.words.clone()));
+        let named = |path: &PathBuf| {
+            let root = &order.place.as_ref().unwrap().root;
+            path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")
+        };
+        let shows = order.shows.iter().map(named).collect();
         let scene = Scene {
             agent: agent.clone(),
             words: order.words,
+            shows,
             place: order.place,
             tools: order.tools,
             stop: order.stop,
@@ -296,6 +306,10 @@ impl Crew for Fake {
         *self.0.spent.lock().unwrap()
     }
 
+    fn refusals(&self) -> u64 {
+        self.0.refusals.load(Ordering::SeqCst)
+    }
+
     async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept> {
         let meanwhile = self.0.while_asked.lock().unwrap().take();
         meanwhile.iter().for_each(|(path, text)| fs::write(path, text).unwrap());
@@ -354,6 +368,7 @@ impl Stage {
             while_asked: Mutex::default(),
             spent: Mutex::new(0.0),
             limit: Mutex::new(0.0),
+            refusals: AtomicU64::new(0),
             changed: Notify::new(),
             runs_nothing: AtomicBool::new(false),
             project: project.clone(),
@@ -365,13 +380,15 @@ impl Stage {
 
     /// Starts the program, with what the session file has.
     pub fn open(&mut self) {
-        let settings = Settings::new(
+        let mut settings = Settings::new(
             self.all.path().join("homes"),
             "session".into(),
             self.project.clone(),
             "large".into(),
             "small".into(),
         );
+        // Whatever computer the test runs on.
+        settings.writers = 4;
         let earlier = self.state();
         let (orders, received) = mpsc::unbounded_channel();
         let crew: Arc<dyn Crew> = Arc::new(Fake(Arc::clone(&self.crew)));

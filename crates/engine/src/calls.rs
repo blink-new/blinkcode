@@ -40,6 +40,8 @@ pub(crate) struct CallsDone {
     pub results: Vec<ToolResult>,
     /// Every call was unreadable, so the answer brought the work no further.
     pub all_unreadable: bool,
+    /// A call that ends the agent's work went well, and so did all others.
+    pub is_over: bool,
 }
 
 pub(crate) enum Plan {
@@ -97,8 +99,11 @@ impl AgentHost {
                     result.unwrap_or_else(|| ToolResult::error(&call.id, "The tool stopped by itself."));
                 hinted(result, plan, guard)
             })
-            .collect();
-        CallsDone { results, all_unreadable }
+            .collect::<Vec<ToolResult>>();
+        let ends = |plan: &Plan| matches!(plan, Plan::Run(ready) if ready.tool.ends_work());
+        // An edit that failed beside it leaves something to do, whatever the last call says.
+        let is_over = plans.iter().any(ends) && results.iter().all(|result| !result.is_error);
+        CallsDone { results, all_unreadable, is_over }
     }
 
     fn plan(&self, calls: &[ToolCall]) -> Vec<Plan> {

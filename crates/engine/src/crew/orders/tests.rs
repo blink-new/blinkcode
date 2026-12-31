@@ -57,6 +57,8 @@ fn order(prompt: &str) -> Order {
         opening: None,
         tools: Vec::new(),
         heard: None,
+        shows: Vec::new(),
+        last_word: None,
         counted: false,
         stop: CancellationToken::new(),
     }

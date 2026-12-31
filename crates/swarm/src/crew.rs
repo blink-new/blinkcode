@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_api::Tool;
-use blinkcode_protocol::{Event, SwarmStep, TurnOutcome};
+use blinkcode_protocol::{Effort, Event, SwarmStep, TurnOutcome};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -51,6 +51,9 @@ pub trait Crew: Send + Sync + 'static {
 
     /// What the swarm has cost, over all of its agents.
     fn spent(&self) -> f64;
+
+    /// How often a provider has refused a call of the swarm because there were too many.
+    fn refusals(&self) -> u64;
 
     /// What the person's rules say about these files in their folder. A worker's command can change
     /// more than its own tools may, so nothing goes there that this hasn't let through.
@@ -124,7 +127,15 @@ pub struct Hire {
     /// What the person sees: the name of the task.
     pub title: String,
     pub words: String,
+    /// Files put behind the words, as they are now. They count as read.
+    pub shows: Vec<PathBuf>,
     pub model: String,
+    /// How hard it thinks at most. `None` is what the person chose.
+    pub effort: Option<Effort>,
+    /// Model calls until it has to be done.
+    pub steps: u32,
+    /// What it hears before the last of them.
+    pub last_word: Option<String>,
     /// `None` is the person's own folder, which only the lead reads.
     pub place: Option<Place>,
     /// Tools of the swarm itself.

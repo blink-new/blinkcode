@@ -40,6 +40,7 @@ pub fn for_worker(
     task: &SwarmTask,
     place: &Place,
     begun: bool,
+    is_shown: bool,
     problem: Option<&(String, String)>,
     said: &[String],
 ) -> String {
@@ -75,6 +76,9 @@ pub fn for_worker(
     }
     if task.writes() {
         let _ = writeln!(text, "Your files: {}", task.files.join(", "));
+        if is_shown {
+            text.push_str("Those that are there, and others you need, stand below as they are now.\n");
+        }
     } else {
         text.push_str("You change no file. What you find goes into your report.\n");
     }
@@ -104,10 +108,22 @@ pub fn sent_back(reason: &str, output: &str) -> String {
     let what = if output.trim().is_empty() { String::new() } else { quote("output", output, OUTPUT) };
     format!(
         "Your work did not land: {reason}.\n{what}What others landed meanwhile may be in your copy now, with your \
-         work on top, so read a file again before you change it. Find the cause, repair it, and run your check \
-         again."
+         work on top, so read a file again before you change it. Find the cause, repair it, and call Land in the \
+         same step."
     )
 }
+
+/// For a worker whose check fails in its own copy.
+pub fn check_failed(check: &str, how: &str, output: &str) -> String {
+    format!(
+        "Your check `{check}` {how}, so your part isn't done.\n{}Repair the cause and call Land again, in the same \
+         step.",
+        quote("output", output, OUTPUT)
+    )
+}
+
+/// Before the last step of whoever looks at the whole.
+pub const LAST_LOOK: &str = "This is your last step. Call ReportFindings now, with what you can show. An empty list is a good answer.";
 
 pub const GO_ON: &str =
     "You were stopped before you were done, and nothing of your work is lost. Go on where you were.";
@@ -215,7 +231,7 @@ mod tests {
         let swarm = swarm();
         let words = |at: usize| {
             let task = &swarm.plan.tasks[at];
-            for_worker(&swarm, task, &place(&task.name), false, None, &[])
+            for_worker(&swarm, task, &place(&task.name), false, true, None, &[])
         };
         let (a, b) = (words(0), words(1));
         let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();

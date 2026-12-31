@@ -17,6 +17,7 @@ use crate::{
     agent::from_program,
     crew::{TASK, defang},
     host::AgentHost,
+    lock,
 };
 
 /// More things than this in one prompt are no mentions any more, but a pasted list.
@@ -195,6 +196,18 @@ impl AgentHost {
         attached
     }
 
+    /// The files that whoever started this agent already knows it needs. They count as read. One
+    /// that can't be shown is left out, and the agent hears why when it asks for it.
+    pub async fn show_files(self: &Arc<Self>) -> Vec<Part> {
+        let wanted = std::mem::take(&mut *lock(&self.shows));
+        let mut shown = Vec::new();
+        for path in wanted {
+            let name = path.strip_prefix(&self.place.cwd).unwrap_or(&path);
+            shown.extend(self.attach_file(&path, name, None).await.unwrap_or_default());
+        }
+        shown
+    }
+
     async fn attach(self: &Arc<Self>, mention: &Mention) -> Result<Vec<Part>, String> {
         let (cwd, home) = (self.place.cwd.clone(), std::env::home_dir());
         let wanted = mention.clone();
@@ -205,7 +218,7 @@ impl AgentHost {
         });
         let (place, is_missing) = place.await.map_err(|error| error.to_string())?;
         match place {
-            Some((Place::File(path), lines)) => return self.attach_file(&path, lines).await,
+            Some((Place::File(path), lines)) => return self.attach_file(&path, &path, lines).await,
             Some((Place::Folder(path), _)) => {
                 self.may_read(&path)?;
                 let shown = path.display().to_string();
@@ -241,13 +254,14 @@ impl AgentHost {
     async fn attach_file(
         self: &Arc<Self>,
         path: &Path,
+        name: &Path,
         lines: Option<(u64, u64)>,
     ) -> Result<Vec<Part>, String> {
         self.may_read(path)?;
         let tool =
             self.tools.take("Read").map_err(|_| "The tool that reads files is switched off.".to_owned())?;
         let mut input = json!({"file_path": path});
-        let mut label = format!("file=\"{}\"", path.display());
+        let mut label = format!("file=\"{}\"", name.display());
         if let Some((first, last)) = lines {
             if first == 0 || last < first {
                 return Err(format!("Lines {first} to {last} are no lines. Write #20-45."));

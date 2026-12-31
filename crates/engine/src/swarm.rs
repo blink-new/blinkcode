@@ -10,7 +10,7 @@ use std::{
 
 use blinkcode_api::{CommandRequest, FileChange};
 use blinkcode_protocol::{
-    Access, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
+    Access, Effort, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
     swarm::{SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_swarm::{
@@ -32,8 +32,6 @@ use crate::{
 
 /// A check that takes longer hangs.
 const LONGEST_CHECK: Duration = Duration::from_secs(15 * 60);
-/// Model calls of one worker for one try.
-const STEPS: u32 = 100;
 /// Parts the main agent hears of by name.
 const MOST_NAMED: usize = 20;
 /// Whoever reads gets these, and whoever writes the others as well.
@@ -169,7 +167,7 @@ impl Team {
         rules.check(&PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd })
     }
 
-    fn kind(role: Role, more: Vec<String>) -> AgentDefinition {
+    fn kind(&self, role: Role, more: Vec<String>, effort: Option<Effort>, steps: u32) -> AgentDefinition {
         let mut tools: Vec<String> = READING.map(str::to_owned).into();
         if role == Role::Worker {
             tools.extend(WRITING.map(str::to_owned));
@@ -181,11 +179,15 @@ impl Team {
             Role::Reader => "reader",
             Role::Reviewer => "reviewer",
         };
+        // Never more than the person wants.
+        let chosen = lock(&self.host.wanted).effort;
+        let effort = effort.map(|most| chosen.map_or(most, |chosen| chosen.min(most)));
         AgentDefinition {
             name: name.into(),
             tools: Some(tools),
+            effort,
             permission_mode: (role != Role::Worker).then_some(PermissionMode::Plan),
-            max_turns: Some(STEPS),
+            max_turns: Some(steps),
             ..AgentDefinition::default()
         }
     }
@@ -220,8 +222,10 @@ impl Crew for Team {
         let opening =
             (order.role != Role::Lead).then(|| self.host.shared.instructions.clone().unwrap_or_default());
         let (id, work) = self.host.start_order(Order {
-            kind: Self::kind(order.role, order.more),
+            kind: self.kind(order.role, order.more, order.effort, order.steps),
             prompt: order.words,
+            shows: order.shows,
+            last_word: order.last_word,
             title: order.title,
             model: Some(order.model),
             place: Some(place),
@@ -332,6 +336,10 @@ impl Crew for Team {
 
     fn spent(&self) -> f64 {
         lock(&self.purse).as_ref().map_or(0.0, |purse| purse.spent().usd)
+    }
+
+    fn refusals(&self) -> u64 {
+        lock(&self.purse).as_ref().map_or(0, |purse| purse.refusals())
     }
 
     async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept> {

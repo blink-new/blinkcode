@@ -10,7 +10,7 @@ use std::{
 
 use blinkcode_api::Tool;
 use blinkcode_protocol::{
-    Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask, TurnOutcome,
+    Effort, Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask, TurnOutcome,
     report::{Check, FileCount, Review},
     swarm::{Attempt, PauseReason, SwarmNote, SwarmOptions, SwarmPhase, TaskState},
 };
@@ -23,11 +23,12 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Claim, Crew, Hire, Home, Judgement, LAST_START, Next, Place, Ran, Role, Words, attempt_after, blocked,
     crew::Done,
-    guess::likely,
-    judge,
+    guess, judge,
     landing::{Landing, Try, listed, on_disk},
-    next, tidy,
-    tools::{Findings, Note, Proposal, ProposePlan, ReportFindings, Slot, forbidden},
+    next,
+    places::{Pace, places},
+    tidy,
+    tools::{Findings, Land, Note, Proposal, ProposePlan, ReportFindings, Slot, forbidden},
     words,
 };
 
@@ -39,6 +40,10 @@ const READERS: &str = "readers";
 const REVIEW: &str = "review";
 /// So many agents may fail one after the other before it looks like trouble of all of them.
 const FAILURES: usize = 3;
+/// Model calls of a lead or a worker for one try.
+const STEPS: u32 = 100;
+/// The look at the whole. What it finds it finds by then.
+const STEPS_TO_LOOK: u32 = 10;
 
 /// What holds for every swarm of a session, unless the person says otherwise.
 #[derive(Debug, Clone)]
@@ -56,9 +61,9 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Four that write, eight that read, three dollars.
+    /// As many that write as this computer can take, eight that read, three dollars.
     pub fn new(homes: PathBuf, session: String, cwd: PathBuf, lead: String, worker: String) -> Self {
-        Self { homes, session, cwd, lead, worker, writers: 4, readers: 8, budget_usd: 3.0 }
+        Self { homes, session, cwd, lead, worker, writers: places(), readers: 8, budget_usd: 3.0 }
     }
 }
 
@@ -96,6 +101,8 @@ pub async fn run(
         has_purse: false,
         heard: Arc::new(Notify::new()),
         is_warm: false,
+        landed: BTreeMap::new(),
+        pace: Pace::default(),
     };
     run.pick_up();
     loop {
@@ -152,6 +159,10 @@ struct Run {
     heard: Arc<Notify>,
     /// The first worker's answer has begun, so the beginning they share is in the cache.
     is_warm: bool,
+    /// Where the last worker of each task says that its part is done.
+    landed: BTreeMap<String, Slot<String>>,
+    /// Fewer places than the plan has, when a provider can't take so many.
+    pace: Pace,
 }
 
 /// What ran beside the loop, once it has ended.
@@ -161,14 +172,15 @@ enum Job {
         slot: Slot<Proposal>,
     },
     Made {
-        plan: SwarmPlan,
+        plan: Box<SwarmPlan>,
         made: Result<crate::Made, String>,
     },
     Copied {
         task: String,
         attempt: Attempt,
         begun: bool,
-        made: Result<(), String>,
+        /// With the files its worker is shown.
+        made: Result<Vec<PathBuf>, String>,
     },
     Worked {
         task: String,
@@ -315,7 +327,11 @@ impl Run {
             role: Role::Lead,
             title: "lead".into(),
             words: words::for_lead(&frame.job, frame.check.as_deref(), &root),
+            shows: Vec::new(),
             model: frame.lead.clone(),
+            effort: None,
+            steps: STEPS,
+            last_word: None,
             place: None,
             tools: vec![Arc::new(tool)],
             more: Vec::new(),
@@ -345,7 +361,7 @@ impl Run {
         }
         let reason = match slot.take() {
             Some(Proposal::Plan(mut plan)) => {
-                plan.likely_usd = likely(&plan, |model| self.crew.price(model));
+                guess::guess(&mut plan, |model| self.crew.price(model));
                 return self.record(SwarmStep::Proposed { plan });
             }
             Some(Proposal::OneAgent(reason)) => reason,
@@ -398,7 +414,10 @@ impl Run {
         let cwd = self.settings.cwd.clone();
         self.jobs.spawn(async move {
             let made = tokio::task::spawn_blocking(move || Home::make(&folder, &cwd)).await;
-            Job::Made { plan, made: made.unwrap_or_else(|_| Err("The copies could not be made.".into())) }
+            Job::Made {
+                plan: Box::new(plan),
+                made: made.unwrap_or_else(|_| Err("The copies could not be made.".into())),
+            }
         });
     }
 
@@ -424,6 +443,7 @@ impl Run {
         self.proved = None;
         self.failures = 0;
         self.is_warm = false;
+        self.landed.clear();
     }
 
     /// Starts whatever can start now. Called after everything that happens.
@@ -447,6 +467,10 @@ impl Run {
             if let Some(at) = state.position(name) {
                 state.progress[at].state = TaskState::Working;
             }
+        }
+        self.pace.heard(self.crew.refusals(), state.count(TaskState::Working) as u32);
+        for places in [&mut state.plan.writers, &mut state.plan.readers] {
+            *places = self.pace.hold(*places);
         }
         match next(&state) {
             Next::Work(starts) => {
@@ -492,27 +516,34 @@ impl Run {
         self.preparing.insert(task.name.clone());
         self.jobs.spawn(async move {
             let is_shared = copy == READERS;
+            let name = task.name.clone();
             let made = on_disk(&home, move |home| {
-                if home.has_copy(&copy) {
-                    return Ok(true);
+                let was_there = home.has_copy(&copy);
+                if !was_there {
+                    let from = if is_shared { base } else { home.result()? };
+                    home.copy(&copy, &from)?;
                 }
-                let from = if copy == READERS { base } else { home.result()? };
-                home.copy(&copy, &from).map(|()| false)
+                // Whoever repairs may change all that landed, and needs what the findings name.
+                let own: &[String] = if task.name == REPAIRS { &[] } else { &task.files };
+                Ok((was_there, home.to_show(&copy, own, &task.reads)?))
             })
             .await;
-            let begun = made == Ok(true) && !is_shared;
-            Job::Copied { task: task.name, attempt, begun, made: made.map(drop) }
+            let begun = made.as_ref().is_ok_and(|(was_there, _)| *was_there) && !is_shared;
+            Job::Copied { task: name, attempt, begun, made: made.map(|(_, shows)| shows) }
         });
     }
 
-    fn copied(&mut self, name: &str, attempt: Attempt, begun: bool, made: Result<(), String>) {
+    fn copied(&mut self, name: &str, attempt: Attempt, begun: bool, made: Result<Vec<PathBuf>, String>) {
         self.preparing.remove(name);
         if self.phase() != Some(SwarmPhase::Running) {
             return;
         }
-        if let Err(why) = made {
-            return self.pause(PauseReason::Trouble, format!("There is no copy for {name}: {why}"));
-        }
+        let shows = match made {
+            Ok(shows) => shows,
+            Err(why) => {
+                return self.pause(PauseReason::Trouble, format!("There is no copy for {name}: {why}"));
+            }
+        };
         let Some((state, home)) = self.state.clone().zip(self.home.clone()) else { return };
         let Some(at) = state.position(name) else { return };
         let (task, now) = (&state.plan.tasks[at], &state.progress[at]);
@@ -541,17 +572,27 @@ impl Run {
         });
         let hired = match known {
             Some(known) => Ok(known),
-            None => self.crew.hire(Hire {
-                role: if task.writes() { Role::Worker } else { Role::Reader },
-                title: name.to_owned(),
-                words: words::for_worker(&state, task, &place, begun, now.problem.as_ref(), &said),
-                model: model.clone(),
-                place: Some(place),
-                tools: vec![Arc::new(Note::new(name.to_owned(), self.board.clone())) as Arc<dyn Tool>],
-                more: task.tools.clone(),
-                heard: (!self.is_warm).then(|| Arc::clone(&self.heard)),
-                stop: stop.clone(),
-            }),
+            None => {
+                let problem = now.problem.as_ref();
+                let is_shown = !shows.is_empty();
+                let hire = Hire {
+                    role: if task.writes() { Role::Worker } else { Role::Reader },
+                    title: name.to_owned(),
+                    words: words::for_worker(&state, task, &place, begun, is_shown, problem, &said),
+                    shows,
+                    model: model.clone(),
+                    // The plan did the thinking. Where that wasn't enough, the lead's model thinks.
+                    effort: (!is_lead).then_some(Effort::Low),
+                    steps: STEPS,
+                    last_word: None,
+                    tools: self.tools_of(&home, task, attempt, &place),
+                    place: Some(place),
+                    more: task.tools.clone(),
+                    heard: (!self.is_warm).then(|| Arc::clone(&self.heard)),
+                    stop: stop.clone(),
+                };
+                self.crew.hire(hire)
+            }
         };
         let (agent, work) = match hired {
             Ok(hired) => hired,
@@ -562,6 +603,24 @@ impl Run {
         let task = name.to_owned();
         self.record(SwarmStep::TaskStarted { task: task.clone(), agent, model: model.clone(), attempt });
         self.jobs.spawn(async move { Job::Worked { task, done: work.await } });
+    }
+
+    /// What a worker has beyond reading and writing.
+    fn tools_of(
+        &mut self,
+        home: &Arc<Home>,
+        task: &SwarmTask,
+        attempt: Attempt,
+        place: &Place,
+    ) -> Vec<Arc<dyn Tool>> {
+        let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(Note::new(task.name.clone(), self.board.clone()))];
+        if let Some(check) = task.check.clone().filter(|_| task.writes()) {
+            let slot = Slot::new();
+            self.landed.insert(task.name.clone(), slot.clone());
+            let (crew, home, copy) = (Arc::clone(&self.crew), Arc::clone(home), Self::copy_of(task, attempt));
+            tools.push(Arc::new(Land::new(crew, home, copy, place.clone(), check, slot)));
+        }
+        tools
     }
 
     fn place(home: &Home, copy: &str, files: &[String]) -> Place {
@@ -577,12 +636,15 @@ impl Run {
         }
         // Whoever comes to rest was heard, or never will be.
         self.is_warm = true;
+        self.pace.went_well(self.crew.refusals());
+        let landed = self.landed.get(&task).and_then(Slot::take);
         match done.outcome {
             // A worker at its limit of steps may have done enough. The check knows.
             TurnOutcome::Done | TurnOutcome::TurnLimit => {
                 self.failures = 0;
                 self.record(SwarmStep::TaskChecking { task: task.clone() });
-                self.to_land.push_back((task, done.words));
+                // Whoever landed gives a line at most. What it said before was for itself.
+                self.to_land.push_back((task, landed.unwrap_or(done.words)));
             }
             TurnOutcome::BudgetLimit => {
                 self.rest(task);
@@ -731,6 +793,8 @@ impl Run {
             name: REPAIRS.into(),
             goal: words::repairs(&state.findings),
             files: files.into_iter().collect(),
+            // A finding begins with its place, such as `src/a.rs:7`.
+            reads: state.findings.iter().filter_map(|found| Some(found.split_once(':')?.0.into())).collect(),
             check: Some(state.plan.check.clone().unwrap_or(all)),
             ..SwarmTask::default()
         }
@@ -768,7 +832,11 @@ impl Run {
             role: Role::Reviewer,
             title: REVIEW.into(),
             words: words::for_reviewer(&state, &patch, check.as_ref()),
+            shows: Vec::new(),
             model: state.plan.lead.clone(),
+            effort: None,
+            steps: STEPS_TO_LOOK,
+            last_word: Some(words::LAST_LOOK.into()),
             place: Some(Self::place(&home, RESULT, &[])),
             tools: vec![Arc::new(ReportFindings::new(slot.clone(), stop.clone()))],
             more: Vec::new(),
@@ -797,8 +865,14 @@ impl Run {
         if found.is_none() && done.outcome == TurnOutcome::BudgetLimit {
             return self.pause(PauseReason::Budget, "The limit was reached during the review.".into());
         }
-        let is_reviewed = found.is_some();
+        // One that looked for so long and has nothing to show found nothing.
+        let is_over = done.outcome == TurnOutcome::TurnLimit;
+        let is_reviewed = found.is_some() || is_over;
         let Findings { summary, mut list } = found.unwrap_or_else(|| {
+            if is_over {
+                let summary = format!("Nothing found in {STEPS_TO_LOOK} steps.");
+                return Findings { summary, list: Vec::new() };
+            }
             let why = done.error.unwrap_or_else(|| "the reviewer ended without a result".into());
             Findings { summary: format!("Nobody has reviewed it: {why}."), list: Vec::new() }
         });
@@ -837,7 +911,7 @@ impl Run {
     async fn ended(&mut self, job: Job) {
         match job {
             Job::Planned { done, slot } => self.planned(done, slot),
-            Job::Made { plan, made } => self.made(plan, made),
+            Job::Made { plan, made } => self.made(*plan, made),
             Job::Copied { task, attempt, begun, made } => self.copied(&task, attempt, begun, made),
             Job::Worked { task, done } => self.worked(task, done),
             Job::Tried { task, report, end } => self.tried(task, report, end),
