@@ -79,7 +79,7 @@ fn a_long_paste_is_marked_and_stays_so_when_it_is_opened() {
 #[test]
 fn the_mark_survives_wherever_a_prompt_goes() {
     let up = |person: &mut Person| drop(person.press(Code::Up));
-    let ways: [(&str, &dyn Fn(&mut Person)); 6] = [
+    let ways: [(&str, &dyn Fn(&mut Person)); 5] = [
         ("Up for an earlier prompt", &|person| {
             write(person);
             person.press(Code::Enter);
@@ -98,17 +98,6 @@ fn the_mark_survives_wherever_a_prompt_goes() {
             write(person);
             person.ctrl('s');
             person.ctrl('s');
-        }),
-        ("Ctrl+U and Ctrl+Y, cut and put back", &|person| {
-            write(person);
-            for _ in 0..3 {
-                person.ctrl('u');
-                person.press(Code::Backspace);
-            }
-            person.ctrl('_');
-            for _ in 0..5 {
-                person.ctrl('_');
-            }
         }),
         ("Esc twice, and Up", &|person| {
             write(person);
@@ -131,6 +120,23 @@ fn the_mark_survives_wherever_a_prompt_goes() {
         way(&mut person);
         person.press(Code::Enter);
         assert_eq!(sent(&mut person), wanted(), "{name}: {}", person.screen());
+    }
+}
+
+/// Cut with Ctrl+U, put back with Ctrl+Y or by undoing it, and cut in two.
+#[test]
+fn the_mark_survives_cutting() {
+    let long = "x".repeat(300);
+    for undoes in [false, true] {
+        let mut person = Person::new();
+        person.types("why ");
+        person.app.input(Input::Paste(long.clone()));
+        person.ctrl('u');
+        assert!(person.screen().contains("Ask for anything"));
+        person.ctrl(if undoes { '_' } else { 'y' });
+        person.press(Code::Backspace);
+        person.press(Code::Enter);
+        assert_eq!(sent(&mut person), [("why ".into(), false), (long[1..].into(), true)], "undoes: {undoes}");
     }
 }
 

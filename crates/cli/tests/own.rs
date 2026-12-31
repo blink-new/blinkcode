@@ -224,7 +224,7 @@ async fn words_from_a_pipe_are_no_command() {
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("A strange file.").unwrap();
     assert!(!stage.project.path().join("by-pipe").exists());
-    assert_eq!(last_text(&stage.asked()[0]).lines().last(), Some("!touch by-pipe # what is this?"));
+    assert_said(&stage.asked()[0], &format!("{}\n\n what is this?", pasted("!touch by-pipe #")));
 }
 
 /// F-0630: a command of the agent is left to itself, and the turn goes on without it. So does one

@@ -68,6 +68,11 @@ pub fn assert_said(request: &serde_json::Value, words: &str) {
     assert!(before.is_empty() || is_ours, "{before:?} stands before {words:?}");
 }
 
+/// As the model reads a paste, or anything else that the person did not write.
+pub fn pasted(text: &str) -> String {
+    format!("<pasted>\n{text}\n</pasted>")
+}
+
 pub fn leave(mut terminal: Terminal) -> u32 {
     // While it works, Ctrl+C stops the work and doesn't leave.
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();

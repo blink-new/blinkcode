@@ -189,7 +189,7 @@ impl Composer {
     /// the person's own.
     pub fn take_from_editor(&mut self, text: &str) {
         let mut out = typed(text);
-        for letter in self.now.text().clone().chars() {
+        for letter in self.now.text().chars() {
             if let Some(chip) = self.chip(letter) {
                 out = out.replacen(&chip.label, &letter.to_string(), 1);
             }

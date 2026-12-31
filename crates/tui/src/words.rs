@@ -12,7 +12,7 @@ use blinkcode_protocol::{
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Words {
     text: String,
-    /// In bytes, in their order, and never touching each other.
+    /// In bytes and in their order. Two pastes in a row are two.
     brought: Vec<Range<usize>>,
 }
 
@@ -126,7 +126,7 @@ impl Words {
         self.brought.sort_by_key(|part| part.start);
         let mut tidy: Vec<Range<usize>> = Vec::new();
         for part in self.brought.drain(..) {
-            match tidy.last_mut().filter(|last| part.start <= last.end) {
+            match tidy.last_mut().filter(|last| part.start < last.end) {
                 Some(last) => last.end = last.end.max(part.end),
                 None => tidy.push(part),
             }
