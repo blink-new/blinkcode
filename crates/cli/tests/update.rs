@@ -131,7 +131,7 @@ async fn it_tells_installs_after_a_yes_and_goes_back() {
     let words = String::from_utf8_lossy(&back.stderr);
     assert_eq!(
         out(&back),
-        format!("Installed 0.0.1 in place of {NOW}. It is used from the next start on."),
+        format!("Installed 0.0.1 in place of {NOW}. Restart Blink Code to use it."),
         "{words}"
     );
     assert_eq!(computer.says(), "blinkcode 0.0.1");
@@ -144,7 +144,7 @@ async fn settings_and_the_company_decide() {
     let computer = Computer::new().await;
     computer.settings(&format!(r#"{{"updates": {{"version": "{NOW}"}}}}"#));
     let pinned = computer.run(computer.program(), &["update", "--yes"]);
-    assert!(out(&pinned).contains("the right version for your settings"), "{}", out(&pinned));
+    assert!(out(&pinned).contains("is up to date for your settings"), "{}", out(&pinned));
     let other = computer.run(computer.program(), &["update", "--yes", "--to", "9.0.0"]);
     assert_eq!(other.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&other.stderr).contains(&format!("pin version {NOW}")));
@@ -166,9 +166,7 @@ async fn settings_and_the_company_decide() {
         .envs(computer.environment());
     let refused = command.env("BLINKCODE_POLICY", &company).output().unwrap();
     assert_eq!(refused.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("Your company's policy does not allow updates")
-    );
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Your company's policy doesn't allow updates"));
     assert_eq!(computer.says(), format!("blinkcode {NOW} (early preview)"));
 }
 

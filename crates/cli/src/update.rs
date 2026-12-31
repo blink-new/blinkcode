@@ -51,7 +51,7 @@ async fn update(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
                 offer.version
             }
             None => {
-                out::line(&format!("You have {current}, the right version for your settings."));
+                out::line(&format!("Blink Code {current} is up to date for your settings"));
                 return Ok(Exit::Done);
             }
         },
@@ -60,11 +60,11 @@ async fn update(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
         return Ok(Exit::Done);
     }
     if let Some((name, command)) = updater.how().command(&version) {
-        out::line(&format!("This copy was installed with {name}. Update it with: {command}"));
+        out::line(&format!("Blink Code was installed with {name}. To update, run `{command}`."));
         return Ok(Exit::Done);
     }
     if !arguments.yes && !agreed(&version)? {
-        out::note("Nothing was changed. `blinkcode update --yes` installs without asking.");
+        out::note("Nothing changed. Run `blinkcode update --yes` to install without confirmation.");
         return Ok(Exit::Done);
     }
     let shows = io::stderr().is_terminal();
@@ -75,7 +75,7 @@ async fn update(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
             let step = percent.unwrap_or(bytes / 1_000_000);
             if shows && last.replace(step) != step {
                 let unit = if percent.is_some() { "%" } else { " MB" };
-                out::over(&format!("Loading {step}{unit}"));
+                out::over(&format!("Downloading {step}{unit}"));
             }
         })
         .await;
@@ -83,15 +83,12 @@ async fn update(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
         out::over("");
     }
     installed(&done?);
-    out::line("To go back: blinkcode update --back");
+    out::line("Restore the previous version with `blinkcode update --back`");
     Ok(Exit::Done)
 }
 
 fn installed(done: &Changed) {
-    out::line(&format!(
-        "Installed {} in place of {}. It is used from the next start on.",
-        done.to, done.from
-    ));
+    out::line(&format!("Installed {} in place of {}. Restart Blink Code to use it.", done.to, done.from));
 }
 
 /// Only a clear yes counts, and only from a person: a script has `--yes`.
@@ -112,7 +109,7 @@ fn updater(here: &Here) -> Result<Updater, Failure> {
             let names = ["npm_config_registry", "NPM_CONFIG_REGISTRY"];
             let own = names.iter().find_map(|name| here.environment.get(name)?.parse().ok());
             Releases::on_npm(net, name, own.as_ref())
-                .ok_or_else(|| Failure::new("The address of the npm registry can't be used.", Exit::Usage))?
+                .ok_or_else(|| Failure::new("Invalid npm registry URL", Exit::Usage))?
         }
         (None, _) => Releases::on_github(net),
         (Some(text), _) => {
@@ -158,6 +155,9 @@ fn rules(config: &Config) -> Result<Rules, Failure> {
 fn version(text: &str, place: &str) -> Result<Version, Failure> {
     let number = text.trim().trim_start_matches('v');
     Version::parse(number).map_err(|_| {
-        Failure::new(format!("{place}: \"{text}\" is not a version. It looks like 0.4.2."), Exit::Usage)
+        Failure::new(
+            format!("{place}: \"{text}\" isn't a valid version. Use a version like 0.4.2."),
+            Exit::Usage,
+        )
     })
 }
