@@ -11,7 +11,7 @@ use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::PermissionMode;
 
 use super::Note;
-use crate::out;
+use crate::{out, servers::Offer};
 
 /// Shared by all that ask what holds in a session.
 pub struct Live {
@@ -20,10 +20,40 @@ pub struct Live {
     state: Mutex<State>,
 }
 
+/// What the very first start names in the place of a number: what other programs have for us.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Headline {
+    pub what: String,
+    /// Where to go.
+    pub place: &'static str,
+}
+
+impl Headline {
+    /// Programs whose settings can be imported, and the servers of all.
+    pub fn new(settings: &[&'static str], servers: Option<&Offer>) -> Option<Self> {
+        let mut tools = servers.map(|offer| offer.tools.clone()).unwrap_or_default();
+        tools.extend(settings.iter().filter(|tool| !servers.is_some_and(|offer| offer.tools.contains(tool))));
+        let what = match (settings, servers) {
+            ([], None) => return None,
+            ([], Some(offer)) => offer.counted(),
+            (_, None) => "settings".to_owned(),
+            (_, Some(offer)) => format!("settings and {}", offer.counted()),
+        };
+        // It is one row, also in a window of 80 columns.
+        let from = match &tools[..] {
+            [one, _, _, ..] => format!("{one} and {} more", tools.len() - 1),
+            few => few.join(" and "),
+        };
+        let place = if settings.is_empty() { "/mcp" } else { "/doctor" };
+        Some(Self { what: format!("Found {what} from {from}"), place })
+    }
+}
+
 struct State {
     config: Arc<Config>,
     /// What the person should hear about, and has not yet.
     news: Vec<String>,
+    headline: Option<Headline>,
     /// Notes about the person's own files and settings, each once.
     set_up: Vec<String>,
     /// Without a screen nobody can ask for them, so they are news, too.
@@ -65,6 +95,7 @@ impl Live {
         let state = State {
             config: Arc::new(config),
             news: Vec::new(),
+            headline: None,
             set_up: Vec::new(),
             tells_all: !has_screen,
             asked: HashMap::new(),
@@ -176,6 +207,15 @@ impl Live {
         self.state().set_up.clone()
     }
 
+    /// The very first start names this in the place of their number.
+    pub fn begin_with(&self, headline: Headline) {
+        self.state().headline = Some(headline);
+    }
+
+    pub fn take_headline(&self) -> Option<Headline> {
+        self.state().headline.take()
+    }
+
     /// How many of them there are.
     pub fn count_of_notes(&self) -> usize {
         self.state().set_up.len()
@@ -214,6 +254,21 @@ mod tests {
     use blinkcode_config::{Options, Paths};
 
     use super::*;
+
+    #[test]
+    fn the_first_start_names_what_others_have_in_one_row() {
+        let offer = |tools: &[&'static str]| Offer { count: 15, tools: tools.to_vec() };
+        let line = |settings: &[&'static str], servers: Option<Offer>| {
+            Headline::new(settings, servers.as_ref()).map(|line| format!("{} · {}", line.what, line.place))
+        };
+        assert_eq!(line(&[], None), None);
+        let servers = line(&[], Some(offer(&["Claude Code"]))).unwrap();
+        assert_eq!(servers, "Found 15 MCP servers from Claude Code · /mcp");
+        assert_eq!(line(&["Codex"], None).unwrap(), "Found settings from Codex · /doctor");
+        let all =
+            line(&["OpenCode", "Codex"], Some(offer(&["Claude Code", "Codex", "Cursor", "Gemini CLI"])));
+        assert_eq!(all.unwrap(), "Found settings and 15 MCP servers from Claude Code and 4 more · /doctor");
+    }
 
     #[test]
     fn notes_about_the_set_up_wait_until_somebody_asks() {

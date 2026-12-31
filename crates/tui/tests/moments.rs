@@ -609,10 +609,11 @@ fn an_open_list_follows_what_it_lists() {
     };
     let mut person = Person::new();
     person.app.set_servers(servers(json!("starting")));
-    person.types("/mcp ");
+    person.types("/mcp");
+    person.press(Code::Enter);
     assert!(person.press(Code::Down).marks("second   starting"), "{}", person.screen());
     person.app.set_servers(servers(json!({"failed": "It ended"})));
-    assert!(person.screen().marks("second   failed"), "{}", person.screen());
+    assert!(person.screen().marks("second   It ended"), "{}", person.screen());
 
     let mut person = Person::new();
     person.types("/theme ");
@@ -646,9 +647,9 @@ fn models_that_come_late_show_without_another_key() {
 fn an_answer_to_a_command_waits_for_whoever_asked() {
     let mut person = Person::with_agents(0);
     person.turn_ends();
-    person.types("/mcp nowhere");
+    person.types("/redo");
     let answer = person.press(Code::Enter);
-    let said = "No servers configured";
+    let said = "Nothing to redo";
     assert!(answer.contains(said), "{answer}");
     person.waits(600_000);
     assert!(person.screen().contains(said));

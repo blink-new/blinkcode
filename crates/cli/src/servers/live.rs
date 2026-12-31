@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use blinkcode_config::{HeldBack, Kind, Level, Switch};
-use blinkcode_mcp::{Error, Mcp, ServerState, ServerStatus, SignIn};
+use blinkcode_mcp::{Error, Found, Imported, Mcp, ServerState, ServerStatus, SignIn};
 use tokio::sync::watch;
 
 use super::{ServerFiles, scope};
@@ -21,6 +21,14 @@ impl Servers {
     /// the state [`ServerState::HeldBack`] with the question: show it, then [`approve`](Self::approve).
     pub fn list(&self) -> Vec<ServerStatus> {
         let mut servers = self.mcp.servers();
+        for server in &mut servers {
+            if let ServerState::Failed { reason } = &mut server.state
+                && let Some(file) = self.files.missed_by(&server.name)
+            {
+                *reason =
+                    format!("write ./{file}, or give it a cwd. It starts away from your projects: {reason}");
+            }
+        }
         servers.extend(self.files.waiting().into_iter().map(waiting));
         servers.sort_by(|a, b| a.name.cmp(&b.name));
         servers
@@ -69,6 +77,14 @@ impl Servers {
     pub async fn sign_out(&self, name: &str) -> Result<(), Error> {
         self.known(name)?;
         self.mcp.sign_out(name).await
+    }
+
+    /// Takes over what a person picked. They start at once.
+    pub async fn import(&self, picked: &[Found]) -> Vec<Imported> {
+        let keys = super::keys::keys(&self.files.read().config);
+        let done = blinkcode_mcp::import(&*self.files, &keys, picked).await;
+        self.mcp.reload();
+        done
     }
 
     fn known(&self, name: &str) -> Result<(), Error> {

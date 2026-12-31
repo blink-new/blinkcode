@@ -3,11 +3,11 @@
 use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_config::{Config, Options, Paths};
-use blinkcode_mcp::{Error, NewServer, Scope, Settings};
+use blinkcode_mcp::{Added, Error, NewServer, Scope, Settings};
 use blinkcode_protocol::PermissionMode;
 use clap::ValueEnum;
 
-use super::{ServerFiles, import, show, sign_in};
+use super::{ServerFiles, import, keys, show, sign_in};
 use crate::{
     account::{self, Failure},
     exit::Exit,
@@ -31,7 +31,8 @@ enum Command {
         /// How to talk to it: stdio, http or sse. Usually worked out from the rest
         #[arg(short, long, value_name = "KIND")]
         transport: Option<String>,
-        /// A variable for its program. `${NAME}` takes the value from your environment each time
+        /// A variable for its program. `${NAME}` takes the value from your environment each time, and a key
+        /// you write out goes to the keychain
         #[arg(short, long, value_name = "NAME=VALUE")]
         env: Vec<String>,
         /// A header for its address, such as `Authorization: Bearer ${TOKEN}`
@@ -73,7 +74,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Take a server out of the settings and forget its sign-in
+    /// Take a server out of the settings, and forget its sign-in and its key
     Remove {
         name: String,
         /// Where it stands, when that is in several places
@@ -138,9 +139,8 @@ impl From<Where> for Scope {
     }
 }
 
-fn find() -> Result<Arc<ServerFiles>, Failure> {
-    let config = Config::load(Options::new(Paths::from_env()?, std::env::current_dir()?))?;
-    Ok(ServerFiles::new(config))
+fn find() -> Result<Config, Failure> {
+    Ok(Config::load(Options::new(Paths::from_env()?, std::env::current_dir()?))?)
 }
 
 /// Wrong words on the command line end like any other wrong use of the program.
@@ -154,7 +154,10 @@ fn refused(error: Error) -> Failure {
 }
 
 pub fn run(arguments: Arguments) -> Exit {
-    account::run_with(find, |files| async move {
+    account::run_with(find, |config| async move {
+        let config = keys::put_away(config, |line| out::note(&line)).await;
+        let keys = keys::keys(&config);
+        let files = ServerFiles::new(config);
         match arguments.command {
             Command::Add {
                 place,
@@ -170,17 +173,15 @@ pub fn run(arguments: Arguments) -> Exit {
                 let headers = header;
                 target.extend(command);
                 let server = NewServer { transport, target, env, headers, client_id, callback_port };
-                let file =
-                    blinkcode_mcp::add(&*files, place.scope.into(), &name, &server).map_err(refused)?;
-                added(&name, &file);
+                let added = blinkcode_mcp::add(&*files, &keys, place.scope.into(), &name, &server).await;
+                say_added(&name, &added.map_err(refused)?);
                 Ok(Exit::Done)
             }
             Command::AddJson { place, name, json } => {
                 let entry = serde_json::from_str(&json)
                     .map_err(|error| Failure::new(format!("That is not JSON: {error}"), Exit::Usage))?;
-                let file =
-                    blinkcode_mcp::add_json(&*files, place.scope.into(), &name, &entry).map_err(refused)?;
-                added(&name, &file);
+                let added = blinkcode_mcp::add_json(&*files, &keys, place.scope.into(), &name, &entry).await;
+                say_added(&name, &added.map_err(refused)?);
                 Ok(Exit::Done)
             }
             Command::List { json } => show::list(&files, json).await,
@@ -188,11 +189,27 @@ pub fn run(arguments: Arguments) -> Exit {
             Command::Remove { name, scope } => {
                 // First, because afterwards nobody knows its address. No sign-in is no problem.
                 sign_out(&files, &name).await.ok();
-                let waiting = files.waiting().into_iter().find(|held| held.name == name);
+                let scope = scope.map(Scope::from);
+                let waiting = match scope {
+                    None => files.waiting().into_iter().find(|held| held.name == name),
+                    Some(_) => files
+                        .held(&name)
+                        .into_iter()
+                        .find(|held| Some(super::scope(held.origin.level)) == scope),
+                };
                 let file = match waiting {
                     // Nobody has to say yes to a server to get rid of it.
-                    Some(held) => files.write_server(super::scope(held.origin.level), &name, None),
-                    None => blinkcode_mcp::remove(&*files, scope.map(Scope::from), &name),
+                    Some(held) => {
+                        let level = held.origin.level;
+                        let scope = super::scope(level);
+                        let entry = files.places(&name).into_iter().find(|place| place.origin.level == level);
+                        let file = files.write_server(scope, &name, None).map_err(refused)?;
+                        match entry {
+                            Some(entry) => keys.forget(scope, &entry.value).await.map(|()| file),
+                            None => Ok(file),
+                        }
+                    }
+                    None => blinkcode_mcp::remove(&*files, &keys, scope, &name).await,
                 };
                 let file = file.map_err(refused)?;
                 out::line(&format!("Removed {name} from {}.", file.display()));
@@ -206,7 +223,7 @@ pub fn run(arguments: Arguments) -> Exit {
                 out::line(&format!("Forgot the sign-in to {name}."));
                 Ok(Exit::Done)
             }
-            Command::Import { names, yes } => import::run(&files, &names, yes),
+            Command::Import { names, yes } => import::run(&files, &keys, &names, yes).await,
             Command::Serve { permission_mode, add_dir, tools } => {
                 let args = RunArgs { permission_mode, add_dir, tools, ..RunArgs::default() };
                 let tools = serve::for_others(&args)
@@ -230,7 +247,10 @@ async fn sign_out(files: &ServerFiles, name: &str) -> Result<(), Error> {
     done
 }
 
-fn added(name: &str, file: &std::path::Path) {
+fn say_added(name: &str, Added { file, kept }: &Added) {
     out::line(&format!("Added {name} to {}.", file.display()));
+    if let Some(kept) = kept {
+        out::line(&keys::place(kept));
+    }
     out::note(&format!("`blinkcode mcp get {name}` tries it."));
 }

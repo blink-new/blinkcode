@@ -55,6 +55,7 @@ pub use extensions::moment;
 pub use facts::{needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
+use live::Headline;
 pub use live::{Live, said as problems};
 pub use own_providers::other_provider;
 pub use parts::look_for_new;
@@ -90,11 +91,12 @@ pub struct Note {
 struct Notes {
     has_screen: bool,
     kept: Mutex<Vec<Note>>,
+    headline: Mutex<Option<Headline>>,
 }
 
 impl Notes {
     fn new(has_screen: bool) -> Self {
-        Self { has_screen, kept: Mutex::default() }
+        Self { has_screen, kept: Mutex::default(), headline: Mutex::default() }
     }
 
     /// This stops the work or changes what is allowed.
@@ -113,6 +115,14 @@ impl Notes {
         } else {
             out::note(&out::short(&note.text));
         }
+    }
+
+    /// The session goes on with them.
+    fn give_to(mut self, live: &Live) {
+        if let Some(headline) = self.headline.get_mut().unwrap_or_else(PoisonError::into_inner).take() {
+            live.begin_with(headline);
+        }
+        self.into_kept().into_iter().for_each(|note| live.take(note));
     }
 
     fn into_kept(self) -> Vec<Note> {
@@ -165,7 +175,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
     let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
-    notes.into_kept().into_iter().for_each(|note| live.take(note));
+    notes.give_to(&live);
     let kinds = extensions::kinds(&options.agents.definitions);
     Ok(Assembled {
         session: Session::start(parts, options),

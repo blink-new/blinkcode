@@ -19,12 +19,12 @@ use tokio_util::task::AbortOnDropHandle;
 use url::Url;
 
 use crate::{
-    Error,
+    Error, Kept,
     config::OAuthConfig,
     oauth_http::{OAuthHttp, is_safe},
     server::Server,
     text::one_line,
-    tokens::{Kept, Tokens},
+    tokens::Tokens,
 };
 
 /// Longer than any page takes, and short enough not to leave a port open for ever.

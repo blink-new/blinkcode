@@ -2,6 +2,7 @@
 
 pub mod command;
 mod import;
+pub mod keys;
 mod live;
 mod show;
 mod sign_in;
@@ -11,14 +12,14 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use blinkcode_account::{Keychain, SECRET_VARIABLES, SystemKeychain};
+use blinkcode_account::{SECRET_VARIABLES, SecretPlace};
 use blinkcode_config::{
     Candidate, Cleared, Config, Edit, HeldBack, Kind, Level, McpServer, Start, State, Switch, WriteError,
 };
 use blinkcode_mcp::{
-    Choices, Error, Mcp, NoHost, Options, Refusal, Scope, ServerEntry, Settings, Vault, VaultError,
+    Choices, Elsewhere, Error, Mcp, NoHost, Options, Places, Refusal, Scope, ServerEntry, Settings,
+    find_elsewhere,
 };
-use blinkcode_protocol::Secret;
 pub use live::Servers;
 use serde_json::Value;
 
@@ -73,9 +74,46 @@ impl ServerFiles {
         self.read().waiting.clone()
     }
 
+    /// Every entry of this name without a yes, also when another one is used in its place.
+    fn held(&self, name: &str) -> Vec<HeldBack> {
+        let read = self.read();
+        let held = read.config.held_back().iter();
+        held.filter(|held| held.kind == "mcpServers" && held.name == name).cloned().collect()
+    }
+
     /// Each entry of this name in the settings files, strongest first.
     fn places(&self, name: &str) -> Vec<Candidate> {
         self.read().config.explain_at(&["mcpServers", name])
+    }
+
+    fn missed_by(&self, name: &str) -> Option<String> {
+        let read = self.read();
+        let server = read.servers.iter().find(|server| server.name == name)?;
+        read.config.missed_by(server)
+    }
+
+    /// The folder a server starts in, in words. `None` for one that is an address.
+    pub fn starts_in(&self, name: &str) -> Option<String> {
+        let read = self.read();
+        let server =
+            read.servers.iter().find(|server| server.name == name && server.entry.command.is_some())?;
+        Some(match (read.config.own_folder_of(server), &server.entry.cwd) {
+            (Some(own), _) => format!("{} (its own; `cwd` in its entry changes that)", own.display()),
+            (None, Some(cwd)) => read.config.project().root.join(cwd).display().to_string(),
+            (None, None) => read.config.project().root.display().to_string(),
+        })
+    }
+
+    /// What other tools on this computer have, without what is here.
+    pub fn elsewhere(&self) -> Vec<Elsewhere> {
+        let here = self.servers();
+        let taken: Vec<String> = self.waiting().into_iter().map(|question| question.name).collect();
+        let config = self.read().config.clone();
+        let Some(home) = &config.paths().home else { return Vec::new() };
+        let project = config.project();
+        let places = Places::new(home, Some(project.root.clone()), |name| std::env::var(name).ok());
+        let places = Places { folder: Some(project.cwd.clone()), ..places };
+        find_elsewhere(&places, &here, &taken, &options(&config).environment)
     }
 
     fn change(&self, change: impl FnOnce(&Config) -> Result<Config, WriteError>) -> Result<(), Error> {
@@ -169,9 +207,8 @@ impl Settings for ServerFiles {
             _ => Level::User,
         };
         let file = self.read().config.file_of(level).unwrap_or_default();
-        let waiting = self.waiting().into_iter().filter(|question| question.name == name);
         let places = self.places(name).into_iter().map(|place| place.origin);
-        let mut places = places.chain(waiting.map(|question| question.origin));
+        let mut places = places.chain(self.held(name).into_iter().map(|held| held.origin));
         if let Some(place) = places.find(|place| place.level == level) {
             let there = place.file.display();
             if definition.is_some() {
@@ -208,27 +245,46 @@ impl Settings for ServerFiles {
     }
 }
 
-/// The system's keychain, for the tokens of servers.
-struct Tokens(SystemKeychain);
+/// Servers of the person's own that other programs have.
+pub struct Offer {
+    pub count: usize,
+    pub tools: Vec<&'static str>,
+}
 
-impl Tokens {
-    /// Only after a failure, because it asks the system once more.
-    fn why(&self, reason: String) -> VaultError {
-        if self.0.is_there() { VaultError::Refused(reason) } else { VaultError::Missing }
+/// `None` when there are none, or when somebody has servers here already and knows the way.
+pub fn elsewhere(config: &Config) -> Option<Offer> {
+    let files = ServerFiles::new(config.clone());
+    if !files.read().servers.is_empty() {
+        return None;
+    }
+    let is_own = |found: &Elsewhere| found.server.problem.is_none() && found.server.scope == Scope::User;
+    let found: Vec<Elsewhere> = files.elsewhere().into_iter().filter(is_own).collect();
+    let mut tools: Vec<&str> = Vec::new();
+    for tool in found.iter().flat_map(|found| &found.tools) {
+        if !tools.contains(tool) {
+            tools.push(tool);
+        }
+    }
+    (!found.is_empty()).then_some(Offer { count: found.len(), tools })
+}
+
+impl Offer {
+    pub fn counted(&self) -> String {
+        if self.count == 1 { "1 MCP server".to_owned() } else { format!("{} MCP servers", self.count) }
+    }
+
+    /// For `/doctor`.
+    pub fn in_words(&self) -> String {
+        format!("{} from {} can be imported. Type `/mcp` to pick them.", self.counted(), names(&self.tools))
     }
 }
 
-impl Vault for Tokens {
-    fn read(&self, account: &str) -> Result<Option<Secret>, VaultError> {
-        self.0.read(account).map_err(|reason| self.why(reason))
-    }
-
-    fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError> {
-        self.0.write(account, secret).map_err(|reason| self.why(reason))
-    }
-
-    fn delete(&self, account: &str) -> Result<(), VaultError> {
-        self.0.delete(account).map_err(|reason| self.why(reason))
+/// Two names at most.
+pub fn names(tools: &[&str]) -> String {
+    match tools {
+        [one, two] => format!("{one} and {two}"),
+        [one, two, more @ ..] => format!("{one}, {two} and {} more", more.len()),
+        few => few.concat(),
     }
 }
 
@@ -241,7 +297,7 @@ pub fn options(config: &Config) -> Options {
     for name in SECRET_VARIABLES {
         options.environment.remove(name);
     }
-    options.vault = Some(Arc::new(Tokens(SystemKeychain)));
+    options.secrets = Some(SecretPlace::of_this_computer(&config.paths().data));
     options
 }
 

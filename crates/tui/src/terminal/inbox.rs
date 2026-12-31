@@ -22,7 +22,7 @@ use crate::{
     hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
-    servers::Server,
+    servers::{MoreServers, Server},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
     usage::News,
@@ -75,6 +75,9 @@ pub enum Message {
     StatusLine(String),
     Commands(Vec<CustomCommand>),
     Servers(Vec<Server>),
+    MoreServers(MoreServers),
+    /// What came of an order about servers.
+    ServersSaid(Result<String, String>),
     /// Text from the clipboard, as if the terminal had pasted it.
     Pasted(String),
     /// The person's own keys, and what to say about it.
@@ -104,6 +107,8 @@ pub enum Message {
     Sandbox(bool),
     /// So many notes about the set-up of the person wait in `/doctor`.
     SetUp(usize),
+    /// What other programs have for the person, and the command that shows it.
+    Elsewhere(String, &'static str),
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
@@ -260,6 +265,11 @@ impl Inbox {
     /// How many notes about the set-up of the person `/doctor` has, for the start page.
     pub fn set_up(&self, notes: usize) {
         self.system(Message::SetUp(notes));
+    }
+
+    /// The very first start says this in the place of that number.
+    pub fn others_have(&self, what: String, place: &'static str) {
+        self.system(Message::Elsewhere(what, place));
     }
 
     /// Nothing will answer in this session, and this is why and what helps.

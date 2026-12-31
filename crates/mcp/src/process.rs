@@ -54,7 +54,12 @@ impl Process {
             if !launch.is(&program) {
                 return Err(CHANGED.to_owned());
             }
-            let ready = variables.launch(launch)?;
+            if program.has_own_folder {
+                own_folder(&program.folder).map_err(|error| {
+                    format!("its folder {} can't be made: {error}", program.folder.display())
+                })?;
+            }
+            let ready = variables.launch(launch, &program.folder, program.away_from.as_deref())?;
             Self::spawn(&ready).map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound => {
                     format!("the program {:?} was not found. Is it installed, and in PATH?", ready.command)
@@ -139,6 +144,14 @@ impl Drop for Process {
     fn drop(&mut self) {
         self.end_group();
     }
+}
+
+/// Without a `package.json` in it, `npx` would take the packages and the `.npmrc` of the next folder above that
+/// has one.
+fn own_folder(folder: &std::path::Path) -> io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let file = folder.join("package.json");
+    if file.exists() { Ok(()) } else { std::fs::write(file, "{ \"private\": true }\n") }
 }
 
 #[cfg(unix)]

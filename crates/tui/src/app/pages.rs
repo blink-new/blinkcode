@@ -14,6 +14,8 @@ use crate::{
         usage as usage_look,
     },
     page::{About, Did, Page, Sheet},
+    server_page::{Enter, Row, ServerPage},
+    servers::MoreServers,
     settings::{Configured, Kept, Settings},
     transcript::Direction,
     usage::{News, Status},
@@ -120,7 +122,7 @@ impl App {
     }
 
     /// What stands on it now, in a window with room for so many columns.
-    fn sheet(&self, about: &mut About, width: usize) -> Sheet {
+    fn sheet(&self, about: &mut About, marked: usize, width: usize) -> Sheet {
         match about {
             About::Words(document) => {
                 document.height(width);
@@ -140,6 +142,7 @@ impl App {
                 }
                 sheet
             }
+            About::Servers(page) => page.sheet(&self.servers, marked, width),
             About::Goal => self.goals.page(self.now, width),
             About::Planned { only_loops, open } => {
                 let mut sheet = Sheet::default();
@@ -231,6 +234,21 @@ impl App {
                     file.open = Some(file.open != Some(true));
                 }
             }
+            (About::Servers(servers), Did::Key(' ', at)) => servers.tick(at, &self.servers),
+            (About::Servers(servers), Did::Key('a', at)) => {
+                page.selected = servers.tick_all(at, &self.servers)
+            }
+            (About::Servers(servers), Did::Choice(at)) => match servers.enter(at, &self.servers) {
+                Enter::Open(name) => {
+                    self.open_server(&name);
+                }
+                Enter::Tick => servers.tick(at, &self.servers),
+                Enter::Add(which) => {
+                    servers.is_adding();
+                    self.effects.push(Effect::AddServers(which));
+                }
+                Enter::Nothing => {}
+            },
             (About::Planned { only_loops, open }, Did::Choice(at)) => {
                 let marked = self.goals.plans(*only_loops).get(at).map(|schedule| schedule.id.clone());
                 *open = marked.filter(|marked| open.as_ref() != Some(marked));
@@ -265,6 +283,7 @@ impl App {
             }
             (
                 About::Words(_)
+                | About::Servers(_)
                 | About::Changes(_)
                 | About::Goal
                 | About::Planned { .. }
@@ -276,6 +295,71 @@ impl App {
                 | About::Call(_),
                 _,
             ) => {}
+        }
+    }
+
+    // ---- The servers ----
+
+    /// At once, with those that are here. What other tools have comes when their files were read.
+    pub(super) fn open_servers(&mut self) {
+        self.open_page(Page::new("Servers", About::Servers(ServerPage::default())));
+        self.effects.push(Effect::MoreServers);
+    }
+
+    /// One of them, over the page, which is there again afterwards.
+    pub(super) fn open_server(&mut self, name: &str) -> bool {
+        let Some(server) = self.servers.iter().find(|server| server.name == name).cloned() else {
+            return false;
+        };
+        let page = self.page.take();
+        self.open(What::Server(Box::new(server), 0));
+        self.page = page;
+        true
+    }
+
+    /// What the page of the servers is about changes, and the mark stays on the same one. When that one is
+    /// gone, what the mark stands on has to be read before a key does something to it.
+    pub(super) fn change_servers(&mut self, change: impl FnOnce(&mut Self)) {
+        let row = |app: &Self| {
+            let page = app.page.as_ref()?;
+            let About::Servers(servers) = &page.about else { return None };
+            Some((servers.rows(&app.servers), page.selected))
+        };
+        let before = row(self).and_then(|(rows, at)| rows.into_iter().nth(at));
+        change(self);
+        let Some((rows, _)) = row(self) else { return };
+        let Some(page) = &mut self.page else { return };
+        match before.and_then(|before| rows.iter().position(|row| *row == before)) {
+            Some(at) => page.selected = at,
+            None => page.quiet = Quiet::default(),
+        }
+    }
+
+    /// The servers of other tools, read just now.
+    pub fn set_more_servers(&mut self, more: MoreServers) {
+        self.change_servers(|app| {
+            if let Some(Page { about: About::Servers(servers), .. }) = &mut app.page {
+                servers.set_more(more);
+            }
+        });
+        // The marked one was added and is another row now. One begins to read at the first.
+        if let Some(page) = &mut self.page
+            && let About::Servers(servers) = &mut page.about
+            && servers.take_added()
+        {
+            (page.selected, page.quiet) = (0, Quiet::default());
+        }
+    }
+
+    /// What came of an order about servers, in all its words where there is room for them.
+    pub fn servers_said(&mut self, said: Result<String, String>) {
+        match &mut self.page {
+            Some(Page { about: About::Servers(servers), scroll, .. }) => {
+                servers.has_said(said);
+                *scroll = 0;
+                self.effects.push(Effect::MoreServers);
+            }
+            _ => self.say(&said.unwrap_or_else(|why| why)),
         }
     }
 
@@ -378,7 +462,8 @@ impl App {
 
     /// A question of the agent goes before it, and it comes back afterwards.
     pub(super) fn has_page(&self) -> bool {
-        self.page.is_some() && self.questions.is_empty()
+        let is_covered = matches!(self.panel, Some(Panel { what: What::Server(..), .. }));
+        self.page.is_some() && self.questions.is_empty() && !is_covered
     }
 
     /// Every key while a page is open. One that means nothing here does nothing: the page covers the prompt, so
@@ -404,18 +489,21 @@ impl App {
                 page.selected = page.choices.saturating_sub(1);
                 page.scroll(isize::MAX);
             }
-            Code::Enter if page.choices > 0 => {
-                let did = Did::Choice(page.selected);
-                if page.quiet.is_armed() && !key.repeat && !key.burst {
-                    page.quiet.begin_again(self.now);
-                    self.page_does(did);
-                }
-            }
             Code::Char(letter) if is_letter && page.letters.contains(&letter) => {
                 let did = Did::Key(letter, page.selected);
                 // Only what can't be taken back has to be read first. More or less detail comes at once.
                 let is_harmless = !matches!(page.about, About::Goal | About::Planned { .. });
                 if is_harmless || page.quiet.is_armed() && !key.repeat && !key.burst {
+                    // A tick takes nothing away from what was read.
+                    if !matches!(page.about, About::Servers(_)) {
+                        page.quiet.begin_again(self.now);
+                    }
+                    self.page_does(did);
+                }
+            }
+            Code::Enter | Code::Char(' ') if is_letter && page.choices > 0 => {
+                let did = Did::Choice(page.selected);
+                if page.quiet.is_armed() && !key.repeat && !key.burst {
                     page.quiet.begin_again(self.now);
                     self.page_does(did);
                 }
@@ -432,7 +520,13 @@ impl App {
     /// A click on a choice marks it, and a click on the marked one does what Enter does.
     pub(super) fn click_on_page(&mut self, at: usize) {
         let Some(page) = &mut self.page else { return };
-        if page.selected == at && page.quiet.is_armed() {
+        if let About::Servers(servers) = &mut page.about
+            && matches!(servers.rows(&self.servers).get(at), Some(Row::Other(_)))
+        {
+            // It is ticked at once, and what that means stands below it.
+            servers.tick(at, &self.servers);
+            page.selected = at;
+        } else if page.selected == at && page.quiet.is_armed() {
             page.quiet.begin_again(self.now);
             self.page_does(Did::Choice(at));
         } else {
@@ -457,7 +551,7 @@ impl App {
         let is_high = screen.rows() >= HIGH;
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= 20));
         let head = if self.is_inline || !is_high { 0 } else { self.draw_header(screen, place) };
-        let mut sheet = self.sheet(&mut page.about, place.width);
+        let mut sheet = self.sheet(&mut page.about, page.selected, place.width);
         if let About::Changes(files) = &page.about
             && files.get(page.selected).is_some_and(|file| file.open == Some(true))
         {
@@ -504,7 +598,8 @@ impl App {
         }
         for (at, row) in sheet.choices.iter().enumerate() {
             let end = sheet.choices.get(at + 1).copied().unwrap_or(page.height);
-            for row in (*row..end).filter_map(|row| row.checked_sub(page.scroll)).filter(|row| *row < room) {
+            let its_own = (*row..end).filter(|row| !sheet.apart.contains(row));
+            for row in its_own.filter_map(|row| row.checked_sub(page.scroll)).filter(|row| *row < room) {
                 screen.areas.push(Area::new(first + row, place.mark..place.right, Hit::Choice(at)));
             }
             if at == page.selected
@@ -527,14 +622,20 @@ impl App {
     }
 }
 
+fn key_name(letter: char) -> String {
+    if letter == ' ' { "space".to_owned() } else { letter.to_string() }
+}
+
 /// `↑↓ move    enter open    esc back`, in the words of every other list, and how much there is below.
 fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
     let letters: Vec<(String, &str)> =
-        sheet.keys.iter().map(|(letter, does)| (letter.to_string(), *does)).collect();
+        sheet.keys.iter().map(|(letter, does)| (key_name(*letter), *does)).collect();
     let mut keys = Vec::new();
     if page.choices > 0 {
         keys.push(("↑↓", "move"));
-        keys.extend((!sheet.enter.is_empty()).then_some(("enter", sheet.enter)));
+        // On the page of the servers it stands there once it counts: it can start programs.
+        let counts = page.quiet.is_armed() || !matches!(page.about, About::Servers(_));
+        keys.extend((counts && !sheet.enter.is_empty()).then_some(("enter", sheet.enter)));
     } else if page.height > page.room {
         keys.push(("↑↓", "scroll"));
     }

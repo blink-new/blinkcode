@@ -280,11 +280,11 @@ fn is_same(one: &Value, other: &Value) -> bool {
 pub fn run(arguments: Arguments) -> Exit {
     account::run_with(
         || Ok(Config::load(Options::new(Paths::from_env()?, std::env::current_dir()?))?),
-        |config| async move { import(config, &arguments) },
+        |config| async move { import(config, &arguments).await },
     )
 }
 
-fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
+async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
     let found = sources(&config, arguments.from);
     if found.is_empty() {
         out::line("OpenCode and Codex have no settings here.");
@@ -351,8 +351,10 @@ fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
             return Ok(Exit::Done);
         }
     }
+    let keys = crate::servers::keys::keys(&config);
     write(config, writes)?;
-    for (server, result) in new_servers.iter().zip(blinkcode_mcp::import(&*files, &new_servers)) {
+    let results = blinkcode_mcp::import(&*files, &keys, &new_servers).await;
+    for (server, result) in new_servers.iter().zip(results) {
         if let Imported::Skipped { reason } = result {
             out::note(&format!("The server {} was left out: {reason}.", server.name));
         }
@@ -499,6 +501,24 @@ fn remember(config: &Config, found: &[Source]) {
     let file = config.paths().data.join(SEEN);
     // At worst they are named once more.
     let _ = look::replace(&file, &Value::Object(all).to_string());
+}
+
+/// Whether somebody opens the screen for the first time on this computer. True only once.
+pub fn is_first_start(config: &Config) -> bool {
+    const FIRST: &str = "first start";
+    let mut all = seen(config);
+    if all.contains_key(FIRST) {
+        return false;
+    }
+    all.insert(FIRST.into(), Value::Bool(true));
+    look::replace(&config.paths().data.join(SEEN), &Value::Object(all).to_string()).is_ok()
+}
+
+/// The programs whose settings we don't read in place.
+pub fn tools(config: &Config) -> Vec<&'static str> {
+    let mut tools: Vec<_> = sources(config, None).iter().map(|source| source.tool.name()).collect();
+    tools.dedup();
+    tools
 }
 
 /// One line about files we don't read, for `doctor`.
