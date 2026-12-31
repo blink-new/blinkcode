@@ -18,7 +18,7 @@ use crate::{
     check::{Check, clean, fields_of, is_hidden, nearest},
     files::{self, Stamp, Unread},
     front,
-    instructions::markdown_in,
+    instructions::{holds_login, markdown_in},
     jsonc::{Kind, Node},
     runs::{Line, lines_of_hook, lines_of_server},
     shape::{Shaped, settings},
@@ -374,6 +374,49 @@ impl Config {
                 }
             }
         }
+    }
+
+    /// Folders whose files may be read without a question, because a skill or a plugin in them is on
+    /// as the settings are now: the person's own, the company's, and those of installed plugins. The
+    /// real folders, so a link inside one of them leads nowhere else.
+    ///
+    /// A project's skills aren't here. In the project they can be read anyway, and one that leads
+    /// out of it stays a question.
+    pub fn readable_folders(&self, found: &Extensions) -> Vec<PathBuf> {
+        let on = |kind: Thing, name: &str| !matches!(self.switch(kind, name), Some((Switch::Off, _)));
+        let plugins = found.plugins.iter().filter(|plugin| plugin.state.is_on());
+        let plugins = plugins.filter(|plugin| on(Thing::Plugin, &plugin.id)).map(|plugin| &plugin.folder);
+        let skills = found.skills.iter().filter(|skill| {
+            let (entry, level) = (&skill.entry, skill.entry.origin.level);
+            // Of a plugin's skill the whole plugin is here. A command has no folder of its own.
+            let own = entry.plugin.is_none() && !level.is_project() && !skill.is_command;
+            own && entry.state.is_on() && on(Thing::Skill, &entry.name)
+        });
+        let folders = plugins.chain(skills.map(|skill| &skill.folder));
+        let mut real: Vec<PathBuf> = folders.filter_map(|folder| files::canonical(folder).ok()).collect();
+        real.retain(|folder| self.is_harmless(folder));
+        real.sort();
+        real.dedup();
+        real
+    }
+
+    /// Whatever has a `SKILL.md` in it: not a whole home, and no place where logins are kept.
+    fn is_harmless(&self, folder: &Path) -> bool {
+        let paths = self.paths();
+        let ours = [paths.home.as_ref(), Some(&paths.config), Some(&paths.data)];
+        let holds_ours = ours
+            .into_iter()
+            .flatten()
+            .any(|place| files::canonical(place).is_ok_and(|place| place.starts_with(folder)));
+        if folder.parent().is_none() || holds_ours || holds_login(&folder.join("x")) {
+            return false;
+        }
+        // A skill's own `.env` is refused by itself, and the rest of the skill still works.
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        !entries.map(|entry| entry.path()).any(|path| {
+            let is_env = path.file_name().is_some_and(|name| name.to_string_lossy().contains(".env"));
+            !is_env && (holds_login(&path) || path.is_dir() && holds_login(&path.join("x")))
+        })
     }
 
     /// The output style the settings name, or the standard one and why.
