@@ -37,6 +37,8 @@ pub async fn keep(place: String, mut facts: watch::Receiver<Facts>, inbox: Inbox
     let place = Path::new(&place);
     let mut shown: Option<(String, PullRequest)> = None;
     loop {
+        // A turn that ends while `gh` is asked may have changed the answer.
+        let turns = facts.borrow_and_update().turns();
         let branch = folder::branch(place).filter(|name| !["main", "master"].contains(&&**name));
         let found = match &branch {
             Some(_) => ask(place).await,
@@ -56,7 +58,6 @@ pub async fn keep(place: String, mut facts: watch::Receiver<Facts>, inbox: Inbox
         let is_running = shown.as_ref().is_some_and(|(_, pull)| pull.running > 0);
         let next = Instant::now() + if is_running { SOON } else { LATER };
         sleep(LEAST).await;
-        let turns = facts.borrow_and_update().turns();
         tokio::select! {
             () = sleep_until(next) => {}
             ended = facts.wait_for(|facts| facts.turns() != turns) => if ended.is_err() { return },

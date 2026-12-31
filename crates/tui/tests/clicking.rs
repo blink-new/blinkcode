@@ -99,7 +99,7 @@ fn a_click_goes_to_what_is_on_top() {
     click(&mut person, "esc goes back");
     assert!(!person.screen().contains("Tell agent 2 something"), "{}", person.screen());
     person.types("/");
-    click(&mut person, "/usage");
+    click(&mut person, "/status");
     assert!(person.screen().contains("in this session"));
     assert_eq!(person.sent(), []);
 }
