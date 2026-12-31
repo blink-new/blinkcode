@@ -459,3 +459,9 @@ auto | go build ./...
 auto | pytest -q
 auto | bun test
 auto | python3 - <<'EOF'⏎print("hi")⏎EOF
+
+# ---- What is there already starts in the sandbox, and asks only when it misses something
+auto | uv run pytest -q
+auto | uv run pytest -p no:cacheprovider --python x
+auto | uv run --no-sync mypy src && uv run ruff check src
+auto | go mod tidy

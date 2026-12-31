@@ -18,6 +18,7 @@ mod engine;
 mod facts;
 mod folders;
 mod glob;
+mod ignored;
 mod judge;
 mod paths;
 mod policy;

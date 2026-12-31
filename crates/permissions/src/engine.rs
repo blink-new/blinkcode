@@ -671,6 +671,7 @@ impl<'e> View<'e> {
                 partly: true,
                 finds_keys: false,
                 veiled: false,
+                is_renewed: false,
             };
             let finding = self.file(call.mode, &file, self.tool_allowed(call));
             if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
@@ -881,6 +882,9 @@ impl<'e> View<'e> {
             return Finding::new(Answer::Fine, "this mode allows changes in the project");
         }
         let held = self.engine.sandbox.works && self.engine.sandbox.auto_allow;
+        if held && file.is_renewed {
+            return Finding::new(Answer::Fine, "a tool fills that folder again");
+        }
         // A project can lie in there too, and that is no temporary file.
         if (edits || held) && fine(|places, path| places.in_temp(path) && !places.in_project(path)) {
             return Finding::new(Answer::Fine, "it writes to the folder for temporary files");

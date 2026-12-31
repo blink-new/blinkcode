@@ -515,6 +515,10 @@ ask | yarn
 ask | yarn add left-pad
 ask | pnpm -r install
 ask | npx create-app
+ask | npx eslint src
+ask | uv run --with requests x.py
+ask | uv run -p 3.13 pytest
+ask | uvx ruff check
 ask | pip install x
 ask/online | cargo install x
 ask/online | git push
