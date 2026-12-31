@@ -205,14 +205,19 @@ async fn a_copy_from_npm_names_the_line_of_who_installed_it() {
         fs::create_dir_all(&commands).unwrap();
         fs::write(commands.join("blinkcode"), "exec node ../@blinkdotnew/blinkcode/bin/blinkcode").unwrap();
         fs::set_permissions(commands.join("blinkcode"), fs::Permissions::from_mode(0o755)).unwrap();
-        let doctor = Command::new(&program)
-            .arg("doctor")
-            .env_clear()
-            .envs(computer.environment())
-            .env("PATH", &commands)
-            .output()
-            .unwrap();
-        assert!(!out(&doctor).contains("another copy"), "{}", out(&doctor));
+        let doctor = |commands: &Path| {
+            let mut command = Command::new(&program);
+            command.arg("doctor").env_clear().envs(computer.environment()).env("PATH", commands);
+            out(&command.output().unwrap())
+        };
+        assert!(!doctor(&commands).contains("another copy"), "{}", doctor(&commands));
+        // On Windows the one of Bun is a program that names nobody. Only its place says whose it is.
+        for (place, is_other) in [(".bun/bin", line != "bun add -g"), ("elsewhere/bin", true)] {
+            let commands = computer.home.path().join(place);
+            fs::create_dir_all(&commands).unwrap();
+            fs::write(commands.join("blinkcode"), [0, 159, 146, 150]).unwrap();
+            assert_eq!(doctor(&commands).contains("another copy"), is_other, "{line}: {}", doctor(&commands));
+        }
         let removal = out(&run(&["uninstall", "--yes"]));
         assert!(removal.contains("Remove it with: ") && program.exists(), "{removal}");
     }
