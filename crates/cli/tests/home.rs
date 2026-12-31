@@ -101,7 +101,10 @@ async fn unsaved_project() -> (Stage, fs::File) {
     for ending in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(history.join(format!("undo-v1.sqlite{ending}")));
     }
-    let busy = fs::File::options().create(true).append(true).open(history.join("look.lock")).unwrap();
+    // Windows locks no file that is open only to add to it.
+    let mut options = fs::File::options();
+    let busy =
+        options.read(true).write(true).create(true).truncate(false).open(history.join("look.lock")).unwrap();
     busy.lock().unwrap();
     (stage, busy)
 }
