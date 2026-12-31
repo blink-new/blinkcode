@@ -2,7 +2,7 @@
 source: crates/tui/tests/look.rs
 expression: shown
 ---
-  ▍ Blink Code   0.1.0
+  ▍ Blink Code   (version)
 
 
     Model

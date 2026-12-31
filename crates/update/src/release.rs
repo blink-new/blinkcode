@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::{Channel, UpdateError};
+use crate::{Channel, Name, UpdateError};
 
 const LARGEST_DOWNLOAD: u64 = 200 * 1024 * 1024;
 const LARGEST_LIST: u64 = 4 * 1024 * 1024;
@@ -41,11 +41,11 @@ impl Releases {
         }
     }
 
-    /// For a copy that came from npm, whose next version comes from there too. `registry` is a
-    /// company's own, from the person's settings of npm.
-    pub fn on_npm(net: Net, registry: Option<&Url>) -> Option<Self> {
+    /// For a copy that came from npm, whose next version comes from there too, under the same name.
+    /// `registry` is a company's own, from the person's settings of npm.
+    pub fn on_npm(net: Net, name: Name, registry: Option<&Url>) -> Option<Self> {
         let base = registry.map_or(NPM, Url::as_str).trim_end_matches('/');
-        let name = crate::install::NPM_PACKAGE.replace('/', "%2f");
+        let name = name.on_npm().replace('/', "%2f");
         let list = Url::parse(&format!("{base}/-/package/{name}/dist-tags")).ok()?;
         let pages = Url::parse(&format!("{base}/")).ok()?;
         Some(Self { net, pages: Arc::new(pages), list: Arc::new(list), file_hosts: &[], is_npm: true })
