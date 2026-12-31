@@ -10,7 +10,7 @@ use std::{process::Command, time::Duration};
 
 use blinkcode_testkit::{
     Answers, Key, Reply, Terminal,
-    look::{has_begun, is_chosen, is_idle},
+    look::{Marks as _, has_begun, is_chosen, is_idle},
 };
 use serde_json::{Value, json};
 use support::{person::*, *};

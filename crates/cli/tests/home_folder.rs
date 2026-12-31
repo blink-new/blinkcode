@@ -12,7 +12,8 @@ use support::{person::*, *};
 fn set_up(stage: &Stage) {
     let hook = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
     let settings = json!({"hooks": {
-        "SessionStart": hook("sh ~/.claude/hooks/hello.sh"),
+        // Such a whole path is what the program can follow to the script.
+        "SessionStart": hook(&format!("sh {}/.claude/hooks/hello.sh", stage.project.path().display())),
         "UserPromptSubmit": hook("sh \"$HOME/bin/day.sh\""),
     }});
     stage.write(".claude/settings.json", &settings.to_string());
