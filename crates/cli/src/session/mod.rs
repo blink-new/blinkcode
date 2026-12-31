@@ -29,6 +29,7 @@ mod servers;
 mod settings;
 mod stand_ins;
 mod start;
+mod swarm;
 mod tools;
 mod trial;
 mod walls;
