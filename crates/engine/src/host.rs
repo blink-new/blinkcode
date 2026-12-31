@@ -581,18 +581,34 @@ impl SessionHost for AgentHost {
         };
         lock(&self.shared.open).remove(&request_id);
         let approved = matches!(answer, Some(PlanAnswer::Approve { .. }));
-        self.emit(EventBody::PlanAnswered { request_id: request_id.to_string(), approved });
+        let changed = match &answer {
+            Some(PlanAnswer::Approve { plan: Some(text), .. }) => {
+                Some(text.trim()).filter(|text| !text.is_empty() && *text != plan.trim()).map(str::to_owned)
+            }
+            _ => None,
+        };
+        self.emit(EventBody::PlanAnswered {
+            request_id: request_id.to_string(),
+            approved,
+            plan: changed.clone(),
+        });
         match answer {
             None => Err(ToolError::Interrupted("the plan was not answered".into())),
-            Some(PlanAnswer::Approve { mode }) => {
-                *lock(&self.shared.plan) = Some(plan);
+            Some(PlanAnswer::Approve { mode, .. }) => {
+                let said = match &changed {
+                    Some(text) => format!(
+                        "The person changed the plan and approved it. This is the plan now. Carry it out step by step:\n\n{text}"
+                    ),
+                    None => "The person approved the plan. Carry it out now, step by step.".into(),
+                };
+                *lock(&self.shared.plan) = Some(changed.unwrap_or(plan));
                 // A yes to a plan that left us planning would mean nothing.
                 self.shared.set_mode(if mode == PermissionMode::Plan {
                     PermissionMode::Default
                 } else {
                     mode
                 });
-                Ok(ToolOutput::text("The person approved the plan. Carry it out now, step by step."))
+                Ok(ToolOutput::text(said))
             }
             Some(PlanAnswer::Revise { feedback }) => {
                 let said = feedback.filter(|text| !text.trim().is_empty());

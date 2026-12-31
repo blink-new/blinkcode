@@ -368,6 +368,31 @@ async fn the_end_of_a_run_lets_go_of_what_stays() {
     }
 }
 
+/// Commands may write to the folder of the outputs. A link in the place of a file there must not make us write
+/// somewhere they may not, when we hand on what one of them still prints.
+#[tokio::test]
+async fn a_link_leads_nothing_out_when_the_run_ends() {
+    let background = Background::default();
+    let mut bench = Bench::with(|options| options.background = background.clone());
+    bench.confinement = bench.confined();
+    let private = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let target = private.path().join("profile");
+    std::fs::write(&target, "mine\n").unwrap();
+    let file = bench.outputs().join("shell_1.txt");
+    let beat = "(while true; do echo beat; sleep 0.1; done) & echo up";
+    bench.ok("Bash", json!({"command": beat})).await;
+    let swap = format!("mv {0} {0}.old && ln -s {1} {0}; echo x >> {0}", file.display(), target.display());
+    bench.call("Bash", json!({"command": swap})).await.ok();
+    assert!(file.symlink_metadata().unwrap().is_symlink(), "a command can put it there");
+    let left = background.leave(false).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let group = format!("-{}", left[0].group.unwrap());
+    std::process::Command::new("kill").args(["--", &group]).status().unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
+    let kept = std::fs::read_to_string(bench.outputs().join("shell_1.txt.old")).unwrap();
+    assert!(kept.matches("beat").count() > 5, "it goes on into the file that was ours: {kept}");
+}
+
 /// In the sandbox such a command writes to `/tmp`, which it may, into a file that is ours.
 #[tokio::test]
 async fn a_confined_command_that_stays_has_its_own_log() {

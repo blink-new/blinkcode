@@ -529,18 +529,14 @@ impl Driver {
         *command.output() = output;
         let LetGo { group, unread, print_to } = command.let_go().await?;
         unread.iter().for_each(|chunk| self.hear(&chunk.bytes));
-        let file = if let Some(log) = self.log_path.take() {
-            Some(log)
-        } else {
-            lock(&self.running.output).save();
-            self.settle();
-            self.running.file()
-        };
-        let append = |file: &PathBuf| std::fs::OpenOptions::new().append(true).open(file);
-        if let Some(end) = file.as_ref().and_then(|file| append(file).ok()) {
-            // Without a reader it would get a broken pipe with its next word, as in any shell.
-            let _ = print_to(end);
-        }
+        let own_log = self.log_path.take();
+        lock(&self.running.output).save();
+        self.settle();
+        // Without a reader it would get a broken pipe with its next word, so what can't be kept is thrown away.
+        let nowhere = || File::options().write(true).open("/dev/null").ok();
+        let end = lock(&self.running.output).hand_on().or_else(nowhere);
+        let _ = end.map(print_to);
+        let file = own_log.or_else(|| self.running.file());
         let running = &self.running;
         Some(LeftRunning { id: running.id.clone(), command: running.command.clone(), group, file })
     }

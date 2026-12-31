@@ -20,6 +20,7 @@ pub const STATUS: i32 = 3;
 /// Above the numbers a program is given, so that moving one never overwrites another.
 const FIRST_OF_OURS: i32 = 64;
 
+#[derive(Default)]
 pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -30,13 +31,18 @@ pub struct Launch {
     pub keep: Vec<(OwnedFd, i32)>,
     /// Under which number it finds its terminal, if it should take it on as its own.
     pub terminal: Option<i32>,
+    /// Namespaces to go into first, in this order.
+    #[cfg(target_os = "linux")]
+    pub namespaces: Vec<OwnedFd>,
 }
 
 impl Launch {
     /// Everything else we have open stays with us. A folder that somebody left open would
     /// otherwise be a way around every wall.
     pub fn start(self, stdio: [OwnedFd; 3]) -> io::Result<Child> {
-        let Self { program, args, environment, folder, keep, terminal } = self;
+        let Self { program, args, environment, folder, keep, terminal, .. } = self;
+        #[cfg(target_os = "linux")]
+        let namespaces = self.namespaces;
         // One that has the number of another, or already its own, would be lost on the way.
         let keep = keep.into_iter().map(|(ours, theirs)| Ok((high(ours)?, theirs)));
         let keep = keep.collect::<io::Result<Vec<_>>>()?;
@@ -50,6 +56,10 @@ impl Launch {
             command.pre_exec(move || {
                 // Without a terminal of ours nothing can ask a question over our screen.
                 check(libc::setsid())?;
+                #[cfg(target_os = "linux")]
+                for namespace in &namespaces {
+                    join(namespace.as_raw_fd())?;
+                }
                 for (ours, theirs) in &keep {
                     check(libc::dup2(ours.as_raw_fd(), *theirs))?;
                 }
@@ -73,7 +83,14 @@ pub fn entrance(sh: &str, command: impl IntoIterator<Item = OsString>) -> Vec<Os
     [sh, "-c", SCRIPT].into_iter().map(OsString::from).chain(command).collect()
 }
 
-fn check(result: libc::c_int) -> io::Result<()> {
+/// Goes into a namespace. That works only for a process with one thread, as after a fork.
+#[cfg(target_os = "linux")]
+pub fn join(namespace: i32) -> io::Result<()> {
+    // SAFETY: the call takes a number and changes only this process.
+    check(unsafe { libc::setns(namespace, 0) })
+}
+
+pub fn check(result: libc::c_int) -> io::Result<()> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
@@ -98,9 +115,11 @@ pub fn terminal(rows: u16, columns: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((ours, theirs))
 }
 
-/// Starts a small program that writes whatever comes out of a pipe to the end of a file, for as long
-/// as anybody has the other end, also when we have ended.
+/// Starts a small program that writes whatever comes out of a pipe into a file, from where we stopped, for
+/// as long as anybody has the other end, also when we have ended. It gets these two and nothing else we have
+/// open, no variables and no arguments, so there is nothing a command could make it do.
 pub fn copy_on(from: OwnedFd, to: std::fs::File) -> io::Result<()> {
+    close_on_exec()?;
     let mut command = std::process::Command::new("/bin/cat");
     command.stdin(from).stdout(to).stderr(Stdio::null()).env_clear().current_dir("/");
     // SAFETY: the call is allowed between fork and exec. With a session of its own, no signal that is
@@ -180,7 +199,7 @@ mod tests {
             folder: "/".into(),
             // The first two change places, and the third stays where it is.
             keep: vec![(a, bt), (b, at), (c, ct)],
-            terminal: None,
+            ..Launch::default()
         };
         let mut child = launch.start([nothing(), output.into(), nothing()]).unwrap();
         assert!(child.wait().await.unwrap().success());
