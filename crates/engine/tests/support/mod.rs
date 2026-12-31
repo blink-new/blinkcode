@@ -568,7 +568,7 @@ impl Files for FakeFiles {
         if self.on_disk.load(Ordering::SeqCst) { Arc::new(OnDisk) } else { Arc::new(NoFiles) }
     }
 
-    fn watch(&self, _: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
+    fn watch(&self, _: Option<&str>, call_id: &str, _: &str) -> Option<Box<dyn Watch>> {
         let changes =
             self.changing.lock().unwrap().as_ref().is_some_and(|mark| call_id.contains(mark.as_str()));
         self.changed.fetch_add(changes.into(), Ordering::SeqCst);
