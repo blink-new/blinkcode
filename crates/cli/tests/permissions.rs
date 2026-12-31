@@ -752,3 +752,24 @@ async fn a_refused_tool_is_refused_under_every_name() {
         assert_eq!(ended.stderr.contains("There is no tool `LS` here"), is_said, "{list}: {}", ended.stderr);
     }
 }
+
+/// A cache that Git ignores goes without a question, and what looks like one but holds work doesn't.
+#[tokio::test]
+async fn a_cache_is_deleted_without_a_question() {
+    let stage = Stage::apart().await;
+    let root = stage.project.path().to_owned();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+        assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "-q"]);
+    for (name, text) in
+        [(".gitignore", "dist\nbuild\n"), ("dist/a", ""), ("build/kept", ""), ("target/a", "")]
+    {
+        stage.write(name, text);
+    }
+    git(&["add", "-f", "build/kept"]);
+    let calls = ["dist", "build", "target"].map(|folder| run(&format!("rm -rf {folder}")));
+    assert_eq!(try_all(&stage, "default", &[], &calls).await, [Ran, Asked, Asked]);
+    assert_eq!(["dist", "build", "target"].map(|folder| root.join(folder).exists()), [false, true, true]);
+}
