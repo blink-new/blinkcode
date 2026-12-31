@@ -738,3 +738,29 @@ fn a_call_is_found_in_the_list_of_all() {
         "{first}"
     );
 }
+
+/// The numbers follow the conversation at once: a command of the person's own that comes while the page or the list is
+/// open, and a step back that takes one away.
+#[test]
+fn the_number_of_calls_is_never_an_old_one() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 30);
+    calls(&mut person, "c1", "Read", json!({"file_path": "map.txt"}), "a road", Value::Null);
+    let before = person.last_event() + 1;
+    person.sees(None, message("user", "And now the sea."));
+    calls(&mut person, "c2", "Read", json!({"file_path": "sea.txt"}), "a boat", Value::Null);
+    assert!(person.ctrl('o').contains("2 of 2"));
+    own_begins(&mut person, "own1", "ls harbour");
+    assert!(person.screen().contains("2 of 2"), "it has printed nothing yet");
+    own_ends(&mut person, "own1", "a ship");
+    assert!(person.screen().contains("2 of 3"), "{}", person.screen());
+    let list = person.press(Code::Char('l'));
+    assert!(list.contains("ls harbour") && list.contains("sea.txt"), "{list}");
+    own_begins(&mut person, "own2", "ls beach");
+    own_ends(&mut person, "own2", "a shell");
+    let list = person.screen();
+    assert!(list.contains("ls beach"), "{list}");
+    person.sees(None, json!({"type": "rewound", "to_event": before, "files": []}));
+    let list = person.screen();
+    assert!(list.contains("map.txt") && !list.contains("sea.txt") && !list.contains("ls beach"), "{list}");
+}
