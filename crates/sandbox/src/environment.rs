@@ -8,7 +8,7 @@ use std::{
 use blinkcode_protocol::Masker;
 
 /// Parts of a name, between underscores, that say the value is a secret.
-const SECRET: &[&str] = &[
+pub const SECRET: &[&str] = &[
     "APIKEY",
     "AUTH",
     "CREDENTIAL",

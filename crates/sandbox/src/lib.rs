@@ -45,6 +45,8 @@ mod running;
 #[cfg(unix)]
 mod spawn;
 #[cfg(unix)]
+mod stand_in;
+#[cfg(unix)]
 mod upstream;
 
 /// Whether this is one of the empty folders, or files that say nothing, which the sandbox puts into

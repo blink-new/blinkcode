@@ -382,6 +382,10 @@ impl CommandRunner for WithExports {
     fn can_confine(&self) -> bool {
         self.inner.can_confine()
     }
+
+    fn explain(&self, said: &str, confinement: &Confinement) -> Option<String> {
+        self.inner.explain(said, confinement)
+    }
 }
 
 enum Order {

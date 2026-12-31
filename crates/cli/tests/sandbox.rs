@@ -1114,6 +1114,55 @@ async fn a_home_that_is_readable_keeps_its_keys() {
     assert!(!got.concat().contains("KEEP"), "{got:#?}");
 }
 
+/// F-0463. A build needs the names in there, and not the passwords. Whoever wants them seen opens the file.
+#[tokio::test]
+async fn settings_of_builds_are_seen_without_their_passwords() {
+    let stage = Stage::apart().await;
+    at_home(&stage, ".m2/settings.xml", "<settings><id>nexus</id><password>maple</password></settings>\n");
+    at_home(&stage, ".gradle/gradle.properties", "nexusUser=ada\nnexusPassword=maple\n");
+    // As a build does it. Our rules can't read such a script, so only the walls can hold this.
+    let build = "import os
+print(open(os.environ['GRADLE_USER_HOME'] + '/gradle.properties').read())
+print(open(os.path.expanduser('~/.m2/settings.xml')).read())
+";
+    stage.write("build.py", build);
+    let maven = stage.home.path().join(".m2/settings.xml");
+    // The words of Maven 3.8, which stops there on macOS, and of Maven 3.9, when a server wanted the password.
+    let stops = "f=$HOME/.m2/settings.xml; echo \"[FATAL] Non-readable settings $f: $f (Operation not permitted) @ $f\"";
+    let refused = "echo 'Could not transfer artifact from/to nexus (https://nexus.example.com/x): status code: 401, \
+                   reason phrase: Unauthorized (401)'";
+    stage.write("stops.sh", &format!("{stops}; exit 1"));
+    stage.write("refused.sh", &format!("{refused}; exit 1"));
+    let calls = [
+        run("python3 build.py"),
+        ("Read", json!({"file_path": maven})),
+        run("sh stops.sh"),
+        run("sh refused.sh"),
+    ];
+    let got = call(&stage, &calls).await;
+    assert!(got[0].contains("nexusUser=ada") && got[0].contains("nexusPassword=[hidden]"), "{got:#?}");
+    // On macOS nothing can be laid over the file, so it is closed there.
+    let maven_is_there = got[0].contains("<id>nexus</id><password>[hidden]</password>");
+    assert_eq!(maven_is_there, cfg!(target_os = "linux"), "{got:#?}");
+    assert!(got[1].contains("`sandbox.readable` doesn't open it"), "{}", got[1]);
+    assert!(!got.iter().any(|got| got.contains("maple")), "{got:#?}");
+    let helps =
+        "`sandbox.readable` in the person's settings opens it, or run this again with unconfined_reason.]";
+    for (got, why) in [
+        (&got[2], "[Maven can't read ~/.m2/settings.xml, which is closed to commands"),
+        (&got[3], "[the server refused the login, and commands see [hidden] in place of each password"),
+    ] {
+        assert!(got.contains(why) && got.contains(helps) && !got.contains("may be the sandbox"), "{got}");
+    }
+
+    let own = json!({"sandbox": {"readable": ["~/.m2/settings.xml", "~/.gradle/gradle.properties"]}});
+    at_home(&stage, "blinkcode/settings.json", &own.to_string());
+    let got = call(&stage, &calls).await;
+    assert!(got[0].contains("nexusPassword=maple") && got[0].contains("<password>maple"), "{got:#?}");
+    assert!(got[1].contains("maple"), "{}", got[1]);
+    assert!(!got[2].contains("closed to commands") && !got[3].contains("[hidden]"), "{got:#?}");
+}
+
 /// F-0474, the part about sockets: a program outside answers a command that may talk to it, and no other.
 #[tokio::test]
 async fn a_named_socket_of_a_program_outside_is_reached() {

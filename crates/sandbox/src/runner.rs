@@ -114,6 +114,14 @@ impl CommandRunner for SandboxRunner {
     fn can_confine(&self) -> bool {
         self.why_unconfined().is_none()
     }
+
+    #[cfg(unix)]
+    fn explain(&self, said: &str, confinement: &blinkcode_api::Confinement) -> Option<String> {
+        let blinkcode_api::Confinement::Sandbox { readable, unreadable, .. } = confinement else {
+            return None;
+        };
+        crate::stand_in::explain(said, readable, unreadable)
+    }
 }
 
 #[cfg(unix)]
@@ -143,6 +151,7 @@ mod unix {
         proxy::Policy,
         running::{Ends, Running},
         spawn::{self, Launch, STATUS},
+        stand_in::StandIn,
         system,
     };
 
@@ -159,6 +168,9 @@ mod unix {
         pub writable: &'a [PathBuf],
         pub read_only: &'a [PathBuf],
         pub hidden: &'a [PathBuf],
+        /// What is seen in place of some that are hidden.
+        #[cfg_attr(target_os = "macos", allow(dead_code, reason = "the tools are told of a copy there"))]
+        pub stand_ins: &'a [StandIn],
         pub shown: &'a [PathBuf],
         pub ours: &'a [PathBuf],
         pub at_home: &'a [(PathBuf, &'static str)],
@@ -285,7 +297,6 @@ mod unix {
             let (cache, mut variables) = folders::caches(&project)
                 .or_else(|_| folders::caches_in(&temporary.own.join("cache")))
                 .map_err(|error| format!("there is no place for its caches: {error}"))?;
-            variables.extend(crate::java::variables(&project, &cache, request));
             for name in ["TMPDIR", "TMP", "TEMP"] {
                 variables.push((name.into(), temporary.short.clone().into_os_string()));
             }
@@ -319,6 +330,8 @@ mod unix {
             let (at_home, kept) = (plan::at_home(), private::kept());
             let mut hidden = private::private_places();
             let opened = private::open(&mut hidden, &settle(readable)?, unreadable);
+            let stand_ins = crate::stand_in::all(&hidden, unreadable);
+            variables.extend(crate::java::variables(&project, &cache, request, &stand_ins));
             hidden.extend_from_slice(unreadable);
             // No session can look into the folder of another.
             hidden.push(temporary.shared.clone());
@@ -344,6 +357,7 @@ mod unix {
                     writable,
                     read_only,
                     hidden: &hidden,
+                    stand_ins: &stand_ins,
                     shown: &shown,
                     ours: &ours,
                     at_home: &at_home,

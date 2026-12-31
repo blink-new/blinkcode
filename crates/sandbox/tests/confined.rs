@@ -777,6 +777,47 @@ async fn keys_can_not_be_read() {
     assert_eq!(ground.inside("cat ~/notes/a.txt ../outside/b.txt && ls -a ~ > list").await.ok(), "plaintext");
 }
 
+/// A build needs the names in there, and not the passwords.
+#[tokio::test]
+async fn settings_with_passwords_are_seen_without_them() {
+    let mut ground = Ground::new();
+    let (maven, gradle) = (".m2/settings.xml", ".gradle/gradle.properties");
+    write(&ground.home.join(maven), "<settings><id>nexus</id><password>SECRET</password></settings>");
+    write(&ground.home.join(gradle), "nexusUser=ada\nnexusPassword=SECRET\n");
+    for file in [maven, gradle] {
+        ground.only_seen_without(&format!("cat ~/{file}")).await;
+        ground.only_seen_without(&format!("cp ~/{file} x; cat x; rm -f x")).await;
+    }
+    let copies = match std::env::consts::OS {
+        "linux" => "cat ~/.m2/settings.xml $GRADLE_USER_HOME/gradle.properties ~/.gradle/gradle.properties",
+        _ => "cat ${MAVEN_ARGS##*-s } $GRADLE_USER_HOME/gradle.properties",
+    };
+    let seen = ground.inside(copies).await.ok();
+    for part in ["<id>nexus</id><password>[hidden]</password>", "nexusUser=ada\nnexusPassword=[hidden]\n"] {
+        assert!(seen.contains(part), "{seen}");
+    }
+    assert!(!seen.contains("SECRET"), "{seen}");
+    let change =
+        "echo x >> ~/.m2/settings.xml; echo x >> ~/.gradle/gradle.properties; rm -f ~/.m2/settings.xml";
+    ground.inside(change).await;
+    assert!(
+        ground.without("cat ~/.m2/settings.xml ~/.gradle/gradle.properties").await.ok().contains("SECRET</")
+    );
+
+    write(&ground.home.join(gradle), "nexusUser=bob\n");
+    assert!(ground.inside("cat $GRADLE_USER_HOME/gradle.properties").await.ok().contains("bob"), "a new one");
+
+    ground.readable = [maven, gradle].map(|file| ground.home.join(file)).into();
+    let open = "cat ~/.m2/settings.xml $GRADLE_USER_HOME/gradle.properties; echo ${MAVEN_ARGS:-none}";
+    let seen = ground.inside(open).await.ok();
+    assert!(seen.contains("SECRET") && seen.contains("bob") && !seen.contains("-s "), "{seen}");
+
+    ground.readable = vec![];
+    ground.hidden = vec![ground.home.join(".m2")];
+    let closed = ground.inside("cat ~/.m2/settings.xml; echo ${MAVEN_ARGS:-none}").await;
+    assert!(!closed.out.contains("nexus") && !closed.out.contains("-s "), "{closed:?}");
+}
+
 /// The next command would find it under its new name.
 #[tokio::test]
 async fn what_is_hidden_can_not_be_moved_into_view() {
