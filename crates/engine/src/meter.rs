@@ -343,7 +343,7 @@ mod tests {
     fn a_refused_call_is_known_to_all_who_would_have_paid() {
         let session = Meter::new(Limits::default(), Spent::default());
         let swarm = Meter::new(Limits::default(), Spent::default());
-        let purses = Purses::of_session(&session);
+        let purses = Purses::of_session(&session, None);
         purses.within(Some(Arc::clone(&swarm))).was_refused();
         purses.was_refused();
         assert_eq!((swarm.refusals(), session.refusals()), (1, 2));
