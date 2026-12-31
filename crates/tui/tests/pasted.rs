@@ -227,7 +227,7 @@ fn earlier_prompts_come_back_as_they_were() {
     let mut app = App::new(blinkcode_tui::Options::default());
     let mut words = Words::from("Look at this: ");
     words.push(&Words::pasted(MAIL));
-    app.set_history(blinkcode_tui::Earlier { prompts: vec![words], ..Default::default() });
+    app.set_history(blinkcode_tui::Earlier { past: vec![words.into()], ..Default::default() });
     app.input(Input::Key(Key::new(Code::Up)));
     app.input(Input::Key(Key::new(Code::Enter)));
     let commands = app.take_commands();

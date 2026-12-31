@@ -309,7 +309,9 @@ fn an_earlier_prompt_comes_when_it_was_read() {
         screen.text()
     };
     let earlier = || blinkcode_tui::Earlier {
-        prompts: vec!["rename the module".into(), "count the refunds".into()],
+        past: ["rename the module", "count the refunds"]
+            .map(|text| blinkcode_tui::Words::from(text).into())
+            .to_vec(),
         ..Default::default()
     };
     let mut app = App::new(blinkcode_tui::Options::default());

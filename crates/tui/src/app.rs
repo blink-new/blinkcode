@@ -49,6 +49,7 @@ use crate::{
     diff::Diff,
     format, fuzzy,
     goals::{self, Goals},
+    history::Past,
     hooks::{self, HookRow},
     input::{Code, Input, Key},
     look::{foot, frame::Place, signs, wordmark},
@@ -236,6 +237,8 @@ pub struct App {
     second: Option<Again>,
     /// A command was run on the first screen, so what is told there may be its answer.
     has_asked: bool,
+    /// The command that goes out now was written by a row of a list.
+    is_chosen: bool,
     /// The first letter of the prompt is a slash that was typed, not pasted.
     is_command: bool,
     /// Looked like a command, wasn't one, and is sent if Enter comes again.
@@ -298,13 +301,11 @@ pub struct App {
     menu: Option<Menu>,
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
-    /// Earlier prompts, newest last, and which of them is in the editor.
-    history: Vec<Words>,
-    /// The same for what the person ran after `!`.
-    own_history: Vec<Words>,
+    /// Earlier prompts, and what the person ran after `!`, newest last, and which of them is in the editor.
+    history: Vec<Past>,
     browsing: Option<usize>,
     /// Those among them that were emptied and never sent. Up brings one back, and nobody looks for them.
-    emptied: Vec<String>,
+    emptied: Vec<Past>,
     /// The draft that waits while an earlier prompt is shown.
     unsent: Option<Composer>,
     /// What stood in the prompt when a key opened a command. It comes back afterwards.
@@ -599,6 +600,7 @@ impl App {
             pressed_once: None,
             second: None,
             has_asked: false,
+            is_chosen: false,
             is_command: false,
             plan: None,
             proposed: None,
@@ -636,7 +638,6 @@ impl App {
             menu: None,
             asked: 0,
             history: Vec::new(),
-            own_history: Vec::new(),
             browsing: None,
             emptied: Vec::new(),
             unsent: None,

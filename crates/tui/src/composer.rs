@@ -286,13 +286,19 @@ impl Composer {
 
     /// Replace everything, as one step that can be undone.
     pub fn set(&mut self, words: &Words) {
+        self.set_as(words, self.now.is_own);
+    }
+
+    /// The same, as a command or as a prompt. In one step, so that Undo never leaves the words of the one as the
+    /// other.
+    pub fn set_as(&mut self, words: &Words, is_own: bool) {
         self.change(Last::Other);
         let mut clean = Words::default();
         for (text, is_brought) in words.pieces() {
             let text = typed(text);
             clean.push(&if is_brought { Words::brought(&text) } else { text.into() });
         }
-        self.now = State { cursor: clean.text().len(), words: clean, is_own: self.now.is_own };
+        self.now = State { cursor: clean.text().len(), words: clean, is_own };
     }
 
     /// Empty the editor. Undo and Ctrl+Y bring the text back.
