@@ -18,7 +18,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::{Effort, EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use tokio::task::JoinSet;
+use tokio::task::{JoinSet, spawn_blocking};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use answer::read;
@@ -62,6 +62,17 @@ pub struct Hook {
     pub status: Option<String>,
     /// More variables, such as `CLAUDE_PLUGIN_ROOT`.
     pub env: Vec<(String, String)>,
+    /// The person or the company wrote it. What another hook exports counts only for commands in
+    /// the sandbox, because the agent can change what lies behind it.
+    pub is_own: bool,
+}
+
+/// Variables hooks wrote for later commands.
+#[derive(Debug, Default)]
+pub(crate) struct Exports {
+    pub own: Vec<(String, String)>,
+    /// Those of a project's or a plugin's hooks. They never leave the sandbox.
+    pub inside: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -149,8 +160,7 @@ pub(crate) struct HookSet {
     done_once: Mutex<HashSet<String>>,
     /// Hooks nobody waits for, except the end of the session, for a moment.
     pub aside: TaskTracker,
-    /// Variables hooks wrote for later commands.
-    pub exported: Arc<Mutex<Vec<(String, String)>>>,
+    pub exported: Arc<Mutex<Exports>>,
 }
 
 /// One moment at which hooks may run.
@@ -205,9 +215,11 @@ impl HookSet {
             let fits = matches(hook.matcher.as_deref(), moment.subject)
                 && hook.condition.as_deref().is_none_or(moment.fits)
                 && !found.iter().any(|other| other.action == hook.action);
-            let first =
-                !hook.once || lock(&self.done_once).insert(format!("{}\n{}", hook.event, hook.action.name()));
-            if fits && first {
+            // Only one that fits is used up.
+            let is_first = || {
+                !hook.once || lock(&self.done_once).insert(format!("{}\n{}", hook.event, hook.action.name()))
+            };
+            if fits && is_first() {
                 found.push(hook.clone());
             }
         }
@@ -297,6 +309,16 @@ impl AgentHost {
     }
 
     /// For moments nobody waits for, such as a notification.
+    /// Takes over hooks of changed settings.
+    pub async fn hear_of_hooks(&self) {
+        let around = Arc::clone(&self.shared.parts.surroundings);
+        let Ok(Some(now)) = spawn_blocking(move || around.hooks()).await else { return };
+        self.shared.hooks.replace(now.list);
+        for text in now.notes {
+            self.shared.outbox.emit(None, EventBody::Notice { text });
+        }
+    }
+
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
@@ -342,8 +364,11 @@ impl AgentHost {
         let time = set.time_for(hook);
         let done = match &hook.action {
             HookAction::Command(command) => {
-                run::command(&**command, &self.place.cwd, self.hook_env(hook), input, time, &set.exported)
-                    .await
+                let env = self.hook_env(hook);
+                let (done, exports) = run::command(&**command, &self.place.cwd, env, input, time).await;
+                let mut exported = lock(&set.exported);
+                if hook.is_own { &mut exported.own } else { &mut exported.inside }.extend(exports);
+                done
             }
             HookAction::Http { url, headers } => match &set.setup.net {
                 Some(net) => run::http(net, url, headers, input, time).await,

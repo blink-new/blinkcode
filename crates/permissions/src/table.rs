@@ -99,10 +99,21 @@ pub(crate) struct Destroys {
     pub why: &'static str,
 }
 
+/// Files of a project that can name a program for a command that only reads.
+#[derive(Debug)]
+pub(crate) struct Names {
+    pub files: Vec<&'static str>,
+    /// What stands in a line that names one. Without any, the file being there is enough.
+    pub words: Vec<&'static str>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Table {
     commands: HashMap<&'static str, Command>,
     destroys: HashMap<&'static str, Vec<Destroys>>,
+    names: Vec<Names>,
+    /// Which of `names` count for a command.
+    named_for: HashMap<&'static str, Vec<usize>>,
     /// Variables that change nothing about what runs, and those that do.
     harmless: Vec<Pattern>,
     decisive: Vec<Pattern>,
@@ -118,16 +129,17 @@ impl Table {
 
     /// What destroys something in `path`, the program and its commands in order.
     pub(crate) fn destroys(&self, path: &[&str]) -> impl Iterator<Item = &Destroys> {
-        let mut name = String::new();
-        let mut found = Vec::new();
-        for (index, word) in path.iter().enumerate().take(4) {
-            if index > 0 {
-                name.push(' ');
-            }
-            name.push_str(word);
-            found.extend(self.destroys.get(name.as_str()).into_iter().flatten());
-        }
-        found.into_iter()
+        beginnings(path).flat_map(|name| self.destroys.get(name.as_str()).into_iter().flatten())
+    }
+
+    /// The files that can name a program for `path`, those for its longest beginning first.
+    pub(crate) fn named_for(&self, path: &[&str]) -> impl Iterator<Item = &Names> {
+        let names: Vec<String> = beginnings(path).collect();
+        names
+            .into_iter()
+            .rev()
+            .flat_map(|name| self.named_for.get(name.as_str()).into_iter().flatten())
+            .map(|index| &self.names[*index])
     }
 
     /// Whether setting this variable can change which program runs, or what a program does
@@ -153,6 +165,8 @@ impl Table {
                 Ok(())
             } else if let Some(rest) = line.strip_prefix("! ") {
                 table.read_destroys(rest)
+            } else if let Some(rest) = line.strip_prefix("< ") {
+                table.read_names(rest)
             } else if let Some((name, options)) = line.split_once(" = ").filter(|_| line.starts_with('%')) {
                 read_options(options, &groups).map(|options| {
                     groups.insert(name.trim(), options);
@@ -178,6 +192,20 @@ impl Table {
         for name in names.split(',') {
             self.destroys.entry(name.trim()).or_default().push(destroys.clone());
         }
+        Ok(())
+    }
+
+    fn read_names(&mut self, line: &'static str) -> Result<(), String> {
+        let [commands, files, words] = columns(line)[..] else {
+            return Err("three columns are needed".into());
+        };
+        for name in commands.split(',') {
+            self.named_for.entry(name.trim()).or_default().push(self.names.len());
+        }
+        self.names.push(Names {
+            files: files.split_whitespace().collect(),
+            words: words.split_whitespace().collect(),
+        });
         Ok(())
     }
 
@@ -228,6 +256,11 @@ impl Table {
         }
         Ok(())
     }
+}
+
+/// `git`, `git stash` and `git stash list`.
+fn beginnings(path: &[&str]) -> impl Iterator<Item = String> {
+    (1..=path.len().min(4)).map(|length| path[..length].join(" "))
 }
 
 fn columns(line: &'static str) -> Vec<&'static str> {
@@ -362,6 +395,9 @@ mod tests {
     fn the_whole_table_can_be_read() {
         assert_eq!(table().problems, Vec::<String>::new());
         assert!(table().commands.len() > 800, "{}", table().commands.len());
+        for name in table().named_for.keys() {
+            assert!(table().commands.contains_key(name), "`{name}` is no command of the table");
+        }
     }
 
     #[test]

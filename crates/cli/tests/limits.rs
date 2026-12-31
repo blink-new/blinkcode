@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::path::PathBuf;
+
 use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
 use serde_json::{Value, json};
 use support::*;
@@ -22,9 +24,13 @@ fn at_work(stage: &Stage, company: &TempDir, args: &[&str]) -> Command {
     command
 }
 
+/// A place that is protected in the project, where only `bypass` writes without a question.
+fn target(stage: &Stage) -> PathBuf {
+    stage.project.path().join(".vscode/new.txt")
+}
+
 fn writes(stage: &Stage) -> Reply {
-    let path = stage.project.path().join("new.txt");
-    Reply::tool_calls(&[("c1", "Write", json!({"file_path": path, "content": "new"}))])
+    Reply::tool_calls(&[("c1", "Write", json!({"file_path": target(stage), "content": "new"}))])
 }
 
 const LINES: [&str; 5] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
@@ -93,7 +99,7 @@ async fn nobody_gets_the_mode_the_company_forbids() {
     let lines = told(&stage, &company, &[], json!({"type": "set_permission_mode", "mode": "bypass"})).await;
     let why = notices(&lines);
     assert!(why.contains("stays as it was. this permission mode is refused by your company"), "{why}");
-    assert!(!stage.project.path().join("new.txt").exists(), "in none of six ways");
+    assert!(!target(&stage).exists(), "in none of six ways");
 }
 
 /// Without a company, only a session that was started without limits goes back to that.
@@ -108,11 +114,11 @@ async fn a_running_session_does_not_lose_its_limits() {
             stage.model.push(reply);
         }
         let lines = told(&stage, &nobody, more, wish.clone()).await;
-        assert_eq!(stage.project.path().join("new.txt").exists(), may, "{}", notices(&lines));
+        assert_eq!(target(&stage).exists(), may, "{}", notices(&lines));
         last = lines[0]["session_id"].as_str().unwrap().to_owned();
     }
     // A session that worked without limits doesn't come back like that by itself.
-    std::fs::remove_file(stage.project.path().join("new.txt")).unwrap();
+    std::fs::remove_file(target(&stage)).unwrap();
     for reply in [writes(&stage), Reply::text("No.")] {
         stage.model.push(reply);
     }
@@ -154,6 +160,28 @@ async fn nobody_gets_the_model_the_company_forbids() {
     stage.model.push(Reply::text("Still me."));
     let lines = told(&stage, &company, &[], json!({"type": "set_model", "model": "other:big"})).await;
     assert!(notices(&lines).contains("start another one with --model other:big"), "{lines:?}");
+}
+
+/// A rule the company adds while a session runs counts at once.
+#[tokio::test]
+async fn a_new_limit_counts_in_a_session_that_runs() {
+    let company = company(&json!({}));
+    let stage = Stage::new([Reply::text("One."), Reply::text("Two.")]).await;
+    let mut child = at_work(&stage, &company, &LINES).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    talk.until("result").await;
+    let limits = json!({"policy": {"deniedModes": ["accept-edits"], "deniedModels": ["secret/*"]}});
+    std::fs::write(company.path().join("managed.json"), limits.to_string()).unwrap();
+    for wish in [
+        json!({"type": "set_permission_mode", "mode": "accept-edits"}),
+        json!({"type": "set_model", "model": "secret/plan"}),
+    ] {
+        talk.say(&wish.to_string()).await;
+        let told = talk.until("notice").await["text"].as_str().unwrap().to_owned();
+        assert!(told.contains("is refused by your company"), "{told}");
+    }
+    talk.finish().await;
 }
 
 /// The same in the screen, where the refusal can be read.

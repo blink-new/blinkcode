@@ -39,9 +39,12 @@ pub struct Options {
     /// Where `${NAME}` in an entry comes from. A server that is a program gets only what its
     /// entry names, and what every program needs, such as `PATH`.
     pub environment: BTreeMap<String, String>,
-    /// Keeps what servers offered last time, and results too large for the model. The tools
-    /// that read files must be allowed to read `mcp/results` in it.
+    /// Keeps what servers offered last time.
     pub data_dir: PathBuf,
+    /// Where results go that are too large for the model. The tools that read files must be allowed
+    /// to read it. Give each session its own, or one reads what another was told. Absent, it is a
+    /// folder in `data_dir` that is cleared after a week.
+    pub results: Option<PathBuf>,
     pub startup_timeout: Duration,
     /// How long a call may stay silent. Progress starts it again, and it stands still while the
     /// person answers a question of the server.
@@ -73,6 +76,7 @@ impl Options {
             roots: Vec::new(),
             environment: std::env::vars_os().map(|(name, value)| (text(name), text(value))).collect(),
             data_dir,
+            results: None,
             startup_timeout: Duration::from_secs(30),
             silence_timeout: Duration::from_secs(300),
             background_after: Some(Duration::from_secs(120)),
@@ -99,6 +103,8 @@ pub struct Mcp {
 pub(crate) struct Inner {
     shared: Arc<Shared>,
     pub(crate) shelf: Shelf,
+    /// Where older versions kept the results of all sessions together.
+    shared_results: Shelf,
     pub(crate) background_after: Option<Duration>,
     tool_search: ToolSearch,
     client_document: Option<String>,
@@ -143,9 +149,14 @@ impl Mcp {
             places: Semaphore::new(SIDE_BY_SIDE),
             closing: CancellationToken::new(),
         };
+        let shared_results = place.join("results");
         let inner = Inner {
             shared: Arc::new(shared),
-            shelf: Shelf::new(place.join("results"), options.result_limit),
+            shelf: Shelf::new(
+                options.results.unwrap_or_else(|| shared_results.clone()),
+                options.result_limit,
+            ),
+            shared_results: Shelf::new(shared_results, options.result_limit),
             background_after: options.background_after,
             tool_search: options.tool_search,
             client_document: options.client_document,
@@ -159,8 +170,8 @@ impl Mcp {
     /// background, and one whose tools are known from last time waits for its first use.
     /// Needs a running Tokio runtime, as everything below does.
     pub fn start(&self) {
-        let shelf = self.inner.shelf.clone();
-        self.inner.tasks.spawn_blocking(move || shelf.sweep());
+        let shared = self.inner.shared_results.clone();
+        self.inner.tasks.spawn_blocking(move || shared.sweep());
         self.reload();
     }
 

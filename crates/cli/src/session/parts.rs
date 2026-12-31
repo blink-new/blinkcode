@@ -2,32 +2,32 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use blinkcode_config::{Config, ModelSettings};
+use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::Client;
 use blinkcode_protocol::{Event, EventBody};
 use blinkcode_store::SessionWriter;
 
-use super::other_provider;
+use super::{Live, other_provider};
 use crate::debug_log;
 
 /// What the provider, the model's profile and the person say about each model.
 pub struct Models {
     pub client: Client,
     pub settings: BTreeMap<String, ModelSettings>,
-    /// What the company allows.
-    pub config: Arc<Config>,
+    pub live: Arc<Live>,
     /// The provider of this session. It stays the same until the end.
     pub provider: String,
 }
 
 impl ModelCatalog for Models {
     fn find(&self, name: &str) -> Result<String, String> {
+        let config = self.live.now();
         let (provider, model) = match name.split_once(':') {
-            Some((provider, model)) if other_provider(&self.config, provider).is_some() => (provider, model),
+            Some((provider, model)) if other_provider(&config, provider).is_some() => (provider, model),
             _ => (self.provider.as_str(), name),
         };
-        self.config.policy().model(provider, model).map_err(|refused| format!("{refused}."))?;
+        config.policy().model(provider, model).map_err(|refused| format!("{refused}."))?;
         if provider != self.provider {
             return Err(format!(
                 "This session is with {}. For {provider}, start another one with --model {name}.",

@@ -17,6 +17,7 @@ import json
 import os
 import secrets
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,26 @@ class LimitReached(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class Served:
+    """A model, and the terms that every call to it gets."""
+
+    model: Model
+    effort: str
+    #: Of the model's own provider. It is sent nowhere else.
+    key: str = dataclasses.field(repr=False)
+
+    def __post_init__(self) -> None:
+        provider = self.model.provider
+        if self.effort not in provider.efforts:
+            raise ValueError(f"{provider.name} takes the efforts {', '.join(provider.efforts)}")
+        if not self.key:
+            raise ValueError(f"the key of {provider.name} is empty; set {provider.key_variable}")
+
+    def longest_answer(self, asked: wire.Request) -> int:
+        return min(asked.max_output_tokens or self.model.max_output_tokens, self.model.max_output_tokens)
+
+
 @dataclass
 class Trial:
     """One attempt of one arm at one task."""
@@ -48,6 +69,8 @@ class Trial:
     arm: str
     #: Dollars this trial may use; crossing it is the agent's own doing.
     limit: float
+    #: The models it may call.
+    models: tuple[Served, ...]
     spent: float = 0.0
 
 
@@ -90,13 +113,24 @@ def read_log(log: Path) -> list[dict[str, Any]]:
 
 
 class Proxy:
-    def __init__(self, model: Model, effort: str, key: str, limit: float, log: Path, timeout: float = 600):
-        if effort not in model.provider.efforts:
-            raise ValueError(f"{model.provider.name} takes the efforts {', '.join(model.provider.efforts)}")
-        if not key:
-            raise ValueError(f"the key of {model.provider.name} is empty; set {model.provider.key_variable}")
+    def __init__(
+        self,
+        model: Model,
+        effort: str,
+        key: str,
+        limit: float,
+        log: Path,
+        timeout: float = 600,
+        more: Sequence[Served] = (),
+    ):
+        """`more` are models that a trial can use too, when it is admitted with them."""
+        served = (Served(model, effort, key), *more)
         self.model = model
-        self.effort = effort
+        self.served = {one.model.name: one for one in served}
+        names = [name for one in served for name in {one.model.name, one.model.upstream_model}]
+        if len(names) != len(set(names)):
+            # A call couldn't be told apart, and its price would be a guess.
+            raise ValueError(f"two models share a name: {', '.join(sorted(names))}")
         self.log = log
         self._calls: dict[str, list[dict[str, Any]]] = {}
         for call in read_log(log):
@@ -104,15 +138,15 @@ class Proxy:
         self.purse = Purse(limit, sum(call["cost_usd"] for calls in self._calls.values() for call in calls))
         self.trials: dict[str, Trial] = {}
         self.port = 0
-        self._key = key
         self._timeout = timeout
         self._http: aiohttp.ClientSession | None = None
         self._runner: web.AppRunner | None = None
 
-    def admit(self, key: str, arm: str, limit: float) -> str:
-        """Makes the token with which this trial's harness may call the model."""
+    def admit(self, key: str, arm: str, limit: float, models: Sequence[str] = ()) -> str:
+        """Makes the token with which this trial's harness may call its models: the first, or those named."""
         token = f"bench-{secrets.token_urlsafe(24)}"
-        self.trials[token] = Trial(key, arm, limit)
+        chosen = tuple(self.served[name] for name in models or (self.model.name,))
+        self.trials[token] = Trial(key, arm, limit, chosen)
         return token
 
     def dismiss(self, token: str) -> None:
@@ -148,7 +182,7 @@ class Proxy:
         if trial is None:
             return _refuse(form, 401, "This address needs the token of a running trial.")
         if form is None:
-            return self._not_a_call(request)
+            return self._not_a_call(request, trial)
         raw = await request.read()
         try:
             body = json.loads(raw)
@@ -156,18 +190,22 @@ class Proxy:
         except (ValueError, AttributeError, TypeError) as error:
             self._write(trial, form, 400, note=f"the harness sent a request that can't be read: {error}")
             return _refuse(form, 400, "The request can't be read as JSON of this format.")
-        if asked.model not in (self.model.name, self.model.upstream_model):
+        served = next((one for one in trial.models if asked.model in _names(one.model)), None)
+        if served is None:
             self._write(trial, form, 400, asked=asked, note=f"asked for another model: {asked.model}")
-            return _refuse(form, 400, f"Only {self.model.name} may be used here, not {asked.model}.")
-        address = self.model.provider.addresses.get(form)
+            allowed = " or ".join(one.model.name for one in trial.models)
+            return _refuse(form, 400, f"Only {allowed} may be used here, not {asked.model}.")
+        address = served.model.provider.addresses.get(form)
         if address is None:
-            self._write(trial, form, 501, asked=asked, note="the provider doesn't speak this format")
-            return _refuse(form, 501, f"{self.model.provider.name} doesn't speak the {form} format.")
-        return await self._forward(request, trial, form, address, body, asked, len(raw))
+            note = "the provider doesn't speak this format"
+            self._write(trial, form, 501, served, asked=asked, note=note)
+            return _refuse(form, 501, f"{served.model.provider.name} doesn't speak the {form} format.")
+        return await self._forward(request, trial, form, served, address, body, asked, len(raw))
 
-    def _not_a_call(self, request: web.Request) -> web.Response:
+    def _not_a_call(self, request: web.Request, trial: Trial) -> web.Response:
         if request.method == "GET" and request.path.rstrip("/").endswith("/models"):
-            return web.json_response({"object": "list", "data": [{"id": self.model.name, "object": "model"}]})
+            listed = [{"id": one.model.name, "object": "model"} for one in trial.models]
+            return web.json_response({"object": "list", "data": listed})
         return web.Response(status=404 if request.method != "HEAD" else 200)
 
     async def _forward(
@@ -175,49 +213,48 @@ class Proxy:
         request: web.Request,
         trial: Trial,
         form: wire.Format,
+        served: Served,
         address: str,
         body: dict[str, Any],
         asked: wire.Request,
         size: int,
     ) -> web.StreamResponse:
         usage_wanted = bool((body.get("stream_options") or {}).get("include_usage"))
-        removed = self._same_terms(form, body)
+        removed = self._same_terms(form, served, body)
         # No token is shorter than a byte, so a request can't cost more than this.
-        most = self.model.dollars(Tokens(input=size, output=self._longest_answer(asked)))
+        most = served.model.dollars(Tokens(input=size, output=served.longest_answer(asked)))
         try:
             if trial.spent >= trial.limit:
                 raise LimitReached(f"this trial has used its ${trial.limit:.2f}")
             self.purse.promise(most)
         except LimitReached as reason:
             whose = "trial_limit" if trial.spent >= trial.limit else "run_limit"
-            self._write(trial, form, 402, asked=asked, note=str(reason), stopped=whose)
+            self._write(trial, form, 402, served, asked=asked, note=str(reason), stopped=whose)
             return _refuse(form, 402, "The spending limit of this run is reached.")
-        call = _Call(self, trial, form, asked, removed)
+        call = _Call(self, trial, form, served, asked, removed)
         try:
             return await call.run(request, address, body, usage_wanted)
         finally:
             self.purse.settle(most, call.cost)
             trial.spent += call.cost
 
-    def _longest_answer(self, asked: wire.Request) -> int:
-        return min(asked.max_output_tokens or self.model.max_output_tokens, self.model.max_output_tokens)
-
-    def _same_terms(self, form: wire.Format, body: dict[str, Any]) -> list[str]:
-        """The same model, effort and tools for every arm, whatever it wrote. Returns what was removed."""
-        body["model"] = self.model.upstream_model
+    def _same_terms(self, form: wire.Format, served: Served, body: dict[str, Any]) -> list[str]:
+        """The same effort and tools for every arm with this model, whatever it wrote. Returns what was
+        removed."""
+        body["model"] = served.model.upstream_model
         for name in _NOT_PASSED_ON:
             body.pop(name, None)
         if form == "chat":
             body.pop("reasoning", None)
-            body["reasoning_effort"] = self.effort
+            body["reasoning_effort"] = served.effort
             body["thinking"] = {"type": "enabled"}
             if body.get("stream"):
                 body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
         elif form == "responses":
-            body["reasoning"] = {**(body.get("reasoning") or {}), "effort": self.effort}
+            body["reasoning"] = {**(body.get("reasoning") or {}), "effort": served.effort}
         else:
             body["thinking"] = {"type": "enabled"}
-            body["output_config"] = {**(body.get("output_config") or {}), "effort": self.effort}
+            body["output_config"] = {**(body.get("output_config") or {}), "effort": served.effort}
         given = body.get("tools") or []
         kept = [tool for tool in given if tool.get("type") in _CLIENT_TOOLS]
         if len(kept) == len(given):
@@ -228,40 +265,47 @@ class Proxy:
             body.pop("tool_choice", None)
         return [str(tool.get("type")) for tool in given if tool not in kept]
 
-    def headers(self, form: wire.Format, request: web.Request) -> dict[str, str]:
+    @staticmethod
+    def headers(form: wire.Format, served: Served, request: web.Request) -> dict[str, str]:
         passed = {
             name: value
             for name, value in request.headers.items()
             if name.lower() in ("accept", "anthropic-version", "anthropic-beta", "openai-beta")
         }
-        key = {"x-api-key": self._key} if form == "messages" else {"authorization": f"Bearer {self._key}"}
+        messages = form == "messages"
+        key = {"x-api-key": served.key} if messages else {"authorization": f"Bearer {served.key}"}
         return {**passed, **key, "content-type": "application/json", "accept-encoding": "identity"}
 
     def without_key(self, data: bytes) -> bytes:
         """Some providers repeat the key in an error."""
-        return data.replace(self._key.encode(), b"***")
+        for served in self.served.values():
+            data = data.replace(served.key.encode(), b"***")
+        return data
 
     def _write(
         self,
         trial: Trial,
         form: wire.Format,
         status: int,
+        served: Served | None = None,
         asked: wire.Request | None = None,
         used: Tokens = Tokens(),  # noqa: B008
         **more: Any,
     ) -> None:
+        # A request that names no model of the trial costs nothing, and is written down under its first.
+        served = served or trial.models[0]
         line = {
             "at": time.time(),
             "trial": trial.key,
             "arm": trial.arm,
             "format": form,
-            "model": self.model.name,
-            "provider": self.model.provider.name,
-            "effort": self.effort,
+            "model": served.model.name,
+            "provider": served.model.provider.name,
+            "effort": served.effort,
             "asked_effort": asked.effort if asked else None,
             "status": status,
             **{f"{name}_tokens": count for name, count in dataclasses.asdict(used).items()},
-            "cost_usd": self.model.dollars(used),
+            "cost_usd": served.model.dollars(used),
             **more,
         }
         self._calls.setdefault(trial.key, []).append(line)
@@ -279,12 +323,14 @@ class _Call:
         proxy: Proxy,
         trial: Trial,
         form: wire.Format,
+        served: Served,
         asked: wire.Request,
         removed: list[str],
     ):
         self.proxy = proxy
         self.trial = trial
         self.form = form
+        self.served = served
         self.asked = asked
         self.removed = removed
         self.cost = 0.0
@@ -295,7 +341,7 @@ class _Call:
         self, request: web.Request, address: str, body: dict[str, Any], usage_wanted: bool
     ) -> web.StreamResponse:
         assert self.proxy._http is not None
-        headers = self.proxy.headers(self.form, request)
+        headers = self.proxy.headers(self.form, self.served, request)
         try:
             async with self.proxy._http.post(address, json=body, headers=headers) as upstream:
                 self.first_byte = time.monotonic()
@@ -337,10 +383,11 @@ class _Call:
         response = web.StreamResponse(
             status=upstream.status, headers={"content-type": "text/event-stream", "cache-control": "no-cache"}
         )
-        await response.prepare(request)
         hide_usage = self.form == "chat" and not usage_wanted
         note: dict[str, Any] = {}
         try:
+            # In here too the harness can have hung up already, which is no failure of the provider.
+            await response.prepare(request)
             async for event in _events(upstream.content):
                 reader.feed(event)
                 if not (hide_usage and _only_usage(event)):
@@ -378,12 +425,13 @@ class _Call:
             # Slow for a long conversation, so it must not hold up the other trials.
             sent = await asyncio.to_thread(tokens.count_request, self.asked) if status < 400 else 0
             used = Tokens(input=sent, output=await asyncio.to_thread(tokens.count, answer))
-        self.cost = self.proxy.model.dollars(used)
+        self.cost = self.served.model.dollars(used)
         now = time.monotonic()
         self.proxy._write(
             self.trial,
             self.form,
             status,
+            self.served,
             self.asked,
             used,
             counted_by=counted_by,
@@ -419,6 +467,10 @@ def _only_usage(event: bytes) -> bool:
         found = json.loads(event[6:])
         return bool(found.get("usage")) and found.get("choices") == []
     return False
+
+
+def _names(model: Model) -> tuple[str, str]:
+    return model.name, model.upstream_model
 
 
 def _token(request: web.Request) -> str:

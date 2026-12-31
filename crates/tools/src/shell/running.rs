@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    fs::File,
     io::Read,
     path::{Path, PathBuf},
     sync::{
@@ -34,7 +35,10 @@ const MOST_UNDERWAY: usize = 8 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(50);
 /// Live text for the screen beyond this in one tick is dropped: nobody can read it.
 const LIVE_PER_TICK: usize = 16 * 1024;
-/// A chatty command wakes the model for its first matching line, then at most this often.
+/// Matching lines this close together wake the model once.
+const TOGETHER: Duration = Duration::from_millis(500);
+/// A chatty command wakes the model this many times, then only every 20 seconds.
+const PROMPT_NOTES: u32 = 10;
 const BETWEEN_MATCHES: Duration = Duration::from_secs(20);
 const MATCHES_IN_A_NOTE: usize = 10;
 
@@ -67,6 +71,8 @@ pub struct Running {
     pub command: String,
     /// A person, or the model, can type into it.
     pub terminal: bool,
+    pub is_confined: bool,
+    pub lost: Vec<String>,
     pub started: Instant,
     phase: watch::Sender<Phase>,
     /// Counts output, so that a reader can wait for more.
@@ -101,7 +107,10 @@ pub struct Start {
     /// What the shell writes in front of the folder it ended in.
     pub folder_mark: Vec<u8>,
     /// The command writes here instead of to us, so that it can outlive us.
-    pub writes_to: Option<PathBuf>,
+    pub log: Option<File>,
+    pub is_confined: bool,
+    /// Variables it would have had in the sandbox.
+    pub lost: Vec<String>,
     pub limit: Option<Duration>,
     pub keep_running: bool,
 }
@@ -116,6 +125,8 @@ impl Running {
             id: start.id,
             command: start.command,
             terminal: start.terminal,
+            is_confined: start.is_confined,
+            lost: start.lost,
             started: Instant::now(),
             phase: watch::Sender::new(Phase::Running),
             heard: watch::Sender::new(0),
@@ -133,7 +144,8 @@ impl Running {
             folder_mark: start.folder_mark,
             matches: Vec::new(),
             next_note: None,
-            tail: start.writes_to.map(|path| Tail { path, read: 0 }),
+            notes: 0,
+            log: start.log,
             limit: start.limit,
             keep_running: start.keep_running,
         };
@@ -262,12 +274,6 @@ impl Drop for Watching {
     }
 }
 
-/// The file a command writes to by itself.
-struct Tail {
-    path: PathBuf,
-    read: u64,
-}
-
 struct Driver {
     running: Arc<Running>,
     /// Gone when it has ended.
@@ -278,7 +284,9 @@ struct Driver {
     folder_mark: Vec<u8>,
     matches: Vec<String>,
     next_note: Option<Instant>,
-    tail: Option<Tail>,
+    notes: u32,
+    /// The file the command writes to by itself. Held open, so that nobody can swap it.
+    log: Option<File>,
     limit: Option<Duration>,
     keep_running: bool,
 }
@@ -503,14 +511,9 @@ impl Driver {
     /// Read what the command has added to its own file. A little at a time, so that a flood
     /// can't stop us from seeing an interrupt.
     fn follow_file(&mut self) {
-        let Some(tail) = &mut self.tail else { return };
+        let Some(log) = &mut self.log else { return };
         let mut bytes = Vec::new();
-        let read = std::fs::File::open(&tail.path).and_then(|mut file| {
-            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(tail.read))?;
-            file.take(4 << 20).read_to_end(&mut bytes)
-        });
-        if read.is_ok() && !bytes.is_empty() {
-            tail.read += bytes.len() as u64;
+        if log.take(4 << 20).read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
             self.hear(&bytes);
         }
     }
@@ -529,7 +532,9 @@ impl Driver {
             let last = &all[all.len().saturating_sub(MATCHES_IN_A_NOTE)..];
             let last: Vec<&str> = last.iter().map(|line| short(line)).collect();
             notes.push(format!("{} printed:\n{}", self.running.id, last.join("\n")));
-            self.next_note = Some(Instant::now() + BETWEEN_MATCHES);
+            self.notes += 1;
+            let pause = if self.notes < PROMPT_NOTES { TOGETHER } else { BETWEEN_MATCHES };
+            self.next_note = Some(Instant::now() + pause);
         }
         if facts.wake.after.is_some_and(|after| self.running.started.elapsed() >= after) {
             let after = facts.wake.after.take().unwrap_or_default();
@@ -633,7 +638,8 @@ impl Shells {
                 let number = name.to_str()?.strip_prefix("shell_")?;
                 number[..number.find(|c: char| !c.is_ascii_digit())?].parse::<u64>().ok()
             });
-            AtomicU64::new(numbers.max().unwrap_or(0) + 1)
+            // A command can put any name there.
+            AtomicU64::new(numbers.filter(|number| *number < 1_000_000_000).max().unwrap_or(0) + 1)
         });
         format!("shell_{}", next.fetch_add(1, Ordering::Relaxed))
     }

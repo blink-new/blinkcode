@@ -35,6 +35,8 @@ impl Computer {
             (data.join("sessions/project/one.jsonl"), "{}"),
             (data.join("sessions/project/two.jsonl"), "{}"),
             (data.join("sessions/project/one.lock"), ""),
+            (data.join("trusted/0a1b"), "a script"),
+            (data.join("base/1-0/AGENTS.md"), "words"),
             (data.join("memory/user/MEMORY.md"), "a note"),
             (data.join("not-ours.txt"), "keep me"),
             (data.join("update/before-0.0.1"), "an old program"),
@@ -188,8 +190,11 @@ fn an_open_session_is_never_deleted() {
     assert_eq!(refused.status.code(), Some(1));
     assert_eq!(err(&refused), "A session is open. End it first. Nothing was removed.\n");
     assert_eq!(computer.everything().len(), before);
+    // Windows takes its time with the lock of a file that is only closed.
+    lock.unlock().unwrap();
     drop(lock);
-    assert!(computer.run(&["--yes", "--data"]).status.success());
+    let removed = computer.run(&["--yes", "--data"]);
+    assert!(removed.status.success(), "{}", err(&removed));
 }
 
 /// STATE-138

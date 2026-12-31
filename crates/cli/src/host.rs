@@ -2,12 +2,12 @@
 //! that program is spoken to.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use blinkcode_protocol::{Command, HostEvent, OpenFrom, OpenSession, Opened};
+use blinkcode_protocol::{Command, Event, EventBody, HostEvent, OpenFrom, OpenSession, Opened};
 use serde_json::Value;
 use tokio::{sync::mpsc, task::JoinHandle};
 
@@ -99,7 +99,9 @@ async fn run(
     events: mpsc::Sender<HostEvent>,
 ) {
     let name = open.session.clone();
-    let request = Request { args: &arguments(&open), attended: !open.unattended, folder: Some(folder) };
+    let attended = !open.unattended;
+    // Whoever answers questions gets the notes too.
+    let request = Request { args: &arguments(&open), attended, has_screen: attended, folder: Some(folder) };
     let assembled = match assemble(request).await {
         Ok(assembled) => assembled,
         Err(failure) => {
@@ -110,11 +112,16 @@ async fn run(
         }
     };
     // `scratch` holds temporary files and must live as long as the session.
-    let Assembled { session, session_id, start, notes, scratch: _scratch, held, .. } = assembled;
+    let Assembled { session, session_id, start, notes, scratch: _scratch, held, live, .. } = assembled;
     let waiting = held.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
     let mut next = Some(HostEvent::Opened(opened(&name, session_id, &start, notes, waiting)));
     let mut is_ending = false;
+    // Mistakes in the settings that came in while the session runs.
+    let mut news = VecDeque::new();
     loop {
+        if next.is_none() {
+            next = news.pop_front();
+        }
         tokio::select! {
             biased;
             command = commands.recv(), if !is_ending => {
@@ -131,7 +138,14 @@ async fn run(
                 }
             }
             event = session.next_event(), if next.is_none() => match event {
-                Some(event) => next = Some(HostEvent::Event { session: name.clone(), event }),
+                Some(event) => {
+                    news.extend(live.news().into_iter().map(|text| {
+                        let body = EventBody::Notice { text };
+                        let event = Event { seq: event.seq, at: event.at, agent_id: None, body };
+                        HostEvent::Event { session: name.clone(), event }
+                    }));
+                    next = Some(HostEvent::Event { session: name.clone(), event });
+                }
                 None => break,
             },
         }

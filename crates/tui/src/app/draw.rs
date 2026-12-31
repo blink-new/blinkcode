@@ -72,12 +72,17 @@ impl App {
 
     fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 16 { 2 } else { 1 }) else { return 0 };
-        let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
+        // Better nothing than a mode that turns out to be another.
+        let mode = if self.mode_is_known { mode_name(self.mode) } else { "" };
+        let mut left = Line::new(mode, mode_style(self.mode));
         let model = self.model.rsplit('/').next().unwrap_or(&self.model);
         left.push("   ", TEXT);
         left.push(&text::exact(model), TEXT);
         if let Some(effort) = self.effort {
             left.push(&format!(" {}", effort_name(effort)), SOFT);
+        }
+        if self.has_no_sandbox {
+            left.push("   no sandbox", SOFT);
         }
         let agents = self.agents.running();
         if agents > 0 {
@@ -449,7 +454,7 @@ pub(super) fn mode_name(mode: PermissionMode) -> &'static str {
         PermissionMode::Plan => "Plans only",
         PermissionMode::Auto => "Auto",
         PermissionMode::DontAsk => "Never asks",
-        PermissionMode::Bypass => "No limits",
+        PermissionMode::Bypass => "No questions",
     }
 }
 

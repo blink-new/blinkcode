@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Access, Cost, Message, Part, PermissionMode, Receipt, RewindPlan, SwarmStep, Takeover, ToolCall,
-    ToolResult, Usage, model::Effort,
+    Access, Cost, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep,
+    Takeover, ToolCall, ToolResult, Usage,
+    model::Effort,
+    report::{CarriedPart, ContextReport, UsageReport},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +122,44 @@ pub enum EventBody {
         request_id: String,
         approved: bool,
     },
+    /// A prompt that will come by itself is new, or has a new time.
+    Scheduled {
+        schedule: Schedule,
+    },
+    Unscheduled {
+        id: String,
+        reason: String,
+        /// Somebody stopped it. Otherwise it came to its end or its limit.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_person: bool,
+    },
+    /// A goal was set, or one more round of it has ended.
+    Goal {
+        goal: Goal,
+    },
+    /// The work on it doesn't go on by itself.
+    GoalEnded {
+        goal: Goal,
+        end: GoalEnd,
+        reason: String,
+        /// A command showed that it is reached, after the last change.
+        proved: bool,
+    },
+    /// The answer to `Command::Schedule` without words.
+    Schedules {
+        list: Vec<Schedule>,
+    },
+    /// The answer to `Command::Beside`. `is_error` when `answer` says why there is none.
+    Beside {
+        question: String,
+        answer: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+    },
+    /// The answer to `Command::Context`.
+    Context {
+        report: ContextReport,
+    },
     TodosChanged {
         todos: Vec<Todo>,
     },
@@ -131,6 +171,29 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// The person runs a command themselves. What it prints comes as `ToolOutputDelta` with this id.
+    OwnStarted {
+        id: String,
+        command: String,
+    },
+    OwnFinished {
+        id: String,
+        how: OwnEnd,
+        /// Only when it ended by itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// What the model gets to read, cut like the output of its own commands.
+        output: String,
+        duration_ms: u64,
+    },
+    /// What of the call before this was there because of a skill or a server.
+    Carried {
+        parts: Vec<CarriedPart>,
+    },
+    /// The answer to `Command::Usage`.
+    Usage {
+        report: UsageReport,
+    },
     /// The call failed and is sent again after `delay_ms`. Whatever this answer had streamed so
     /// far is void: the next one starts from the beginning.
     Retrying {
@@ -138,6 +201,9 @@ pub enum EventBody {
         max_attempts: u32,
         delay_ms: u64,
         reason: String,
+        /// The HTTP status, when the provider answered with one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
     },
     CompactionStarted,
     /// The conversation was made smaller, for the model only: every event stays in the file.
@@ -318,6 +384,17 @@ pub enum HookOutcome {
     Blocked,
     /// The hook itself did not work. The action went on, unless the hook is set to block then.
     Failed,
+}
+
+/// How a command of the person came to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnEnd {
+    /// By itself. Without an exit code it could not be started, and the output says why.
+    Ended,
+    Stopped,
+    /// It goes on, and is listed with the background commands of the session.
+    InBackground,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

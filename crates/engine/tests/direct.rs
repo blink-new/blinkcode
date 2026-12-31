@@ -55,7 +55,14 @@ async fn a_call_begins_with_everything_closed() {
     });
     let stage = alone(Stage::new([]).with(tool));
     run(&stage.start(), "Look", "{}").await;
-    let closed = Confinement::Sandbox { writable: Vec::new(), unreadable: Vec::new(), network: false };
+    let closed = Confinement::Sandbox {
+        writable: Vec::new(),
+        read_only: Vec::new(),
+        unreadable: Vec::new(),
+        readable: Vec::new(),
+        unix_sockets: Vec::new(),
+        network: false,
+    };
     assert_eq!(before.lock().unwrap().clone(), Some(closed));
 }
 

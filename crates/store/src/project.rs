@@ -304,6 +304,22 @@ mod tests {
         assert_eq!(fresh.moved_from, None);
     }
 
+    /// STATE-080: a worktree is a project of its own, not the repository it belongs to.
+    #[test]
+    fn a_worktree_is_its_own_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let main = project(dir.path(), "main", Some("https://example.com/a/b"));
+        let tree = dir.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join(".git"), format!("gitdir: {}/.git/worktrees/tree\n", main.display())).unwrap();
+        let first = find(&sessions, &main).unwrap();
+        remember(&sessions, &first).unwrap();
+        let second = find(&sessions, &tree).unwrap();
+        assert_ne!(first.id, second.id);
+        assert!(second.maybe_moved_from.is_empty());
+    }
+
     /// STATE-198: on another machine only the remote is the same, and that is a question.
     #[test]
     fn a_copy_with_the_same_remote_is_only_offered() {

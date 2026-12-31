@@ -42,7 +42,7 @@ pub(crate) struct CallsDone {
     pub all_unreadable: bool,
 }
 
-enum Plan {
+pub(crate) enum Plan {
     Run(Ready),
     /// The same writing call as an earlier one of this answer.
     SameAs(usize),
@@ -53,9 +53,9 @@ enum Plan {
 /// A call that was understood. What is shown, asked, recorded and run is this one input.
 #[derive(Clone)]
 pub(crate) struct Ready {
-    call: ToolCall,
-    tool: Arc<dyn Tool>,
-    input: Value,
+    pub call: ToolCall,
+    pub tool: Arc<dyn Tool>,
+    pub input: Value,
     pub only_reads: bool,
 }
 
@@ -66,8 +66,10 @@ impl AgentHost {
         guard: &mut LoopGuard,
         cancel: &CancellationToken,
     ) -> CallsDone {
-        let plans = self.plan(&calls);
+        self.hear_of_hooks().await;
+        let mut plans = self.plan(&calls);
         let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_)));
+        self.ask_about_many(&mut plans).await;
         let mut results: Vec<Option<ToolResult>> = vec![None; calls.len()];
         let mut at = 0;
         while at < plans.len() {
@@ -165,6 +167,9 @@ impl AgentHost {
         if cancel.is_cancelled() {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         }
+        // From here on it can also be ended alone.
+        let held = self.shared.switches.hold(&id, cancel.child_token());
+        let cancel = held.stop.clone();
         let (live, mut pieces) = mpsc::unbounded_channel();
         let mut context = self.context(&id, live, &cancel);
         let mut access = match ready.tool.access(&ready.input, &context) {
@@ -289,7 +294,7 @@ impl AgentHost {
         }
     }
 
-    fn context(
+    pub(crate) fn context(
         self: &Arc<Self>,
         id: &str,
         live: mpsc::UnboundedSender<String>,
@@ -306,6 +311,9 @@ impl AgentHost {
             confinement: Confinement::Sandbox {
                 writable: Vec::new(),
                 unreadable: Vec::new(),
+                read_only: vec![],
+                readable: vec![],
+                unix_sockets: vec![],
                 network: false,
             },
             files: Arc::clone(&self.place.files),
@@ -400,7 +408,7 @@ impl AgentHost {
     }
 
     /// Runs the tool, passes its live output on, and ends it soon after an interrupt.
-    async fn drive(
+    pub(crate) async fn drive(
         &self,
         ready: &Ready,
         context: ToolContext,
@@ -469,7 +477,7 @@ impl AgentHost {
                 return Ok(confinement);
             }
         }
-        if !self.shared.attended {
+        if !self.shared.is_attended() {
             let reason = format!("It needs a person's permission, and nobody is here to give it. {reason}");
             return Err(self.deny(ready, access, reason));
         }

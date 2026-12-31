@@ -77,6 +77,8 @@ pub struct Options {
     pub budget_usd: Option<f64>,
     /// No motion at all.
     pub still: bool,
+    /// The permission mode is told by an event, and isn't shown before that.
+    pub mode_comes: bool,
 }
 
 /// How the person wants the screen to be. It comes from the settings, a moment after the start.
@@ -116,6 +118,7 @@ pub struct App {
     model: String,
     effort: Option<Effort>,
     mode: PermissionMode,
+    mode_is_known: bool,
     transcript: Transcript,
     questions: Questions,
     meter: Meter,
@@ -144,6 +147,7 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    has_no_sandbox: bool,
     look: Look,
     /// What the person's own command says, under everything else.
     own_lines: Vec<Line>,
@@ -258,6 +262,7 @@ impl App {
         let meter = Meter::new(options.budget_usd);
         Self {
             model: options.model.clone(),
+            mode_is_known: !options.mode_comes,
             options,
             now: 0,
             has_clock: false,
@@ -282,6 +287,7 @@ impl App {
             custom: Vec::new(),
             models: Vec::new(),
             held: HeldBack::default(),
+            has_no_sandbox: false,
             look: Look::default(),
             own_lines: Vec::new(),
             menu: None,
@@ -444,7 +450,7 @@ impl App {
             EventBody::SessionStarted { cwd, model, permission_mode, .. } => {
                 self.transcript_of(None).set_folder(&cwd);
                 self.model = model;
-                self.mode = permission_mode;
+                (self.mode, self.mode_is_known) = (permission_mode, true);
             }
             EventBody::TurnStarted { .. } => {
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
@@ -476,7 +482,7 @@ impl App {
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
-            EventBody::Retrying { attempt, max_attempts, delay_ms, reason } => {
+            EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
                 self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
                     turn.retry = Some(Retry { attempt, of: max_attempts, at: now + delay_ms, reason });
@@ -495,7 +501,9 @@ impl App {
             }
             EventBody::ModelChanged { model } => self.model = model,
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
-            EventBody::PermissionModeChanged { mode } => (self.mode, self.wanted_mode) = (mode, None),
+            EventBody::PermissionModeChanged { mode } => {
+                (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
+            }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
@@ -637,7 +645,11 @@ impl App {
         }
     }
 
-    /// Say something that goes away by itself.
+    /// Commands run without walls. The status line says so for as long as the session lasts.
+    pub fn without_sandbox(&mut self) {
+        self.has_no_sandbox = true;
+    }
+
     /// The change that a question asks about, as a unified diff with its place in the file.
     pub fn preview(&mut self, request_id: String, path: &str, change: &str) {
         self.questions.preview(request_id, Diff::parse(path, change));
@@ -700,6 +712,7 @@ impl App {
         }
     }
 
+    /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
         self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));

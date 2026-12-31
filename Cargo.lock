@@ -286,12 +286,14 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "blinkcode-store",
  "blinkcode-testkit",
  "blinkcode-tools",
  "blinkcode-tui",
  "blinkcode-update",
  "clap",
+ "clap_complete",
  "crossterm",
  "flate2",
  "ignore",
@@ -378,8 +380,11 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "blinkcode-testkit",
+ "blinkcode-tools",
  "futures-core",
+ "jiff",
  "regex",
  "rustix",
  "serde",
@@ -471,6 +476,7 @@ version = "0.1.0"
 dependencies = [
  "blinkcode-config",
  "blinkcode-protocol",
+ "memchr",
  "proptest",
  "serde_json",
  "tempfile",
@@ -484,6 +490,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "blinkcode-sandbox"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "blinkcode-api",
+ "blinkcode-protocol",
+ "libc",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -539,6 +557,7 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "encoding_rs",
  "globset",
  "grep-matcher",
@@ -548,9 +567,9 @@ dependencies = [
  "htmd",
  "ignore",
  "image",
- "libc",
  "memchr",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "similar 3.3.0",
@@ -827,6 +846,15 @@ dependencies = [
  "anstyle",
  "clap_lex",
  "strsim",
+]
+
+[[package]]
+name = "clap_complete"
+version = "4.6.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a35200383f20018d41c14d1ab19c1727c697f544492143f7d93aa39f0187848"
+dependencies = [
+ "clap",
 ]
 
 [[package]]

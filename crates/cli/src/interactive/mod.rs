@@ -28,7 +28,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Request, assemble},
+    session::{Assembled, Failure, Held, Live, Request, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -96,6 +96,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
+        mode_comes: true,
         ..Options::default()
     });
     app.set_look(look.clone());
@@ -123,9 +124,11 @@ fn make_folder_of(file: &std::path::Path) -> bool {
 /// A session, and what the screen shows before its first event.
 struct Started {
     session: Session,
+    live: Arc<Live>,
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
+    held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
     /// What the project would run, and may not yet.
     held: HeldBack,
     /// What the person's own status line is told, and the settings that name its command.
@@ -136,8 +139,8 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, held } =
-        assemble(Request { args: &args, attended: true, folder: None }).await?;
+    let Assembled { session, session_id, start, notes, scratch, config, live, held, handles } =
+        assemble(Request { args: &args, attended: true, has_screen: true, folder: None }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -156,10 +159,15 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     for event in &before {
         facts.event(event);
     }
-    let notes = notes.into_iter().map(|text| EventBody::Notice { text });
-    before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
+    before.extend(notes.into_iter().map(notice));
     let held = waiting.hold(config.clone(), held, start);
-    Ok(Started { session, id, before, held, facts, config, _scratch: scratch })
+    let held_by = handles.held_by;
+    Ok(Started { session, live, id, before, held_by, held, facts, config, _scratch: scratch })
+}
+
+/// Something the person should know, beside what the session says.
+fn notice(text: String) -> Event {
+    Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } }
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -231,7 +239,8 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, mut facts, config, _scratch } = match start.await {
+    let Started { session, live, id, before, held_by, held, mut facts, config, _scratch } = match start.await
+    {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
@@ -244,6 +253,15 @@ async fn relay(
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
+    if let Some(held_by) = held_by {
+        let unheld = inbox.clone();
+        tokio::task::spawn_blocking(move || {
+            // Whatever the mode is now: another one is one key away.
+            if held_by() != Held::Sandbox {
+                unheld.without_sandbox();
+            }
+        });
+    }
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let mut is_leaving = false;
@@ -258,6 +276,7 @@ async fn relay(
                         inbox.preview(request_id, path, change);
                     }
                     inbox.send(event);
+                    live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                 }
                 None => break,
             },

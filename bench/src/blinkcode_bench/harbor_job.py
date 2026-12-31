@@ -45,6 +45,9 @@ class Arm:
     path: str = ""
     kwargs: dict[str, Any] = field(default_factory=dict)
     env: dict[str, str] = field(default_factory=dict)
+    #: The models it uses, for arms that differ in just that. The first is the one Harbor is told.
+    #: Empty means the model of the run.
+    models: tuple[str, ...] = ()
 
 
 def arms(file: Path = ARMS) -> dict[str, Arm]:
@@ -90,6 +93,7 @@ def config(
     environment: str,
 ) -> dict[str, Any]:
     """The job file. Nothing of the task is changed: not its time, its machine or its network."""
+    model = arm.models[0] if arm.models else model
     words = {"{effort}": effort, "{model}": model}
     agent: dict[str, Any] = {
         ("import_path" if ":" in arm.agent else "name"): arm.agent,
@@ -158,7 +162,7 @@ def read(job: Path) -> Finished | None:
         return Finished(
             reward=rewards.get("reward"),
             exception=trouble.get("exception_type"),
-            message=(trouble.get("exception_message") or "")[:500],
+            message=_shortened(trouble.get("exception_message") or ""),
             agent_ran=bool((result.get("agent_execution") or {}).get("started_at")),
             agent_ended=_moment((result.get("agent_execution") or {}).get("finished_at")),
             agent_seconds=_seconds(result.get("agent_execution")),
@@ -166,6 +170,11 @@ def read(job: Path) -> Finished | None:
             trajectory=trajectory if trajectory.exists() else None,
         )
     return None
+
+
+def _shortened(message: str) -> str:
+    """Its beginning and its end: Harbor begins with the whole command, and the reason comes last."""
+    return message if len(message) <= 1000 else f"{message[:200]} … {message[-800:]}"
 
 
 def _moment(text: str | None) -> float | None:

@@ -43,9 +43,16 @@ const DATA: [&str; 14] = [
     "locks",
     "mcp",
     "trust.json",
+    // What was said yes to, to show what changed since.
+    "trusted",
+    // The base branch, while a pull request is built.
+    "base",
     "profile",
     ".blinkcode.lock",
 ];
+
+/// What the sandbox keeps in its cache folder. With `BLINKCODE_HOME` that is in the data folder.
+const CACHE: [&str; 2] = ["sandbox", "locks"];
 
 #[derive(clap::Args)]
 pub struct Arguments {
@@ -71,6 +78,7 @@ struct Plan {
     /// What it is, and the paths of it that exist.
     settings: Vec<PathBuf>,
     data: Vec<PathBuf>,
+    cache: Option<PathBuf>,
     paths: Paths,
     update: PathBuf,
     secrets: SecretPlace,
@@ -111,6 +119,7 @@ fn uninstall(arguments: &Arguments) -> Result<Exit, Failure> {
         // First, because their names are in the folder.
         forget_secrets(&plan.secrets)?;
         remove_all(&plan.data, &plan.paths.data)?;
+        plan.cache.iter().for_each(|cache| remove_if_empty(cache));
     }
     if settings {
         remove_all(&plan.settings, &plan.paths.config)?;
@@ -139,9 +148,11 @@ impl Plan {
             // A link that leads nowhere is there too.
             found.filter(|path| path.symlink_metadata().is_ok()).collect::<Vec<_>>()
         };
-        let (settings, data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        let (settings, mut data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        let cache = cache_folder().filter(|cache| !cache.starts_with(&paths.data));
+        data.extend(cache.iter().flat_map(|cache| there(cache, &CACHE)));
         let secrets = SecretPlace::of_this_computer(&paths.data);
-        Ok(Self { installation, settings, data, paths, update, secrets })
+        Ok(Self { installation, settings, data, cache, paths, update, secrets })
     }
 
     fn show(&self, settings: bool, data: bool) -> Result<(), Failure> {
@@ -225,6 +236,16 @@ fn forget_secrets(secrets: &SecretPlace) -> Result<(), Failure> {
         );
         Failure::new(words, Exit::Failed)
     })
+}
+
+#[cfg(unix)]
+fn cache_folder() -> Option<PathBuf> {
+    Some(blinkcode_sandbox::cache_folder())
+}
+
+#[cfg(not(unix))]
+fn cache_folder() -> Option<PathBuf> {
+    None
 }
 
 /// Only a clear yes counts, and only from a person.
