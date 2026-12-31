@@ -44,4 +44,7 @@ fn help_names_the_program() {
     let output = blinkcode(&["--help"]);
     assert!(output.status.success());
     assert!(text(&output.stdout).contains("Usage: blinkcode"), "{}", text(&output.stdout));
+    let help = text(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("Stop this run before it costs more than this, including subagents"), "{help}");
+    assert!(help.contains("Stop this run after this many tokens, input and output together"), "{help}");
 }

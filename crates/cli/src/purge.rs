@@ -79,7 +79,7 @@ fn purge(arguments: &Arguments) -> Result<Exit, Failure> {
         let words = format!("Not everything was deleted.{trouble}\nThis is still there:{left}");
         return Err(Failure::new(words, Exit::Failed));
     }
-    out::line("Verified that all listed data was deleted");
+    out::line("Deleted. Checked again: none of the listed data is left.");
     Ok(Exit::Done)
 }
 

@@ -207,7 +207,7 @@ fn view(status: ServerStatus, root: &Path) -> Server {
             let reads = review.reads_variables.join(", ");
             let unclear = Vec::from_iter(
                 (!reads.is_empty())
-                    .then(|| format!("This server receives your environment variables: {reads}")),
+                    .then(|| format!("This server receives these environment variables: {reads}")),
             );
             let kind = "Server".to_owned();
             tui::ServerState::Held(Box::new(tui::Held { kind, what, unclear, ..tui::Held::default() }))
