@@ -209,7 +209,7 @@ impl Menu {
         let mut parts = Vec::new();
         parts.extend((first > 0).then(|| format!("{first} more ↑")));
         parts.extend((below > 0).then(|| format!("{below} more ↓")));
-        parts.extend(self.grows.then(|| "The models of your account are still coming".to_owned()));
+        parts.extend(self.grows.then(|| "Loading models for your account".to_owned()));
         Line::new(&parts.join(GAP), SOFT)
     }
 }

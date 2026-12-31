@@ -730,7 +730,7 @@ async fn a_stop_ends_everything_a_command_started() {
         let all_beat = || names.iter().all(|name| stage.project.path().join(name).exists());
         terminal.wait_until("all four to run", |_| all_beat()).unwrap();
         terminal.press(Key::Escape).unwrap();
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
         let beats = || names.map(|name| stage.read(name));
         // The hint on the screen can go before the last of them has ended.
         let silent = async {

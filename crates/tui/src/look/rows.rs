@@ -55,7 +55,7 @@ impl Body {
                 }
                 out[first].sign = Some(signs::SAID);
                 for told in told.iter().filter(|_| *open && all) {
-                    out.push(Line::new("Told the model:", SOFT));
+                    out.push(Line::new("Sent to the model", SOFT));
                     let indent = Line::new("  ", TEXT);
                     for line in text::prose(told).split('\n') {
                         wrap(&Line::new(line, SOFT), width, &indent, &indent, out);

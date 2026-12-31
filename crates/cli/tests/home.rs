@@ -56,7 +56,7 @@ async fn a_home_folder_is_never_gone_through() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "work");
     terminal.wait_for("All done.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     assert!(home.join("made.txt").exists());
     assert_eq!(fs::read_to_string(home.join("list.txt")).unwrap(), "two\n");
 
@@ -121,7 +121,7 @@ async fn esc_while_rm_waits_deletes_nothing() {
     say(&terminal, "clean up");
     terminal.wait_for("Saving the project first").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     busy.unlock().unwrap();
     assert_eq!(leave(terminal), 0);
     assert_eq!(stage.read("src/a.txt"), "keep me\n");
@@ -145,7 +145,7 @@ async fn rm_waits_until_the_project_is_saved_once() {
     busy.unlock().unwrap();
     terminal.wait_for("All done.").unwrap();
     assert!(!stage.project.path().join("src").exists());
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 
     say(&terminal, "/undo");
     terminal.wait_until("the plan to take keys", |screen| is_chosen(screen, "1 ")).unwrap();

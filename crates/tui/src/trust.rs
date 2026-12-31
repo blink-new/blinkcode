@@ -6,7 +6,6 @@ use serde::Deserialize;
 use crate::{
     choices::{self, Choice},
     diff::Diff,
-    format,
     look::{
         frame::{self, ledger},
         signs::VERBS,
@@ -81,14 +80,11 @@ pub enum Outcome {
 
 /// The one line that says so, wherever the person is.
 pub fn notice(held: &HeldBack) -> String {
-    let (what, are) = match held.things.len() {
-        1 => ("1 thing".to_owned(), "is"),
-        count => (format!("{count} things"), "are"),
+    let (what, are, them) = match held.things.len() {
+        1 => ("1 item".to_owned(), "is", "it"),
+        count => (format!("{count} items"), "are", "them"),
     };
-    format!(
-        "{what} this project would run {are} off. /trust shows {}",
-        if are == "is" { "it" } else { "them" }
-    )
+    format!("{what} from this project {are} off until you trust {them} · /trust")
 }
 
 impl Question {
@@ -145,21 +141,39 @@ impl Question {
     }
 
     fn title(&self) -> String {
-        match (self.at, self.held.things.as_slice()) {
-            (Some(at), things) => format!("Trust this? {} of {}", at + 1, things.len()),
-            (None, [_]) => "This project brings something that would run".to_owned(),
-            (None, things) => format!(
-                "This project brings {} that would run",
-                format::plural(things.len(), "thing", "things")
+        let things = &self.held.things;
+        let count = things.len();
+        if let Some(at) = self.at {
+            return format!("Trust this? {} of {count}", at + 1);
+        }
+        match things.as_slice() {
+            [one] if one.kind == "Hook" => "This project has a hook that runs on its own".into(),
+            [one] if one.kind == "Server" => "This project has a server that runs on its own".into(),
+            [one] => format!(
+                "Trust this project's {}?",
+                match one.kind.as_str() {
+                    "Status" => "status line".into(),
+                    "Rights" => "permissions".into(),
+                    "" => "settings".into(),
+                    kind => kind.to_ascii_lowercase(),
+                }
             ),
+            _ if things.iter().all(|thing| matches!(thing.kind.as_str(), "Hook" | "Server")) => {
+                format!("This project has {count} hooks or servers that run on their own")
+            }
+            _ => format!("Review {count} settings from this project"),
         }
     }
 
     /// The rows of the screen, and which of them carries the mark of the chosen action.
     pub fn rows(&self, selected: usize, armed: bool, width: usize, height: usize) -> (Vec<Line>, usize) {
         let mut out = vec![Line::new(&text::shorten(&self.title(), width), TEXT.bold())];
-        let what = if self.is_about_one() { "It is off" } else { "They are off" };
-        out.push(Line::new(&text::shorten(&format!("{what}. Everything else works meanwhile"), width), SOFT));
+        let what = if self.is_about_one() {
+            "It's off until you trust it"
+        } else {
+            "They're off until you trust them"
+        };
+        out.push(Line::new(&text::shorten(&format!("{what}. Everything else still works."), width), SOFT));
         out.push(Line::default());
         let shown = match self.at {
             Some(at) => self.held.things.get(at..=at).unwrap_or_default(),
@@ -179,7 +193,7 @@ impl Question {
         out.push(Line::default());
         let mark = out.len() + selected;
         out.extend(choices::rows(&choices, selected, armed, width));
-        choices::end(&mut out, choices::keys("choose", "leave off", armed, width), height);
+        choices::end(&mut out, choices::keys("choose", "leave", armed, width), height);
         (out, mark)
     }
 }
@@ -209,7 +223,8 @@ impl Held {
 impl HeldFile {
     pub fn rows(&self, width: usize, out: &mut Vec<Line>) {
         let diff = self.change.as_deref().map(|change| Diff::parse(&self.path, change));
-        let mut result = Line::new(if self.is_new { "new  " } else { "changed since your yes  " }, SOFT);
+        let mut result =
+            Line::new(if self.is_new { "new  " } else { "changed since you trusted it  " }, SOFT);
         match &diff {
             Some(diff) => result.push_line(&diff.summary()),
             None => result.push("not text", WARN),

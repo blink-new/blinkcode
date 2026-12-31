@@ -558,8 +558,8 @@ impl Questions {
                     choices::Choice::new("Yes, and don't ask again for edits in this session", "")
                 }
                 Choice::Always => {
-                    let what = in_words(&rule);
-                    choices::Choice::new(format!("Yes, and don't ask again in this project for {what}"), "")
+                    let what = in_words(&rule, &self.root);
+                    choices::Choice::new(format!("Yes, and don't ask again for {what} in this project"), "")
                 }
                 Choice::No => choices::Choice::new("No", "esc"),
                 Choice::Instead => choices::Choice::new("No, and say what to do instead", ""),
@@ -611,7 +611,7 @@ fn covers(rule: &str, access: &Access) -> bool {
 }
 
 /// A rule as a person would say it. What isn't known is shown as it is.
-fn in_words(rule: &str) -> String {
+fn in_words(rule: &str, root: &str) -> String {
     let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
     if let Some(prefix) = inside("Bash").and_then(|rule| rule.strip_suffix(":*")) {
         return format!("commands that start with {prefix}");
@@ -620,8 +620,16 @@ fn in_words(rule: &str) -> String {
         return format!("pages on {domain}");
     }
     // `//x` starts at the root of the disk, `/x` in the project.
-    let place =
-        |path: &str| path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path).to_owned();
+    let place = |path: &str| {
+        let Some(absolute) = path.strip_prefix('/').filter(|rest| rest.starts_with('/')) else {
+            return path.to_owned();
+        };
+        Path::new(absolute)
+            .strip_prefix(root)
+            .ok()
+            .filter(|relative| !root.is_empty() && relative.file_name().is_some())
+            .map_or_else(|| absolute.to_owned(), |relative| relative.display().to_string())
+    };
     if let Some(path) = inside("Edit") {
         return format!("changes to {}", place(path));
     }
@@ -1160,6 +1168,14 @@ mod tests {
         questions.ask(Permission { destructive: true, ..run("2", "make clean") });
         questions.choose();
         assert_eq!(questions.choose(), answered("2", Decision::Deny { feedback: None }));
+    }
+
+    #[test]
+    fn rule_labels_preserve_subfolders_and_outside_paths() {
+        assert_eq!(in_words("Edit(//work/shop/list.txt)", "/work/shop"), "changes to list.txt");
+        assert_eq!(in_words("Edit(//work/shop/docs/list.txt)", "/work/shop"), "changes to docs/list.txt");
+        assert_eq!(in_words("Edit(//work/shops/list.txt)", "/work/shop"), "changes to /work/shops/list.txt");
+        assert_eq!(in_words("Edit(//work/shop/list.txt)", ""), "changes to /work/shop/list.txt");
     }
 
     #[test]
