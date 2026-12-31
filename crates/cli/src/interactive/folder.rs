@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo};
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{Choice, Host, Trusted};
 use ignore::WalkBuilder;
@@ -139,7 +139,11 @@ fn choices(catalog: &Catalog) -> Vec<Choice> {
     let mut models = catalog.list();
     // The newest are what people look for.
     models.sort_by_key(|model| std::cmp::Reverse(model.released));
-    models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
+    let short = short_names().map(|(short, full)| {
+        let Choice { detail, .. } = choice(&catalog.get(full));
+        Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") }
+    });
+    short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
 }
 
 /// How long the first list of models may take, and how often to look for it. After that, those that

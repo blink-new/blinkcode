@@ -15,7 +15,7 @@ use std::{
 };
 
 use blinkcode_net::Net;
-use blinkcode_protocol::{Effort, EventBody, HookOutcome, PermissionMode};
+use blinkcode_protocol::{EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use tokio::task::{JoinSet, spawn_blocking};
@@ -409,7 +409,7 @@ impl AgentHost {
     fn hook_input(&self, moment: &Moment<'_>) -> Value {
         let set = &self.shared.hooks;
         let using = lock(&self.wanted).clone();
-        let effort: Option<Effort> = using.effort;
+        let effort = self.shared.parts.catalog.effort(&using.model, using.effort);
         let mut input = Map::new();
         input.insert("session_id".into(), json!(set.session_id));
         input.insert("transcript_path".into(), json!(set.setup.transcript));
