@@ -32,7 +32,8 @@ function find() {
 function start(program, args) {
   // As it was called: pnpm's links lead to a place that doesn't say who installed it.
   const env = { ...process.env, BLINKCODE_STARTER: process.argv[1] }
-  if (process.execve) return process.execve(program, ['blinkcode', ...args], env)
+  // Node.js for Windows has the function too, but it only throws there.
+  if (!isWindows && process.execve) return process.execve(program, ['blinkcode', ...args], env)
   const child = require('child_process').spawn(program, args, { stdio: 'inherit', env })
   child.on('error', (error) => {
     console.error(`Blink Code could not start: ${error.message}`)

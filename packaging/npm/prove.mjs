@@ -43,7 +43,8 @@ class Computer {
       yarn: at('yarn', 'bin'),
       bun: at('bun', 'bin'),
     }
-    for (const folder of [prefix, ...Object.values(this.commands)]) fs.mkdirSync(folder, { recursive: true })
+    // The npx of npm 8 wants the place of global packages to be there, whatever it starts.
+    for (const folder of [at('prefix', 'lib'), ...Object.values(this.commands)]) fs.mkdirSync(folder, { recursive: true })
     const url = `${address}/`
     this.env = {
       ...process.env,
