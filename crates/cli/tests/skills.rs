@@ -77,7 +77,9 @@ async fn hundreds_of_skills_stay_a_short_list() {
     for (id, wanted) in [("c1", "evidence for the bank"), ("c2", "dispute")] {
         stage.model.push(Reply::tool_calls(&[(id, "Skill", json!({"skill": wanted}))]));
     }
-    ["Done.", "Again.", "Quiet."].map(|text| stage.model.push(Reply::text(text)));
+    for text in ["Done.", "Again."] {
+        stage.model.push(Reply::text(text));
+    }
     let ended = stage.run(&["-p", "The bank took a payment back"]).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let quiet = stage.run(&["-p", "go on", "--no-session-persistence"]).await;
