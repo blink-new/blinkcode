@@ -170,6 +170,8 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
     ThisFolder.models(&mut |models, more_come| app.set_models(models, more_come));
+    app.set_payer(Some("Blink Max".to_owned()));
+    app.suggest("how does src/orders.rs work?");
     if let Some(path) = &arguments.changes {
         app.show_changes(&Since::Commit, Ok(read(path)?));
     }
