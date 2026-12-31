@@ -123,3 +123,12 @@ pub fn file_of(place: &Place, session: &SessionWriter) -> PathBuf {
     let mut folders = std::fs::read_dir(sessions).unwrap().map(|e| e.unwrap().path());
     folders.find_map(|dir| Some(dir.join(&name)).filter(|p| p.exists())).unwrap()
 }
+
+/// The agent reads a file, if it is there, so it knows this version. It is handed over as the tools do it, by the
+/// place where it really is. Windows gives that as `\\?\C:\…`.
+pub fn has_read(journal: &blinkcode_store::ChangeJournal, path: &std::path::Path) {
+    use blinkcode_api::FileJournal;
+    let Ok(real) = path.canonicalize() else { return };
+    let plain = real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).map(std::path::PathBuf::from);
+    let _ = journal.read(plain.as_deref().unwrap_or(&real), &std::fs::File::open(path).unwrap());
+}
