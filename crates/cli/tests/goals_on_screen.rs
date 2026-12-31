@@ -118,6 +118,28 @@ async fn undo_goes_back_to_before_a_goal() {
     terminal.press(Key::Ctrl('u')).unwrap();
     type_command(&terminal, "/goal");
     wait_for_words(&terminal, "There is no goal.");
+    terminal.press(Key::Escape).unwrap();
+
+    // One that still rests goes with its step, and comes back with it.
+    stage.model.push(Reply::tool_calls(&[("w", "Write", json!({"file_path": "doors.txt", "content": "x"}))]));
+    stage.model.push(Reply::text("I look at it.").hangs_after(1));
+    type_command(&terminal, "/goal every door is shut");
+    stage.until_asked(6).await;
+    terminal.press(Key::Escape).unwrap();
+    let rests = |screen: &str| goal_row(screen).is_some_and(|row| row.contains("every door is shut rests"));
+    terminal.wait_until("the goal to rest", rests).unwrap();
+    type_command(&terminal, "/undo");
+    terminal.wait_until("the plan", |screen| is_chosen(screen, "1 ")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the goal to be gone", |screen| goal_row(screen).is_none()).unwrap();
+    terminal.wait_for_marked("/goal every door is shut").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    type_command(&terminal, "/redo");
+    terminal.wait_until("the goal to be back", rests).unwrap();
+    assert!(stage.project.path().join("doors.txt").exists());
+    stage.model.push(Reply::text("One has no lock.\nGOAL: impossible"));
+    type_command(&terminal, "/goal go on");
+    wait_for_words(&terminal, "One has no lock.");
 }
 
 /// F-0269: a program that was killed leaves a goal that rests, and a session to go on with, though nothing but
