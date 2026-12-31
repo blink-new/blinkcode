@@ -65,7 +65,7 @@ pub use policy::{
 };
 pub use project::Project;
 pub use pull_request::{ProjectFiles, PullRequest};
-pub use secrets::{has_secret, hide_secrets};
+pub use secrets::{find_secrets, has_secret, hide_secrets};
 pub use settings::*;
 pub use shape::settings_schema;
 pub use start::{Cleared, NotStarted, Program, Refusal, RunFile, Start};

@@ -42,9 +42,9 @@ async fn a_plan_is_shown_changed_and_approved() {
     session.send(Command::AnswerPlan { request_id: first.clone(), answer }).await;
     let second = id_of(wait_for(&session, "the next plan", is_proposed).await.body);
     // An answer to a question that is gone opens nothing.
-    let late = PlanAnswer::Approve { mode: PermissionMode::Bypass };
+    let late = PlanAnswer::Approve { mode: PermissionMode::Bypass, plan: None };
     session.send(Command::AnswerPlan { request_id: first, answer: late }).await;
-    let yes = PlanAnswer::Approve { mode: PermissionMode::AcceptEdits };
+    let yes = PlanAnswer::Approve { mode: PermissionMode::AcceptEdits, plan: None };
     session.send(Command::AnswerPlan { request_id: second, answer: yes }).await;
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Done);
@@ -64,6 +64,50 @@ async fn a_plan_is_shown_changed_and_approved() {
     assert!(text_of(&results(&asked[1])[0]).contains("Keep the old name."));
     assert!(text_of(&results(&asked[2])[0]).contains("approved the plan"));
     assert_eq!(stage.rules.modes.lock().unwrap().last(), Some(&PermissionMode::AcceptEdits));
+}
+
+/// Words that follow an interrupt at once are a new prompt, and no answer to a plan that is gone.
+#[tokio::test]
+async fn words_right_after_an_interrupt_are_not_lost() {
+    let stage = stage([propose("p1"), say("In two steps.")]);
+    let session = stage.start();
+    session.send(prompt_of("move it")).await;
+    wait_for(&session, "the plan", is_proposed).await;
+    session.send(Command::Interrupt).await;
+    session.send(prompt_of("in two steps please")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Interrupted);
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let last = stage.requests()[1].messages.last().unwrap().plain_text();
+    assert!(last.ends_with("in two steps please"), "{last}");
+}
+
+/// F-0620: what the person wrote into the plan is what the model gets, and what is kept.
+#[tokio::test]
+async fn a_plan_the_person_changed_is_the_one_that_counts() {
+    for (given, counts) in [
+        ("1. Move the parser.\n2. Keep the old name.\n", Some("1. Move the parser.\n2. Keep the old name.")),
+        // Nobody is told of changes that are none.
+        (" \n", None),
+        (concat!("1. Move the parser.\n2. Run the tests.", "\n"), None),
+    ] {
+        let stage = stage([propose("p1"), say("Done.")]);
+        let session = stage.start();
+        session.send(prompt_of("move it")).await;
+        let id = id_of(wait_for(&session, "the plan", is_proposed).await.body);
+        let answer = PlanAnswer::Approve { mode: PermissionMode::Default, plan: Some(given.into()) };
+        session.send(Command::AnswerPlan { request_id: id, answer }).await;
+        let events = until_turn_ends(&session).await;
+        let kept = events.iter().find_map(|event| match &event.body {
+            EventBody::PlanAnswered { plan, .. } => Some(plan.clone()),
+            _ => None,
+        });
+        assert_eq!(kept.unwrap().as_deref(), counts);
+        let told = text_of(&results(&stage.requests()[1])[0]).to_owned();
+        assert_eq!(told.contains("changed the plan"), counts.is_some(), "{told}");
+        assert!(told.contains(counts.unwrap_or("approved the plan")), "{told}");
+    }
 }
 
 #[tokio::test]
@@ -105,7 +149,7 @@ async fn the_plan_outlives_a_summary() {
     let session = stage.start();
     session.send(prompt_of("move it")).await;
     let id = id_of(wait_for(&session, "the plan", is_proposed).await.body);
-    let answer = PlanAnswer::Approve { mode: PermissionMode::Plan };
+    let answer = PlanAnswer::Approve { mode: PermissionMode::Plan, plan: None };
     session.send(Command::AnswerPlan { request_id: id, answer }).await;
     until_turn_ends(&session).await;
     session.send(Command::Compact { instructions: None }).await;
@@ -157,7 +201,7 @@ async fn a_plan_opens_no_forbidden_mode() {
         let session = stage.start();
         session.send(prompt_of("move it")).await;
         let id = id_of(wait_for(&session, "the plan", is_proposed).await.body);
-        let answer = PlanAnswer::Approve { mode: forbidden };
+        let answer = PlanAnswer::Approve { mode: forbidden, plan: None };
         session.send(Command::AnswerPlan { request_id: id, answer }).await;
         let events = until_turn_ends(&session).await;
         assert_eq!(stage.rules.modes.lock().unwrap().last(), Some(&PermissionMode::Default));
