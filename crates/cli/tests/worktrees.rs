@@ -349,10 +349,16 @@ async fn a_worktree_has_what_the_project_needs() {
     assert_eq!(fs::read_to_string(shop.app.join("node_modules/left-pad/index.js")).unwrap(), "pad\n");
 
     let link = r#"{"worktree": {"link": ["node_modules", "../..", "not-there"]}}"#;
-    let calls = [bash("cat node_modules/left-pad/index.js; readlink node_modules; echo x > node_modules/x")];
+    let calls = [
+        bash("cat node_modules/left-pad/index.js; readlink node_modules"),
+        bash("echo x > node_modules/x"),
+        // Nobody can see here what it writes to, so this one gets as far as the sandbox.
+        bash("sh -c 'echo x > node_modules/x'"),
+    ];
     let ended = shop.work("linked", &["--settings", link], &calls).await;
-    let got = results(&shop.stage).pop().unwrap();
-    assert!(got.starts_with(&format!("pad\n{}/node_modules\n", shop.app.display())), "{got}");
+    let got = results(&shop.stage);
+    assert_eq!(got[0], format!("pad\n{}/node_modules\n", shop.app.display()), "{got:?}");
+    assert!(was_refused(&got[1]) && was_refused(&got[2]), "{got:?}");
     assert!(ended.stderr.contains("../.. is not linked: it is no folder of the project"), "{}", ended.stderr);
     assert!(
         !shop.app.join("node_modules/x").exists(),
@@ -363,6 +369,12 @@ async fn a_worktree_has_what_the_project_needs() {
         shop.app.join("node_modules/left-pad/index.js").exists(),
         "and it is never followed when it goes"
     );
+}
+
+/// By the rules before it ran, or by the sandbox.
+#[cfg(unix)]
+fn was_refused(result: &str) -> bool {
+    result.starts_with("Not allowed, so it was not run.") || result.contains("[exit code")
 }
 
 /// F-0276, AGENT-155, AGENT-156: the main folder stays as it is, whatever the mode, by a file tool
@@ -428,7 +440,7 @@ async fn a_session_in_a_worktree_leaves_the_main_folder_alone() {
         assert!(got[1].contains(&format!("Change {} instead", tree.join("price.txt").display())), "{mode}");
         assert_eq!(got[2], "price.txt\n M price.txt\nA  staged.txt\n1\nprice.txt\nstaged.txt\n", "{mode}");
         for (command, got) in commands.iter().zip(&got[3..]) {
-            assert!(got.contains("[exit code"), "{mode}: `{command}` went through: {got}");
+            assert!(was_refused(got), "{mode}: `{command}` went through: {got}");
         }
         let after = places.map(git_folder);
         assert!(before == after, "{mode}: {}", git(&shop.app, &["log", "--all", "--oneline"]));
@@ -459,7 +471,7 @@ async fn git_works_in_a_worktree() {
         "echo 13 > price.txt && git stash -q && cat price.txt && git stash pop -q && cat price.txt",
         "git commit -qam thirteen && git switch -q -c side HEAD~1 && echo b > b.txt && git add b.txt && git commit -qm b",
         "git switch -q blinkcode/fix && git merge -q --no-edit side && ls",
-        "git branch -q -D side && git branch",
+        "git branch -q -d side && git branch",
         "git switch -q -c more HEAD~1 && echo 14 > price.txt && git commit -qam 14 && git rebase -q blinkcode/fix",
         "git add -A; git status --short; git rebase --abort; git switch -q blinkcode/fix; git tag v1; git log -1 --format=%d",
     ];
@@ -590,15 +602,20 @@ async fn sessions_keep_out_of_each_others_worktrees() {
 #[tokio::test]
 async fn what_killed_sessions_left_is_swept_up() {
     let shop = Shop::new().await;
-    let never = Arc::new(Barrier::new(2));
-    for (index, name) in ["a", "b", "c", "work"].iter().enumerate() {
+    // More than will ever wait there, so it never opens.
+    let never = Arc::new(Barrier::new(100));
+    // Each one sweeps up after those before it, so the one with work has it at once, and nobody
+    // comes after the last.
+    for (index, name) in ["a", "b", "work", "c"].iter().enumerate() {
         shop.stage.model.push(Reply::text("never").waits_at(&never));
         let mut child = shop.command(&["-p", "go", "--worktree", name]).spawn().unwrap();
         shop.stage.until_asked(index + 1).await;
         child.kill().await.unwrap();
         child.wait().await.unwrap();
+        if *name == "work" {
+            fs::write(shop.trees().join("work/x"), "x").unwrap();
+        }
     }
-    fs::write(shop.trees().join("work/x"), "x").unwrap();
     fs::create_dir(shop.trees().join(".going-old-1")).unwrap();
     // One was killed while it swept: Git has forgotten the worktree, and its branch is still there.
     git(&shop.app, &["worktree", "remove", "--force", shop.trees().join("c").to_str().unwrap()]);
@@ -798,7 +815,7 @@ async fn no_command_decides_what_is_deleted() {
     shop.work("fix", &[], &calls).await;
     let got = results(&shop.stage);
     for refused in 0..3 {
-        assert!(got[refused].contains("[exit code"), "call {refused} went through: {got:?}");
+        assert!(was_refused(&got[refused]), "call {refused} went through: {got:?}");
     }
     symlink(&safe, shop.trees().join("fix/link")).unwrap();
     assert_eq!(shop.run(&["worktree", "remove", "fix", "--yes"]).await.code, Some(0));
