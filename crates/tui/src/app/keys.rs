@@ -565,7 +565,8 @@ impl App {
     fn argument_start(&self, before: &str) -> Option<usize> {
         let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
         let is_one_word = !rest.contains(char::is_whitespace);
-        let is_known = !commands::choices(name).is_empty() || (is("model", name) && !self.models.is_empty());
+        // Models are known a moment after the start, and whoever types faster still gets their list.
+        let is_known = !commands::choices(name).is_empty() || is("model", name);
         // Sessions are found by what was said in them, so by any number of words.
         ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
     }
