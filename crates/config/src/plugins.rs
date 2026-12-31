@@ -591,7 +591,7 @@ impl Plugins<'_> {
             .as_ref()
             .map(|listed| listed.name.clone())
             .or_else(|| manifest.name.clone())
-            .or_else(|| Some(inner.file_name()?.to_string_lossy().into_owned()))
+            .or_else(|| place.last_name())
             .unwrap_or_default();
         if !is_plain(&name) {
             return refused(format!(
@@ -1288,6 +1288,19 @@ impl Source {
             Self::Folder(path) => path.display().to_string(),
             Self::Git { url, reference: Some(reference), .. } => format!("{url}#{reference}"),
             Self::Git { url, .. } | Self::Web(url) => url.clone(),
+        }
+    }
+
+    /// What a plugin that doesn't say its name is called: like its folder or its repository.
+    fn last_name(&self) -> Option<String> {
+        match self {
+            Self::Folder(folder) => Some(folder.file_name()?.to_string_lossy().into_owned()),
+            Self::Git { url, inside, .. } => {
+                let path = inside.as_deref().unwrap_or(url).trim_end_matches('/');
+                let name = path.rsplit(['/', ':', '\\']).next()?;
+                Some(name.strip_suffix(".git").unwrap_or(name).to_owned())
+            }
+            Self::Web(_) => None,
         }
     }
 
