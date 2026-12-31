@@ -571,7 +571,7 @@ impl App {
             models: Vec::new(),
             more_models_come: true,
             enter_waits: false,
-            has_alt: !cfg!(target_os = "macos"),
+            has_alt: true,
             payer: String::new(),
             is_signed_out: false,
             set_up: 0,
@@ -1288,6 +1288,12 @@ impl App {
     /// What is new since the version that ran last, in a few words.
     pub fn set_news(&mut self, news: &str) {
         self.news = text::exact(news).into_owned();
+    }
+
+    /// The terminals of this system write a letter with the Alt key, unless somebody has changed that. Keys with
+    /// it aren't shown until the first one comes.
+    pub fn without_alt(&mut self) {
+        self.has_alt = false;
     }
 
     /// Let the large name of the first screen light up, once. A key ends it, and so does a slow line.

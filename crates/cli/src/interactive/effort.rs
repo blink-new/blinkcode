@@ -28,6 +28,11 @@ impl RealEffort {
         Self { client, model, chosen, said, looks: 0 }
     }
 
+    /// The next prompt finds a connection that is open.
+    pub fn open_early(&self) {
+        self.client.open_early();
+    }
+
     /// Whether to ask [`Self::look_again`].
     pub fn may_change(&self) -> bool {
         self.looks < MOST_LOOKS

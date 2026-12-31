@@ -27,7 +27,7 @@ fn write(terminal: &Terminal, command: &str) {
     terminal.type_text(command).unwrap();
     // A long one goes over several rows.
     let start: String = command.chars().take(40).collect();
-    terminal.wait_for(&start).unwrap();
+    wait_for_words(terminal, &start);
 }
 
 fn run(terminal: &Terminal, command: &str) {

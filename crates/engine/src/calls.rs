@@ -18,7 +18,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Files, PermissionCheck, Verdict, Watch,
+    Does, Files, PermissionCheck, Verdict, Watch,
     agent::from_program,
     arguments::parse_arguments,
     crew::TASK,
@@ -28,6 +28,11 @@ use crate::{
     loop_guard::LoopGuard,
 };
 
+/// Somebody stopped a call before it ran.
+struct Interrupted;
+
+/// Whoever waits longer than this is told for what.
+const UNNOTICED: Duration = Duration::from_millis(300);
 /// Calls that only read run side by side, up to this many.
 const SIDE_BY_SIDE: usize = 10;
 /// A last line of defence. Tools limit their results far below this and say where the rest is.
@@ -222,7 +227,9 @@ impl AgentHost {
             Access::Read { paths } | Access::Write { paths } => paths.clone(),
             _ => Vec::new(),
         };
-        let watch = self.watch(&id, &access, &context.confinement).await;
+        let Ok(watch) = self.watch(&id, &access, &context.confinement, &cancel).await else {
+            return self.finish(&id, not_run(&id), Duration::ZERO, None);
+        };
         let began = self.shared.evidence.now();
         let started = Instant::now();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
@@ -269,19 +276,50 @@ impl AgentHost {
         self.context(id, live, &lock(&self.turn).clone())
     }
 
-    /// Looks at the files before a command that may write.
-    async fn watch(&self, id: &str, access: &Access, confinement: &Confinement) -> Option<Box<dyn Watch>> {
+    /// Looks at the files before a command that may write. An error when somebody stopped it while it waited.
+    async fn watch(
+        &self,
+        id: &str,
+        access: &Access,
+        confinement: &Confinement,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Box<dyn Watch>>, Interrupted> {
         let writes = match confinement {
             Confinement::None => true,
             Confinement::Sandbox { writable, .. } => !writable.is_empty(),
         };
-        let Access::Execute { command, .. } = access else { return None };
+        let Access::Execute { command, cwd, .. } = access else { return Ok(None) };
         if !writes || self.is_apart() {
-            return None;
+            return Ok(None);
+        }
+        let does = self.shared.parts.permissions.does(command, cwd);
+        if does == Does::OnlyReads {
+            return Ok(None);
         }
         let (files, agent) = (Arc::clone(&self.shared.parts.files), self.id.clone());
-        let (id, command) = (id.to_owned(), command.clone());
-        spawn_blocking(move || files.watch(agent.as_deref(), &id, &command)).await.ok().flatten()
+        let (call, command) = (id.to_owned(), command.clone());
+        let mut look = spawn_blocking(move || files.watch(agent.as_deref(), &call, &command, does));
+        tokio::select! {
+            looked = &mut look => return Ok(looked.ok().flatten()),
+            () = tokio::time::sleep(UNNOTICED) => {}
+        }
+        if does == Does::Destroys {
+            let text =
+                "Saving the project first, so that undo can bring back what this deletes…\n".to_owned();
+            self.emit(EventBody::ToolOutputDelta { call_id: id.to_owned(), text });
+        }
+        tokio::select! {
+            looked = &mut look => Ok(looked.ok().flatten()),
+            () = cancel.cancelled() => {
+                // It never runs, so nothing that changes from now on is its work.
+                tokio::spawn(async move {
+                    if let Ok(Some(watch)) = look.await {
+                        spawn_blocking(move || watch.finish()).await.ok();
+                    }
+                });
+                Err(Interrupted)
+            }
+        }
     }
 
     /// Keeps what a call proves or changes, for the receipt.
@@ -301,19 +339,21 @@ impl AgentHost {
             (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
             (Access::Execute { command, .. }, outcome) => {
                 let changed = match watch {
-                    Some(watch) => spawn_blocking(move || watch.finish()).await.unwrap_or_default(),
-                    None => 0,
+                    Some(watch) => spawn_blocking(move || watch.finish()).await.ok().flatten(),
+                    None => Some(0),
                 };
                 lock(&self.touched).ran(changed);
+                // When nobody can say what it changed, what was checked before may be worth nothing.
+                let changed = changed != Some(0);
                 match outcome {
                     // Whoever only looks works in a folder that can't be written, and tests can fail
                     // for that reason alone.
                     Ok(ToolOutput { exit_code: Some(code), .. })
                         if *code != 0 && self.mode() == PermissionMode::Plan => {}
                     Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
-                        evidence.ran(command, *code, &text_in(content), began, changed > 0, took);
+                        evidence.ran(command, *code, &text_in(content), began, changed, took);
                     }
-                    _ if changed > 0 => evidence.changed(),
+                    _ if changed => evidence.changed(),
                     _ => {}
                 }
             }
