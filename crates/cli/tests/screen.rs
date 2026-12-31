@@ -385,6 +385,31 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     assert!(first.contains("Apples are red.") && !first.contains("about pears"), "{first}");
 }
 
+/// `--resume` alone opens the list, and Enter takes the first one. Where nobody can choose it says what to type.
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_alone_opens_the_list() {
+    let stage = Stage::new([Reply::text("Apples are red.")]).await;
+    let mut terminal = open(&stage, &["--resume"], &[]);
+    assert_eq!(terminal.wait_for_exit().unwrap(), 2);
+    wait_for_words(&terminal, "No session to resume in this folder.");
+    assert_eq!(stage.run(&["-p", "about apples"]).await.code, Some(0));
+
+    for option in ["--resume", "-r"] {
+        let terminal = open(&stage, &[option], &[]);
+        terminal.wait_for("just now   1 prompt").unwrap();
+        terminal.wait_for_marked("about apples").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for("Apples are red.").unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
+    for args in [&["-p", "go on", "--resume"][..], &["-r"]] {
+        let ended = stage.run(args).await;
+        assert_eq!(ended.code, Some(2));
+        assert!(ended.stderr.contains("--resume <ID or name>"), "{}", ended.stderr);
+    }
+}
+
 /// Whatever there is to say about the set-up stays out of a conversation that goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_list_of_notes_does_not_hide_the_conversation() {

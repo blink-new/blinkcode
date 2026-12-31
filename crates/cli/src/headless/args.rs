@@ -57,8 +57,8 @@ pub struct RunArgs {
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     pub continue_last: bool,
 
-    /// Resume a session by ID, ID prefix or name
-    #[arg(short = 'r', long, value_name = "SESSION")]
+    /// Resume a session by ID, ID prefix or name, or choose one from a list
+    #[arg(short = 'r', long, value_name = "SESSION", num_args = 0..=1, default_missing_value = "")]
     pub resume: Option<String>,
 
     /// Use --continue or --resume on a copy and keep the original session intact
@@ -200,6 +200,17 @@ pub struct RunArgs {
     /// Print progress to stderr
     #[arg(long)]
     pub verbose: bool,
+}
+
+/// Said where nobody can choose from the list.
+pub const WHICH_SESSION: &str =
+    "--resume needs a session here: --resume <ID or name>. Use --continue for the most recent one.";
+
+impl RunArgs {
+    /// `--resume` alone: the person wants to choose from the list.
+    pub fn wants_the_list(&self) -> bool {
+        self.resume.as_deref().is_some_and(|text| text.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]

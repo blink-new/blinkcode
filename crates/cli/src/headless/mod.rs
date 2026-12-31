@@ -35,7 +35,7 @@ mod receipt;
 mod schema;
 pub mod stdin;
 
-use args::{InputFormat, OutputFormat, RunArgs};
+use args::{InputFormat, OutputFormat, RunArgs, WHICH_SESSION};
 use lines::{Heard, Lines, Order};
 use schema::{CORRECTIONS, Schema};
 
@@ -56,6 +56,9 @@ pub fn review(args: RunArgs) -> Exit {
 
 fn start(args: RunArgs, is_review: bool) -> Exit {
     let format = args.output_format;
+    if args.wants_the_list() {
+        return fail(format, Exit::Usage, WHICH_SESSION);
+    }
     if args.input_format == InputFormat::StreamJson && args.prompt.is_some() {
         return fail(format, Exit::Usage, "With --input-format stream-json the task comes through stdin.");
     }

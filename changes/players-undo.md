@@ -1,6 +1,7 @@
 ### Added
 
 - `/fork` goes on in a copy of the session, and `/rename` gives the session a name.
+- `blinkcode --resume` and `-r` without a session open the list to choose from.
 
 ### Changed
 

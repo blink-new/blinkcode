@@ -1251,6 +1251,11 @@ impl App {
         }
     }
 
+    /// With the list of earlier sessions open.
+    pub fn choose_session(&mut self) {
+        self.type_command("/resume ");
+    }
+
     /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also
     /// with a `!` in front.
     pub fn begin_with(&mut self, words: &Words) {
