@@ -47,6 +47,13 @@ impl App {
     fn key(&mut self, key: Key) {
         self.may_move = false;
         self.has_alt |= key.alt && matches!(key.code, Code::Char(_));
+        if key.code != Code::Enter {
+            // Only the very next Enter is the second one.
+            self.confirmed_message = None;
+        }
+        if key.code != Code::Char('/') {
+            self.answered = None;
+        }
         (self.pointer, self.clicked) = (None, None);
         if let Some(action) = self.rekeying.take() {
             return self.new_key(action, key);
@@ -160,6 +167,7 @@ impl App {
         }
         (self.reading, self.page) = (None, None);
         self.shortcuts.forget_waiting();
+        self.confirmed_message = None;
         self.uncover_prompt();
         self.questions.key_pressed(self.now);
         if self.draft.cursor() == 0 {
@@ -428,6 +436,11 @@ impl App {
         if self.begins_own(key) {
             return;
         }
+        if key.code == Code::Char('/') && self.answered.take().as_deref() == Some(self.draft.text()) {
+            // The line had its answer, so this begins the next one. Up brings the old one back.
+            self.remember();
+            self.draft.take();
+        }
         let was_empty = self.draft.is_empty();
         self.draft.key(key);
         match key.code {
@@ -654,6 +667,7 @@ impl App {
             _ if self.custom.iter().any(|custom| custom.name == name) => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
+                self.answered = Some(text.to_owned());
                 // Not a paid message by accident.
                 let nearest = self.nearest_command(&name);
                 let nearest = nearest.map(|name| format!("The nearest is {name}. ")).unwrap_or_default();
@@ -664,6 +678,7 @@ impl App {
                 return true;
             }
             Asked::Wrong(why) => {
+                self.answered = Some(text.to_owned());
                 self.say(&why);
                 return true;
             }
@@ -1743,6 +1758,38 @@ mod tests {
 
     fn letters(text: &str) -> Vec<Code> {
         text.chars().map(Code::Char).collect()
+    }
+
+    /// Only the Enter right after the warning is the second one. Later the same words are asked about again.
+    #[test]
+    fn any_other_key_ends_the_second_enter() {
+        let mut app = App::new(Options::default());
+        let line = [letters("/nonsense"), vec![Code::Enter]].concat();
+        typed(&mut app, &line);
+        assert!(app.take_commands().is_empty());
+        typed(&mut app, &[Code::Escape, Code::Escape]);
+        assert!(app.draft.is_empty(), "{}", app.draft.text());
+        typed(&mut app, &line);
+        assert!(app.take_commands().is_empty(), "it was sent at the first Enter");
+        typed(&mut app, &[Code::Enter]);
+        assert!(matches!(&app.take_commands()[..], [Command::Prompt { .. }]));
+    }
+
+    /// The next slash begins a new line, and nothing of two commands goes to the model.
+    #[test]
+    fn a_slash_after_an_answer_begins_a_new_line() {
+        for first in ["/nonsense now", "/effort 7"] {
+            let mut app = App::new(Options::default());
+            typed(&mut app, &[letters(first), vec![Code::Enter]].concat());
+            assert_eq!(app.draft.text(), first, "it stays, to be put right");
+            typed(&mut app, &letters("/und"));
+            assert_eq!(app.draft.text(), "/und");
+            assert!(app.menu.is_some(), "with its list");
+            assert!(app.take_commands().is_empty());
+        }
+        let mut app = App::new(Options::default());
+        typed(&mut app, &[letters("/etc"), vec![Code::Enter], letters(" x/y")].concat());
+        assert_eq!(app.draft.text(), "/etc x/y", "after any other key it belongs to the line");
     }
 
     /// Page by page through a long list, and not beyond its ends.
