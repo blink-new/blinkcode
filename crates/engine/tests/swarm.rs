@@ -695,7 +695,7 @@ async fn only_a_person_starts_one_and_never_in_plan_mode() {
     let (state, _) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Proposed).await;
     session.send(Command::Swarm(SwarmOrder::Start { plan: state.plan })).await;
     support::wait_for(&session, "the no", |body| {
-        matches!(body, EventBody::Notice { text } if text.contains("In plan mode nobody changes a file"))
+        matches!(body, EventBody::Error { message, .. } if message.contains("In plan mode nobody changes a file"))
     })
     .await;
     assert_eq!(world.state().unwrap().phase, SwarmPhase::Proposed);
