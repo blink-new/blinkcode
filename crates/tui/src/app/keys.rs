@@ -1437,7 +1437,7 @@ impl App {
             // There is nothing to choose from at all, and the list says so.
             Code::Enter if menu.kind == Kind::Argument && menu.query.is_empty() && menu.count() == 0 => {}
             // The yes to a review is for what stands in its row, and that is on its way.
-            Code::Enter if is_argument && finds && menu.is_searching => {}
+            Code::Enter if menu.kind == Kind::Argument && finds && menu.is_searching => {}
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 // In a sentence Enter sends, unless somebody has chosen in the list. A command whose letters
                 // only happen to be in what was typed isn't taken either.
