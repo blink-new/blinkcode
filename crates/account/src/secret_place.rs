@@ -126,6 +126,12 @@ pub struct SecretPlace {
 }
 
 impl SecretPlace {
+    /// For a person who wants a file, also where there is a keychain. [`read`](Self::read) of the one of this
+    /// computer finds what is in it.
+    pub fn in_files(data_dir: &Path) -> Self {
+        Self::new(None, data_dir)
+    }
+
     /// With the system's keychain.
     pub fn of_this_computer(data_dir: &Path) -> Self {
         Self::new(Some(Arc::new(SystemVault(SystemKeychain))), data_dir)
@@ -152,12 +158,15 @@ impl SecretPlace {
         self.files.read(account)
     }
 
-    /// Whichever place has it. An error only when it may be in a keychain that refuses.
+    /// Whichever place has it. An error only when it may be in a keychain that refuses. The file is first,
+    /// because who has one there may have a keychain that never answers.
     pub async fn read(&self, account: &str) -> Result<Option<Secret>, String> {
+        if let Some(secret) = self.in_file(account)? {
+            return Ok(Some(secret));
+        }
         match self.in_vault(account).await {
-            Ok(Some(secret)) => Ok(Some(secret)),
-            Ok(None) | Err(VaultError::Missing) => self.in_file(account),
-            Err(refused) => Err(refused.to_string()),
+            Err(VaultError::Missing) => Ok(None),
+            read => read.map_err(|refused| refused.to_string()),
         }
     }
 
@@ -204,6 +213,7 @@ impl SecretPlace {
 
     /// Out of both places. An error when it may still be in the keychain.
     pub async fn forget(&self, account: &str) -> Result<(), String> {
+        let is_only_in_a_file = self.files.path(account).exists() && !self.names.join(account).exists();
         self.files.delete(account)?;
         let entry = account.to_owned();
         let gone = self.ask_alone(move |vault, names| {
@@ -215,6 +225,7 @@ impl SecretPlace {
         });
         match gone.await {
             Ok(()) | Err(VaultError::Missing) => Ok(()),
+            Err(_) if is_only_in_a_file => Ok(()),
             Err(refused) => Err(refused.to_string()),
         }
     }

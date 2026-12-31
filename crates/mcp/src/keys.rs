@@ -52,12 +52,11 @@ impl Keys {
         };
         let record = Record { server: name.into(), home, values };
         let record = serde_json::to_string(&record).map_err(|error| Error::Settings(error.to_string()))?;
-        let kept = self.0.save(&account(&id), &Secret::new(record)).await.map_err(|reason| {
-            Error::Settings(format!(
-                "Couldn't save the server key: {}. Try again or store the key in an environment variable and use `${{NAME}}`.",
-                reason.to_string().trim_end_matches('.')
-            ))
-        })?;
+        let kept = self
+            .0
+            .save(&account(&id), &Secret::new(record))
+            .await
+            .map_err(|reason| Error::KeyNotKept(reason.to_string().trim_end_matches('.').to_owned()))?;
         Ok(Some((entry, kept)))
     }
 

@@ -221,11 +221,26 @@ fn sources_read_well_in_settings() {
     assert_eq!(usual_variable("moonshotai"), "MOONSHOT_API_KEY");
 }
 
-/// The real store, on the CI machines that have one. Never on a person's own computer.
+/// Runs this test in a program of its own, which may go to the system's keychain. True in there.
+fn may_reach_the_system(test: &str, more: &[(&str, &str)]) -> bool {
+    const KEYCHAIN: &str = "BLINKCODE_TEST_KEYCHAIN";
+    if std::env::var_os(KEYCHAIN).is_some() {
+        return true;
+    }
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+    again.args(["--exact", test]).env(KEYCHAIN, "system").envs(more.iter().copied());
+    let ended = again.output().unwrap();
+    assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stdout));
+    false
+}
+
+/// The real store, on the machines of CI that have one and are thrown away. Never on a person's own computer.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn the_real_keychain_keeps_a_key() {
-    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none()
+        || !may_reach_the_system("the_real_keychain_keeps_a_key", &[])
+    {
         return;
     }
     let account = format!("test-{}", std::process::id());
@@ -243,10 +258,15 @@ fn the_real_keychain_keeps_a_key() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn without_a_secret_service_there_is_an_answer() {
+    let nobody = [("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")];
+    if !may_reach_the_system("without_a_secret_service_there_is_an_answer", &nobody) {
+        return;
+    }
     let folder = tempfile::tempdir().unwrap();
     let keys = ProviderKeys::new(Environment::default(), folder.path().join("keys.json"));
     let start = Instant::now();
     assert!(keys.get("blinkcode-test-nobody", &AUTO, &home()).await.is_err());
     assert!(start.elapsed() < Duration::from_secs(10));
-    let _ = SystemKeychain;
+    // It blocks, which no thread of the runtime may.
+    assert!(!std::thread::spawn(|| SystemKeychain.is_there()).join().unwrap());
 }
