@@ -73,6 +73,42 @@ fn a_small_change_stays_open_after_its_turn() {
     assert!(screen.contains("small.txt line 1") && screen.contains("small.txt line 20"), "{screen}");
 }
 
+/// 2N9: one file that was edited four times stood there four times, and counted as four.
+#[test]
+fn one_file_edited_twice_is_one_file_in_the_diff_of_the_turn() {
+    let mut person = Person::with_agents(0);
+    person.size = (90, 40);
+    let edits = |person: &mut Person, id: &str, file: &str, old: &str, new: &str| {
+        let display = json!({"path": file, "diff": format!("@@ -7,1 +7,1 @@\n-{old}\n+{new}\n")});
+        calls(person, id, "Edit", json!({"file_path": file}), "ok", display);
+    };
+    edits(&mut person, "c1", "page.html", "one", "two");
+    edits(&mut person, "c2", "style.css", "red", "blue");
+    edits(&mut person, "c3", "page.html", "two", "three");
+    person.turn_ends();
+    person.types("/diff turn");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("changed files: 2 files, +3 −3"), "{screen}");
+    let page = &screen[screen.find("2 files").unwrap()..];
+    assert_eq!(page.matches("page.html").count(), 1, "{screen}");
+    let at = |words: &str| page.find(words).unwrap_or_else(|| panic!("{words}: {screen}"));
+    assert!(at("one") < at("three") && at("three") < at("blue"), "in the order it was done: {screen}");
+    person.press(Code::Escape);
+
+    // Without Git that is all there is to show, and nobody has to know another command for it.
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(None));
+    assert!(person.screen().contains("changed files: 2 files, +3 −3"), "{}", person.screen());
+}
+
+/// 2N9: and where nothing was changed yet, that is said.
+#[test]
+fn without_git_and_without_an_edit_there_is_nothing_to_show() {
+    let mut person = Person::with_agents(0);
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(None));
+    let screen = person.screen();
+    assert!(screen.contains("isn't in a Git repository, and no file was changed"), "{screen}");
+}
+
 fn own_begins(person: &mut Person, id: &str, command: &str) {
     person.sees(None, json!({"type": "own_started", "id": id, "command": command}));
 }

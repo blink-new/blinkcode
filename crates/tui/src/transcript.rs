@@ -1117,7 +1117,12 @@ impl Transcript {
                 (Body::Tool(tool), Some(turn)) if !tool.call_id.is_empty() => {
                     if let Detail::Diff(diff) = &tool.detail {
                         let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
-                        turn.push(Changed::new(verb, diff.clone(), false));
+                        // One file is one row, however often it was edited.
+                        match turn.iter_mut().find(|file| file.diff.path == diff.path) {
+                            Some(file) if !file.is_private => file.diff.follow(diff),
+                            Some(_) => {}
+                            None => turn.push(Changed::new(verb, diff.clone(), false)),
+                        }
                     }
                 }
                 _ => {}

@@ -161,7 +161,7 @@ impl Host for Folder {
         }
     }
 
-    fn changes(&self, since: &Since) -> Result<String, String> {
+    fn changes(&self, since: &Since) -> Result<Option<String>, String> {
         changes::of(&self.path, since)
     }
 
