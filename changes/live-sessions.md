@@ -1,7 +1,7 @@
 ### Added
-- `blinkcode agents` lists every open session, also those in other windows and scripts: what each one does, what it waits for, and what it has cost. `blinkcode agents show <id>` prints one of them.
+- `blinkcode agents` lists every open session, also those in other windows and scripts: what each one does and what it waits for. `blinkcode agents show <id>` prints one of them.
 - `/rewind` goes back to any prompt of the session, and says how many prompts the conversation loses.
-- `/resume` with an id, a name or a word that was said, and `/fork`, `/rename` and `/export` from inside a session.
+- `/export` saves the conversation as Markdown, or as JSON in a `.json` file.
 - `blinkcode sessions` lists, exports, imports, renames, archives and deletes sessions from the shell, and brings deleted ones back.
 - A session that is already open in another window can be opened a second time. It shows the whole conversation, and what you say there goes on in a copy.
 - `sessions.undoMegabytes` sets how much disk space a project may use for undo.
