@@ -285,6 +285,7 @@ dependencies = [
  "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
+ "blinkcode-permissions",
  "blinkcode-protocol",
  "blinkcode-sandbox",
  "blinkcode-store",
@@ -380,7 +381,9 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "blinkcode-testkit",
+ "blinkcode-tools",
  "futures-core",
  "jiff",
  "regex",
@@ -454,6 +457,9 @@ name = "blinkcode-net"
 version = "0.1.0"
 dependencies = [
  "blinkcode-testkit",
+ "bytes",
+ "h2",
+ "http",
  "openssl-probe",
  "rcgen",
  "reqwest",
@@ -506,6 +512,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "blinkcode-api",
+ "blinkcode-config",
  "blinkcode-protocol",
  "blinkcode-testkit",
  "file-id",
@@ -566,6 +573,7 @@ dependencies = [
  "image",
  "memchr",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "similar 3.3.0",

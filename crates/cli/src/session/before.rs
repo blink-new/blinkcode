@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_config::Config;
+use blinkcode_config::{Config, Level};
 use blinkcode_protocol::{Effort, PermissionMode};
 use blinkcode_store::Replay;
 
@@ -63,6 +63,10 @@ impl Before {
     /// what the person chose in this very folder, and never the one without questions.
     pub fn mode(&self, config: &Config, here: &Path) -> Option<PermissionMode> {
         let mode = self.mode?;
+        let set = config.origin("permissions.defaultMode");
+        if set.is_some_and(|origin| origin.level == Level::Company) {
+            return None;
+        }
         let is_known = self.mode_was_chosen || self.model(config).is_some();
         let holds = match mode {
             PermissionMode::Default | PermissionMode::Plan | PermissionMode::DontAsk => is_known,

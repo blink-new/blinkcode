@@ -180,11 +180,19 @@ async fn an_empty_answer_is_asked_for_again_twice_and_then_said() {
     let empty = || Script::new([words(" \n")], FinishReason::ToolCalls);
     let stage = Stage::new([empty(), say("Here I am")]);
     assert_eq!(outcome(&stage.play("hi").await), TurnOutcome::Done);
-    let stage = Stage::new([empty(), empty(), empty(), say("too late")]);
+    let stage = Stage::new((0..5).map(|_| empty()).chain([say("too late")]));
     let events = stage.play("hi").await;
     assert_eq!(outcome(&events), TurnOutcome::Failed);
     assert_eq!(errors(&events)[0].0, ErrorKind::EmptyAnswer);
-    assert_eq!(stage.requests().len(), 3);
+    assert_eq!(stage.requests().len(), 5);
+    let waits: Vec<u64> = events
+        .iter()
+        .filter_map(|event| match event.body {
+            EventBody::Retrying { delay_ms, .. } => Some(delay_ms),
+            _ => None,
+        })
+        .collect();
+    assert!(waits.len() == 4 && waits.iter().all(|wait| *wait > 0), "{waits:?}");
 }
 
 /// MODEL-152, MODEL-153

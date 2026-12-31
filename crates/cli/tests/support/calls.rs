@@ -40,3 +40,29 @@ pub async fn call_with(stage: &Stage, args: &[&str], calls: &[(&str, Value)]) ->
     assert_eq!(results.len(), calls.len(), "{results:?}");
     results
 }
+
+/// The program behind other walls. `more` goes to `bwrap` on Linux.
+pub fn behind(
+    stage: &Stage,
+    args: &[&str],
+    more: impl FnOnce(&mut tokio::process::Command),
+) -> tokio::process::Command {
+    let program = stage.command(args);
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
+        command.args(["-p", "(version 1)(allow default)"]);
+        command
+    } else {
+        let mut command = tokio::process::Command::new("bwrap");
+        command.args(["--dev-bind", "/", "/"]);
+        more(&mut command);
+        command
+    };
+    command.arg(env!("CARGO_BIN_EXE_blinkcode")).args(args).current_dir(stage.project.path()).env_clear();
+    for (name, value) in program.as_std().get_envs() {
+        command.env(name, value.unwrap());
+    }
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    command
+}

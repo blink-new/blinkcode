@@ -14,7 +14,11 @@ mod extensions;
 mod facts;
 mod files;
 mod ground;
+mod live;
+mod notes;
 pub mod offered;
+mod outputs;
+mod own_models;
 mod parts;
 mod prompt;
 mod provider;
@@ -29,11 +33,10 @@ mod tools;
 mod trial;
 mod walls;
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use blinkcode_config::{Config, HeldBack};
 use blinkcode_engine::Session;
-use blinkcode_models::Client;
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -42,7 +45,9 @@ use crate::{exit::Exit, headless::args::RunArgs, out};
 use before::Before;
 use draft::{Draft, Handles};
 use ground::Ground;
+pub use live::Live;
 use provider::{connect, other_provider};
+pub use walls::Held;
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -106,11 +111,11 @@ pub struct Assembled {
     pub scratch: Option<TempDir>,
     pub config: Config,
     /// Who answers, for what is worked out before a session goes on.
-    pub client: Client,
     pub model: String,
+    /// The same settings, as they are at any moment of the session.
+    pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
-    #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub handles: Handles,
 }
 
@@ -122,7 +127,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { notes, saved, config, waits, provider, .. } = ground;
+    let Ground { notes, saved, config, live, waits, provider, .. } = ground;
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
@@ -130,8 +135,8 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         notes: notes.into_kept(),
         scratch: saved.scratch,
         config,
-        client: provider.client,
         model: provider.model,
+        live,
         held: waits,
         handles,
     })

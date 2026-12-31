@@ -111,7 +111,7 @@ async fn a_session_from_another_folder_asks_where_to_work() {
     fs::write(elsewhere.path().join("elsewhere.txt"), "").unwrap();
     let there = Stage { project: elsewhere, ..stage };
     // Where a command ran is seen in what it says to the model.
-    let where_it_runs = |answer: Option<&str>| {
+    let where_it_runs = |round: u32, answer: Option<&str>| {
         let terminal = open(&there, &["--permission-mode", "bypass", "--resume", &id], &[]);
         if let Some(answer) = answer {
             terminal.wait_for("1 or 2, enter is 1").unwrap();
@@ -121,17 +121,17 @@ async fn a_session_from_another_folder_asks_where_to_work() {
         terminal.wait_for("Ask for anything").unwrap();
         assert!(answer.is_some() || !terminal.screen().contains("1 or 2"), "{}", terminal.screen());
         there.model.push(Reply::tool_calls(&[("c1", "Glob", json!({"pattern": "*.txt"}))]));
-        there.model.push(Reply::text("Looked around."));
+        there.model.push(Reply::text(&format!("Looked {round}.")));
         let before = there.asked().len();
         say(&terminal, "look around");
-        terminal.wait_for("Looked around.").unwrap();
+        terminal.wait_for(&format!("Looked {round}.")).unwrap();
         assert_eq!(leave(terminal), 0);
         let asked = &there.asked()[before + 1];
         last_text(asked)
     };
-    assert!(where_it_runs(Some("")).contains("home.txt"));
-    assert!(where_it_runs(Some("2")).contains("elsewhere.txt"));
-    assert!(where_it_runs(None).contains("elsewhere.txt"));
+    assert!(where_it_runs(1, Some("")).contains("home.txt"));
+    assert!(where_it_runs(2, Some("2")).contains("elsewhere.txt"));
+    assert!(where_it_runs(3, None).contains("elsewhere.txt"));
 }
 
 /// F-0500: what the model read first stays the same to the byte, also when the instructions of the

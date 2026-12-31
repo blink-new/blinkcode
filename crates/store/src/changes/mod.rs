@@ -6,6 +6,7 @@ mod git;
 mod hand;
 mod path_text;
 mod place;
+mod project_copy;
 mod repository;
 mod text;
 mod walk;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use self::core::Core;
 pub(crate) use self::place::open_file;
+pub use self::project_copy::{Fingerprint, ProjectCopy, copy_project};
 pub use self::text::{Encoding, LineEnd, TextFormat};
 use crate::{Result, SessionWriter};
 

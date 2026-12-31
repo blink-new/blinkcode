@@ -187,7 +187,7 @@ async fn ask_service(
     let failed = |text: String| ToolError::Failed(text);
     let broken = |error: &reqwest::Error| failed(net.explain(url, error).to_string());
     let client = net.client(url).await.map_err(|error| failed(error.to_string()))?;
-    let response = request(client).send().await.map_err(|error| broken(&error))?;
+    let response = request(&client).send().await.map_err(|error| broken(&error))?;
     let status = response.status();
     let bytes = response.bytes().await.map_err(|error| broken(&error))?;
     let answer = serde_json::from_slice::<Value>(&bytes);

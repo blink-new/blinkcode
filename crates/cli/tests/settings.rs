@@ -77,6 +77,66 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// F-0359: of any two places that name a model, the one higher in the list of `docs/models.md`
+/// decides, and with none it is our choice.
+#[tokio::test]
+async fn one_order_decides_which_model_is_used() {
+    let office = Office::new([]).await;
+    office.stage.model.route("/api/v1/ai/chat/completions", Reply::text("Hi."));
+    let shared = office.stage.project.path().join(".blinkcode/settings.json");
+    let named = |model: &str| json!({"model": model}).to_string();
+    /// From the strongest on. A place is a file, options or a variable.
+    enum Place {
+        File(PathBuf),
+        Option(&'static str),
+        Variable,
+    }
+    let places = [
+        ("a/company", Place::File(office.at("company/managed.json"))),
+        ("a/option", Place::Option("--model")),
+        ("a/given", Place::Option("--settings")),
+        ("a/variable", Place::Variable),
+        ("a/private", Place::File(shared.with_file_name("settings.local.json"))),
+        ("a/project", Place::File(shared)),
+        ("a/user", Place::File(office.at("blinkcode/settings.json"))),
+    ];
+    let run = async |used: &[&(&str, Place)]| {
+        let mut args = vec!["-p".to_owned(), "hi".into(), "--trust".into()];
+        let mut env = Vec::new();
+        for (model, place) in used {
+            match place {
+                Place::File(file) => {
+                    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    std::fs::write(file, named(model)).unwrap();
+                }
+                Place::Option("--model") => args.extend(["--model".into(), (*model).to_owned()]),
+                Place::Option(option) => args.extend([(*option).to_owned(), named(model)]),
+                Place::Variable => env.push(("BLINKCODE_MODEL", Path::new(*model))),
+            }
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let ended = office.run_with(&args, &env).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        // Whoever names a model and gets another one is told.
+        let is_overruled = matches!(used, [(_, Place::Option("--model")), _]);
+        assert_eq!(ended.stderr.contains("your company set a/company"), is_overruled, "{}", ended.stderr);
+        for (_, place) in used {
+            if let Place::File(file) = place {
+                std::fs::remove_file(file).unwrap();
+            }
+        }
+        office.model()
+    };
+    for (index, stronger) in places.iter().enumerate() {
+        for weaker in &places[index + 1..] {
+            assert_eq!(run(&[weaker, stronger]).await, stronger.0, "{} is there too", weaker.0);
+        }
+    }
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/models.md");
+    let ours = run(&[]).await;
+    assert!(std::fs::read_to_string(page).unwrap().contains(&format!("our choice, `{ours}`")), "{ours}");
+}
+
 /// F-0092: each of the four files sets the model by itself, comments and all. With all of them the
 /// closer one counts, and the company's before every other.
 #[tokio::test]
@@ -327,13 +387,17 @@ async fn a_company_chooses_what_is_used() {
 #[tokio::test]
 async fn one_run_can_trust_a_place_that_is_thrown_away() {
     let office = Office::new((0..3).map(|_| Reply::text("Hi."))).await;
-    let hook = json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo x >> ran"}]}]}});
+    let hook =
+        json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "sh once.sh"}]}]}});
+    office.stage.write("once.sh", "echo x >> ran");
     office.stage.write(".blinkcode/settings.json", &hook.to_string());
     for (args, runs) in [(&["-p", "hi"][..], 0), (&["-p", "hi", "--trust"], 1), (&["-p", "hi"], 1)] {
         office.run(args).await;
         let ran = std::fs::read_to_string(office.stage.project.path().join("ran")).unwrap_or_default();
         assert_eq!(ran.lines().count(), runs, "{args:?}");
     }
+    let data = office.at("blinkcode/data");
+    assert!(!data.join("trust.json").exists() && !data.join("trusted").exists(), "nothing is kept");
 }
 
 /// F-0196: when only the company's hooks may run, a person's doesn't.
@@ -353,4 +417,61 @@ async fn only_the_companys_hooks_run() {
     office.put("company/managed.json", only.to_string());
     office.run(&["-p", "hi"]).await;
     assert_eq!(office.stage.read("ran"), "company\n");
+}
+
+/// F-0095: a refusal that is added in an editor stops the next call of the running session, and
+/// half a file, while somebody is still typing, doesn't lose it.
+#[tokio::test]
+async fn a_rule_added_in_an_editor_counts_at_once() {
+    let office = Office::new([]).await;
+    let file = office.put("blinkcode/settings.json", r#"{"model": "test/model"}"#);
+    let slowly = |id: &str, name: &str| {
+        let path = office.stage.project.path().join(name);
+        let call = (id, "Write", json!({"file_path": path, "content": "x"}));
+        Reply::tool_calls(&[call]).with_pause(std::time::Duration::from_millis(400))
+    };
+    for (id, name) in [("c1", "before.txt"), ("c2", "after.txt"), ("c3", "later.txt")] {
+        office.stage.model.push(slowly(id, name));
+    }
+    office.stage.model.push(Reply::text("Done."));
+    let asked = async |count: usize| {
+        while office.stage.asked().len() < count {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let edit = async {
+        asked(2).await;
+        std::fs::write(&file, r#"{"model": "test/model", "permissions": {"deny": ["Write"]}}"#).unwrap();
+        asked(3).await;
+        std::fs::write(&file, r#"{"model": "test/model", "permissions": {"deny": ["Wr"#).unwrap();
+    };
+    let args = ["-p", "go", "--permission-mode", "bypass"];
+    let (ended, ()) = tokio::join!(office.run(&args), edit);
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let there = |name: &str| office.stage.project.path().join(name).exists();
+    assert!(there("before.txt") && !there("after.txt") && !there("later.txt"));
+    let told = last_text(&office.stage.asked()[2]);
+    assert!(told.contains("Write is refused by") && told.contains("settings.json"), "{told}");
+    assert!(ended.stderr.contains(&file.display().to_string()), "the half file is named: {}", ended.stderr);
+}
+
+/// The company's file breaks during a session: from then on nothing goes through unasked, and the
+/// person hears why.
+#[tokio::test]
+async fn a_company_file_that_breaks_makes_the_session_careful() {
+    let office = Office::new([]).await;
+    let company = office.put("company/managed.json", r#"{"model": "test/model"}"#);
+    let path = office.stage.write("a.txt", "the plan");
+    let read = Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]);
+    office.stage.model.push(read.with_pause(std::time::Duration::from_millis(400)));
+    office.stage.model.push(Reply::text("I couldn't."));
+    let edit = async {
+        while office.stage.asked().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        std::fs::write(&company, "{").unwrap();
+    };
+    let (ended, ()) = tokio::join!(office.run(&["-p", "read it"]), edit);
+    assert!(!last_text(&office.stage.asked()[1]).contains("the plan"));
+    assert!(ended.stderr.contains(&company.display().to_string()), "{}", ended.stderr);
 }

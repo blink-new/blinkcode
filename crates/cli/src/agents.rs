@@ -148,7 +148,7 @@ fn read_answer(waits_for: &WaitsFor, answer: &str) -> Result<Command, Failure> {
                     return Err((Exit::Usage, format!("{plan}\n\nAnswer yes, or what should be different.")));
                 }
                 yes if yes.eq_ignore_ascii_case("yes") => {
-                    PlanAnswer::Approve { mode: PermissionMode::Default }
+                    PlanAnswer::Approve { mode: PermissionMode::Default, plan: None }
                 }
                 no if no.eq_ignore_ascii_case("no") => PlanAnswer::Revise { feedback: None },
                 words => PlanAnswer::Revise { feedback: Some(words.to_owned()) },

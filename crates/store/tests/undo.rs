@@ -1054,3 +1054,34 @@ fn the_work_of_ordinary_commands_is_not_questioned() {
     assert!(questioned("cargo test", "src/main.rs", "after\n", 9.0, false));
     assert!(!questioned("cargo test", "src/main.rs", "after\n", 9.0, true), "the person was here");
 }
+
+/// A folder is swapped for a link to one with the same files in it. They are not the ones that were
+/// here, so undo brings those back, and leaves the others alone. The same at the top and deeper.
+#[test]
+#[cfg(unix)]
+fn a_link_to_the_same_files_is_not_the_folder_that_was_here() {
+    for folder in ["src", "src/deep/er"] {
+        let work = Work::new();
+        for name in ["src/a.txt", "src/deep/er/b.txt", "src/deep/er/more/c.txt"] {
+            work.put(name, "same");
+        }
+        let other = tempfile::tempdir().unwrap();
+        for name in ["src/a.txt", "src/deep/er/b.txt", "src/deep/er/more/c.txt"] {
+            let there = other.path().join(name);
+            fs::create_dir_all(there.parent().unwrap()).unwrap();
+            fs::copy(work.root.join(name), there).unwrap();
+        }
+        let before = work.picture();
+        let prompt = work.prompt();
+        work.command(|| {
+            fs::remove_dir_all(work.root.join(folder)).unwrap();
+            std::os::unix::fs::symlink(other.path().join(folder), work.root.join(folder)).unwrap();
+        });
+        let undo = work.back(prompt);
+        assert_eq!(work.picture(), before, "{folder}");
+        assert_eq!(fs::read_dir(other.path().join(folder)).unwrap().count(), 2);
+        work.back(undo);
+        assert!(work.root.join(folder).symlink_metadata().unwrap().is_symlink(), "redo: {folder}");
+        assert_eq!(fs::read(other.path().join("src/deep/er/more/c.txt")).unwrap(), b"same");
+    }
+}

@@ -15,7 +15,7 @@ use blinkcode_engine::{HooksNow, SkillText, Surroundings};
 use blinkcode_net::Net;
 
 use super::{
-    Draft, Ground, Notes, changes, extensions,
+    Draft, Ground, Live, Notes, changes, extensions,
     facts::{self, Beginning},
     setup,
 };
@@ -32,8 +32,9 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
 }
 
 struct Around {
-    /// As the files are now.
-    config: Mutex<Arc<Config>>,
+    live: Arc<Live>,
+    /// The settings the hooks were made from.
+    seen: Mutex<Arc<Config>>,
     found: Arc<Extensions>,
     session_id: String,
     cwd: PathBuf,
@@ -48,7 +49,8 @@ impl Around {
     fn new(ground: &Ground<'_>) -> Self {
         let beginning = Beginning::of(ground);
         Self {
-            config: Mutex::new(Arc::new(ground.config.clone())),
+            live: Arc::clone(&ground.live),
+            seen: Mutex::new(ground.live.now()),
             found: Arc::clone(&ground.found),
             session_id: ground.session_id(),
             cwd: ground.cwd.clone(),
@@ -59,7 +61,7 @@ impl Around {
     }
 
     fn config(&self) -> Arc<Config> {
-        Arc::clone(&self.config.lock().unwrap_or_else(PoisonError::into_inner))
+        self.live.now()
     }
 
     fn told(&self) -> MutexGuard<'_, HashMap<Option<String>, Instructions>> {
@@ -167,8 +169,14 @@ impl Surroundings for Around {
     }
 
     fn hooks(&self) -> Option<HooksNow> {
-        let before = self.config();
-        let now = before.reload().ok()??;
+        let now = self.config();
+        let before = {
+            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            if Arc::ptr_eq(&seen, &now) {
+                return None;
+            }
+            std::mem::replace(&mut *seen, Arc::clone(&now))
+        };
         let notes = Notes::new(true);
         for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
             notes.add(format!(
@@ -176,12 +184,9 @@ impl Surroundings for Around {
                 held.kind, held.name
             ));
         }
-        for problem in now.problems().iter().filter(|problem| !before.problems().contains(problem)) {
-            notes.add(problem.to_string());
-        }
         let net = Net::new(blinkcode_net::Settings::from_env());
-        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &notes);
-        *self.config.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
+        // Only the list counts from now on. The variables stay those of the start.
+        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &Vec::new(), &notes);
         Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
     }
 

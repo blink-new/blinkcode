@@ -21,8 +21,9 @@ use blinkcode_api::{
 };
 use blinkcode_engine::{
     Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo, Nothing,
-    Parts, PermissionCheck, Permissions, Price, Resume, RetryPolicy, ReviewOptions, Servers, Session,
-    SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded, Verdict, Watch,
+    Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions, Servers,
+    Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded, Verdict,
+    Watch,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
@@ -559,6 +560,8 @@ pub struct Stage {
     pub review: Option<ReviewOptions>,
     pub surroundings: Arc<dyn Surroundings>,
     pub servers: Option<Arc<dyn Servers>>,
+    pub person: Option<PersonShell>,
+    pub commands: Arc<dyn CommandRunner>,
     pub more_tools: Vec<Arc<dyn Tool>>,
     pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
@@ -588,9 +591,11 @@ impl Stage {
             opening: None,
             retry: RetryPolicy {
                 attempts: 3,
+                at_least: Duration::ZERO,
                 first_wait: Duration::from_millis(2),
                 longest_wait: Duration::from_millis(5),
                 longest_asked: Duration::from_secs(3_600),
+                ..RetryPolicy::default()
             },
             mode: PermissionMode::Default,
             resume: None,
@@ -601,6 +606,8 @@ impl Stage {
             review: None,
             surroundings: Arc::new(Nothing),
             servers: None,
+            person: None,
+            commands: Arc::new(NoCommands),
             more_tools: Vec::new(),
             later_tools: Vec::new(),
             prices: Default::default(),
@@ -633,7 +640,8 @@ impl Stage {
                 .chain(self.more_tools.iter().cloned())
                 .collect(),
             later_tools: self.later_tools.clone(),
-            commands: Arc::new(NoCommands),
+            commands: Arc::clone(&self.commands),
+            person: self.person.clone(),
             files: self.files.clone(),
             permissions: self.rules.clone(),
             log: self.disk.clone(),
@@ -878,6 +886,7 @@ impl Tool for Task {
             model: text("model"),
             background: input["run_in_background"] == true,
             resume: text("resume"),
+            call_id: context.call_id.clone(),
             ..AgentRequest::default()
         };
         context.session.run_agent(request).await

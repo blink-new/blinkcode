@@ -32,10 +32,11 @@ pub fn settle(args: &RunArgs) {
     if !there.is_dir() {
         return out::note(&format!("{} is gone, so it works here.", name_of(&there)));
     }
-    if io::stdin().is_terminal() && !chooses_here(&title, &there, &here) {
-        if let Err(error) = std::env::set_current_dir(&there) {
-            out::error(&format!("{} can't be opened, so it works here: {error}", name_of(&there)));
-        }
+    if io::stdin().is_terminal()
+        && !chooses_here(&title, &there, &here)
+        && let Err(error) = std::env::set_current_dir(&there)
+    {
+        out::error(&format!("{} can't be opened, so it works here: {error}", name_of(&there)));
     }
 }
 

@@ -14,6 +14,7 @@
   "parallel_tool_calls": true,
   "edit": "replace",
   "output_tokens": 131072,
+  "compact_at": 400000,
   "system_midway": true,
   "review": true,
   "tool_call_marks": ["<|tool_calls_section_begin|>", "<|tool_call_begin|>"],

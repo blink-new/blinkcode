@@ -105,11 +105,13 @@ fn another_window_sees_every_session_and_can_answer() {
     add(&builds, plan);
     let now = list.look(50).unwrap();
     assert!(matches!(now[0].waits_for.as_slice(), [WaitsFor::Plan { .. }]) && now[0].since.is_some());
-    let approve =
-        |mode| Command::AnswerPlan { request_id: "p1".into(), answer: PlanAnswer::Approve { mode } };
+    let approve = |mode| Command::AnswerPlan {
+        request_id: "p1".into(),
+        answer: PlanAnswer::Approve { mode, plan: None },
+    };
     assert!(elsewhere.tell(builds.id(), &approve(PermissionMode::Bypass)).is_err());
     elsewhere.tell(builds.id(), &approve(PermissionMode::Default)).unwrap();
-    add(&builds, EventBody::PlanAnswered { request_id: "p1".into(), approved: true });
+    add(&builds, EventBody::PlanAnswered { request_id: "p1".into(), approved: true, plan: None });
     let now = list.look(50).unwrap();
     assert!(now.iter().all(|one| one.waits_for.is_empty()));
 

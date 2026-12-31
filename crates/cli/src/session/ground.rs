@@ -7,11 +7,11 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Paths};
+use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Level, Paths};
 use blinkcode_models::Profile;
 
 use super::{
-    Before, Failure, Notes, Request,
+    Before, Failure, Live, Notes, Request,
     provider::{Provider, connect},
     saved::{Saved, open_session},
     settings::{Loaded, load, load_config},
@@ -22,8 +22,9 @@ use crate::headless::args::RunArgs;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
-/// The model list is asked for again when it is older than this.
-const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// The model list is asked for again when it is older than this. It holds the prices, and those are
+/// the gateway's to say.
+const MODELS_FRESH: Duration = Duration::from_secs(10 * 60);
 
 pub struct Ground<'a> {
     pub cli: &'a RunArgs,
@@ -31,7 +32,10 @@ pub struct Ground<'a> {
     pub attended: bool,
     pub notes: Notes,
     pub cwd: PathBuf,
+    /// The settings at the start.
     pub config: Config,
+    /// The settings as they are at any moment. A file that is saved counts at the next call.
+    pub live: Arc<Live>,
     pub found: Arc<Extensions>,
     pub instructions: Instructions,
     /// What the project brings and the person has not said yes to. It is off.
@@ -79,12 +83,14 @@ impl<'a> Ground<'a> {
         let outputs = saved.writer.output_folder();
         let roots = roots(&config, &cwd);
         let found = Arc::new(found);
+        let live = Live::new(config.clone());
         Ok(Self {
             cli,
             attended,
             notes,
             cwd,
             config,
+            live,
             found,
             instructions,
             waits,
@@ -113,8 +119,11 @@ async fn who_answers(
     notes: &Notes,
 ) -> Result<Provider, Failure> {
     let settings = config.settings();
-    let named = cli.model.clone().or_else(|| settings.model.clone()).unwrap_or_else(|| DEFAULT_MODEL.into());
-    let earlier = before.filter(|_| cli.model.is_none()).and_then(|before| before.model(config));
+    let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
+    // What the company set beats what a session had.
+    let is_company = config.origin("model").is_some_and(|origin| origin.level == Level::Company);
+    let earlier =
+        before.filter(|_| cli.model.is_none() && !is_company).and_then(|before| before.model(config));
     let provider = match earlier.filter(|earlier| *earlier != named) {
         None => reach(cli, config, &named, notes).await?,
         Some(earlier) => match reach(cli, config, &earlier, notes).await {
@@ -138,7 +147,7 @@ async fn who_answers(
 
 async fn reach(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let provider = connect(cli, config, named, notes).await?;
-    config.policy().model(&provider.name, &provider.model).map_err(usage)?;
+    config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
     Ok(provider)
 }
 

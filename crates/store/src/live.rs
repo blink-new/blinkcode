@@ -119,7 +119,7 @@ impl Drop for Registered {
 /// What one window may say to another: what a person there could type, and no settings. The mode
 /// without limits is never one message away.
 fn may_be_told(command: &Command) -> bool {
-    if let Command::AnswerPlan { answer: PlanAnswer::Approve { mode }, .. } = command {
+    if let Command::AnswerPlan { answer: PlanAnswer::Approve { mode, .. }, .. } = command {
         return *mode != PermissionMode::Bypass;
     }
     matches!(

@@ -38,7 +38,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
-    builtin("usage", &["cost", "stats"], "", "Where the tokens and the money went"),
+    builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
     builtin("model", &["models"], "name", "Go on with another model"),
     builtin(
         "effort",
@@ -54,6 +54,7 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
+    builtin("plan", &[], "", "The plan of the agent, as you approved it"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
@@ -134,6 +135,7 @@ pub enum Asked {
     Redo,
     /// The list of prompts to go back to.
     Rewind,
+    Plan,
     Agents,
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
@@ -155,6 +157,7 @@ pub fn read(line: &str) -> Asked {
     match builtin.name {
         "help" => Asked::Help,
         "usage" => Asked::Usage,
+        "plan" => Asked::Plan,
         "status" => Asked::Status,
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,

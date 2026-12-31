@@ -156,7 +156,17 @@ fn messages(call: &Call) -> Vec<Value> {
             Turn::System(text) => ("system", vec![json!({"type": "text", "text": text})]),
             Turn::User(shown) => ("user", shown.iter().map(block).collect()),
             Turn::Results(outcomes) => ("user", outcomes.iter().map(result).collect()),
-            Turn::Assistant(pieces) => ("assistant", pieces.iter().filter_map(piece).collect::<Vec<_>>()),
+            Turn::Assistant(pieces) => {
+                let signed = |piece: &&Piece| match piece {
+                    Piece::Reasoning { opaque, .. } => {
+                        opaque.get("signature").is_some() || opaque.get("redacted").is_some()
+                    }
+                    _ => true,
+                };
+                let all = !call.endpoint.dialect.signature_required;
+                let pieces = pieces.iter().filter(|piece| all || signed(piece));
+                ("assistant", pieces.filter_map(piece).collect::<Vec<_>>())
+            }
         };
         // All results of an answer share one message, and what the person says next joins them.
         match messages.last_mut().filter(|last| last.text("role") == Some(role)) {
