@@ -220,6 +220,8 @@ pub struct App {
     said: Option<(String, u64)>,
     /// A command was run and no key pressed since, so what is said now is its answer.
     is_answering: bool,
+    /// The command that goes out now was written by a row of a list.
+    is_chosen: bool,
     /// Ctrl+C or Ctrl+D was pressed, and once more until then leaves.
     leaving_until: u64,
     /// The first letter of the prompt is a slash that was typed, not pasted.
@@ -580,6 +582,7 @@ impl App {
             effects: Vec::new(),
             said: None,
             is_answering: false,
+            is_chosen: false,
             leaving_until: 0,
             is_command: false,
             plan: None,

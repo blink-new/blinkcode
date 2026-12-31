@@ -587,6 +587,13 @@ impl App {
         }
     }
 
+    /// Enter on a row of a list. A command that the row has written, and not the person, is no earlier prompt.
+    fn send_choice(&mut self, typed: &str) {
+        self.is_chosen = !self.draft.text().trim_end().eq_ignore_ascii_case(typed.trim_end());
+        self.send();
+        self.is_chosen = false;
+    }
+
     fn send_draft(&mut self) {
         if self.draft.is_blank() {
             return;
@@ -759,7 +766,11 @@ impl App {
             self.say("Choose one from the list");
             return true;
         }
-        self.remember();
+        if self.is_chosen {
+            (self.browsing, self.unsent) = (None, None);
+        } else {
+            self.remember();
+        }
         self.draft.take();
         self.carry_out(asked);
         true
@@ -1452,6 +1463,7 @@ impl App {
     pub(super) fn take_item(&mut self, may_run: bool) {
         let Some(menu) = self.menu.take() else { return };
         let Some(item) = menu.marked().cloned() else { return };
+        let typed = self.draft.text().to_owned();
         match menu.kind {
             Kind::Own => self.take_completed(&item),
             Kind::History => {
@@ -1493,7 +1505,7 @@ impl App {
                     && !matches!(commands::read(&item.label), Asked::Wrong(_));
                 self.draft.complete(menu.from, item.sought_name());
                 if may_run && (!item.wants_more || is_whole) {
-                    self.send();
+                    self.send_choice(&typed);
                 } else {
                     // The list of what may follow opens at once.
                     self.edit_draft(Code::Char(' ').into());
@@ -1509,7 +1521,7 @@ impl App {
                 self.draft.hold_behind(usize::MAX);
                 self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
-                    self.send();
+                    self.send_choice(&typed);
                     self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
                 }
             }

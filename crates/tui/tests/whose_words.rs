@@ -293,6 +293,34 @@ fn pages_are_no_earlier_prompts() {
     }
 }
 
+/// What a row of a list has written isn't among the earlier prompts, for nobody typed it. The same command typed
+/// to its end is, though the list stands open then, too.
+#[test]
+fn a_choice_in_a_list_is_no_earlier_prompt() {
+    let mut person = Person::new();
+    let model = |value: &str| Choice { value: value.into(), ..Default::default() };
+    person.app.set_models(vec![model("kimi"), model("glm")], false);
+    let kept = |person: &mut Person| {
+        let words = |effect| if let Effect::Remember { words, .. } = effect { Some(words) } else { None };
+        let kept = person.app.take_effects().into_iter().filter_map(words);
+        kept.map(|words| words.text().to_owned()).collect::<Vec<_>>()
+    };
+    let switched =
+        |person: &mut Person| person.sent().iter().any(|command| format!("{command:?}").contains("kimi"));
+    for typed in ["/model ", "/model ki"] {
+        person.types(typed);
+        person.press(Code::Enter);
+        assert!(switched(&mut person), "{typed}: {}", person.screen());
+        assert_eq!(kept(&mut person), [""; 0], "{typed}");
+    }
+    assert!(person.ctrl('r').contains("Nothing in the history yet"), "{}", person.screen());
+    person.types("/model kimi");
+    person.press(Code::Enter);
+    assert!(switched(&mut person), "{}", person.screen());
+    assert_eq!(kept(&mut person), ["/model kimi"]);
+    assert!(person.press(Code::Up).marks("/model kimi"), "{}", person.screen());
+}
+
 /// 2A1: what goes out while the agent works stands over the prompt until the model has read it, and then in the
 /// conversation. It is never lost, and never there twice.
 #[test]
