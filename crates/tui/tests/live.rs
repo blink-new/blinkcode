@@ -689,6 +689,38 @@ mod leaving {
         }
     }
 
+    /// S25: the terminal is already ours when the threads begin that read and write it. When the system gives us none,
+    /// the shell gets its terminal back all the same.
+    #[test]
+    fn by_a_start_that_fails_halfway() {
+        let home = tempfile::tempdir().unwrap();
+        // It runs in a shell of its own, because a limit can't be raised again.
+        let script = format!(
+            "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; \
+             /bin/bash -c 'ulimit -u 0; exec \"$0\" \"$@\"' {} {SESSIONS}/first-start.jsonl; \
+             echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; echo \"line=[$line]\"",
+            program().display()
+        );
+        let options = TerminalOptions {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: home.path().into(),
+            env: environment(),
+            rows: 30,
+            cols: 100,
+        };
+        let played = Played { terminal: Terminal::start_with(options, light()).unwrap(), home };
+        let terminal = &played.terminal;
+        terminal.wait_for("code=").unwrap();
+        let screen = terminal.screen();
+        assert!(screen.contains("code=2"), "it is an error, and no panic\n{screen}");
+        terminal.wait_for("same settings").unwrap();
+        terminal.type_text("ls\r").unwrap();
+        terminal.wait_for("line=[ls]").unwrap();
+        let raw = raw(terminal);
+        assert!(raw.rfind("?1049l") > raw.rfind("?1049h"), "{raw:?}");
+    }
+
     /// TUI-307: after SIGKILL nothing can clean up, so the next start does.
     #[test]
     fn a_start_after_a_kill_ends_clean() {

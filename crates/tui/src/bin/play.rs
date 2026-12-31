@@ -212,7 +212,8 @@ fn write_picture(screen: &Screen, arguments: &Arguments) -> Result<(), String> {
 fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode, String> {
     let inbox = Inbox::new();
     let (feed, speed) = (inbox.clone(), arguments.speed);
-    thread::spawn(move || {
+    // Without a thread nothing is played, and the screen says itself what is wrong.
+    let _ = thread::Builder::new().spawn(move || {
         let offset = now().saturating_sub(events.last().map_or(0, |event| event.at));
         let mut before = events.first().map_or(0, |event| event.at);
         for mut event in events {
