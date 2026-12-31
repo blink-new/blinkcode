@@ -349,7 +349,24 @@ fn a_question_is_answered_only_after_a_quiet_moment() {
     assert_eq!(played.commands(1).len(), 1, "the second question took no early key");
 }
 
-/// A terminal that says that the window is in front whenever it is asked for focus reports.
+/// TUI-351, TUI-259
+#[test]
+fn a_question_takes_enter_and_a_number() {
+    let played = play("permission", &[], light().telling_focus());
+    let terminal = &played.terminal;
+    terminal.wait_for("Run this outside the sandbox?").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(1)[0]["request_id"], "p1");
+    terminal.wait_for("npm ci").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.type_text("1").unwrap();
+    assert_ne!(played.commands(2)[1]["request_id"], "p1");
+}
+
+/// A terminal that says that the window is in front whenever it is asked for focus reports. What was
+/// written is counted here, and on Windows the console in between writes codes of its own.
+#[cfg(unix)]
 mod told_of_focus {
     use std::{cell::Cell, time::Instant};
 
@@ -381,21 +398,6 @@ mod told_of_focus {
         played.terminal.wait_for("Ask for anything").unwrap();
         let written = once_quiet(&played.terminal, Duration::from_secs(2));
         assert_eq!(written.matches(FOCUS_REPORTS).count(), 1, "asked for once, at the start");
-    }
-
-    /// TUI-351, TUI-259
-    #[test]
-    fn a_question_takes_enter_and_a_number() {
-        let played = play("permission", &[], light().telling_focus());
-        let terminal = &played.terminal;
-        terminal.wait_for("Run this outside the sandbox?").unwrap();
-        terminal.wait_for("enter").unwrap();
-        terminal.press(Key::Enter).unwrap();
-        assert_eq!(played.commands(1)[0]["request_id"], "p1");
-        terminal.wait_for("npm ci").unwrap();
-        terminal.wait_for("enter").unwrap();
-        terminal.type_text("1").unwrap();
-        assert_ne!(played.commands(2)[1]["request_id"], "p1");
     }
 
     /// TUI-351, TUI-207
