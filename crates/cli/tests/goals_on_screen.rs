@@ -99,8 +99,9 @@ async fn a_goal_whose_program_was_killed_rests() {
 
     let terminal = open(&stage, &[&MODE[..], &["--continue"]].concat(), &[]);
     wait_for_words(&terminal, "The goal rests: the program was closed. /goal go on continues it");
-    let row = goal_row(&terminal.screen()).unwrap();
-    assert!(row.contains("rests /goal go on"), "{row}");
+    // The row under the prompt can come a frame later.
+    let rests = |screen: &str| goal_row(screen).is_some_and(|row| row.contains("rests /goal go on"));
+    terminal.wait_until("the row of a goal that rests", rests).unwrap();
     // As it is called elsewhere. It stops the goal, and never becomes one.
     type_command(&terminal, "/goal Clear");
     wait_for_words(&terminal, "The goal rests: you stopped it.");
