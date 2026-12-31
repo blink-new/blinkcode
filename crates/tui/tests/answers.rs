@@ -200,3 +200,40 @@ fn a_number_in_a_paste_answers_nothing() {
     in_one_piece(&mut person, "2abc");
     assert!(person.screen().contains("2abc"), "{}", person.screen());
 }
+
+fn wants_to_write(person: &mut Person, path: &str) {
+    let arguments = json!({"file_path": path, "old_string": "a = 1", "new_string": "a = 2"}).to_string();
+    person.sees(
+        None,
+        json!({"type": "permission_requested", "request_id": "r1", "reason": "it is outside the project",
+            "call": {"id": "c1", "name": "Edit", "arguments": arguments},
+            "access": {"kind": "write", "paths": [path]}}),
+    );
+}
+
+/// The words of a screen without the breaks between its rows.
+fn joined(screen: &str) -> String {
+    screen.lines().map(|line| line.trim().trim_start_matches('?').trim()).collect()
+}
+
+/// S5: two files of one name in two folders are two questions, also where the path has no room in the title.
+#[test]
+fn a_question_about_a_file_has_all_of_its_path() {
+    let deep = |last: &str| format!("/srv/{}{last}/settings/production/.env", "a-long-name/".repeat(9));
+    for width in [40, 60, 90, 140] {
+        let screens = ["shop", "bank"].map(|last| {
+            let mut person = Person::new();
+            person.size = (width, 40);
+            wants_to_write(&mut person, &deep(last));
+            let screen = has_read(&mut person);
+            assert!(joined(&screen).contains(&deep(last)), "{width}\n{screen}");
+            screen
+        });
+        assert_ne!(screens[0], screens[1], "{width}");
+    }
+    // Letters that nobody sees are named, and a short path stands in the title alone.
+    let mut person = Person::new();
+    wants_to_write(&mut person, "/etc/ho\u{202e}sts");
+    let screen = has_read(&mut person);
+    assert_eq!(screen.matches("/etc/ho<U+202E>sts").count(), 1, "{screen}");
+}

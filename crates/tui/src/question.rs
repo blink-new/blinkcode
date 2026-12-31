@@ -490,7 +490,7 @@ impl Questions {
         });
         let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(&self.root, width, self.len() - 1)];
-        question.places(width, &mut head);
+        question.places(&self.root, width, &mut head);
         let mut facts = Vec::new();
         question.facts(self.folder.as_deref(), width, &mut facts);
         let mut choices: Vec<_> =
@@ -716,10 +716,17 @@ impl Permission {
         (named, places.iter().map(PathBuf::as_path).filter(is_news).collect())
     }
 
-    /// Where the files really are, when a link leads there. In full, because this is what a yes is for.
-    pub fn places(&self, width: usize, out: &mut Vec<Line>) {
+    /// Which file it is about, when the title has no room for its whole path, and where it really is, when a link
+    /// leads there. In full, because this is what a yes is for.
+    pub fn places(&self, root: &str, width: usize, out: &mut Vec<Line>) {
         let (Access::Read { paths } | Access::Write { paths }) = &self.access else { return };
         let (named, places) = self.named(paths);
+        if let [only] = named {
+            let name = name_of(only, root);
+            if !self.title(root, width, 0).text.contains(&name) {
+                wrap(&Line::new(&name, TEXT), width, &Line::default(), &Line::default(), out);
+            }
+        }
         let start = if named.len() == 1 { "It leads to" } else { "One leads to" };
         for place in places {
             let line = Line::new(&format!("{start} {}", text::exact(&place.to_string_lossy())), WARN);
@@ -791,10 +798,19 @@ impl Permission {
                     self.named(paths).0.iter().map(|path| path.display().to_string()).collect();
                 quoted(&paths.join("\n"), None, out);
             }
-            Access::Write { .. } => match self.change() {
-                Some(diff) => diff.rows(width, usize::MAX, out),
-                None => quoted(&self.arguments(), Language::named("json"), out),
-            },
+            Access::Write { paths } => {
+                // The title says how many there are, and here is which.
+                let named = self.named(paths).0;
+                if named.len() > 1 {
+                    let paths: Vec<_> = named.iter().map(|path| path.display().to_string()).collect();
+                    quoted(&paths.join("\n"), None, out);
+                    out.push(Line::default());
+                }
+                match self.change() {
+                    Some(diff) => diff.rows(width, usize::MAX, out),
+                    None => quoted(&self.arguments(), Language::named("json"), out),
+                }
+            }
             Access::Mcp { .. } | Access::None => {
                 quoted(&self.arguments(), Language::named("json"), out);
             }
@@ -880,6 +896,12 @@ fn is_the_same_on_a_mac(name: &Path, place: &Path) -> bool {
 const LEAST_BESIDE: usize = 28;
 const LEAST_NAME: usize = 16;
 
+/// A file in the project by its place there, and any other one by its whole path.
+fn name_of(path: &Path, root: &str) -> String {
+    let inside = path.strip_prefix(root).ok().filter(|rest| !root.is_empty() && rest.file_name().is_some());
+    text::exact(&inside.unwrap_or(path).to_string_lossy()).into_owned()
+}
+
 /// With its folder, because many files have the same name. The path of one outside the project is there in full or
 /// not at all: all of it stands under the title.
 fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
@@ -887,7 +909,7 @@ fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
         [only] => {
             let inside =
                 only.strip_prefix(root).ok().filter(|rest| !root.is_empty() && rest.file_name().is_some());
-            let name = text::exact(&inside.unwrap_or(only).to_string_lossy()).into_owned();
+            let name = name_of(only, root);
             let room = width.saturating_sub(LEAST_BESIDE).max(LEAST_NAME);
             let is_shown = inside.is_some() || text::width(&name) <= room;
             let last = only.file_name().filter(|_| !is_shown).map(|name| name.to_string_lossy());
