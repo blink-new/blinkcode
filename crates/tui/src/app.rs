@@ -130,6 +130,8 @@ pub struct Look {
     /// What each answer and the session cost stands on the screen all the time.
     pub cost: bool,
     pub view: View,
+    /// The steps of the work stand above the prompt. No setting says that, only the person while they work.
+    pub steps: bool,
 }
 
 /// The pull request of the branch, with its checks.
@@ -1311,6 +1313,12 @@ impl App {
         self.held = held;
     }
 
+    /// How the screen is now, with all that was chosen on it. The next session is on the same one.
+    pub(crate) fn look(&self) -> Look {
+        let theme = self.themes.iter().find(|(file, _)| file.name == self.look.theme);
+        Look { theme_file: theme.map(|(file, _)| file.clone()), steps: self.shows_steps, ..self.look.clone() }
+    }
+
     pub fn set_look(&mut self, look: Look) {
         if let Some(file) = &look.theme_file {
             self.add_theme(file);
@@ -1319,6 +1327,7 @@ impl App {
             self.say(&why);
         }
         self.options.still |= look.still;
+        self.shows_steps |= look.steps;
         self.agents.has_cost = look.cost;
         self.look = look;
         self.transcript.set_view(self.look.view);

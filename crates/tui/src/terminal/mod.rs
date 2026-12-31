@@ -46,8 +46,8 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
-    input::Input, own, shortcuts, small, theme::Wish, words::Words,
+    Abilities, App, Depth, Ground, Look, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts,
+    history, input::Input, own, shortcuts, small, theme::Wish, words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -133,7 +133,12 @@ pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
     /// The person wants to go on with that session, or to begin a new one. What they wrote since comes along.
-    Switched { session: Option<String>, draft: Words },
+    Switched {
+        session: Option<String>,
+        draft: Words,
+        /// The next one is on the same screen.
+        look: Look,
+    },
     /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
     /// the last prompt still waits for its answer.
     Elsewhere { draft: Words, goes_on: bool },
@@ -403,7 +408,7 @@ impl Window<'_> {
                     Effect::Quit => return Ok(Ended::Left),
                     Effect::Switch(session) => {
                         let (draft, _) = app.left_behind();
-                        return Ok(Ended::Switched { session, draft });
+                        return Ok(Ended::Switched { session, draft, look: app.look() });
                     }
                     Effect::Session(wish) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
