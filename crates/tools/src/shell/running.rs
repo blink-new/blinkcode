@@ -19,7 +19,7 @@ use tokio::{
     sync::{mpsc, watch},
     time::{Instant, MissedTickBehavior},
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{
     beside::{Beside, Place},
@@ -145,7 +145,7 @@ pub struct Start {
 const FRESH: usize = 256 * 1024;
 
 impl Running {
-    pub fn start(command: Box<dyn RunningCommand>, start: Start, stop: CancellationToken) -> Arc<Self> {
+    pub fn start(command: Box<dyn RunningCommand>, start: Start, shells: &Shells) -> Arc<Self> {
         let (input, input_of) = mpsc::channel(16);
         let running = Arc::new(Self {
             id: start.id,
@@ -159,7 +159,7 @@ impl Running {
             heard: watch::Sender::new(0),
             output: Mutex::new(start.output),
             facts: Mutex::default(),
-            stop,
+            stop: shells.stop.child_token(),
             leave: CancellationToken::new(),
             input,
         });
@@ -180,7 +180,7 @@ impl Running {
             keep_running: start.keep_running,
             place: Some(start.place),
         };
-        tokio::spawn(driver.drive(input_of));
+        shells.drivers.spawn(driver.drive(input_of));
         running
     }
 
@@ -740,6 +740,8 @@ pub struct Shells {
     all: Mutex<HashMap<String, Arc<Running>>>,
     next: OnceLock<AtomicU64>,
     stop: CancellationToken,
+    /// Whoever drives a command, until that has ended.
+    drivers: TaskTracker,
     pub keep_running: bool,
     pub beside: Beside,
 }
@@ -753,18 +755,21 @@ impl Drop for Shells {
 }
 
 impl Shells {
-    pub fn new(keep_running: bool) -> Self {
-        Self {
+    /// The commands that `background` speaks for from now on.
+    pub fn new(keep_running: bool, background: &Background) -> Arc<Self> {
+        let (stop, drivers) = (background.0.stop.clone(), background.0.drivers.clone());
+        let shells = Self {
             all: Mutex::default(),
             next: OnceLock::new(),
-            stop: CancellationToken::new(),
+            stop,
+            drivers,
             keep_running,
             beside: Beside::default(),
-        }
-    }
-
-    pub fn token(&self) -> CancellationToken {
-        self.stop.child_token()
+        };
+        let shells = Arc::new(shells);
+        // One session has one set of tools.
+        background.0.shells.set((Arc::downgrade(&shells), keep_running)).ok();
+        shells
     }
 
     /// Numbers go on where an earlier run of this session stopped: its outputs are still there.
@@ -826,19 +831,34 @@ impl Shells {
 
 /// The commands of a session, for whoever ends it.
 #[derive(Clone, Default)]
-pub struct Background(Arc<OnceLock<Weak<Shells>>>);
+pub struct Background(Arc<Commands>);
+
+#[derive(Default)]
+struct Commands {
+    /// And whether they are to go on without us.
+    shells: OnceLock<(Weak<Shells>, bool)>,
+    stop: CancellationToken,
+    drivers: TaskTracker,
+}
 
 impl Background {
-    pub(crate) fn is_of(&self, shells: &Arc<Shells>) {
-        // One session has one set of tools.
-        self.0.set(Arc::downgrade(shells)).ok();
+    /// The program ends now. Whatever [`leave`](Self::leave) didn't let go of is gone when this returns: once we
+    /// have ended ourselves, nobody would end it any more.
+    pub async fn over(&self) {
+        if self.0.shells.get().is_none_or(|(_, keep_running)| *keep_running) {
+            return;
+        }
+        self.0.stop.cancel();
+        self.0.drivers.close();
+        // Stuck in the system. It can't be ended, but we can go.
+        tokio::time::timeout(GRACE * 3, self.0.drivers.wait()).await.ok();
     }
 
     /// Lets go of what a shell would leave running: whatever a finished command left behind. With `wanted`
     /// also of what the model sent to the background. Everything else ends with the session. `files_go` says
     /// that the files with the outputs do so too: nothing is written on into one that nobody can open.
     pub async fn leave(&self, wanted: bool, files_go: bool) -> Vec<LeftRunning> {
-        match self.0.get().and_then(Weak::upgrade) {
+        match self.0.shells.get().and_then(|(shells, _)| shells.upgrade()) {
             Some(shells) => shells.leave(wanted, files_go).await,
             None => Vec::new(),
         }

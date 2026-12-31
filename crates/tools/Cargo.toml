@@ -30,7 +30,7 @@ serde.workspace = true
 serde_json.workspace = true
 similar = "3.3"
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
