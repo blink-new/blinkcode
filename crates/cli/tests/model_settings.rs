@@ -256,6 +256,10 @@ async fn one_order_decides_the_effort_and_a_limit_holds() {
     // There medium stands for high, which is more than the limit.
     let deepseek = "deepseek/deepseek-v4.1-flash-1214";
     assert_eq!(run(&[2], Some("medium"), deepseek).await.as_deref(), Some("low"));
+    // Its profile has a default, which a limit doesn't raise. Everybody's own choice counts before it.
+    assert_eq!(run(&[], None, deepseek).await.as_deref(), Some("low"));
+    assert_eq!(run(&[], Some("max"), deepseek).await.as_deref(), Some("low"));
+    assert_eq!(run(&[4], None, deepseek).await.as_deref(), Some("max"));
 }
 
 /// F-0379: the request has the provider's name for it, and everything a person sees has ours.
@@ -296,21 +300,6 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
     terminal.wait_for("Hi there.").unwrap();
     let screen = terminal.screen();
     assert!(screen.contains("ours") && !screen.contains("fp8"), "{screen}");
-    assert_eq!(leave(terminal), 0);
-}
-
-/// Until a session can change its provider, somebody who tries is told how to, and the first one is
-/// not asked for a model of the second.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_model_of_another_provider_needs_another_session() {
-    let stage = Stage::new([Reply::text("Hi there.")]).await;
-    let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
-    say(&terminal, "/model openai:gpt-6-luna");
-    terminal.wait_for("This session is with blink. For openai, start another one").unwrap();
-    say(&terminal, "go");
-    terminal.wait_for("Hi there.").unwrap();
-    assert_eq!(asked(&stage)[0].body["model"], MODEL);
     assert_eq!(leave(terminal), 0);
 }
 
@@ -478,4 +467,76 @@ async fn each_family_gets_what_the_table_says() {
         assert_eq!(limit, named, "{family}: the longest answer");
         assert!(words == "none" || body.to_string().contains(words), "{family}: {words}");
     }
+}
+
+/// F-0378: with `zeroRetention` every request asks for providers behind the gateway that keep nothing,
+/// whatever fields somebody adds, and nobody says more than that. A model that has none, and a provider nobody can ask, are refused before anything
+/// is sent.
+#[tokio::test]
+async fn only_providers_that_keep_nothing() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    let row = |id: &str, kept: &str| json!({"id": id, "context_window": 200_000, "zdr": kept, "supported_parameters": ["tools"]});
+    let listed = json!({"data": [row(MODEL, "some"), row(OTHER, "none")]});
+    stage.model.route("/api/v1/ai/models", Reply::json(listed));
+    let far = FakeModel::start([Reply::text("Kept by nobody.")]).await.unwrap();
+    let small = json!({"data": [{"id": "small", "context_length": 64_000}]});
+    // A proxy gets the whole address.
+    for place in ["http://lab.example/v1/models", "/v1/models"] {
+        far.route(place, Reply::json(small.clone()));
+    }
+    let provider = |more: Value| {
+        let mut provider = json!({"baseUrl": "http://lab.example/v1", "protocol": "chat"});
+        provider.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        provider
+    };
+    settings(
+        &stage,
+        &json!({
+            "zeroRetention": true,
+            "models": {MODEL: {"extraFields": {"provider": {"order": ["here"], "zdr": false}}}},
+            "providers": {
+                "blink": {"models": {"nickname": {"id": OTHER}}},
+                "here": {
+                    "baseUrl": format!("{}/v1", far.url()), "models": {"handed-on": {"id": "big:cloud"}},
+                },
+                "lab": provider(json!({})),
+                "wished": provider(json!({"compatibility": {"zeroRetention": true}})), "ours": provider(json!({"keepsNothing": true}))},
+        }),
+    );
+    // The list is what says who keeps nothing.
+    let listed = stage.run(&["models"]).await;
+    assert!(listed.stdout.contains(MODEL) && !listed.stdout.contains(OTHER), "{}", listed.stdout);
+    let told = "asks the providers behind the gateway to keep nothing; the gateway itself isn't covered";
+    assert!(listed.stderr.contains(told), "{}", listed.stderr);
+
+    // An address elsewhere is reached through a proxy, which this server plays.
+    let run = async |model: &str| {
+        let mut command = stage.command(&["-p", "go", "--model", model]);
+        command.env("HTTP_PROXY", far.url());
+        stage.end(command, None).await
+    };
+    let ended = run(MODEL).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(asked(&stage)[0].body["provider"], json!({"order": ["here"], "zdr": true}));
+
+    let ended = run(OTHER).await;
+    assert_ne!(ended.code, Some(0));
+    let why = format!("No provider of {OTHER} keeps nothing, and `zeroRetention` is on.");
+    assert!(ended.stderr.contains(&why), "{}", ended.stderr);
+    let ended = run("wished:small").await;
+    assert!(ended.stderr.contains("wished doesn't promise to keep nothing"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("`zeroRetention` can't be set here"), "{}", ended.stderr);
+    let ended = run("lab:small").await;
+    assert!(ended.stderr.contains("lab doesn't promise to keep nothing"), "{}", ended.stderr);
+    // A name of the person's own hides neither a model without such a provider nor one that the server
+    // on this computer hands on to another.
+    let ended = run("nickname").await;
+    assert!(ended.stderr.contains("No provider of nickname keeps nothing"), "{}", ended.stderr);
+    let ended = run("here:handed-on").await;
+    assert!(ended.stderr.contains("here doesn't promise to keep nothing"), "{}", ended.stderr);
+    let answers = far.requests().iter().filter(|request| request.method == "POST").count();
+    assert_eq!((asked(&stage).len(), answers), (1, 0), "nothing was sent, a list was at most read");
+
+    let ended = run("ours:small").await;
+    assert_eq!(ended.stdout.trim(), "Kept by nobody.", "{}", ended.stderr);
 }

@@ -80,6 +80,26 @@ fn only_company_rules_allow() {
     assert_eq!(rules, [(Behavior::Deny, "B".into()), (Behavior::Allow, "C".into())]);
 }
 
+/// F-0407: with only the company's rules, a person can't add to what the judge of `auto` trusts or
+/// lets run. What it must stop, everybody can add to.
+#[test]
+fn only_the_company_loosens_the_judge() {
+    let world = World::new();
+    let company = r#"{"policy": {"companyRulesOnly": RULES}, "autoMode": {"allow": ["C"], "trusted": ["C"], "stop": ["C"]}}"#;
+    world.user(r#"{"autoMode": {"allow": ["A"], "trusted": ["A"], "stop": ["A"]}}"#);
+    for (rules, loosened) in [("true", 1), ("false", 2)] {
+        world.company(&company.replace("RULES", rules));
+        let config = world.load();
+        let mode = &config.settings().auto_mode;
+        assert_eq!(
+            (mode.allow.len(), mode.trusted.len(), mode.stop.len()),
+            (loosened, loosened, 2),
+            "{rules}"
+        );
+        assert!(mode.allow.contains(&"C".to_owned()) && mode.trusted.contains(&"C".to_owned()));
+    }
+}
+
 /// CC-931, CC-934, CC-946: files in `managed.d` and policies the caller brings add up.
 #[test]
 fn all_policies_count_together() {

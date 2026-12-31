@@ -376,8 +376,8 @@ async fn words_survive_a_restart_and_another_summary() {
     let EventBody::Compacted { start: Some(start), .. } = done.body else { panic!() };
 
     let mut again = small([say("two"), say("three")]).summarises([say("Second.")]);
-    let messages = vec![blinkcode_protocol::Message::user(start)];
-    again.resume = Some(Resume { messages, turn: 1, ..Resume::default() });
+    let (messages, words) = (vec![Message::user(start)], vec!["Never push to main.".into()]);
+    again.resume = Some(Resume { messages, words, turn: 1, ..Resume::default() });
     let session = again.start();
     session.send(prompt_of("Now fix it.")).await;
     until_turn_ends(&session).await;

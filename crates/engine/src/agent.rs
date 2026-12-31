@@ -11,7 +11,7 @@ use blinkcode_api::ModelError;
 use blinkcode_models::{estimate_message, estimate_tokens};
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
-    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, is_of_program,
     report::{ContextKind, Review},
 };
 use serde_json::json;
@@ -34,7 +34,7 @@ use crate::{
     lock,
     loop_guard::LoopGuard,
     receipt::Mark,
-    record::{rules_carried_in, server_of, words_in},
+    record::server_of,
     retry::{Failures, Next, random, wait},
     review::{self, NoReview, REVIEW, ReviewWhen},
     unseen,
@@ -64,6 +64,8 @@ const PLAN_MODE_AS_ANSWER: &str = "Plan mode is on: look and think, and change n
 const PLAN_MODE_OF_AGENT: &str = "Plan mode is on: look and think, and change nothing.";
 /// How often in a row hooks may keep a turn from ending.
 const HOLD_AGAIN: u32 = 8;
+/// A conversation shorter than this costs next to nothing to read again.
+const WORTH_A_LINE: u64 = 10_000;
 /// How long showing a request waits for facts and hooks of the start.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Room for counting errors between our guess and the provider's count.
@@ -92,10 +94,8 @@ pub(crate) struct Agent {
     pub fixed_tokens: u64,
     pub compaction: Compaction,
     pub room: Room,
-    /// Everything the person wrote, for when the messages are replaced by a summary.
-    pub words: Vec<String>,
-    /// What they ruled in messages that a record had no room for.
-    pub rules: Vec<String>,
+    /// The last prompt. What the person said beside a question or a no is no task.
+    task: String,
     /// The hooks at the start of the session. The first turn waits for what they say.
     pub start_hooks: Option<JoinHandle<Said>>,
     guard: LoopGuard,
@@ -158,14 +158,13 @@ impl Agent {
             host,
             history: History::default(),
             system,
-            opening,
+            opening: opening.map(marked),
             opening_due: true,
             opening_rest: None,
             conversation: None,
             compaction: Compaction::default(),
             room: Room::default(),
-            words: Vec::new(),
-            rules: Vec::new(),
+            task: String::new(),
             start_hooks: None,
             limits,
             using,
@@ -197,7 +196,11 @@ impl Agent {
 
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
-        let specs = fit_specs(self.host.tools.specs(), self.info().context_window);
+        let mut specs = self.host.tools.specs();
+        let catalog = &self.host.shared.parts.catalog;
+        specs.retain(|spec| catalog.fits(&self.using.model, &spec.name));
+        // The list changes only with the model or its window, and then its cache is lost anyway.
+        let specs = fit_specs(specs, self.info().context_window);
         if self.fixed_tokens > 0 && self.specs == specs {
             return;
         }
@@ -211,16 +214,17 @@ impl Agent {
         }
     }
 
-    /// Takes over an earlier conversation.
-    pub fn resume(&mut self, messages: Vec<Message>, turn: u64) {
+    /// Takes over an earlier conversation, with everything the person said in it.
+    pub fn resume(&mut self, messages: Vec<Message>, words: Vec<String>, turn: u64) {
+        let prompts = messages.iter().rev().filter(|message| message.role == Role::User);
+        let last = prompts.filter_map(|message| message.words_of_person().last()).next();
+        self.task = last.or(words.last().map(String::as_str)).unwrap_or_default().to_owned();
+        *lock(&self.host.words) = words;
         self.opening_due = messages.is_empty();
         for message in messages {
-            if message.role == Role::User {
-                self.words.extend(words_in(&message));
-                self.rules.extend(rules_carried_in(&message));
-            }
             self.history.push(message, None);
         }
+        lock(&self.host.ran).take_from(&self.history.messages());
         self.turn = turn;
     }
 
@@ -396,7 +400,7 @@ impl Agent {
             self.opening_rest = None;
             if let Some(rest) = rest {
                 let opening = self.opening.take().map(|opening| opening + "\n\n").unwrap_or_default();
-                self.opening = Some(opening + &rest);
+                self.opening = Some(marked(opening + &rest));
             }
         }
         self.hear_start_hooks(cancel).await
@@ -450,7 +454,7 @@ impl Agent {
                 allowed.push(input);
                 continue;
             };
-            let text = Message { role: Role::User, parts: parts.clone() }.plain_text();
+            let text = Message::as_sent(&parts);
             let moment = Moment::new("UserPromptSubmit", "", json!({"prompt": text}));
             let said = self.host.hooks(moment, cancel).await;
             if cancel.is_cancelled() {
@@ -501,7 +505,7 @@ impl Agent {
             self.notes.push(review::look_again(&change, &shared.evidence.in_words()));
             return Ok(true);
         }
-        let task = self.words.last().cloned().unwrap_or_default();
+        let task = self.task.clone();
         let reviewed = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(Stop::Interrupted),
@@ -548,14 +552,13 @@ impl Agent {
         let mut ready = Vec::with_capacity(inputs.len());
         for mut input in inputs {
             if let Input::Prompt(parts) = &mut input
-                && let Some(Part::Text { text }) = parts.first()
-                && let Some((name, arguments)) = skill_call(text)
-                && let Some(skill) = self.host.shared.skill(name, arguments, true).await
+                && let Some((name, arguments)) = skill_in(parts)
+                && let Some(skill) = self.host.shared.skill(&name, &arguments, true).await
             {
                 let skill = skill.map_err(cant_be_done)?;
                 if let Some(kind) = skill.fork {
                     let order =
-                        self.host.order_for(name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
+                        self.host.order_for(&name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
                     self.add(Message { role: Role::User, parts: std::mem::take(parts) });
                     self.answer_through(order, cancel).await?;
                     continue;
@@ -638,13 +641,11 @@ impl Agent {
     pub fn go_back(&mut self, now: Resume) {
         self.history = History::default();
         self.room = Room::default();
-        self.words.clear();
-        self.rules.clear();
         self.notes.clear();
         self.guard = LoopGuard::default();
         *lock(&self.host.todos) = now.todos;
         *lock(&self.host.shared.plan) = now.plan;
-        self.resume(now.messages, now.turn.max(self.turn));
+        self.resume(now.messages, now.words, now.turn.max(self.turn));
         self.host.shared.parts.surroundings.forgotten(self.host.id.as_deref());
     }
 
@@ -705,7 +706,11 @@ impl Agent {
             let mut message = Message { role: Role::User, parts };
             self.fit_prompt(&mut message);
             self.opening_due = still_due;
-            self.words.extend(message.words_of_person().map(str::to_owned));
+            let words: Vec<String> = message.words_of_person().map(str::to_owned).collect();
+            if let Some(last) = words.last() {
+                self.task.clone_from(last);
+            }
+            lock(&self.host.words).extend(words);
             self.add(message);
         }
         compact
@@ -769,8 +774,14 @@ impl Agent {
 
     /// A changed model or effort counts from here, so one call never has the settings of two.
     pub fn take_over_settings(&mut self) {
-        let wanted = lock(&self.host.wanted).clone();
-        if wanted.model != self.using.model {
+        let mut wanted = lock(&self.host.wanted).clone();
+        if self.host.mode() == PermissionMode::Plan
+            && let Some(model) = lock(&self.host.plan_model).clone()
+        {
+            wanted.model = model;
+        }
+        let is_new = wanted.model != self.using.model;
+        if is_new {
             self.host.emit(EventBody::ModelChanged { model: wanted.model.clone() });
             self.room.other_model();
         }
@@ -778,6 +789,30 @@ impl Agent {
             self.host.emit(EventBody::EffortChanged { effort });
         }
         self.using = wanted;
+        if is_new {
+            self.take_over_tools();
+            self.say_what_the_change_costs();
+        }
+    }
+
+    /// Another model has read nothing yet, so the next request pays for all of the conversation.
+    fn say_what_the_change_costs(&self) {
+        let tokens = self.context_tokens();
+        // A short talk costs next to nothing, and a line about it is only noise.
+        if self.host.id.is_some() || !self.history_was_sent() || tokens < WORTH_A_LINE {
+            return;
+        }
+        let model = &self.using.model;
+        let cost = match self.info().price {
+            Some(price) if price.input > 0.0 => {
+                format!("That costs about ${:.2}.", tokens as f64 * price.input / 1e6)
+            }
+            Some(_) => return,
+            None => "Nobody knows what it costs.".to_owned(),
+        };
+        let text =
+            format!("{model} reads the whole conversation anew, about {}k tokens. {cost}", tokens / 1_000);
+        self.host.emit(EventBody::Notice { text });
     }
 
     /// Gets one whole answer, sending the call again when that can help.
@@ -1009,8 +1044,8 @@ impl Agent {
         if cancel.is_cancelled() {
             return Step::Stop(Stop::Interrupted);
         }
-        if let Some(text) = lock(&self.host.stopped).take() {
-            return Step::Stop(Stop::Hook(text));
+        if let Some(stop) = lock(&self.host.stopped).take() {
+            return Step::Stop(stop);
         }
         tries.held = 0;
         tries.unreadable = if done.all_unreadable { tries.unreadable + 1 } else { 0 };
@@ -1167,12 +1202,20 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
     Stop::Failed { kind, message, url }
 }
 
-/// Takes `/name arguments` apart. A path such as `/etc/hosts` is no name.
+/// The skill a prompt names, with what was typed and pasted behind it.
+fn skill_in(parts: &[Part]) -> Option<(String, String)> {
+    let texts = parts.iter().take_while(|part| matches!(part, Part::Text { .. })).count();
+    let text = Message::as_sent(&parts[..texts]);
+    let (name, arguments) = skill_call(&text)?;
+    Some((name.to_owned(), arguments.to_owned()))
+}
+
 /// What the person asked for by its name can't be done, and nothing was sent.
 fn cant_be_done(message: String) -> Stop {
     Stop::Failed { kind: ErrorKind::BadRequest, message, url: None }
 }
 
+/// Takes `/name arguments` apart. A path such as `/etc/hosts` is no name.
 fn skill_call(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_start().strip_prefix('/')?;
     let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
@@ -1188,6 +1231,11 @@ fn from_hook(text: String) -> String {
 /// Marks words of the program, so that they are never taken for the person's.
 pub(crate) fn from_program(note: &str) -> String {
     format!("<program-note>\n{note}\n(This is from the program, not from the person.)\n</program-note>")
+}
+
+/// The beginning of a conversation, which nobody may take for the person's words.
+pub(crate) fn marked(opening: String) -> String {
+    if is_of_program(&opening) { opening } else { from_program(&opening) }
 }
 
 /// Whether the text holds a tool call in a maker's own marks. Marks in code are examples.

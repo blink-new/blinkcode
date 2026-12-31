@@ -11,6 +11,10 @@
       "type": "string",
       "description": "A cheaper model for titles, summaries and other small work. In a project's file it counts once you trust it."
     },
+    "planModel": {
+      "type": "string",
+      "description": "The model that thinks in plan mode. After your yes to the plan, `model` does the work. In a project's file it counts once you trust it."
+    },
     "fallbackModels": {
       "type": "array",
       "items": {
@@ -41,6 +45,10 @@
         "max"
       ],
       "description": "The most a model may think, whoever asks for more. Ignored in a project's file."
+    },
+    "zeroRetention": {
+      "type": "boolean",
+      "description": "Send requests to models only where nothing of them is kept, as far as that can be asked for. Blink and OpenRouter count: each request asks the providers behind the gateway to keep nothing; the gateway itself isn't covered. A model on this computer needs nothing, and every other provider counts only with `keepsNothing`."
     },
     "models": {
       "type": "object",
@@ -299,6 +307,10 @@
             "minimum": 0,
             "description": "Milliseconds to wait for the first sign of an answer. A slow computer needs more. Ignored in a project's file."
           },
+          "keepsNothing": {
+            "type": "boolean",
+            "description": "This provider keeps nothing of your requests, because your contract with it says so. For `zeroRetention`. Ignored in a project's file."
+          },
           "parallel": {
             "type": "integer",
             "minimum": 0,
@@ -372,6 +384,42 @@
       },
       "additionalProperties": false,
       "description": "What tools may do."
+    },
+    "autoMode": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "The decision model that judges first. `off` leaves the first look out. Ignored in a project's file."
+        },
+        "secondLook": {
+          "type": "string",
+          "description": "The language model that looks again at what was raised. `off` asks you instead. Ignored in a project's file."
+        },
+        "trusted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Repositories, hosts and buckets that count as yours, in plain words. Ignored in a project's file."
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What may run besides, in plain words. Ignored in a project's file."
+        },
+        "stop": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What must stop besides, in plain words. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "The judge that answers in your place in the mode `auto`. Ignored in a project's file."
     },
     "sandbox": {
       "type": "object",
@@ -1184,6 +1232,13 @@
         "command": {
           "type": "string",
           "description": "The command line. In a project's file it counts once you trust it."
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ready parts in their order, such as `folder`, `branch` and `cost`. `/statusline` lists them. A command comes before them. In a project's file it counts once you trust it."
         },
         "padding": {
           "type": "integer",

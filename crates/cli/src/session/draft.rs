@@ -7,18 +7,18 @@ use blinkcode_engine::{
     Compaction, Limits, Parts, PermissionCheck, Permissions, RetryPolicy, ReviewOptions, ReviewWhen,
     SessionOptions, Verdict,
 };
-use blinkcode_models::Client;
-use blinkcode_protocol::{Effort, Masker, RuleScope};
+use blinkcode_models::Providers;
+use blinkcode_protocol::{Effort, RuleScope};
 use blinkcode_store::{ChangeLimits, SessionWriter};
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
 use super::{
-    Failure, Ground, around, cash_desk, extensions, facts, failed,
+    Failure, Ground, Switch, around, cash_desk, extensions, facts, failed,
     files::ProjectFiles,
-    own_models,
+    judge,
     parts::{Log, Models},
-    prompt, rules, servers, stand_ins, start, swarm, tools,
+    plan_model, prompt, rules, servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
 
@@ -40,11 +40,12 @@ pub struct Draft {
 /// What a screen can look at and change while the session runs.
 pub struct Handles {
     /// For what depends on the model of the moment, such as the effort it really works at.
-    pub client: Client,
+    pub providers: Providers,
+    /// Every command goes through it on its way to the session.
+    pub switch: Switch,
     /// What somebody chose for this session, if anybody did.
     pub effort: Option<Effort>,
     /// The MCP servers. `None` when there are none.
-    #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub servers: Option<crate::servers::Servers>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
@@ -58,12 +59,14 @@ pub struct Handles {
 /// its own with a function `add`, and one line here.
 pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     stand_ins::add(ground, draft).await;
+    plan_model::add(ground, draft).await;
     cash_desk::add(ground, draft);
     servers::add(ground, draft);
     rules::add(ground, draft)?;
     tools::add(ground, draft);
     facts::add(ground, draft);
     extensions::add(ground, draft)?;
+    judge::add(ground, draft);
     swarm::add(ground, draft);
     prompt::add(ground, draft)?;
     around::add(ground, draft);
@@ -75,19 +78,17 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
 impl Draft {
     pub fn new(ground: &Ground<'_>) -> Result<Self, Failure> {
         let (settings, provider, saved) = (ground.config.settings(), &ground.provider, &ground.saved);
-        let client = provider.client.clone();
+        let providers = Providers::new(provider.name.clone(), provider.client.clone());
         let journal = saved
             .store
             .journal(&saved.writer, ground.roots.clone(), ChangeLimits::default())
             .map_err(failed)?;
         let parts = Parts::new(
-            Arc::new(client.clone()),
+            Arc::new(providers.clone()),
             Arc::new(Models {
-                client: client.clone(),
-                settings: own_models::settings(&ground.config, &provider.name),
+                providers: providers.clone(),
                 has_own_share: settings.compaction.at_percent.is_some(),
-                config: Arc::new(ground.config.clone()),
-                provider: provider.name.clone(),
+                live: Arc::clone(&ground.live),
                 learned: std::sync::Mutex::default(),
             }),
             Arc::new(ground.trial.runner()),
@@ -117,11 +118,17 @@ impl Draft {
             instructions: settings.compaction.instructions.clone(),
         };
         options.attended = ground.attended;
-        options.masker = Masker::new(provider.key.clone());
+        options.masker = ground.notes.masker.clone();
         options.version = env!("CARGO_PKG_VERSION").into();
         options.resume = saved.resume.clone();
         options.review = review(ground);
         options.reviewer = settings.review.model.clone();
+        let switch = Switch {
+            cli: Arc::new(ground.cli.clone()),
+            live: Arc::clone(&ground.live),
+            providers: providers.clone(),
+            masker: ground.notes.masker.clone(),
+        };
         let tools = ToolOptions::new(&ground.outputs);
         let background = tools.background.clone();
         Ok(Self {
@@ -131,7 +138,8 @@ impl Draft {
             start: json!({}),
             refuses: Arc::new(|_| true),
             handles: Handles {
-                client,
+                providers,
+                switch,
                 effort,
                 servers: None,
                 held_by: None,

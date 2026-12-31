@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Access, Cost, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep,
-    Takeover, TakeoverText, ToolCall, ToolResult, Usage,
+    Access, Cost, Goal, GoalEnd, JudgeRuling, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule,
+    SwarmStep, Takeover, TakeoverText, ToolCall, ToolResult, Usage,
     model::Effort,
     report::{CarriedPart, ContextReport, UsageReport},
 };
@@ -98,6 +98,14 @@ pub enum EventBody {
         allowed: bool,
         by: String,
     },
+    /// In the mode `auto` a judge looked at a call in place of the person.
+    Judged {
+        call_id: String,
+        ruling: JudgeRuling,
+        /// Why it was stopped, or why the person is asked after all.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        reason: String,
+    },
     /// A rule refused a call, or it needed a person and nobody was there.
     PermissionDenied {
         call: ToolCall,
@@ -112,6 +120,13 @@ pub enum EventBody {
         request_id: String,
         answers: Vec<String>,
     },
+    /// What the person said beside a no or as an answer. It counts like what they sent as a prompt.
+    Heard {
+        text: String,
+    },
+    /// Everything before this comes from another agent or another computer. Nobody here knows who
+    /// wrote it.
+    BroughtIn,
     /// In plan mode: this is what the agent wants to do. Nothing happens before the answer.
     PlanProposed {
         request_id: String,
@@ -173,6 +188,9 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<Cost>,
         context_window: u64,
+        /// The model judged a call in the mode `auto`. It says nothing about how full the context is.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        judges: bool,
     },
     /// The shell of the main agent is in this folder now. The next command begins there, one of
     /// the person too.
@@ -373,6 +391,8 @@ pub enum ErrorKind {
     EmptyAnswer,
     /// The session could not be saved.
     Storage,
+    /// The judge of `auto` said no too often, and nobody is here to look.
+    Judge,
     Internal,
 }
 

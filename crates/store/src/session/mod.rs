@@ -101,6 +101,10 @@ pub enum EventKind {
     State,
     /// A step of a swarm.
     Swarm,
+    /// What the person said beside a no or as an answer.
+    Heard,
+    /// The end of what comes from another agent or another computer.
+    BroughtIn,
 }
 
 impl EventKind {
@@ -118,6 +122,8 @@ impl EventKind {
             Usage,
             State,
             Swarm,
+            Heard,
+            BroughtIn,
         ];
         all.get(usize::from(byte)).copied()
     }

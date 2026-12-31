@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::cut::{floor, named_in};
+use crate::{
+    ToolSpec,
+    cut::{floor, named_in},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +43,13 @@ pub enum Part {
     },
     ToolCall(ToolCall),
     ToolResult(ToolResult),
+    /// Tools of servers that were loaded in the middle of a conversation, beside the result of the
+    /// call that loaded them. That result describes them in words; a provider that takes tools late
+    /// gets this instead, in the way of its maker.
+    LateTools {
+        call_id: String,
+        tools: Vec<ToolSpec>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,14 +78,27 @@ pub enum ToolContent {
 
 /// How texts of the program inside a message of the person begin: facts about the place, notices,
 /// the instructions of a skill, what a prompt named with `@`, and a command the person ran.
-pub const PROGRAM_MARKS: [&str; 5] =
-    ["<environment>\n", "<program-note>\n", "<skill name=", "<attached ", OWN_COMMAND];
+pub const PROGRAM_MARKS: [&str; 6] =
+    ["<environment>\n", "<program-note>\n", "<skill name=", "<attached ", OWN_COMMAND, RECORD];
+/// The record that stands in place of the earlier part of a conversation.
+pub const RECORD: &str = "<earlier-work>\n";
 /// A command the person ran themselves, and what it printed.
 pub const OWN_COMMAND: &str = "<own-command>\n";
+
+/// Bytes of a result that isn't worth clearing. What takes its place is shorter.
+const SHORT_RESULT: usize = 400;
+const CLEARED: &str = "[Cleared to make room";
+/// Tools that change nothing, so that a call can be made again at any time.
+const ONLY_READ: [&str; 3] = ["Read", "Grep", "Glob"];
 
 /// Around a text that is in the person's message and was written by somebody else: they pasted it, or
 /// picked it from what an agent offered.
 pub const BROUGHT: (&str, &str) = ("<pasted>\n", "\n</pasted>");
+
+/// The text with that around it.
+pub fn brought(text: &str) -> String {
+    format!("{}{text}{}", BROUGHT.0, BROUGHT.1)
+}
 
 /// What came along, when this whole text is such a one. An end mark inside it ends nothing.
 pub fn as_brought(text: &str) -> Option<&str> {
@@ -88,18 +111,17 @@ pub fn is_short_paste(text: &str) -> bool {
     text.chars().count() <= 200 && !text.trim_end().contains(['\n', '\r'])
 }
 
-impl Part {
-    /// A text that somebody else wrote.
-    pub fn brought(text: &str) -> Self {
-        Self::Text { text: format!("{}{text}{}", BROUGHT.0, BROUGHT.1) }
-    }
+/// Whether the program put this text into a message, and not the person.
+pub fn is_of_program(text: &str) -> bool {
+    PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark))
 }
 
-/// Bytes of a result that isn't worth clearing. What takes its place is shorter.
-const SHORT_RESULT: usize = 400;
-const CLEARED: &str = "[Cleared to make room";
-/// Tools that change nothing, so that a call can be made again at any time.
-const ONLY_READ: [&str; 3] = ["Read", "Grep", "Glob"];
+impl Part {
+    /// A text that came along from elsewhere, as a part of its own between what was typed.
+    pub fn brought(text: &str) -> Self {
+        Self::Text { text: brought(text) }
+    }
+}
 
 impl Message {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
@@ -167,11 +189,26 @@ impl Message {
     /// that begins with one of its marks.
     pub fn words_of_person(&self) -> impl Iterator<Item = &str> {
         self.parts.iter().filter_map(|part| match part {
-            Part::Text { text } if !PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)) => {
-                Some(text.as_str())
-            }
+            Part::Text { text } if !is_of_program(text) => Some(text.as_str()),
             _ => None,
         })
+    }
+
+    /// What the person sent as they see it: typed and pasted in one, without marks.
+    pub fn as_sent(parts: &[Part]) -> String {
+        let (mut text, mut follows) = (String::new(), true);
+        for part in parts {
+            let Part::Text { text: more } = part else {
+                follows = text.is_empty();
+                continue;
+            };
+            if !follows {
+                text.push('\n');
+            }
+            text.push_str(as_brought(more).unwrap_or(more));
+            follows = true;
+        }
+        text
     }
 
     /// The visible text, without thinking, images or tool traffic.

@@ -18,12 +18,16 @@ settings! {
         model "model": Option<String> = Replace, Trusted;
         /// A cheaper model for titles, summaries and other small work.
         small_model "smallModel": Option<String> = Replace, Trusted;
+        /// The model that thinks in plan mode. After your yes to the plan, `model` does the work.
+        plan_model "planModel": Option<String> = Replace, Trusted;
         /// Models to try, in order, when the first one is not available.
         fallback_models "fallbackModels": Vec<String> = Replace, Trusted;
         /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max.
         effort "effort": Option<Effort> = Replace, Trusted;
         /// The most a model may think, whoever asks for more.
         max_effort "maxEffort": Option<Effort> = Replace, Person;
+        /// Send requests to models only where nothing of them is kept, as far as that can be asked for. Blink and OpenRouter count: each request asks the providers behind the gateway to keep nothing; the gateway itself isn't covered. A model on this computer needs nothing, and every other provider counts only with `keepsNothing`.
+        zero_retention "zeroRetention": bool = TrueWins, Anyone;
         /// Settings for one model, by its name.
         models "models": BTreeMap<String, ModelSettings> = Join, Trusted;
         /// The models the picker shows, in this order. Empty shows all of them.
@@ -37,6 +41,8 @@ settings! {
 
         /// What tools may do.
         permissions "permissions": Permissions = Join, Anyone;
+        /// The judge that answers in your place in the mode `auto`.
+        auto_mode "autoMode": AutoMode = Join, Person;
         /// What commands may touch.
         sandbox "sandbox": Sandbox = Join, Anyone;
         /// Commands to run at certain moments, by event.
@@ -172,6 +178,8 @@ settings! {
         models "models": IndexMap<String, ProviderModel> = Join, Person;
         /// Milliseconds to wait for the first sign of an answer. A slow computer needs more.
         start_timeout_ms "startTimeoutMs": Option<u64> = Replace, Person;
+        /// This provider keeps nothing of your requests, because your contract with it says so. For `zeroRetention`.
+        keeps_nothing "keepsNothing": Option<bool> = Replace, Person;
         /// How many requests it gets at the same time; the others wait. A server that answers one after the other wants 1.
         parallel "parallel": Option<u64> = Replace, Person;
         /// How many milliseconds an answer may be silent before it is asked for again.
@@ -216,6 +224,20 @@ settings! {
         additional_directories "additionalDirectories": Vec<String> = Join, Trusted;
         /// Nobody can use the mode that never asks.
         disable_bypass "disableBypass": bool = TrueWins, Anyone;
+    }
+
+    /// The judge that answers in your place in the mode `auto`. A project can't change any of it.
+    pub struct AutoMode {
+        /// The decision model that judges first. `off` leaves the first look out.
+        model "model": Option<String> = Replace, Person;
+        /// The language model that looks again at what was raised. `off` asks you instead.
+        second_look "secondLook": Option<String> = Replace, Person;
+        /// Repositories, hosts and buckets that count as yours, in plain words.
+        trusted "trusted": Vec<String> = Join, Person;
+        /// What may run besides, in plain words.
+        allow "allow": Vec<String> = Join, Person;
+        /// What must stop besides, in plain words.
+        stop "stop": Vec<String> = Join, Person;
     }
 
     /// What commands may touch. The system enforces it.
@@ -514,10 +536,13 @@ settings! {
         time_format "timeFormat": Option<TimeFormat> = Replace, Person;
     }
 
-    /// A command that prints the status line.
+    /// The line under the prompt: ready parts, or a command that prints it.
     pub struct StatusLine {
         /// The command line.
         command "command": String = Replace, Trusted;
+        /// Ready parts in their order, such as `folder`, `branch` and `cost`. `/statusline` lists
+        /// them. A command comes before them.
+        parts "parts": Vec<String> = Replace, Trusted;
         /// Empty columns on the left and right.
         padding "padding": Option<u64> = Replace, Trusted;
         /// Seconds between runs. Empty runs it after each answer.

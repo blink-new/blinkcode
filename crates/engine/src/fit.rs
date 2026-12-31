@@ -43,7 +43,7 @@ pub(crate) fn fit_message(message: &mut Message, skip: usize, fit: Fit, log: &dy
                     }
                 }
             }
-            Part::Reasoning { .. } | Part::ToolCall(_) => {}
+            Part::Reasoning { .. } | Part::ToolCall(_) | Part::LateTools { .. } => {}
         }
     }
     // Pictures can't be shortened, so they may have half of the room, the first ones first.

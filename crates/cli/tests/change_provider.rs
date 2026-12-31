@@ -1,0 +1,364 @@
+//! Another provider in the middle of a session: the real program and scripted providers.
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::path::Path;
+
+use blinkcode_testkit::{FakeModel, Key, RecordedRequest, Reply, Terminal};
+use serde_json::{Value, json};
+use support::{person::*, *};
+
+const OTHER_KEY: &str = "sk-of-the-other-0123456789";
+
+fn settings(stage: &Stage, settings: &Value) {
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+}
+
+fn asked(server: &FakeModel) -> Vec<RecordedRequest> {
+    server.requests().into_iter().filter(|request| request.method == "POST").collect()
+}
+
+/// Thinks aloud, the way open models do.
+fn thinks(thought: &str, answer: &str) -> Reply {
+    Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"reasoning": thought}}]}),
+        json!({"choices": [{"index": 0, "delta": {"content": answer}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 10}}),
+    ])
+}
+
+/// OpenAI's own form, from a server that has GPT.
+fn responses(text: &str) -> Reply {
+    Reply::chunks(vec![
+        json!({"type": "response.output_text.delta", "output_index": 0, "delta": text}),
+        json!({"type": "response.completed", "response": {"status": "completed",
+            "usage": {"input_tokens": 100, "output_tokens": 10}}}),
+    ])
+}
+
+async fn other() -> FakeModel {
+    let server = FakeModel::start([]).await.unwrap();
+    server
+        .route("/v1/models", Reply::json(json!({"data": [{"id": "gpt-6-luna", "context_length": 200_000}]})));
+    server
+}
+
+/// Text that follows Enter at once is a paste, so the command has to be gone first.
+fn choose(terminal: &Terminal, command: &str) {
+    say(terminal, command);
+    let typed = format!("› {command}");
+    terminal.wait_until("the command to be taken", |screen| !screen.contains(&typed)).unwrap();
+}
+
+fn ended(terminal: &Terminal) {
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+}
+
+/// F-0358, F-0382: from Blink to OpenAI and back in one session. The conversation goes along in the
+/// form of each, thoughts stay with whom they belong to, each key goes to its own address, and the
+/// tools for editing are those the model was made for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_goes_on_with_another_provider_and_comes_back() {
+    let stage = Stage::new([thinks("a private thought", "The first answer.")]).await;
+    let openai = other().await;
+    openai.push(responses("The second answer."));
+    stage.model.push(Reply::text("The third answer."));
+    settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
+    let glm = "zai/glm-5.4";
+    let terminal = open(&stage, &["--model", glm], &[("OPENAI_API_KEY", OTHER_KEY)]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "first question");
+    terminal.wait_for("The first answer.").unwrap();
+    ended(&terminal);
+
+    choose(&terminal, "/model openai:gpt-6-luna");
+    // Said at once: it waits until the new provider is ready.
+    say(&terminal, "second question");
+    terminal.wait_for("The second answer.").unwrap();
+    ended(&terminal);
+    assert!(terminal.screen().contains("gpt-6-luna"), "{}", terminal.screen());
+
+    choose(&terminal, "/model zai/glm-5.4");
+    say(&terminal, "third question");
+    terminal.wait_for("The third answer.").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    let (blink, openai) = (asked(&stage.model), asked(&openai));
+    assert_eq!((blink.len(), openai.len()), (2, 1));
+    let second = &openai[0];
+    assert!(second.path.ends_with("/responses"), "{}", second.path);
+    assert_eq!(second.body["model"], "gpt-6-luna");
+    let text = second.body.to_string();
+    for part in ["first question", "The first answer.", "second question"] {
+        assert!(text.contains(part), "{part} is missing: {text}");
+    }
+    assert!(!text.contains("a private thought"), "{text}");
+    let third = blink[1].body.to_string();
+    assert!(third.contains("The second answer.") && third.contains("a private thought"), "{third}");
+    // Whose key went where.
+    let key = |request: &RecordedRequest| request.header("authorization").unwrap().to_owned();
+    assert_eq!(key(second), format!("Bearer {OTHER_KEY}"));
+    assert!(blink.iter().all(|request| key(request) == format!("Bearer {KEY}")));
+    let names = |request: &RecordedRequest| -> Vec<String> {
+        let all = request.body["tools"].as_array().unwrap().iter();
+        all.filter_map(|tool| tool["name"].as_str().or(tool["function"]["name"].as_str()))
+            .map(str::to_owned)
+            .collect()
+    };
+    let has = |request: &RecordedRequest, name: &str| names(request).iter().any(|tool| tool == name);
+    assert!(has(second, "apply_patch") && !has(second, "Edit") && !has(second, "Write"));
+    assert!(blink.iter().all(|request| has(request, "Edit") && !has(request, "apply_patch")));
+}
+
+/// A provider that is set up while the session runs is there at the next `/model`, and so is a
+/// change to it, without a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_set_up_a_moment_ago_is_there() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    for answer in ["From the first place.", "From the second place."] {
+        let acme = FakeModel::start([Reply::text(answer)]).await.unwrap();
+        acme.route("/v1/models", Reply::json(json!({"data": [{"id": "org/coder"}]})));
+        settings(&stage, &json!({"providers": {"acme": {"baseUrl": format!("{}/v1", acme.url())}}}));
+        choose(&terminal, "/model acme:org/coder");
+        say(&terminal, "go");
+        terminal.wait_for(answer).unwrap();
+        ended(&terminal);
+        assert_eq!(asked(&acme)[0].body["model"], "org/coder");
+    }
+    assert_eq!(leave(terminal), 0);
+}
+
+/// Neither the new key nor the old one is in anything the session leaves behind, although the
+/// model repeats both.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_key_of_the_new_provider_is_hidden_as_well() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let openai = other().await;
+    openai.push(responses(&format!("Your key is {OTHER_KEY}, I think.")));
+    settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
+    let terminal = open(&stage, &[], &[("OPENAI_API_KEY", OTHER_KEY)]);
+    terminal.wait_for("Ask for anything").unwrap();
+    choose(&terminal, "/model openai:gpt-6-luna");
+    say(&terminal, "go");
+    terminal.wait_for("I think.").unwrap();
+    assert!(!terminal.screen().contains(OTHER_KEY), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+    let mut files = 0;
+    look_through(stage.home.path(), &mut |file, text| {
+        files += 1;
+        assert!(!text.contains(OTHER_KEY), "{} has the key", file.display());
+    });
+    assert!(files > 0);
+}
+
+fn look_through(folder: &Path, look: &mut impl FnMut(&Path, &str)) {
+    for entry in std::fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            look_through(&path, look);
+        } else {
+            look(&path, &String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+        }
+    }
+}
+
+/// Without a key, against the company's rules, or to a provider nobody knows: the model stays, the
+/// person reads why, and no request is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_cannot_be_leaves_everything_as_it_was() {
+    let stage = Stage::new([Reply::text("Still here.")]).await;
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    let rules = json!({"policy": {"deniedModels": ["*luna*"]}});
+    std::fs::write(company.join("managed.json"), rules.to_string()).unwrap();
+    let openai = other().await;
+    let place = format!("{}/v1", openai.url());
+    settings(&stage, &json!({"providers": {"openai": {"baseUrl": place}, "zai": {"baseUrl": place}}}));
+    let company = company.display().to_string();
+    let env = [("OPENAI_API_KEY", OTHER_KEY), ("BLINKCODE_TEST_SYSTEM_FOLDER", company.as_str())];
+    let terminal = open(&stage, &[], &env);
+    terminal.wait_for("Ask for anything").unwrap();
+    choose(&terminal, "/model openai:gpt-6-luna");
+    terminal.wait_for("The model stays as it was.").unwrap();
+    terminal.wait_for("gpt-6-luna is refused by").unwrap();
+    choose(&terminal, "/model zai:glm-5.4");
+    terminal.wait_for("blinkcode login zai").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("Still here.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    assert_eq!(asked(&stage.model)[0].body["model"], MODEL);
+    assert!(asked(&openai).is_empty());
+}
+
+/// F-0373: the list behind `/model` has the models of every provider with a key, and those of a server
+/// on this computer that nobody set up, each with its window and its price. One of them is chosen and
+/// answers in the same session.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_has_the_models_of_every_provider() {
+    let stage = Stage::new([]).await;
+    let openai = other().await;
+    let ollama = FakeModel::start([Reply::text("From this computer.")]).await.unwrap();
+    ollama.route("/v1/models", Reply::json(json!({"data": [{"id": "qwen4:30b", "context_length": 64_000}]})));
+    settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
+    let place = ollama.url().replace("http://", "");
+    let env = [("OPENAI_API_KEY", OTHER_KEY), ("OLLAMA_HOST", place.as_str())];
+    let terminal = open(&stage, &[], &env);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/model o").unwrap();
+    terminal.wait_for("openai:gpt-6-luna").unwrap();
+    terminal.wait_for("200k context").unwrap();
+    terminal.type_text("llama").unwrap();
+    terminal.wait_for("64k context   local").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    wait_for_bottom(&terminal, "ollama:qwen4:30b");
+    say(&terminal, "go");
+    terminal.wait_for("From this computer.").unwrap();
+    assert_eq!(asked(&ollama)[0].body["model"], "qwen4:30b");
+    assert!(asked(&ollama)[0].header("authorization").is_none(), "no key of anybody");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0368: `modelPicker` says which models the list has, and in which order. One that no provider lists
+/// is there with the window and the price of the settings, and goes out as it was written.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_has_what_the_person_picked() {
+    let stage = Stage::new([Reply::text("Mine.")]).await;
+    let row = |id: &str| json!({"id": id, "context_window": 1_000_000, "supported_parameters": ["tools"]});
+    let listed = json!({"data": [row("test/first"), row("test/second"), row("test/unwanted")]});
+    stage.model.route("/api/v1/ai/models", Reply::json(listed));
+    let openai = other().await;
+    settings(
+        &stage,
+        &json!({
+            "modelPicker": ["test/second", "Lab/Special_1", "openai:gpt-6-luna", "test/first"],
+            "models": {"Lab/Special_1": {"contextWindow": 96_000, "price": {"input": 3.0, "output": 9.0}}},
+            "providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}},
+        }),
+    );
+    let terminal = open(&stage, &[], &[("OPENAI_API_KEY", OTHER_KEY)]);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/model ").unwrap();
+    terminal.wait_for("openai:gpt-6-luna").unwrap();
+    let screen = terminal.screen();
+    let place = |name: &str| screen.find(name).unwrap_or_else(|| panic!("{name} is missing: {screen}"));
+    let places = ["test/second", "Lab/Special_1", "openai:gpt-6-luna", "test/first"].map(place);
+    assert!(places.is_sorted(), "{screen}");
+    let special = screen.lines().find(|line| line.contains("Lab/Special_1")).unwrap();
+    assert!(special.contains("96k context   $3.00 in, $9.00 out"), "{special}");
+    for unwanted in ["test/unwanted", "deepseek", "kimi"] {
+        assert!(!screen.contains(unwanted), "{unwanted}: {screen}");
+    }
+    terminal.type_text("Lab").unwrap();
+    terminal.wait_until("one row", |screen| !screen.contains("test/first")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    wait_for_bottom(&terminal, "Special_1");
+    say(&terminal, "go");
+    terminal.wait_for("Mine.").unwrap();
+    assert_eq!(asked(&stage.model)[0].body["model"], "Lab/Special_1");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0378: while `zeroRetention` is on, the list says what a gateway does and what it doesn't, and has no
+/// model that would be refused. Under a company's rule that is every model of the gateway.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_says_that_a_gateway_itself_is_not_covered() {
+    let stage = Stage::new([]).await;
+    let row = |id: &str, kept: &str| json!({"id": id, "context_window": 1_000_000, "zdr": kept, "supported_parameters": ["tools"]});
+    let listed = json!({"data": [row("test/asked", "some"), row("test/keeps", "none")]});
+    stage.model.route("/api/v1/ai/models", Reply::json(listed));
+    settings(&stage, &json!({"zeroRetention": true}));
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/model test").unwrap();
+    terminal.wait_for("1M context   the gateway itself isn't covered").unwrap();
+    assert!(!terminal.screen().contains("test/keeps"), "{}", terminal.screen());
+    drop(terminal);
+
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    std::fs::write(company.join("managed.json"), r#"{"policy": {"zeroDataRetentionOnly": true}}"#).unwrap();
+    let here = FakeModel::start([]).await.unwrap();
+    here.route("/v1/models", Reply::json(json!({"data": [{"id": "small", "context_length": 64_000}]})));
+    settings(&stage, &json!({"providers": {"here": {"baseUrl": format!("{}/v1", here.url())}}}));
+    let company = company.display().to_string();
+    let env = [("BLINKCODE_TEST_SYSTEM_FOLDER", company.as_str())];
+    let terminal = open(&stage, &["--model", "here:small"], &env);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/model ").unwrap();
+    terminal.wait_for("64k context").unwrap();
+    assert!(!terminal.screen().contains("test/asked"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0395: another model has read nothing yet, and one line says what that costs before anything is
+/// sent. A short talk is not worth one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_says_what_reading_everything_again_costs() {
+    let long = |answer: &str| {
+        Reply::chunks(vec![
+            json!({"choices": [{"index": 0, "delta": {"content": answer}, "finish_reason": "stop"}]}),
+            json!({"choices": [], "usage": {"prompt_tokens": 60_000, "completion_tokens": 10}}),
+        ])
+    };
+    let stage = Stage::new([Reply::text("Short."), long("Long.")]).await;
+    let price = json!({"input": 2.0, "output": 4.0});
+    settings(&stage, &json!({"models": {"test/other": {"price": price}, "test/third": {"price": price}}}));
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "one");
+    terminal.wait_for("Short.").unwrap();
+    ended(&terminal);
+    choose(&terminal, "/model test/other");
+    wait_for_bottom(&terminal, "other");
+    say(&terminal, "two");
+    terminal.wait_for("Long.").unwrap();
+    ended(&terminal);
+    assert!(!terminal.screen().contains("reads the whole"), "{}", terminal.screen());
+    choose(&terminal, "/model test/third");
+    terminal.wait_for("about 60k tokens. That costs about $0.12.").unwrap();
+    assert_eq!(asked(&stage.model).len(), 2, "said before anything is sent");
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// Without a screen the same command does the same.
+#[tokio::test]
+async fn a_program_changes_the_provider_too() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let stage = Stage::new([Reply::text("One.")]).await;
+    let openai = other().await;
+    openai.push(responses("Two."));
+    settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
+    let mut command =
+        stage.command(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
+    command.env("OPENAI_API_KEY", OTHER_KEY).stdin(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let prompt = |text: &str| json!({"type": "prompt", "parts": [{"type": "text", "text": text}]});
+    let said = [prompt("one"), json!({"type": "set_model", "model": "openai:gpt-6-luna"}), prompt("two")];
+    let mut said = said.iter();
+    stdin.write_all(format!("{}\n", said.next().unwrap()).as_bytes()).await.unwrap();
+    let mut turns = 0;
+    while let Some(line) = lines.next_line().await.unwrap() {
+        let line: Value = serde_json::from_str(&line).unwrap();
+        if line["type"] == "turn_finished" {
+            turns += 1;
+            if turns == 2 {
+                break;
+            }
+            for command in said.by_ref() {
+                stdin.write_all(format!("{command}\n").as_bytes()).await.unwrap();
+            }
+        }
+    }
+    drop(stdin);
+    while lines.next_line().await.unwrap().is_some() {}
+    assert!(child.wait().await.unwrap().success());
+    assert_eq!((asked(&stage.model).len(), asked(&openai).len()), (1, 1));
+}

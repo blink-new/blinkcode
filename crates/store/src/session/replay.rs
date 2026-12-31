@@ -4,7 +4,12 @@ use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 use blinkcode_protocol::{
     Cost, Event, EventBody, Goal, GoalEnd, Message, Part, PermissionMode, Role, Schedule, Swarm, ToolCall,
-    ToolResult, Usage, event::Todo, model::Effort, report::UsageReport,
+    ToolResult, Usage,
+    cut::gap,
+    event::Todo,
+    message::{as_brought, brought},
+    model::Effort,
+    report::UsageReport,
 };
 
 use super::{EventKind, Record, SessionReader};
@@ -23,6 +28,9 @@ pub struct Replay {
     /// The text that stands in place of everything before `messages`, as one message of the
     /// person, when there was a compaction.
     pub summary: Option<String>,
+    /// Everything the person said, in order, also what a summary stands for by now. For an agent it
+    /// is what the one that started it said.
+    pub words: Vec<String>,
     /// Calls that had started when the program stopped, and may have partly run.
     pub interrupted: Vec<ToolCall>,
     /// Permission questions without an answer, from the last turn.
@@ -173,17 +181,18 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     let mut started = Vec::new();
     let mut finished = BTreeMap::new();
     let mut messages = Vec::new();
-    for &at in &positions[start..] {
-        let wanted = matches!(
-            reader.kind(at),
-            Some(
-                EventKind::Prompt
-                    | EventKind::Message
-                    | EventKind::ToolStarted
-                    | EventKind::ToolFinished
-                    | EventKind::State
-            )
-        );
+    // Also when the person went back to a place before the end of it.
+    let brought_in = (0..upto).rfind(|&at| reader.kind(at) == Some(EventKind::BroughtIn));
+    for (i, &at) in positions.iter().enumerate() {
+        let is_theirs = Some(at) > brought_in;
+        let is_summarised = i < start;
+        let wanted = match reader.kind(at) {
+            Some(EventKind::Prompt | EventKind::Heard) => true,
+            // The prompts of an agent have no kind of their own.
+            Some(EventKind::Message) => !is_summarised || agent_id.is_some(),
+            Some(EventKind::ToolStarted | EventKind::ToolFinished | EventKind::State) => !is_summarised,
+            _ => false,
+        };
         // The main agent's events are most of them; a subagent's are skipped unread.
         if !wanted || reader.of_agent(at) != agent_id.is_some() {
             continue;
@@ -195,11 +204,19 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
         match record.known() {
             Some(EventBody::MessageAdded { .. }) => {
                 // The beginning of a long text is better than no conversation at all.
-                let record = reader.whole(&record).unwrap_or_else(|_| {
-                    state.shortened += 1;
-                    record
-                });
+                let whole = reader.whole(&record);
+                let is_whole = whole.is_ok();
+                let record = whole.unwrap_or(record);
                 if let Some(EventBody::MessageAdded { message }) = record.known() {
+                    if message.role == Role::User {
+                        state
+                            .words
+                            .extend(message.words_of_person().map(|text| said(text, is_whole, is_theirs)));
+                    }
+                    if is_summarised {
+                        continue;
+                    }
+                    state.shortened += usize::from(!is_whole);
                     let mut message = message.clone();
                     if record.seq < cleared_before {
                         message.clear_results(messages.last(), &mut |text| {
@@ -209,6 +226,13 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                     }
                     answers += usize::from(message.role == Role::Assistant);
                     messages.push(message);
+                }
+            }
+            Some(EventBody::Heard { .. }) => {
+                let whole = reader.whole(&record);
+                let is_whole = whole.is_ok();
+                if let Some(EventBody::Heard { text }) = whole.unwrap_or(record).known() {
+                    state.words.push(said(text, is_whole, is_theirs));
                 }
             }
             Some(EventBody::ToolStarted { call, .. }) => started.push((answers, call.id.clone())),
@@ -248,6 +272,14 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
         }
     });
     Ok(state)
+}
+
+/// What the person said, as their words count later: with a sign where something is missing, because
+/// they may have ruled something there, and with the marks of a paste when it can be somebody else's.
+fn said(text: &str, is_whole: bool, is_theirs: bool) -> String {
+    let text =
+        if is_whole { text.to_owned() } else { format!("{text}\n{}", gap(0, 0, "The rest is lost.", "")) };
+    if is_theirs || as_brought(&text).is_some() { text } else { brought(&text) }
 }
 
 /// What holds until something else takes its place, however long ago it was said.

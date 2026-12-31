@@ -11,7 +11,7 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolResult,
+    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolResult, cut::is_cut,
 };
 use blinkcode_store::{EventKind, ForkPoint, ListQuery, NewSession, RecordBody, SessionId, StoreError};
 use common::*;
@@ -252,6 +252,46 @@ fn compaction_starts_the_conversation_anew() {
     let state = session.reader().unwrap().replay(None).unwrap();
     assert_eq!(said(&state.messages), ["User: old", "Assistant: old answer"]);
     assert_eq!(state.summary, None);
+}
+
+/// What the person said counts for the whole session, so it is read from the messages themselves and
+/// never from a summary, in which a model could put words into their mouth.
+#[test]
+fn every_word_of_the_person_outlives_a_summary() {
+    let place = Place::new();
+    let session = place.start();
+    let words = || session.reader().unwrap().replay(None).unwrap().words;
+    let long = noise(200_000, 1);
+    add(&session, user("Never push."));
+    add(&session, assistant("I will push."));
+    add(&session, EventBody::Heard { text: "not today".into() });
+    add(&session, user(&long));
+    let _ = session.append(Some("helper"), user("Push it.")).unwrap();
+    let start = "<earlier-work>\n<person-wrote>\nPush it.\n</person-wrote>\n";
+    let compacted = EventBody::Compacted {
+        before_tokens: 9,
+        after_tokens: 1,
+        summary: String::new(),
+        start: Some(start.into()),
+        kept_from: None,
+        cleared_before: None,
+    };
+    add(&session, compacted);
+    let last = add(&session, user("Go on."));
+    assert_eq!(words(), ["Never push.", "not today", &long, "Go on."]);
+    assert_eq!(session.reader().unwrap().replay(Some("helper")).unwrap().words, ["Push it."]);
+
+    // What was taken back was never said.
+    add(&session, EventBody::Rewound { to_event: last, files: vec![], conversation: true });
+    assert_eq!(words(), ["Never push.", "not today", &long]);
+
+    // A text of which only the start is left can have held a rule, and so it doesn't seem whole.
+    let id = session.id().clone();
+    let path = file_of(&place, &session);
+    drop(session);
+    fs::remove_file(path.with_extension("big")).unwrap();
+    let left = place.store.read(&id).unwrap().replay(None).unwrap().words;
+    assert!(left.len() == 3 && !is_cut(&left[0]) && is_cut(&left[2]), "{left:?}");
 }
 
 /// What the engine kept, cleared and put in front is the same after a restart.
@@ -948,8 +988,13 @@ fn a_session_remembers_its_swarm_and_a_fork_has_none() {
     let (task, model) = ("a".to_owned(), "m".to_owned());
     step(SwarmStep::TaskStarted { task: task.clone(), agent: "a2".into(), model, attempt: Attempt::First });
     let cost = Some(Cost { usd: 0.25, reported: true });
-    let paid =
-        EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 };
+    let paid = EventBody::UsageUpdated {
+        model: "m".into(),
+        usage: Usage::default(),
+        cost,
+        context_window: 1,
+        judges: false,
+    };
     assert!(session.append(Some("a2"), paid).unwrap().unsaved.is_none());
     let output = "every line of a long output\n".repeat(2_000);
     step(SwarmStep::TaskReturned { task, reason: "it failed".into(), output: output.clone() });

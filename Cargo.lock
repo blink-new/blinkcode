@@ -271,6 +271,7 @@ dependencies = [
  "blinkcode-api",
  "blinkcode-config",
  "blinkcode-engine",
+ "blinkcode-judge",
  "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
@@ -404,6 +405,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.27",
  "tokio",
 ]
@@ -618,6 +620,7 @@ dependencies = [
  "anyhow",
  "blinkcode-protocol",
  "blinkcode-testkit",
+ "image",
  "insta",
  "libc",
  "pulldown-cmark",

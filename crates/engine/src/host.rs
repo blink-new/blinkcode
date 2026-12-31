@@ -14,6 +14,7 @@ use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, ModelRequest, Part, PermissionMode, PlanAnswer, Question,
     RuleScope, Todo, ToolCall, ToolSpec,
+    message::{as_brought, brought, is_short_paste},
     report::{ContextKind, UsageReport},
 };
 use serde_json::Value;
@@ -25,14 +26,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
+    agent::Stop,
     asides::RunLimits,
     crew::{Crew, held_to},
     hooks::HookSet,
+    judging::{Held, Ran},
     lock,
     meter::{Meter, Purses},
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
+    stops::Stops,
     switch::Switches,
     toolbox::Toolbox,
 };
@@ -73,6 +77,8 @@ pub(crate) struct Shared {
     pub agent_model: Option<String>,
     /// Calls the person said no to. An agent isn't asked about the same one again.
     pub refused: Mutex<HashSet<String>>,
+    /// Calls the judge stopped, and those of them that the person lets run once.
+    pub held: Mutex<Held>,
     /// A provider asked for quiet until then. It holds for all agents together.
     pub quiet_until: Mutex<Option<SystemTime>>,
     pub cwd: PathBuf,
@@ -330,12 +336,14 @@ pub(crate) struct AgentHost {
     pub todos: Mutex<Vec<Todo>>,
     /// Taken over at the next model call, never in the middle of one.
     pub wanted: Mutex<Wanted>,
+    /// Takes the place of the model in `wanted` while the mode is plan.
+    pub plan_model: Mutex<Option<String>>,
     /// Commands that go on after their call returned: id and title.
     pub background: Mutex<BTreeMap<String, String>>,
     /// The turn that runs now.
     pub turn: Mutex<CancellationToken>,
-    /// A hook wants the turn to end, with its words for the person.
-    pub stopped: Mutex<Option<String>>,
+    /// A hook or the judge wants the turn to end, and why.
+    pub stopped: Mutex<Option<Stop>>,
     /// The agent that started this one.
     pub parent: Option<Arc<AgentHost>>,
     pub depth: u32,
@@ -351,6 +359,12 @@ pub(crate) struct AgentHost {
     pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
+    /// The same with what they did, as far as a judge wants to know.
+    pub ran: Mutex<Ran>,
+    /// Everything the person wrote. For an agent that another one started: what that one wrote.
+    pub words: Mutex<Vec<String>>,
+    /// Calls the judge stopped.
+    pub stops: Mutex<Stops>,
     me: Weak<AgentHost>,
 }
 
@@ -380,6 +394,7 @@ impl AgentHost {
                 woken: Notify::new(),
                 todos: Mutex::default(),
                 wanted: Mutex::new(Wanted { model: String::new(), effort: None }),
+                plan_model: Mutex::default(),
                 background: Mutex::default(),
                 turn: Mutex::new(CancellationToken::new()),
                 stopped: Mutex::default(),
@@ -392,11 +407,45 @@ impl AgentHost {
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
+                ran: Mutex::default(),
+                words: Mutex::default(),
+                stops: Mutex::default(),
                 me: me.clone(),
             };
             set(&mut host);
             host
         })
+    }
+
+    /// The agent the person talks to.
+    pub fn main(&self) -> &Self {
+        let mut host = self;
+        while let Some(parent) = &host.parent {
+            host = parent;
+        }
+        host
+    }
+
+    /// The person wrote this beside a no or as an answer. A limit in it holds like one in a prompt.
+    /// It comes as one text, whatever they pasted into it, so a long one can be somebody else's.
+    pub fn hear(&self, words: &str) {
+        if words.trim().is_empty() {
+            return;
+        }
+        let is_marked = is_short_paste(words) || as_brought(words).is_some();
+        let text = if is_marked { words.to_owned() } else { brought(words) };
+        lock(&self.main().words).push(text.clone());
+        self.main().emit(EventBody::Heard { text });
+    }
+
+    /// An answer in the person's own words is theirs. One they picked was written by the agent: it
+    /// tells what they want, and can't be the words of a yes.
+    fn hear_answer(&self, question: &Question, answer: &str) {
+        if question.options.iter().any(|option| answer.contains(&option.label)) {
+            self.hear(&brought(&format!("Asked: {}\nThey picked: {answer}", question.question)));
+        } else {
+            self.hear(answer);
+        }
     }
 
     /// The permission mode that holds for this agent now.
@@ -562,7 +611,7 @@ impl SessionHost for AgentHost {
         let cancel = lock(&self.turn).clone();
         let (answer, answered) = oneshot::channel();
         let id = self.shared.open_request(OpenRequest::Question { answer });
-        self.emit(EventBody::QuestionAsked { request_id: id.to_string(), questions });
+        self.emit(EventBody::QuestionAsked { request_id: id.to_string(), questions: questions.clone() });
         let answers = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
@@ -572,6 +621,7 @@ impl SessionHost for AgentHost {
         let answers =
             answers.ok_or_else(|| ToolError::Interrupted("the question was not answered".into()))?;
         self.emit(EventBody::QuestionAnswered { request_id: id.to_string(), answers: answers.clone() });
+        questions.iter().zip(&answers).for_each(|(question, answer)| self.hear_answer(question, answer));
         Ok(answers)
     }
 
@@ -636,6 +686,7 @@ impl SessionHost for AgentHost {
                 Ok(ToolOutput::text(said))
             }
             Some(PlanAnswer::Revise { feedback }) => {
+                feedback.iter().for_each(|words| self.hear(words));
                 let said = feedback.filter(|text| !text.trim().is_empty());
                 let said = said.map(|text| format!(" They said: {text}")).unwrap_or_default();
                 failed(&format!("The person did not approve the plan.{said} Change it and show it again."))

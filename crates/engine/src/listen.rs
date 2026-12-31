@@ -182,6 +182,7 @@ impl Call<'_> {
             usage,
             cost,
             context_window: self.info.context_window,
+            judges: false,
         });
         news.into_iter().for_each(|text| self.host.emit(EventBody::Notice { text }));
         let usd = cost.map_or(0.0, |cost| cost.usd);

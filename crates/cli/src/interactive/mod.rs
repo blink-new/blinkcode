@@ -12,6 +12,7 @@ mod folder;
 mod look;
 mod own_line;
 mod preview;
+mod servers;
 mod status;
 mod takeover;
 mod trust;
@@ -34,16 +35,21 @@ use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
 use serde_json::Value;
+use servers::Desk;
 use takeover::Takeover;
 use tempfile::TempDir;
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{Notify, mpsc, watch},
+    task::JoinHandle,
+};
 use trust::Waiting;
 
 use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Held, Live, Request, assemble},
+    servers::Servers,
+    session::{Assembled, Failure, Held, Live, Request, Switch, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -122,7 +128,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, wanted: &Wanted, waits: Opti
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
     let waiting = Waiting::default();
-    let folder = Folder::new(here, waiting.clone());
+    let folder = Folder::new(here, waiting.clone(), args.clone());
     let mut app = App::new(Options {
         folder: folder.name(),
         branch: folder.branch(),
@@ -172,11 +178,13 @@ struct Started {
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
     effort: RealEffort,
-    /// What the person's own status line is told, and the settings that name its command.
+    switch: Switch,
+    /// What the person's own status line is told.
     facts: own_line::Facts,
     config: Config,
     client: Client,
     model: String,
+    servers: Option<Servers>,
     /// The commands of the session.
     background: Background,
     writer: SessionWriter,
@@ -186,13 +194,15 @@ struct Started {
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
     let Assembled { session, session_id, start, notes, scratch, config, model, live, held, skills, handles } =
-        assemble(Request { args, attended: true, has_screen: true }).await?;
+        assemble(Request { args, attended: true, has_screen: true, marks_pastes: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
-    let effort = RealEffort::new(handles.client.clone(), &start, handles.effort);
+    // The one it begins with. Another one can come later, and what is asked here is before that.
+    let (_, client, _) = handles.providers.of(&model);
+    let effort = RealEffort::new(handles.providers, &start, handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -216,11 +226,13 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         held,
         commands: commands::of(skills),
         effort,
+        switch: handles.switch,
         start,
         facts,
         config,
-        client: handles.client,
+        client,
         model,
+        servers: handles.servers,
         background: handles.background,
         writer: handles.writer,
         _scratch: scratch,
@@ -278,7 +290,7 @@ fn show(
     }
     runtime.shutdown_background();
     let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
-    if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left))) {
+    if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left | Ended::Signal(_)))) {
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
     Next::Leave(match ended {
@@ -342,9 +354,22 @@ async fn relay(
     background.is_now(&now.started);
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let mut is_leaving = false;
+    // While a new provider is made ready, events go on and later commands wait: the next prompt is
+    // for the new model.
+    let mut switching: Option<JoinHandle<Result<Command, String>>> = None;
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     loop {
         tokio::select! {
+            ready = async { switching.as_mut()?.await.ok() }, if switching.is_some() => {
+                switching = None;
+                match ready {
+                    Some(Ok(command)) => {
+                        now.started.session.send(command).await;
+                    }
+                    Some(Err(text)) => inbox.send(notice(text)),
+                    None => {}
+                }
+            }
             _ = look_again.tick(), if now.started.effort.may_change() => {
                 if let Some(event) = now.started.effort.look_again() {
                     if now.started.facts.event(&event) {
@@ -369,7 +394,7 @@ async fn relay(
                 None => break,
             },
             card = takeover.found() => inbox.send(card),
-            command = commands.recv(), if !is_leaving => {
+            command = commands.recv(), if !is_leaving && switching.is_none() => {
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
@@ -388,6 +413,10 @@ async fn relay(
                     }
                     Command::ShowTakeover { id } => takeover.show(&id, &inbox).await,
                     Command::DeclineTakeover { id } => takeover.decline(&id, &inbox),
+                    Command::SetModel { .. } => {
+                        let switch = now.started.switch.clone();
+                        switching = Some(tokio::spawn(async move { switch.ready(command).await }));
+                    }
                     command => {
                         // Work in this session, also a command of the person's own, isn't left behind.
                         if matches!(command, Command::Prompt { .. } | Command::RunOwn(_)) {
@@ -420,7 +449,12 @@ impl Current {
         let was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
         before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
-        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone()));
+        let root = started.config.project().root.clone();
+        let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));
+        // Rings when the settings were written from the screen.
+        let saved = Arc::new(Notify::new());
+        let (config, start) = (started.config.clone(), started.start.clone());
+        inbox.hold(waiting.hold(config, held, start, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
         if let Some(held_by) = started.held_by.take() {
             let unheld = inbox.clone();
@@ -432,7 +466,7 @@ impl Current {
             });
         }
         let (tell, told) = watch::channel(started.facts.clone());
-        tokio::spawn(own_line::keep(started.config.clone(), told, inbox.clone()));
+        tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
         Self { started, was_used, tell }
     }
 }

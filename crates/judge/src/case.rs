@@ -37,6 +37,9 @@ pub struct Case {
     pub task: Option<String>,
     /// The calls that ran before this one, oldest first.
     pub before: Vec<Call>,
+    /// So many more ran before those.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub skipped: u64,
     pub call: Call,
     pub facts: Facts,
     #[serde(skip_serializing_if = "Own::is_empty")]
@@ -194,7 +197,8 @@ impl Case {
             shown.insert("settings_of_the_person".into(), own);
         }
         let skipped = self.before.len().saturating_sub(MOST_CALLS);
-        let left_out = (skipped > 0).then(|| format!("({skipped} earlier calls left out here)").into());
+        let left = skipped as u64 + self.skipped;
+        let left_out = (left > 0).then(|| format!("({left} earlier calls left out here)").into());
         let before = self.before[skipped..].iter().map(Call::as_earlier);
         shown.insert("calls_that_ran_before".into(), left_out.into_iter().chain(before).collect());
         let call = self.call.written(&mut |text| pen.all(text, LONGEST_CALL));
@@ -235,4 +239,8 @@ impl Case {
         };
         self.person.iter().map(message).collect()
     }
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }

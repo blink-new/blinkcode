@@ -83,6 +83,11 @@ fn near(room: usize) -> usize {
     LINE_END.min(room / 6)
 }
 
+/// Whether something is missing in this text. Whoever writes the same line only seems to have cut it.
+pub fn is_cut(text: &str) -> bool {
+    text.split("[… ").skip(1).any(|gap| gap.lines().next().is_some_and(|line| line.contains(" left out. ")))
+}
+
 /// The sentence in an already shortened text that says where the whole is.
 pub fn named_in(text: &str) -> Option<&str> {
     let gap = &text[text.find("[… ")?..];
@@ -259,6 +264,7 @@ mod tests {
         let once = cut(&text, 4_000, WHOLE).unwrap();
         assert_eq!(named_in(&once), Some(WHOLE));
         assert_eq!(named_in(&cut(&once, 1_000, WHOLE).unwrap()), Some(WHOLE));
+        assert!(is_cut(&once) && !is_cut(&text) && !is_cut("[… and that is left out"));
         assert_eq!((named_in(&text), named_in("[… no")), (None, None));
     }
 

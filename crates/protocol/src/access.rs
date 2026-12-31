@@ -72,6 +72,16 @@ pub enum AnsweredBy {
     Person,
 }
 
+/// What a judge said about a call in the mode `auto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JudgeRuling {
+    Ran,
+    Stopped,
+    /// The person has to say.
+    Unsure,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum Decision {

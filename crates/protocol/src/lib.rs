@@ -18,13 +18,15 @@ pub mod secret;
 pub mod swarm;
 pub mod usage;
 
-pub use access::{Access, AnsweredBy, Decision, PermissionMode, PlanAnswer, RuleScope, ScriptSum};
+pub use access::{
+    Access, AnsweredBy, Decision, JudgeRuling, PermissionMode, PlanAnswer, RuleScope, ScriptSum,
+};
 pub use command::{Command, OwnCommand};
 pub use event::{
     ErrorKind, Event, EventBody, HookOutcome, OwnEnd, Question, QuestionOption, Todo, TodoStatus, TurnOutcome,
 };
 pub use goal::{Goal, GoalEnd};
-pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
+pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult, is_of_program};
 pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
 pub use report::{Receipt, RewindPlan, Takeover, TakeoverText};
 pub use schedule::{Schedule, When};

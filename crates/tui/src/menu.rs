@@ -149,6 +149,7 @@ impl Menu {
                 (true, _) => "Looking …",
                 (false, Kind::File) => "No file fits",
                 (false, Kind::Command) => "No command fits. It would be sent as a message",
+                (false, Kind::Argument) if self.grows == Some(true) => "Nothing that is known fits yet",
                 (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
                 (false, Kind::History) => "Nothing like this in the history",
                 (false, Kind::Turn) => "No prompt of this session fits",

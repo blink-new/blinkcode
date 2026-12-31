@@ -143,12 +143,26 @@ impl SetAside {
         reported: Option<Cost>,
         price: Option<Price>,
     ) -> (Option<Cost>, Vec<String>) {
-        let mut cost = None;
-        for part in self.parts {
-            cost = part.settle(usage, reported, price);
+        let (mut costs, news) = self.settle_all(&[(usage, reported, price)]);
+        (costs.pop().flatten(), news)
+    }
+
+    /// The same for several calls that this was set aside for. Without any it goes back.
+    pub fn settle_all(
+        self,
+        calls: &[(Usage, Option<Cost>, Option<Price>)],
+    ) -> (Vec<Option<Cost>>, Vec<String>) {
+        let mut costs = Vec::with_capacity(calls.len());
+        for (usage, reported, price) in calls {
+            let mut cost = None;
+            for part in &self.parts {
+                cost = part.count(*usage, *reported, *price);
+            }
+            costs.push(cost);
         }
-        let news = self.from_till.map(|money| money.settle(cost.map(|cost| cost.usd)));
-        (cost, news.unwrap_or_default())
+        let known = costs.iter().flatten().map(|cost| cost.usd).reduce(|sum, usd| sum + usd);
+        let news = self.from_till.filter(|_| !calls.is_empty()).map(|money| money.settle(known));
+        (costs, news.unwrap_or_default())
     }
 }
 
@@ -233,7 +247,7 @@ impl Meter {
 impl Reservation {
     /// Counts a finished call and gives its cost, worked out from the price when the provider
     /// didn't say.
-    pub fn settle(self, usage: Usage, reported: Option<Cost>, price: Option<Price>) -> Option<Cost> {
+    pub fn count(&self, usage: Usage, reported: Option<Cost>, price: Option<Price>) -> Option<Cost> {
         let cost = reported.or_else(|| {
             let usd = price_of(&price?, usage.input, usage.cache_read, usage.output) as f64 / 1e9;
             Some(Cost { usd, reported: false })
@@ -340,7 +354,7 @@ mod tests {
             agents.spawn(async move {
                 let Ok(reservation) = meter.reserve(&info(3.0, 15.0), 90_000, 0).await else { return false };
                 tokio::time::sleep(Duration::from_millis(1)).await;
-                reservation.settle(Usage::default(), reported(0.30), None);
+                reservation.count(Usage::default(), reported(0.30), None);
                 true
             });
         }
@@ -413,7 +427,7 @@ mod tests {
         let meter = Meter::new(Limits::default(), Spent::default());
         for _ in 0..10_000 {
             let reservation = meter.reserve(&info(1.0, 1.0), 10, 0).await.unwrap();
-            reservation.settle(Usage::default(), reported(0.000_123), None);
+            reservation.count(Usage::default(), reported(0.000_123), None);
         }
         assert_eq!(meter.spent().usd, 1.23);
         assert_eq!(in_words(4_900_000), "$0.0049");
@@ -425,7 +439,7 @@ mod tests {
     async fn an_unknown_price_is_said_and_never_zero() {
         let free_run = Meter::new(Limits::default(), Spent::default());
         let reservation = free_run.reserve(&ModelInfo::default(), 10, 0).await.unwrap();
-        assert_eq!(reservation.settle(Usage { input: 10, ..Usage::default() }, None, None), None);
+        assert_eq!(reservation.count(Usage { input: 10, ..Usage::default() }, None, None), None);
         assert!(free_run.spent().incomplete);
         let limited = Meter::new(dollars_limit(1.0), Spent::default());
         assert!(

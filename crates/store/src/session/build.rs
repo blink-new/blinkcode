@@ -64,6 +64,7 @@ impl Builder {
     }
 
     pub fn finish(mut self) -> Result<Paths> {
+        self.add(self.last_at, None, EventBody::BroughtIn)?;
         let mut finish = || -> io::Result<()> {
             self.pack.sync_all()?;
             self.log.flush()?;

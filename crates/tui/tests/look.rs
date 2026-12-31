@@ -214,6 +214,14 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
         app.set_models(models(&["a/one"]), false);
         assert!(!shown(&mut app).contains("200k context"), "{text}");
     }
+    // Whoever goes on typing meanwhile gets the list too, and isn't told that nothing fits.
+    let mut app = asked_for("/model th");
+    let screen = shown(&mut app);
+    assert!(screen.contains("fits yet") && screen.contains("are still coming"), "{screen}");
+    assert!(!screen.contains("as it is typed"), "{screen}");
+    app.set_models(models(&["b/two", "c/three"]), false);
+    let screen = shown(&mut app);
+    assert!(screen.contains("› c/three") && !screen.contains("b/two"), "{screen}");
     let mut app = asked_for("/model ");
     assert!(!shown(&mut app).contains("200k context"));
     // What is known is shown at once, and that it isn't all.
@@ -226,6 +234,37 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
     let screen = shown(&mut app);
     assert!(screen.contains("› c/three") && screen.contains("a/one"), "{screen}");
     assert!(!screen.contains("are still coming"), "{screen}");
+}
+
+/// What the judge of `auto` costs has a line of its own, and its small window is not that of the
+/// conversation.
+#[test]
+fn the_judge_has_its_own_line_and_fills_no_context() {
+    use blinkcode_tui::{Code, Input, Key};
+    let mut app = App::new(blinkcode_tui::Options::default());
+    let used = |seq: u64, model: &str, input: u64, window: u64, judges: bool| {
+        let line = serde_json::json!({
+            "seq": seq, "at": seq, "type": "usage_updated", "model": model, "usage": blinkcode_protocol::Usage { input, output: 10, ..Default::default() },
+            "cost": {"usd": 0.01, "reported": true}, "context_window": window, "judges": judges,
+        });
+        serde_json::from_value::<Event>(line).unwrap()
+    };
+    app.event(used(1, "acme/works", 50_000, 200_000, false));
+    app.event(used(2, "acme/decides", 1_000, 32_000, true));
+    let text = |app: &mut App| {
+        let mut screen = Screen::new(100, 30);
+        app.settle_for_picture(&mut screen);
+        screen.text()
+    };
+    let shown = text(&mut app);
+    assert!(shown.contains("50k of 200k"), "{shown}");
+    for code in "/usage".chars().map(Code::Char).chain([Code::Enter]) {
+        app.input(Input::Key(Key::new(code)));
+    }
+    let shown = text(&mut app);
+    let line =
+        shown.lines().find(|line| line.contains("the judge of auto")).unwrap_or_else(|| panic!("{shown}"));
+    assert!(line.contains("decides") && !line.contains("works"), "{line}");
 }
 
 /// F-0593: Up right after the start, before the file with the earlier prompts was read.

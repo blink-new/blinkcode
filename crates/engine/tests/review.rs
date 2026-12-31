@@ -4,7 +4,7 @@ mod support;
 
 use blinkcode_api::ModelError;
 use blinkcode_engine::{Limits, ReviewOptions, ReviewWhen};
-use blinkcode_protocol::{Command, Event, EventBody, Receipt, TurnOutcome, report::Review};
+use blinkcode_protocol::{Command, Decision, Event, EventBody, Receipt, TurnOutcome, report::Review};
 use support::*;
 
 const FOUND: &str = "A date in the past is missing.\n\n1. `a.rs:7`: it panics.\n\nVERDICT: problems";
@@ -225,4 +225,22 @@ async fn a_review_that_does_not_end_is_said() {
     let said =
         |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("nobody else looked"));
     assert_eq!(count(&events, said), 1);
+}
+
+/// The task is the prompt, whatever the person said beside a question since.
+#[tokio::test]
+async fn words_beside_a_no_are_not_the_task() {
+    let bash = call(&[("b", "Bash", "{}")]);
+    let stage = stage([bash, edit(), say("Done.")], &[say("It does what was asked.\nVERDICT: ok")])
+        .asks_about("Bash");
+    let session = stage.start();
+    session.send(prompt_of("Handle every date")).await;
+    let asked = wait_for(&session, "it", |body| matches!(body, EventBody::PermissionRequested { .. })).await;
+    let EventBody::PermissionRequested { request_id, .. } = asked.body else { panic!() };
+    let decision = Decision::Deny { feedback: Some("not today".into()) };
+    session.send(Command::Permission { request_id, decision }).await;
+    until_turn_ends(&session).await;
+    let asked = stage.requests();
+    let reviewer = asked.iter().find(|request| request.system.starts_with("You review a change")).unwrap();
+    assert!(reviewer.messages[0].plain_text().contains("<task>\nHandle every date\n</task>"));
 }

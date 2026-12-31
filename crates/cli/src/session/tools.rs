@@ -28,10 +28,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     draft.tools.variables = extensions::variables(config, &ground.notes);
     draft.handles.background = draft.tools.background.clone();
     let mut options = draft.tools.clone();
-    options.edit_form = match ground.profile().edit {
-        blinkcode_models::EditForm::Replace => EditForm::Replace,
-        blinkcode_models::EditForm::Patch => EditForm::Patch,
-    };
+    // The model can change, and each gets the way of editing it was made for.
+    options.edit_form = EditForm::Every;
     options.net = provider.net.clone();
     options.search = search;
     let mut tools = blinkcode_tools::builtin(options);

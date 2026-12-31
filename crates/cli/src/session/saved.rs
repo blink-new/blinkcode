@@ -63,6 +63,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
     let needs_opening = !Opening::is_in(&messages);
     Ok(Resume {
         messages,
+        words: replay.words,
         todos: replay.todos,
         plan: replay.plan,
         folder: replay.folder,

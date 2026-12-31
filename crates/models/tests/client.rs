@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{ModelClient, ModelError};
 use blinkcode_models::{
-    Client, ClientOptions, DecisionRequest, Endpoint, Fallback, Format, Key, ModelInfo, Question,
+    Client, ClientOptions, DecisionRequest, Endpoint, Fallback, Format, Key, ModelInfo, Providers, Question,
 };
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
@@ -253,6 +253,19 @@ async fn claude_gets_its_own_form_with_marks_for_the_cache() {
                 {"type": "text", "text": "go on", "cache_control": mark}]}
         ])
     );
+}
+
+/// A helper that was measured in one form keeps to it, with the same key and list of models. An
+/// endpoint that doesn't speak it is asked in its own.
+#[tokio::test]
+async fn a_helper_can_choose_the_form() {
+    let server = FakeModel::start([Reply::text("yes"), Reply::text("yes")]).await.unwrap();
+    let model = "anthropic/claude-haiku-5.5";
+    for (id, path) in [("blink", "/chat/completions"), ("anthropic", "/messages")] {
+        collect(&client(preset(id, server.url())).speaking(Format::Chat), hello(model)).await;
+        let sent = server.requests().pop().unwrap();
+        assert!(sent.path.ends_with(path), "{id}: {}", sent.path);
+    }
 }
 
 /// MODEL-210, MODEL-216: each request has a mark where the one before it wrote the cache, and
@@ -1027,7 +1040,7 @@ async fn a_chosen_model_ends_the_stand_in() {
     let main = FakeModel::start([busy(), busy(), busy(), Reply::text("mine")]).await.unwrap();
     let other = FakeModel::start([Reply::text("theirs"), Reply::text("theirs")]).await.unwrap();
     let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
-    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    let fallback = Fallback::new(Providers::new("blink", client(preset("blink", main.url()))), list);
     let ask = async |model: &str| {
         let mut stream = fallback.stream(hello(model)).await?;
         let mut answer = Answer::default();
@@ -1053,7 +1066,7 @@ async fn a_long_wait_goes_to_the_stand_in_and_a_missing_payment_does_not() {
     let main = FakeModel::start([limit, unpaid]).await.unwrap();
     let other = FakeModel::start([Reply::text("theirs")]).await.unwrap();
     let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
-    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    let fallback = Fallback::new(Providers::new("blink", client(preset("blink", main.url()))), list);
     assert!(fallback.stream(hello("m")).await.is_ok());
     assert_eq!((main.requests().len(), other.requests().len()), (1, 1));
     let next = request("m", vec![Message::user("hi"), Message::assistant("theirs"), Message::user("more")]);

@@ -181,6 +181,9 @@ pub struct UsagePart {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub task: String,
     pub model: String,
+    /// It judged calls in the mode `auto`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judges: bool,
     pub calls: u64,
     pub usage: Usage,
     pub usd: f64,
@@ -203,18 +206,20 @@ impl UsageReport {
             EventBody::AgentStarted { id, task, .. } => {
                 self.tasks.entry(id.clone()).or_insert_with(|| task.clone());
             }
-            EventBody::UsageUpdated { model, usage, cost, .. } => {
+            EventBody::UsageUpdated { model, usage, cost, judges, .. } => {
                 let usd = cost.map_or(0.0, |cost| cost.usd);
                 self.usage += *usage;
                 self.usd += usd;
                 self.incomplete |= cost.is_none();
-                let known =
-                    self.parts.iter().position(|part| part.agent.as_deref() == agent && part.model == *model);
+                let known = self.parts.iter().position(|part| {
+                    part.agent.as_deref() == agent && part.model == *model && part.judges == *judges
+                });
                 let at = known.unwrap_or_else(|| {
                     self.parts.push(UsagePart {
                         agent: agent.map(str::to_owned),
                         task: agent.and_then(|id| self.tasks.get(id)).cloned().unwrap_or_default(),
                         model: model.clone(),
+                        judges: *judges,
                         calls: 0,
                         usage: Usage::default(),
                         usd: 0.0,

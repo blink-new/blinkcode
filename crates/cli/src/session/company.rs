@@ -2,7 +2,6 @@
 //! stops the start or is named: none is passed over in silence.
 
 use blinkcode_config::Config;
-use blinkcode_models::{Endpoint, is_passed_on};
 use blinkcode_update::{Version, this_version};
 
 /// Whether this version of the program may be used, and how to get one that may.
@@ -18,18 +17,6 @@ pub fn may_start(config: &Config) -> Result<(), String> {
         };
         format!("{refused}. This installs one that is allowed: {how}")
     })
-}
-
-/// With a rule against providers that keep something, only a model on this computer is sure to
-/// fulfil it: no provider tells us in its answers what it keeps.
-pub fn keeps_nothing(config: &Config, endpoint: &Endpoint, model: &str) -> Result<(), String> {
-    if !config.policy().zero_data_retention_only() || endpoint.stays_here() && !is_passed_on(model) {
-        return Ok(());
-    }
-    Err(format!(
-        "Your company wants only providers that keep nothing. This version can't tell that about {model} at {}, so only a model on this computer can be used, such as `--model ollama:NAME`.",
-        endpoint.title()
-    ))
 }
 
 /// Searches go to services that may keep them.

@@ -480,6 +480,48 @@ async fn a_new_model_takes_over_a_call_that_waits() {
     assert_eq!(session.spent().calls, 1, "MODEL-044: an error instead of an answer costs nothing");
 }
 
+/// MODEL-221: in the middle of the work somebody chooses a model that reads less at once. Room is
+/// made before it is asked, and it gets the tools that were made for it.
+#[tokio::test]
+async fn a_model_with_a_smaller_window_is_asked_only_after_room_was_made() {
+    let gate = Arc::new(Notify::new());
+    // One step that was read, so that there is something to sum up, and one that was not.
+    let read = call(&[("a", "Edit", "{}")]);
+    let long = call(&[("b", "Bash", "{}")]).counts(60_000);
+    let stage = Stage::new([read, long, say("Done by the small one.")])
+        .with(FakeTool::echo("Bash").waits_for(&gate))
+        .with(FakeTool::echo("Edit"))
+        .with(FakeTool::echo("apply_patch"));
+    *stage.model.summaries.lock().unwrap() = [say("What was done so far.")].into();
+    let session = stage.start();
+    session.send(prompt_of("run it")).await;
+    let is_bash =
+        |body: &EventBody| matches!(body, EventBody::ToolStarted { call, .. } if call.name == "Bash");
+    wait_for(&session, "the tool", is_bash).await;
+    session.send(Command::SetModel { model: SMALL.into() }).await;
+    gate.notify_one();
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let place = |wanted: fn(&EventBody) -> bool| events.iter().position(|event| wanted(&event.body)).unwrap();
+    let changed = place(|body| matches!(body, EventBody::ModelChanged { .. }));
+    let made = place(|body| matches!(body, EventBody::Compacted { .. }));
+    let answered =
+        events.iter().rposition(|event| matches!(event.body, EventBody::UsageUpdated { .. })).unwrap();
+    assert!(changed < made && made < answered, "{changed} {made} {answered}");
+    let requests = stage.requests();
+    assert_eq!(
+        requests.iter().map(|request| request.model.as_str()).collect::<Vec<_>>(),
+        ["main", "main", SMALL]
+    );
+    let text: String = requests[2].messages.iter().map(|message| message.plain_text()).collect();
+    assert!(text.contains("What was done so far.") && text.contains("run it"), "{text}");
+    let tools = |at: usize| requests[at].tools.iter().map(|tool| tool.name.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        (tools(1), tools(2)),
+        (vec!["Bash".into(), "Edit".into()], vec!["Bash".into(), "apply_patch".into()])
+    );
+}
+
 /// MODEL-024, MODEL-025: the price may come after the end, or the end may never come.
 #[tokio::test(start_paused = true)]
 async fn an_answer_is_done_soon_after_its_reason_even_if_the_line_stays_open() {

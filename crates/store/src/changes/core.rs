@@ -184,6 +184,17 @@ impl Core {
         }
     }
 
+    /// How many files at this path or below it are saved. It looks at nothing and never waits.
+    pub fn saved_at(&self, path: &Path) -> usize {
+        let catalog = self.catalog.try_lock().ok().filter(|_| self.state() == BaselineState::Ready);
+        let Some(files) = catalog.as_ref().and_then(|catalog| Some(&catalog.as_ref()?.files)) else {
+            return 0;
+        };
+        let name = self.name(path);
+        let below = if name.is_empty() { String::new() } else { format!("{name}/") };
+        files.keys().filter(|file| **file == name || file.starts_with(&below)).count()
+    }
+
     // ---- Looking at the project ----
 
     /// Git's folder as it is now, before a command that could destroy it. Without the copy a

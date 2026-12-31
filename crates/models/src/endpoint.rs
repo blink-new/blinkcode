@@ -61,6 +61,9 @@ pub enum Marks {
     Everywhere,
     /// At messages only.
     Messages,
+    /// At messages, for the models whose profile says that marks cache more than their maker does
+    /// unasked.
+    ByModel,
 }
 
 /// What a server understands beyond the common core. The default is the core alone.
@@ -84,6 +87,9 @@ pub struct Dialect {
     pub cache_marks: bool,
     /// Whether they are understood in Chat Completions, and where.
     pub chat_cache_marks: Marks,
+    /// A gateway that hands a request only to providers that keep nothing of it, when asked with
+    /// `provider.zdr`. That is no promise about the gateway itself.
+    pub zero_retention: bool,
     /// Every earlier answer has to carry the field for reasoning, also when it is empty. Absent,
     /// the model's profile knows.
     pub reasoning_required: Option<bool>,
@@ -99,6 +105,10 @@ pub struct Dialect {
     pub refuses: Vec<String>,
     /// Whether long tool arguments can be asked for as they are written, instead of whole.
     pub eager_tools: bool,
+    /// Takes tools in the middle of a conversation the way the maker of the model wants them. It is on
+    /// at the makers' own addresses alone. **Off at Blink and OpenRouter, because nobody has measured
+    /// yet whether they hand it on**: a tool that got lost on the way would be missing without a word.
+    pub late_tools: bool,
     /// Google and Amazon want the version of the Messages form in the body.
     pub version_in_body: Option<String>,
     /// Added to every request as it is.
@@ -117,12 +127,14 @@ impl fmt::Debug for Dialect {
             .field("output_schema", &self.output_schema)
             .field("cache_marks", &self.cache_marks)
             .field("chat_cache_marks", &self.chat_cache_marks)
+            .field("zero_retention", &self.zero_retention)
             .field("reasoning_required", &self.reasoning_required)
             .field("signature_required", &self.signature_required)
             .field("assistant_after_results", &self.assistant_after_results)
             .field("ends_without_reason", &self.ends_without_reason)
             .field("refuses", &self.refuses)
             .field("eager_tools", &self.eager_tools)
+            .field("late_tools", &self.late_tools)
             .field("version_in_body", &self.version_in_body)
             .field("body_keys", &self.body.keys().collect::<Vec<_>>())
             .finish()
@@ -141,12 +153,14 @@ impl Default for Dialect {
             output_schema: true,
             cache_marks: true,
             chat_cache_marks: Marks::None,
+            zero_retention: false,
             reasoning_required: None,
             signature_required: false,
             assistant_after_results: false,
             ends_without_reason: false,
             refuses: Vec::new(),
             eager_tools: false,
+            late_tools: false,
             version_in_body: None,
             body: Map::new(),
         }
@@ -185,6 +199,13 @@ impl Dialect {
                     (known.map_or(name, |(_, ours)| *ours), value.clone())
                 }
             };
+            // Which gateways follow this wish is a fact. Said of a server that reads over it, everything
+            // would go there.
+            if in_snake_case(known) == "zero_retention" {
+                complaints
+                    .push(format!("`{name}` can't be set here. `keepsNothing` says that of a provider."));
+                continue;
+            }
             // One field at a time, so that a mistake in one doesn't cost the others.
             let mut all = serde_json::to_value(&*self).unwrap_or_default();
             all[in_snake_case(known)] = value;
@@ -230,6 +251,8 @@ pub struct Endpoint {
     /// so that reading it says nothing about the key.
     pub key_url: Option<String>,
     pub key: Key,
+    /// How long a key a program printed is used before it is asked again. Absent, five minutes.
+    pub key_seconds: Option<u64>,
     /// The header for the key. Without one it is `Authorization: Bearer …`.
     pub key_header: Option<String>,
     pub headers: BTreeMap<String, String>,
@@ -242,6 +265,8 @@ pub struct Endpoint {
     pub query: BTreeMap<String, String>,
     /// The address that tells what one call cost, with `{id}` for the call.
     pub generation_url: Option<String>,
+    /// Whoever set it up says that nothing of a request is kept here.
+    pub keeps_nothing: bool,
     /// Whether it answers yes-or-no questions with probabilities, at `/decisions`.
     pub decisions: bool,
     /// How long to wait for the first sign of life. The time to send the request is added.
@@ -271,6 +296,7 @@ impl fmt::Debug for Endpoint {
             .field("formats", &self.formats)
             .field("urls", &urls)
             .field("key", &key_kind)
+            .field("key_seconds", &self.key_seconds)
             .field("key_header", &self.key_header)
             .field("header_names", &self.headers.keys().collect::<Vec<_>>())
             .field("has_headers_command", &!self.headers_command.is_empty())
@@ -296,7 +322,9 @@ impl Default for Endpoint {
             urls: BTreeMap::new(),
             models_url: None,
             key_url: None,
+            keeps_nothing: false,
             key: Key::None,
+            key_seconds: None,
             key_header: None,
             headers: BTreeMap::new(),
             headers_command: Vec::new(),
@@ -355,6 +383,8 @@ impl Endpoint {
         self.urls.clear();
         self.models_url = None;
         self.key_url = None;
+        // Whatever stands there now may read over the wish.
+        self.dialect.zero_retention = false;
         self.generation_url = None;
         self
     }

@@ -122,6 +122,10 @@ impl Files for ProjectFiles {
         ours.map(|file| self.name(&file.path)).collect()
     }
 
+    fn saved_at(&self, path: &Path) -> usize {
+        self.journal.saved_at(path)
+    }
+
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
         let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));

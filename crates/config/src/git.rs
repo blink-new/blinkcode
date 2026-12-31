@@ -101,29 +101,39 @@ pub fn careful(folder: &Path) -> Command {
 /// Only a clear "no" of Git is a no: when it takes too long, fails or doesn't know what it was asked,
 /// it is a yes.
 pub fn needs_trust(folder: &Path, time: Duration) -> bool {
+    programs(folder, time).is_none_or(|settings| !settings.is_empty())
+}
+
+/// The settings of a repository itself that name programs which Git would run on its files. `None`
+/// when the files belong to another folder, or when Git gives no clear answer.
+pub fn programs(folder: &Path, time: Duration) -> Option<Vec<String>> {
     let until = Instant::now() + time;
     let ask = |args: &[&str]| ask(folder, args, until.saturating_duration_since(Instant::now()));
     // Every start of Git takes a few milliseconds, and neither needs the answer of the other.
     std::thread::scope(|both| {
-        let programs = std::thread::Builder::new().spawn_scoped(both, || brings_programs(ask));
-        let is_its_own = is_its_own(ask) == Some(true);
-        !is_its_own || programs.map_or(true, |programs| programs.join().unwrap_or(true))
+        let programs = std::thread::Builder::new().spawn_scoped(both, || settings_with_programs(ask));
+        let is_its_own = is_its_own(ask)?;
+        let programs = programs.ok()?.join().ok()??;
+        is_its_own.then_some(programs)
     })
 }
 
-fn brings_programs(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> bool {
+fn settings_with_programs(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> Option<Vec<String>> {
     /// A working tree can have settings of its own. Without this one Git doesn't read them.
     const MORE: &str = "extensions.worktreeconfig";
     const PROGRAMS: &str = r"^(filter\..*\.(clean|smudge|process)|extensions\.worktreeconfig)$";
     // For one file alone Git leaves out what it includes, unless it is told.
     let find = |place| match ask(&["config", "--includes", place, "--name-only", "--get-regexp", PROGRAMS]) {
-        Ok(found) if !found.is_empty() => Some(found),
-        Err(Failed { code: Some(1), is_silent: true, .. }) => Some(String::new()),
+        Ok(found) if !found.is_empty() => Some(found.lines().map(str::to_owned).collect::<Vec<_>>()),
+        Err(Failed { code: Some(1), is_silent: true, .. }) => Some(Vec::new()),
         _ => None,
     };
-    let Some(found) = find("--local") else { return true };
-    let is_program = |found: &str| found.lines().any(|name| name != MORE);
-    is_program(&found) || !found.is_empty() && find("--worktree").is_none_or(|found| is_program(&found))
+    let mut found = find("--local")?;
+    if found.iter().any(|name| name == MORE) {
+        found.extend(find("--worktree")?);
+    }
+    found.retain(|name| name != MORE);
+    Some(found)
 }
 
 /// Whether the files Git would look at belong to this repository: the `.git` beside them leads back

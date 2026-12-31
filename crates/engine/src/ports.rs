@@ -11,8 +11,8 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
-    ToolSpec,
+    Access, AnsweredBy, Cost, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
+    ToolSpec, Usage,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -35,6 +35,8 @@ pub struct Parts {
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
     pub servers: Option<Arc<dyn Servers>>,
+    /// Answers in place of the person in the mode `auto`. Without one they are asked.
+    pub judge: Option<Arc<dyn Judge>>,
     /// Where money is counted beyond this session. Without one only the session has a limit.
     pub till: Option<Arc<dyn Till>>,
     pub log: Arc<dyn SessionLog>,
@@ -83,6 +85,7 @@ impl Parts {
             permissions,
             surroundings: Arc::new(Nothing),
             servers: None,
+            judge: None,
             till: None,
             log,
         }
@@ -102,6 +105,11 @@ pub trait ModelCatalog: Send + Sync {
     /// the company doesn't allow it.
     fn find(&self, name: &str) -> Result<String, String> {
         Ok(name.to_owned())
+    }
+
+    /// Whether this model works with a tool. Some have two for one job, each made for other models.
+    fn fits(&self, _model: &str, _tool: &str) -> bool {
+        true
     }
 
     /// The effort this model really works at when somebody chose this one, or none.
@@ -168,6 +176,11 @@ pub trait Files: Send + Sync {
     /// the names of what is left out.
     fn diff_since(&self, _event: u64) -> String {
         String::new()
+    }
+
+    /// How many files at this path or below it undo could bring back, whatever happens to them.
+    fn saved_at(&self, _path: &Path) -> usize {
+        0
     }
 
     /// What going back to just before an event would do. Without one it is the last prompt.
@@ -428,6 +441,60 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 && read_only.iter().all(still_kept)
         }
     }
+}
+
+/// Answers permission questions in place of the person, in the mode `auto`.
+#[async_trait::async_trait]
+pub trait Judge: Send + Sync {
+    /// The models that one answer may ask while the session works with this one, each once. Money is
+    /// set aside for all of them.
+    fn models(&self, model: &str) -> Vec<String>;
+
+    /// Dropping the future hangs up.
+    async fn judge(&self, call: &CallToJudge) -> Judgement;
+}
+
+/// A call that the rules leave open, with all a judge may know about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallToJudge {
+    /// The model the person chose for this session. Its provider reads their words anyway.
+    pub model: String,
+    pub tool: String,
+    pub input: Value,
+    pub access: Access,
+    pub cwd: PathBuf,
+    /// Those of [`Verdict::Ask`].
+    pub facts: Value,
+    /// What would hold it after a yes.
+    pub confinement: Confinement,
+    /// What the person wrote in this session, oldest first. Never the words of an agent.
+    pub person: Vec<String>,
+    /// For an agent: what another agent gave it to do. It is nobody's yes.
+    pub task: Option<String>,
+    /// The calls that ran before it, by tool and input, oldest first.
+    pub before: Vec<(String, Value)>,
+    /// So many ran before those.
+    pub skipped: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Judgement {
+    pub ruling: Ruling,
+    /// Each model that was asked, with what it used. `None` when nobody said what it cost.
+    pub paid: Vec<(String, Usage, Option<Cost>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ruling {
+    Run,
+    /// The agent is told why.
+    Stop {
+        reason: String,
+    },
+    /// The person is asked. Without one it doesn't run.
+    Ask {
+        why: String,
+    },
 }
 
 /// Where recorded events go. The order of the calls is the order of the file.

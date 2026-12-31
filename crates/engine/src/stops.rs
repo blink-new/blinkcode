@@ -6,7 +6,7 @@ const IN_ALL: u32 = 20;
 
 /// The stopped calls of one agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Stops {
+pub(crate) struct Stops {
     in_a_row: u32,
     in_all: u32,
 }

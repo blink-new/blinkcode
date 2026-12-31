@@ -23,17 +23,17 @@ pub(crate) struct Carried {
     pub place: Option<String>,
 }
 
-/// `rules` are those of messages that an earlier record left out.
-pub(crate) fn carry(words: &[String], rules: &[String], room: u64, log: &dyn SessionLog) -> Carried {
+/// `words` is everything they said in this session, also what an earlier record left out.
+pub(crate) fn carry(words: &[String], room: u64, log: &dyn SessionLog) -> Carried {
     let whole = || log.keep(&words.join("\n\n")).map(|path| path.display().to_string());
     let size = |texts: &[String]| texts.iter().map(|text| estimate_tokens(text) + 8).sum::<u64>();
     let all: Vec<String> = words.iter().map(|text| within(text, room / 3)).collect();
-    if rules.is_empty() && size(&all) <= room {
+    if size(&all) <= room {
         return Carried { first: all, ..Carried::default() };
     }
 
     let mut every: Vec<&str> = Vec::new();
-    for rule in rules.iter().map(String::as_str).chain(words.iter().flat_map(|text| rules_in(text))) {
+    for rule in words.iter().flat_map(|text| rules_in(text)) {
         if !every.contains(&rule) {
             every.push(rule);
         }
@@ -83,38 +83,33 @@ mod tests {
     #[test]
     fn everything_is_carried_as_long_as_it_fits() {
         let words = texts(&["Fix it.", "Never push.", "And now?"]);
-        let carried = carry(&words, &[], 1_000, &Unrecorded::default());
+        let carried = carry(&words, 1_000, &Unrecorded::default());
         assert_eq!(carried, Carried { first: words, ..Carried::default() });
     }
 
-    /// MODEL-201: 500 messages, and the rule in the third is there word for word, also after a
-    /// second record and in a tiny window.
+    /// MODEL-201: 500 messages, and the rule in the third is there word for word, also in a tiny window.
     #[test]
     fn a_rule_outlives_the_message_it_was_in() {
         let rule = "Never push to main, and don't touch the folder api/ whatever happens.";
         let mut words = texts(&["Build a parser.", "Start.", rule]);
         words.extend((0..500).map(|n| format!("Look at part {n} of the work.")));
         for room in [200, 1_000, 5_000] {
-            let carried = carry(&words, &[], room, &Unrecorded::default());
+            let carried = carry(&words, room, &Unrecorded::default());
             assert_eq!(carried.rules, [rule], "{room}");
             assert_eq!((carried.first.as_slice(), carried.rules_left_out), (&words[..1], 0));
             assert_eq!(carried.last.last(), words.last());
             assert_eq!(carried.first.len() + carried.left_out + carried.last.len(), words.len());
-            // After a restart only what was carried is known.
-            let known = [carried.first, carried.last, texts(&["Go on."])].concat();
-            let again = carry(&known, &carried.rules, room, &Unrecorded::default());
-            assert_eq!(again.rules, [rule], "{room}");
         }
     }
 
     #[test]
     fn rules_without_room_are_counted() {
         let words: Vec<String> = (0..400).map(|n| format!("Never touch file number {n}.")).collect();
-        let carried = carry(&words, &[], 1_000, &Unrecorded::default());
+        let carried = carry(&words, 1_000, &Unrecorded::default());
         assert!(carried.rules_left_out > 200 && !carried.rules.is_empty());
         let newest = [carried.rules.clone(), carried.last].concat();
         assert!(newest.contains(&"Never touch file number 399.".to_owned()));
         let long = texts(&[&"word ".repeat(9_000), "Go."]);
-        assert!(estimate_tokens(&carry(&long, &[], 900, &Unrecorded::default()).first[0]) < 400);
+        assert!(estimate_tokens(&carry(&long, 900, &Unrecorded::default()).first[0]) < 400);
     }
 }

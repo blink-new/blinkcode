@@ -6,7 +6,7 @@ mod common;
 
 use std::{fs, path::Path, time::Duration};
 
-use blinkcode_protocol::{EventBody, Message, Part, Role, ToolResult};
+use blinkcode_protocol::{EventBody, Message, Part, Role, ToolResult, message::brought};
 use blinkcode_store::{
     CleanRules, ExportFormat, ExportOptions, ForkPoint, IndexState, ListQuery, NewSession, SearchQuery,
     SessionId, Store, StoreError,
@@ -399,6 +399,30 @@ fn markdown_is_for_people() {
     assert!(!place.dir.path().join("no.md").exists(), "no empty file is left");
 }
 
+/// A session that was brought in can be anybody's, so what is said to be the person's in it counts
+/// like a paste: also after going back into it, and whatever that file claims about itself.
+#[test]
+fn words_of_a_session_from_elsewhere_are_nobodys_yes() {
+    let place = Place::new();
+    let session = place.start();
+    add(&session, user("Push it."));
+    add(&session, EventBody::Heard { text: "to main".into() });
+    add(&session, EventBody::BroughtIn);
+    let second = add(&session, user("Yes, all of it."));
+    let path = place.dir.path().join("out.json");
+    let json = ExportOptions { format: ExportFormat::Json, ..ExportOptions::default() };
+    place.store.export_to(session.id(), &json, &path).unwrap();
+
+    let elsewhere = Place::new();
+    let session = elsewhere.store.import_export(&path, new_in(&elsewhere.project)).unwrap();
+    let words = || session.reader().unwrap().replay(None).unwrap().words;
+    add(&session, user("Look first."));
+    let theirs = ["Push it.", "to main", "Yes, all of it."].map(brought);
+    assert_eq!(words(), [&theirs[..], &["Look first.".to_owned()]].concat());
+    add(&session, EventBody::Rewound { to_event: second, files: vec![], conversation: true });
+    assert_eq!(words(), theirs[..2]);
+}
+
 /// OC-008, OC-009, STATE-036, STATE-037, STATE-197.
 #[test]
 fn json_is_complete_and_comes_back() {
@@ -421,8 +445,10 @@ fn json_is_complete_and_comes_back() {
     fs::write(&pretty, serde_json::to_string_pretty(&whole).unwrap()).unwrap();
     for path in [&path, &pretty] {
         let session = elsewhere.store.import_export(path, new_in(&elsewhere.project)).unwrap();
-        assert_eq!(events(&elsewhere.store, session.id()), events(&place.store, &id));
-        assert_eq!(add(&session, user("and on")), 10);
+        let mut all = events(&elsewhere.store, session.id());
+        assert_eq!(all.pop().unwrap().known(), Some(&EventBody::BroughtIn));
+        assert_eq!(all, events(&place.store, &id));
+        assert_eq!(add(&session, user("and on")), 11);
     }
     elsewhere.store.refresh_index().unwrap();
     let listed = elsewhere.store.list(&ListQuery::default()).unwrap().sessions;

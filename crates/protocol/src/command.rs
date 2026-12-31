@@ -44,6 +44,12 @@ pub enum Command {
         request_id: String,
         decision: Decision,
     },
+    /// The person lets a call run once that the judge of `auto` stopped. The agent hears of it, and
+    /// has to make the same call again.
+    LetRun {
+        /// The number of the `Judged` event that stopped it. Calls of two answers can have one id.
+        event: u64,
+    },
     Answer {
         request_id: String,
         answers: Vec<String>,

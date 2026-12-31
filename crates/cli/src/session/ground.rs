@@ -30,6 +30,7 @@ pub struct Ground<'a> {
     pub cli: &'a RunArgs,
     /// Whether somebody is there to answer questions.
     pub attended: bool,
+    pub marks_pastes: bool,
     pub notes: Notes,
     pub cwd: PathBuf,
     /// The settings at the start.
@@ -53,7 +54,7 @@ pub struct Ground<'a> {
 impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
-        let Request { args: cli, attended, has_screen } = request;
+        let Request { args: cli, attended, has_screen, marks_pastes } = request;
         let notes = Notes::new(has_screen);
         let cwd =
             std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
@@ -74,6 +75,7 @@ impl<'a> Ground<'a> {
         Ok(Self {
             cli,
             attended,
+            marks_pastes,
             notes,
             cwd,
             config,
@@ -104,6 +106,9 @@ async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Pr
     let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
     let provider = connect(cli, config, &named, notes).await?;
     config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
+    if let Some(problem) = provider.client.retention_problem(&provider.model) {
+        return Err(usage(problem));
+    }
     let client = &provider.client;
     let has_limit = settings.budget.session_usd.is_some() || !config.spending_limits().is_empty();
     if has_limit && client.model(&provider.model).prices.is_none() {

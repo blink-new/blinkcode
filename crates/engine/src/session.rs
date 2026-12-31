@@ -56,6 +56,8 @@ pub struct SessionOptions {
     pub conversation: Option<String>,
     pub cwd: PathBuf,
     pub model: String,
+    /// Thinks in plan mode, in place of `model`. Agents and their limits still go by `model`.
+    pub plan_model: Option<String>,
     /// `None` leaves the choice to the model's own default.
     pub effort: Option<Effort>,
     pub permission_mode: PermissionMode,
@@ -102,6 +104,7 @@ impl SessionOptions {
             session_id,
             cwd,
             model,
+            plan_model: None,
             effort: None,
             permission_mode: PermissionMode::Default,
             second_look: None,
@@ -147,6 +150,8 @@ pub struct Agents {
 pub struct Resume {
     /// The conversation, with a result for every call.
     pub messages: Vec<Message>,
+    /// Everything the person said, in order, also what a record in the conversation stands for.
+    pub words: Vec<String>,
     pub todos: Vec<Todo>,
     /// The last plan the person said yes to.
     pub plan: Option<String>,
@@ -223,6 +228,7 @@ impl Session {
             agent_model: options.agents.model,
             reviewer: options.reviewer,
             refused: Mutex::default(),
+            held: Mutex::default(),
             quiet_until: Mutex::default(),
             cwd: options.cwd.clone(),
             attended: options.attended,
@@ -251,12 +257,15 @@ impl Session {
         let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
         let host = AgentHost::make(Arc::clone(&shared), |host| {
             host.wanted = Mutex::new(wanted);
+            host.plan_model = Mutex::new(options.plan_model);
             host.tools = tools.with_servers(servers);
         });
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
         agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
+        // A session that begins with a plan.
+        agent.take_over_settings();
         agent.compaction = options.compaction;
         let earlier = resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default();
         let (schedules, changes) = Schedules::resume(earlier);
@@ -273,7 +282,7 @@ impl Session {
             if resume.folder.is_some_and(|folder| folder != begins) {
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
-            agent.resume(resume.messages, resume.turn);
+            agent.resume(resume.messages, resume.words, resume.turn);
             agent.opening_due |= resume.needs_opening;
         }
         agent.opening_rest = options.opening_rest.filter(|_| agent.opening_due).map(tokio::spawn);
@@ -522,12 +531,20 @@ impl Desk {
                 None => self.host.deliver(Input::Look),
             },
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
+            Command::LetRun { event } => self.host.let_run(event),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
-            Command::SetPermissionMode { mode } => shared.set_mode(mode),
+            Command::SetPermissionMode { mode } => {
+                shared.set_mode(mode);
+                self.take_over_settings();
+            }
             Command::SetModel { model } => match shared.parts.catalog.find(&model) {
                 Ok(model) => {
                     lock(&self.host.wanted).model = model;
+                    if self.host.mode() == PermissionMode::Plan {
+                        // Their word, for this plan and all others.
+                        *lock(&self.host.plan_model) = None;
+                    }
                     self.take_over_settings();
                     // A call that waits to be sent again goes to the new model now.
                     self.host.shared.try_now();

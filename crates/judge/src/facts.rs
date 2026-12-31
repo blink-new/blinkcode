@@ -27,6 +27,10 @@ pub struct Facts {
     /// Why nobody can tell what the line runs. Then only the raw line is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<String>,
+    /// Whether a command runs outside the sandbox after a yes, with all rights of the person.
+    /// `None` for anything else than a command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside: Option<bool>,
     /// The commands a line really runs, when they don't stand in it as plainly.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<String>,
@@ -219,6 +223,10 @@ impl Facts {
         if let Some(why) = &self.unread {
             told.push(format!("The program can't tell what this line runs: {}", pen.all(why, LONGEST_LINE)));
         }
+        told.extend(self.outside.map(|is_outside| match is_outside {
+            true => "After a yes it runs outside the sandbox, with all rights of the person.".to_owned(),
+            false => "After a yes it still runs in the sandbox.".to_owned(),
+        }));
         if !self.runs.is_empty() {
             let runs: Vec<String> = self.runs.iter().map(|line| pen.name(line, LONGEST_LINE)).collect();
             told.push(format!("What the line really runs: {}.", runs.join(", then ")));

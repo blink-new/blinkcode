@@ -3,17 +3,20 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, ZeroRetention, short_names};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, Since, Trusted};
+use blinkcode_tui::{Choice, Host, ServerOrder, Since, ThemeFile, Trusted};
 use ignore::WalkBuilder;
 
 use super::{changes, look, trust::Waiting};
-use crate::{models, presence};
+use crate::{
+    headless::args::RunArgs,
+    models, presence,
+    session::{BLINK, may_be_shown, offered::offered, zero_retention},
+};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -21,11 +24,12 @@ const PIECE: usize = 2_000;
 pub struct Folder {
     path: PathBuf,
     waiting: Waiting,
+    args: RunArgs,
 }
 
 impl Folder {
-    pub fn new(path: PathBuf, waiting: Waiting) -> Self {
-        Self { path, waiting }
+    pub fn new(path: PathBuf, waiting: Waiting, args: RunArgs) -> Self {
+        Self { path, waiting, args }
     }
 
     /// `~/code/orders`
@@ -120,8 +124,26 @@ impl Host for Folder {
         look::replace(&file, text).map_err(|error| error.to_string())
     }
 
+    fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
+        self.waiting.server(name, order)
+    }
+
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
+    }
+
+    fn save_line(&self, parts: &[String]) -> Result<(), String> {
+        look::save_line(&self.path, parts)?;
+        self.waiting.saved();
+        Ok(())
+    }
+
+    fn write_line(&self, wish: &str) -> Result<String, String> {
+        look::line_prompt(&self.path, wish)
+    }
+
+    fn themes(&self) -> Vec<ThemeFile> {
+        look::load(&self.path).map(|config| look::themes(&config)).unwrap_or_default()
     }
 
     fn save(&self, key: &str, value: &str) -> Result<(), String> {
@@ -132,42 +154,66 @@ impl Host for Folder {
         self.waiting.trust(which)
     }
 
-    /// The models of the Blink gateway as this program knows them, without asking anybody.
+    /// First those of Blink as this program knows them, at once. Then those of every provider that
+    /// is set up, asked now: Blink's first, and each other one's together.
     fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
-        let read = || Catalog::new(&Endpoint::blink().id, cache.clone());
-        let mut catalog = read();
-        if catalog.age().is_none() {
-            // In the first session of all, the session fetches them while the person looks around.
-            show(choices(&catalog), true);
-            for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
-                std::thread::sleep(LOOK_AGAIN);
-                catalog = read();
-                if catalog.age().is_some() {
-                    break;
-                }
+        let known = Catalog::new(&Endpoint::blink().id, cache).list();
+        let known: Vec<ModelInfo> = known.iter().map(|model| (**model).clone()).collect();
+        let config = look::load(&self.path).ok();
+        let fits = |model: &ModelInfo| {
+            model.tools != Some(false) && config.as_ref().is_none_or(|config| may_be_shown(config, model))
+        };
+        let asks = config.as_ref().is_some_and(|config| zero_retention(config) != ZeroRetention::Off);
+        let known = of_blink(known.into_iter().filter(fits).collect(), asks);
+        let wanted = config.as_ref().map_or(&[][..], |config| &config.settings().model_picker);
+        show(chosen(wanted, known.clone()), true);
+        let asked = || {
+            let config = config.clone()?;
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            Some(runtime.block_on(offered(&self.args, &config)))
+        };
+        // Whoever has no key at all keeps the first list, to see what there is.
+        let Some(all) = asked().filter(|all| all.iter().any(|one| !one.models.is_empty())) else {
+            return show(chosen(wanted, known), false);
+        };
+        let mut list = Vec::new();
+        for one in all {
+            if one.provider == BLINK {
+                list.extend(of_blink(
+                    one.models.into_iter().map(|(_, model)| model).collect(),
+                    one.asks_behind,
+                ));
+            } else {
+                let place = (one.is_local, one.asks_behind);
+                list.extend(one.models.into_iter().map(|(name, model)| choice(name, &model, place)));
             }
         }
-        show(choices(&catalog), false);
+        show(chosen(wanted, list), false);
     }
 }
 
-fn choices(catalog: &Catalog) -> Vec<Choice> {
-    let mut models = catalog.list();
-    // The newest are what people look for.
-    models.sort_by_key(|model| std::cmp::Reverse(model.released));
-    let short = short_names().map(|(short, full)| {
-        let Choice { detail, .. } = choice(&catalog.get(full));
-        let detail = format!("{full}   {detail}");
-        Choice { value: short.to_owned(), label: None, detail, is_blind: false }
-    });
-    short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
+/// Only those the person wants to see, in their order. Nobody named any: all of them.
+fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
+    if wanted.is_empty() {
+        return all;
+    }
+    let find =
+        |name: &String| all.iter().find(|one| one.value == *name.strip_prefix("blink:").unwrap_or(name));
+    wanted.iter().filter_map(find).cloned().collect()
 }
 
-/// How long the first list of models may take, and how often to look for it. After that, those that
-/// the program knows by itself are all there are.
-const FIRST_MODELS: Duration = Duration::from_secs(5);
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
+/// The short names first, then the newest, which is what people look for.
+fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool) -> Vec<Choice> {
+    let place = (false, asks_behind);
+    models.sort_by_key(|model| std::cmp::Reverse(model.released));
+    let short = short_names().filter_map(|(short, full)| {
+        let known = choice(String::new(), models.iter().find(|m| m.id == full)?, place);
+        Some(Choice { value: short.to_owned(), detail: format!("{full}   {}", known.detail), ..known })
+    });
+    let all = models.iter().map(|model| choice(model.id.clone(), model, place));
+    short.chain(all).collect()
+}
 
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
@@ -193,19 +239,18 @@ fn ago(ms: u64) -> String {
 }
 
 /// `1M context   $0.25 in, $1.00 out`
-fn choice(model: &ModelInfo) -> Choice {
+fn choice(value: String, model: &ModelInfo, (is_local, asks_behind): (bool, bool)) -> Choice {
     let mut detail = Vec::new();
     detail.extend(models::window(model).map(|window| format!("{window} context")));
-    detail.extend(models::price(model));
+    detail.extend(models::price_or_place(model, is_local));
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }
-    Choice {
-        value: model.id.clone(),
-        label: None,
-        detail: detail.join("   "),
-        is_blind: model.images == Some(false),
-    }
+    // The end is cut off where there is no room, so what isn't covered comes first.
+    detail.extend(asks_behind.then(|| {
+        "the gateway itself isn't covered; asks the providers behind it to keep nothing".to_owned()
+    }));
+    Choice { value, label: None, detail: detail.join("   "), is_blind: model.images == Some(false) }
 }
 
 #[cfg(test)]

@@ -450,8 +450,8 @@ impl Agent {
         let summary = within(&summary, self.compaction.limit(info) * SUMMARY_PERCENT / 100);
         let in_the_middle = !self.history.ends_with_answer();
         let limit = self.compaction.limit(info);
-        let carried =
-            carry(&self.words, &self.rules, limit * WORDS_PERCENT / 100, &*self.host.shared.parts.log);
+        let words = lock(&self.host.words).clone();
+        let carried = carry(&words, limit * WORDS_PERCENT / 100, &*self.host.shared.parts.log);
         if carried.rules_left_out > 0 {
             let text = format!(
                 "{} of your rules have no room in the window of this model. It is told to read them in a file.",
@@ -476,7 +476,6 @@ impl Agent {
         .write();
         let kept_from = self.history.number_from(upto);
         self.history.replace_start(upto, Message::user(start.clone()));
-        self.rules = carried.rules;
         self.room.last_summary.clone_from(&summary);
         self.room.wishes.clear();
         // What was said about plan mode is gone with the rest, so it is said again.

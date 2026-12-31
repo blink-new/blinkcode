@@ -402,6 +402,14 @@ impl Terminal {
         lock(&self.screen).look().contents()
     }
 
+    /// The text of the row that the cursor stands in, up to the cursor. `None` when it is hidden.
+    pub fn before_cursor(&self) -> Option<String> {
+        let mut sight = lock(&self.screen);
+        let screen = sight.look();
+        let (row, col) = screen.cursor_position();
+        (!screen.hide_cursor()).then(|| screen.rows(0, col).nth(usize::from(row)).unwrap_or_default())
+    }
+
     /// The screen with its colors, as escape codes, for turning into a picture.
     pub fn screen_with_colors(&self) -> String {
         lock(&self.screen).look().contents_formatted()

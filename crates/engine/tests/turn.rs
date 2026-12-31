@@ -319,7 +319,7 @@ async fn the_start_of_every_request_stays_the_same() {
         say("again"),
     ])
     .with(FakeTool::echo("Read"));
-    stage.opening = Some("Today is Monday.".into());
+    stage.opening = Some("<environment>\nToday is Monday.".into());
     let session = stage.start();
     session.send(prompt_of("one")).await;
     until_turn_ends(&session).await;
@@ -327,7 +327,7 @@ async fn the_start_of_every_request_stays_the_same() {
     until_turn_ends(&session).await;
     let requests = stage.requests();
     assert_eq!(requests.len(), 4);
-    assert!(requests[0].messages[0].plain_text().starts_with("Today is Monday.\none"));
+    assert!(requests[0].messages[0].plain_text().starts_with("<environment>\nToday is Monday.\none"));
     for pair in requests.windows(2) {
         assert_eq!(pair[0].system, pair[1].system);
         assert_eq!(pair[0].tools, pair[1].tools);
@@ -483,7 +483,7 @@ async fn what_would_be_sent_is_what_is_sent() {
         needs_opening: true,
         ..Default::default()
     });
-    stage.opening = Some("Where we are.".into());
+    stage.opening = Some("<environment>\nWhere we are.".into());
     let session = stage.start();
     let words = || vec![Part::Text { text: "go on".into() }];
     let shown = session.would_send(words()).await.unwrap();
@@ -493,7 +493,7 @@ async fn what_would_be_sent_is_what_is_sent() {
     until_turn_ends(&session).await;
     assert_eq!(stage.requests(), std::slice::from_ref(&shown));
     let last = shown.messages.last().unwrap();
-    assert_eq!(last.plain_text(), "Where we are.\ngo on");
+    assert_eq!(last.plain_text(), "<environment>\nWhere we are.\ngo on");
     session.send(prompt_of("again")).await;
     until_turn_ends(&session).await;
     assert_eq!(stage.requests()[1].messages.last().unwrap().plain_text(), "again");
@@ -510,7 +510,7 @@ async fn words_too_large_are_cut_where_they_are_shown_too() {
         needs_opening: true,
         ..Default::default()
     });
-    let opening = "Where we are. ".repeat(400);
+    let opening = format!("<environment>\n{}", "Where we are. ".repeat(400));
     stage.opening = Some(opening.clone());
     let session = stage.start();
     let words = "go on with this ".repeat(500_000);

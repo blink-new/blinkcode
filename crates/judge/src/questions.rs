@@ -171,9 +171,10 @@ fn all() -> &'static BTreeMap<String, Cutoffs> {
 }
 
 impl Cutoffs {
-    /// Those of a model that was measured.
+    /// Those of a model that was measured. Its own provider leaves out who makes it.
     pub fn of(model: &str) -> Option<&'static Self> {
-        all().get(model)
+        let bare = |(name, _): &(&String, _)| name.rsplit('/').next() == Some(model);
+        all().get(model).or_else(|| all().iter().find(bare).map(|(_, cutoffs)| cutoffs))
     }
 
     /// The models that were measured, by name.

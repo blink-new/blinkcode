@@ -79,6 +79,8 @@ struct Now {
     places: Places,
     /// What the person allowed for this session.
     given: Vec<String>,
+    /// Rules that don't count in `auto`, as far as the person has heard of them.
+    too_broad: Vec<String>,
     /// What its commands made for a while.
     made: Arc<Made>,
 }
@@ -152,6 +154,21 @@ impl Rules {
         (engine, walls)
     }
 
+    /// A rule that lets anything run would leave the judge nothing to judge. The person hears which
+    /// of theirs don't count, once for each.
+    fn tell_too_broad(&self, engine: &PermissionEngine) {
+        let mut now = self.now();
+        let rules = engine.too_broad_for_auto().into_iter();
+        let names = rules.map(|rule| format!("{} in {}", rule.text, rule.origin));
+        let new: Vec<String> = names.filter(|name| !now.too_broad.contains(name)).collect();
+        if !new.is_empty() {
+            let list = new.join(", ");
+            self.live
+                .tell(format!("In `auto` these rules don't count, because they let anything run: {list}"));
+            now.too_broad.extend(new);
+        }
+    }
+
     /// The mode that counts: the company can take one away while a session runs, and a screen can
     /// ask for one that isn't for this person.
     fn mode(&self, wanted: PermissionMode, config: &Config) -> PermissionMode {
@@ -208,6 +225,9 @@ impl Permissions for Rules {
         let config = self.live.now();
         let request = &PermissionCheck { mode: self.mode(request.mode, &config), ..*request };
         let (engine, walls) = self.engine_for(config);
+        if request.mode == PermissionMode::Auto {
+            self.tell_too_broad(&engine);
+        }
         let verdict = verdict(request, engine.decide(&call(request)), &engine, walls);
         if let (Verdict::Allow { .. }, Access::Execute { command, cwd, .. }) = (&verdict, request.access) {
             engine.begins(command, cwd);

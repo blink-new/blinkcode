@@ -91,6 +91,7 @@ pub fn spent(model: &str, output: u64, usd: Option<f64>) -> EventBody {
         model: model.into(),
         usage: Usage { input: 10, output, ..Usage::default() },
         cost: usd.map(|usd| Cost { usd, reported: true }),
+        judges: false,
         context_window: 1000,
     }
 }
