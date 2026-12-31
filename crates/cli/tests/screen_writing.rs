@@ -249,7 +249,15 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.wait_for_marked("half a tho").unwrap();
     terminal.press(Key::Ctrl('p')).unwrap();
     terminal.wait_for_marked("/help").unwrap();
-    terminal.wait_for("Your draft waits, esc brings it back").unwrap();
+    let waits = "Your draft waits, esc brings it back";
+    terminal.wait_for(waits).unwrap();
+    // The last line ends where the field does, and the words keep off that edge.
+    let screen = terminal.screen();
+    let end = |words: &str| {
+        let line = screen.lines().rfind(|line| line.contains(words)).unwrap();
+        line[..line.find(words).unwrap()].chars().count() + words.chars().count()
+    };
+    assert_eq!(end(waits) + 2, end("% context"), "{screen}");
     terminal.type_text("effort").unwrap();
     terminal.wait_for_marked("/effort").unwrap();
     terminal.press(Key::Enter).unwrap();
