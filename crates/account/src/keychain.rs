@@ -4,6 +4,8 @@ use blinkcode_protocol::Secret;
 use tokio::sync::oneshot;
 
 use crate::long_secret::{self, Entries};
+#[cfg(target_os = "macos")]
+use crate::security_tool;
 
 /// Where the system keeps secrets: Keychain on macOS, Credential Manager on Windows, the Secret
 /// Service on Linux. Calls may block, and may never come back; [`ask`] deals with that.
@@ -13,17 +15,17 @@ pub trait Keychain: Send + Sync {
     fn delete(&self, account: &str) -> Result<(), String>;
 }
 
-/// The real one. Entries are named `blinkcode`, with the provider as the account.
+/// The real one, with the provider as the account. On macOS an entry is called `Blink Code`, and
+/// elsewhere `blinkcode`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemKeychain;
 
+#[cfg(not(target_os = "macos"))]
 impl SystemKeychain {
     fn entry(account: &str) -> Result<keyring_core::Entry, String> {
-        #[cfg(target_os = "macos")]
-        let store = apple_native_keyring_store::keychain::Store::new();
         #[cfg(windows)]
         let store = windows_native_keyring_store::Store::new();
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(not(windows))]
         let store = zbus_secret_service_keyring_store::Store::new();
         let store: Arc<keyring_core::CredentialStore> = store.map_err(words)?;
         keyring_core::Entry::new_in_store(&store, "blinkcode", account).map_err(words)
@@ -53,8 +55,27 @@ async fn has_secret_service() -> zbus::Result<bool> {
 }
 
 /// What one entry takes, in units of UTF-16.
+#[cfg(target_os = "macos")]
+const MOST: usize = security_tool::MOST;
+#[cfg(not(target_os = "macos"))]
 const MOST: usize = if cfg!(windows) { 1_280 } else { usize::MAX };
 
+#[cfg(target_os = "macos")]
+impl Entries for SystemKeychain {
+    fn get(&self, name: &str) -> Result<Option<String>, String> {
+        security_tool::get(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        security_tool::set(name, value)
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        security_tool::remove(name)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 impl Entries for SystemKeychain {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
         match Self::entry(name)?.get_password() {
@@ -90,6 +111,7 @@ impl Keychain for SystemKeychain {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Some of these errors carry the secret itself, so only their kind is told.
 fn words(error: keyring_core::Error) -> String {
     use keyring_core::Error as E;

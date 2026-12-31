@@ -447,6 +447,7 @@ async fn the_next_command_can_read_a_long_output() {
         readable: vec![],
         unix_sockets: vec![],
         network: false,
+        only_hosts: None,
     };
     let text = bench.ok("Bash", json!({"command": "seq -f %.0f 1 20000"})).await;
     let file = text.split("The whole output is in ").nth(1).unwrap().split(" …]").next().unwrap();
