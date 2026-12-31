@@ -193,6 +193,14 @@ async fn when_the_money_is_there_the_turn_goes_on() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// The plan stands on the first screen beside the model, as soon as the account has said it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_screen_names_the_plan() {
+    let stage = signed_in().await;
+    let terminal = open(&stage, ASKS, &[("BLINK_API_KEY", "")]);
+    terminal.wait_for("Blink Pro").unwrap();
+}
+
 /// Nobody on the Free plan is sent to a page that refuses them, or types in vain first. When there
 /// is a plan, this goes on.
 #[tokio::test(flavor = "multi_thread")]

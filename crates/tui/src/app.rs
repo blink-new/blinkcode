@@ -1082,7 +1082,7 @@ impl App {
     /// Who is paid for the model. `None` when nobody is signed in.
     pub fn set_payer(&mut self, payer: Option<String>) {
         self.is_signed_out = payer.is_none();
-        self.payer = payer.unwrap_or_default();
+        self.payer = payer.map(|name| text::exact(&name).into_owned()).unwrap_or_default();
     }
 
     /// What the empty prompt suggests, from what is in the folder. Not when somebody has begun already.
