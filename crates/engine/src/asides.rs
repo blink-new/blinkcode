@@ -10,6 +10,10 @@ use crate::{agent::Agent, meter::dollars, receipt::Evidence};
 const HALF: u32 = 50;
 const NEARLY: u32 = 80;
 
+/// Belongs to everything with which we send a model on by ourselves. Without it, words such as
+/// "find what isn't done" were an order to rewrite the whole history of a repository.
+pub(crate) const WITHIN: &str =
+    "Do nothing that the person didn't ask for, least of all what can't be taken back.";
 const CHECK: &str = "This change is not checked yet. Before you say that the work is done, run what shows \
                      that it works, such as the tests or the build.";
 const END_WELL: &str = "Bring the work to a good end now: finish what you began, check it, and leave out what \
@@ -44,7 +48,7 @@ impl Agent {
             && self.told.reminded != Some(checks)
         {
             self.told.reminded = Some(checks);
-            notes.push(CHECK.to_owned());
+            notes.push(format!("{CHECK} {WITHIN}"));
         }
         let limits = shared.limits;
         if let Some(limit) = limits.usd {

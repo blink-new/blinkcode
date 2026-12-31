@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     EarlierCommand, Limits, ModelInfo, Resume, Unrecorded,
     answer::{Answer, Draft},
-    asides::Told,
+    asides::{Told, WITHIN},
     change::is_small,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN, nobody_watches},
@@ -119,7 +119,7 @@ pub(crate) struct Agent {
     /// Where this turn began, and what a reviewer said about it at which moment.
     began: Option<Mark>,
     review: Option<(Review, u64)>,
-    /// Or why nobody was asked.
+    /// Or why a reviewer who was asked came to no end.
     not_reviewed: Option<String>,
 }
 
@@ -511,13 +511,7 @@ impl Agent {
             return Ok(false);
         }
         if options.when == ReviewWhen::Large && is_small(&change) && shared.evidence.is_shown_good() {
-            self.not_reviewed = Some("small, and its tests passed".into());
             return Ok(false);
-        }
-        if options.by_itself {
-            self.not_reviewed = Some("The agent looked at its own change again".into());
-            self.notes.push(review::look_again(&change, &shared.evidence.in_words()));
-            return Ok(true);
         }
         let task = self.words.last().cloned().unwrap_or_default();
         let reviewed = tokio::select! {
@@ -1209,7 +1203,7 @@ impl Agent {
             && let Some(note) = unfinished(text, &lock(&self.host.todos))
         {
             tries.pushed = true;
-            self.notes.push(note);
+            self.notes.push(format!("{note} {WITHIN}"));
             return Step::Again;
         }
         // With no call left it could not answer.
@@ -1217,7 +1211,7 @@ impl Agent {
             let can_run = self.host.tools.has("Bash");
             if let Some(note) = self.host.shared.evidence.doubt(text, can_run) {
                 tries.doubted = true;
-                self.notes.push(note);
+                self.notes.push(format!("{note} {WITHIN}"));
                 return Step::Again;
             }
         }
