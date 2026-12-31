@@ -8,6 +8,7 @@
 mod agents;
 mod ansi;
 mod app;
+mod areas;
 mod ask;
 mod attach;
 mod changes;
@@ -16,6 +17,8 @@ mod code;
 mod commands;
 mod composer;
 mod diff;
+#[allow(dead_code, reason = "the views for providers and secrets are its first users")]
+mod field;
 pub mod format;
 mod fuzzy;
 mod history;
@@ -23,6 +26,9 @@ mod input;
 mod markdown;
 mod menu;
 mod meter;
+mod own;
+#[allow(dead_code, reason = "the view for providers is its first user")]
+mod pick;
 pub mod picture;
 mod plain;
 mod plan;
@@ -40,14 +46,17 @@ mod theme;
 mod transcript;
 mod trust;
 mod undo;
+mod whole;
+mod words;
 
 pub use app::{App, Effect, Look, Options, Sight};
 pub use changes::Since;
 pub use commands::{Choice, CustomCommand};
-pub use history::{count as count_prompts, forget as forget_prompts};
+pub use history::{Earlier, count as count_prompts, forget as forget_prompts};
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use plain::run_plain;
 pub use screen::{Abilities, Screen};
 pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use trust::{Held, HeldBack, HeldFile, Trusted};
+pub use words::Words;
