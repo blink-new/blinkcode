@@ -660,6 +660,14 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Hooks(host.hooks())));
                     }
+                    Effect::ChangeRules(order) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        // It writes a file, and that is finished before the program ends.
+                        self.saver.add(move || {
+                            let result = host.change_rules(&order);
+                            inbox.system(Message::RulesChanged(order, host.rules(), result));
+                        });
+                    }
                     Effect::Rules => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Rules(host.rules())));
@@ -924,8 +932,12 @@ impl Window<'_> {
                     app.show_hooks(&hooks);
                     self.is_dirty = true;
                 }
+                Message::RulesChanged(order, rules, result) => {
+                    app.rules_changed(order, rules, result);
+                    self.is_dirty = true;
+                }
                 Message::Rules(rules) => {
-                    app.show_rules(&rules);
+                    app.show_rules(rules);
                     self.is_dirty = true;
                 }
                 Message::Held(held) => {

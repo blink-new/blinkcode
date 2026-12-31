@@ -37,7 +37,7 @@ pub use facts::{CommandFacts, Place, Word};
 pub use made::Made;
 pub use paths::Places;
 pub use policy::{PolicyCheck, PolicyExample, PolicyFailure, PolicyFile, PolicyFileError};
-pub use rules::{Rule, RuleProblem, RuleSet};
+pub use rules::{NotTaken, Rule, RuleProblem, RuleSet, may_be_written};
 pub use syntax::{Joint, RedirectKind, Unreadable};
 
 use std::path::Path;

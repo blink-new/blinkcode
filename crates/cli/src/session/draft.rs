@@ -61,8 +61,8 @@ pub struct Handles {
     pub goes_on_in: Option<PermissionMode>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
-    /// The rules, as they count at that moment.
-    pub rules: Option<super::rules::Look>,
+    /// The rules, to look at and to change.
+    pub rules: Option<super::rules::Ledger>,
     /// What still runs when the session is over.
     pub background: Background,
     /// The session's file, for a session that nobody wants after all.

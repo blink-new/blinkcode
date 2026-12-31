@@ -10,6 +10,7 @@ use crate::{
     look::signs::GAP,
     menu::{Kind, Menu},
     page::{Did, Sheet},
+    rules_page::Step,
     transcript::{Detail, State, Tool},
 };
 
@@ -308,6 +309,13 @@ impl App {
         {
             filter.type_text(line);
             page.begin();
+            return true;
+        }
+        if let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty())
+            && let About::Rules(rules) = &mut page.about
+            && let Some(adding) = rules.adding.as_mut().filter(|adding| adding.step == Step::Words)
+        {
+            adding.field.paste(line);
             return true;
         }
         let looks_back = |menu: &Menu| matches!(menu.kind, Kind::History | Kind::Turn);

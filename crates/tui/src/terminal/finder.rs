@@ -22,7 +22,7 @@ use crate::{
     names,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
-    rules_page::RuleRow,
+    rules_page::{RuleOrder, RuleRow, RuleTrouble},
     servers::{MoreServers, OtherServer, ServerOrder},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
@@ -114,6 +114,11 @@ pub trait Host: Send + Sync {
     /// The rules as they count now, for `/permissions`.
     fn rules(&self) -> Vec<RuleRow> {
         Vec::new()
+    }
+
+    /// Add one, take one away or put it back, or say why not.
+    fn change_rules(&self, _order: &RuleOrder) -> Result<(), RuleTrouble> {
+        Err(RuleTrouble::Said("There are no rules here".into()))
     }
 
     /// The kinds of agents with what they are for: those of the person, and those that are always there.

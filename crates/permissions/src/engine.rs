@@ -208,7 +208,7 @@ impl Ready {
 
 /// `Bash`, `Bash(python3 *)`: whoever has this needs no other permission. `Bash(python3 x.py)`
 /// names what runs.
-fn is_broad(rule: &Rule) -> bool {
+pub(crate) fn is_broad(rule: &Rule) -> bool {
     let Covers::Command(command) = &rule.covers else { return false };
     let starts = |name: &String| starts_anything(name.rsplit('/').next().unwrap_or(name));
     rule.behavior == Behavior::Allow

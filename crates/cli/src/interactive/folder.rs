@@ -15,8 +15,9 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRe
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
-    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, RuleRow,
-    ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted, is_usual_file,
+    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, RuleOrder,
+    RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted,
+    is_usual_file,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -295,6 +296,12 @@ impl Host for Folder {
 
     fn rules(&self) -> Vec<RuleRow> {
         self.waiting.rules()
+    }
+
+    fn change_rules(&self, order: &RuleOrder) -> Result<(), RuleTrouble> {
+        self.waiting.change_rules(order)?;
+        self.waiting.saved();
+        Ok(())
     }
 
     fn settings(&self) -> Kept {

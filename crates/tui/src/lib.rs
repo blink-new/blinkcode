@@ -84,7 +84,7 @@ pub use names::is_usual as is_usual_file;
 pub use own_theme::ThemeFile;
 pub use payer::{Answer, Help, SignedIn};
 pub use plain::run_plain;
-pub use rules_page::RuleRow;
+pub use rules_page::{RuleDoes, RuleOrder, RulePlace, RuleRow, RuleTrouble};
 pub use screen::{Abilities, Screen};
 pub use servers::{
     MoreServers, OtherServer, Server, ServerOrder, ServerState, ServerTool, in_words as servers_in_words,

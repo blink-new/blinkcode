@@ -168,7 +168,7 @@ fn modes_explain_which_commands_ask_to_read_outside_the_project() {
         let menu = person.types("/mode ");
         assert!(menu.contains(&format!("{short}  in use")), "{menu}");
         person.press(Code::Escape);
-        person.app.show_rules(&[]);
+        person.app.show_rules(Vec::new());
         let page = one_row(&person.screen());
         assert!(
             page.contains(&format!("Edits project files and runs commands in the sandbox. {words}")),
