@@ -32,6 +32,8 @@ pub const IDLE: &[Idle] = &[
     idle("apiKeyHelperTtlMs"),
     idle("pluginOptions"),
     idle("announcements"),
+    idle("language"),
+    idle("outputStyle"),
     Idle {
         says: Some("Blink Code sends no records to anybody, so `telemetry` has no effect."),
         ..idle("telemetry")

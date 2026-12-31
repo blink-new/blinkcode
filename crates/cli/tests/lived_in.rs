@@ -115,6 +115,8 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
         terminal.wait_for("Ask first").unwrap();
+        // The name of the plan comes from the account, a moment after the rest.
+        terminal.wait_for("Blink Pro").unwrap();
         // Who is paid for the model comes a moment later.
         terminal.wait_for("model   Blink").unwrap();
         terminal
@@ -180,6 +182,8 @@ async fn files_made_for_other_programs_add_no_line() {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
         terminal.wait_for("Ask first").unwrap();
+        // The name of the plan comes from the account, a moment after the rest.
+        terminal.wait_for("Blink Pro").unwrap();
         // The answer comes after all files were read.
         ask(&terminal)
     });
