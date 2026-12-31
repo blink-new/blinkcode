@@ -18,8 +18,8 @@ use blinkcode_engine::{
 };
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Command, Decision, Event, EventBody, Keep, PermissionMode, Reach, RuleScope, Secret,
-    SecretUse, ToolSpec,
+    Access, AnsweredBy, Command, Decision, Event, EventBody, Keep, Message, Part, PermissionMode, Reach,
+    RuleScope, Secret, SecretUse, ToolSpec,
 };
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
 use serde_json::{Value, json};
@@ -680,4 +680,26 @@ async fn with_a_person_there_a_secret_of_the_start_is_a_question() {
         assert_eq!(scene.ran(), with(&["one", "one"]));
         assert_eq!(scene.reasons()[0].0, "The command gets KEY and can send it anywhere.");
     }
+}
+
+/// A conversation that goes on, here or from another program, can hold the value of a secret, and so can
+/// the words of the person. What is shown before a yes has it as little as what is sent.
+#[tokio::test]
+async fn an_earlier_conversation_and_what_would_be_sent_lose_the_value() {
+    let scene = scene(&[], None, |stage| {
+        stage.secrets.given = vec![("KEY".into(), Secret::new(VALUE))];
+        stage.resume = Some(blinkcode_engine::Resume {
+            messages: vec![Message::user(format!("use {VALUE}")), Message::assistant("I will")],
+            turn: 1,
+            ..Default::default()
+        });
+    });
+    let words = format!("it was {VALUE}");
+    let shown = scene.session.would_send(vec![Part::Text { text: words.clone() }]).await.unwrap();
+    scene.session.send(prompt_of(&words)).await;
+    until_turn_ends(&scene.session).await;
+    assert_eq!(scene.stage.requests(), std::slice::from_ref(&shown));
+    let sent: Vec<String> = shown.messages.iter().map(|message| message.plain_text()).collect();
+    assert!(sent[0].starts_with("use ") && sent[2].starts_with("it was "), "{sent:?}");
+    assert!(!format!("{shown:?}").contains(VALUE), "{sent:?}");
 }

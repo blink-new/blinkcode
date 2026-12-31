@@ -1,7 +1,9 @@
 //! Reading and changing single files, folders and links of the project.
 //!
-//! Every change is made relative to an open folder whose real path was checked after it was
-//! opened. Swapping a folder for a link between the check and the change leads nowhere.
+//! A command can swap a folder for a link at any moment, also between two calls of ours. So
+//! every change is made relative to an open folder whose real path was checked after it was
+//! opened, and what is read comes from an open file that was checked the same way. A name that
+//! was checked is never opened again by its name.
 
 use std::{
     fs::{self, File},
@@ -162,6 +164,35 @@ pub(crate) fn open_file(path: &Path) -> io::Result<(File, fs::Metadata)> {
     Ok((file, meta))
 }
 
+/// The same for a file of the project, by its real path. When a folder on the way was swapped for a
+/// link, it is refused, whatever lies behind it.
+pub(crate) fn open_inside(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    let (file, meta) = open_file(path)?;
+    if system::is_at(&file, path) {
+        return Ok((file, meta));
+    }
+    // It has another name as well, or was replaced just now. Its folder decides.
+    let (parent, name) = (path.parent().unwrap_or(path), path.file_name().unwrap_or_default());
+    Folder::open(parent)?.open_file(name)
+}
+
+/// The beginning of a file that anybody can have made, such as one of Git's: never more than `most`
+/// bytes, and never waiting for a pipe.
+pub(crate) fn read_some(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, not_a_file(&meta)));
+    }
+    let mut bytes = Vec::new();
+    file.take(most).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub(crate) fn not_a_file(meta: &fs::Metadata) -> &'static str {
     match kind_of(meta) {
         Kind::Folder => "it is a folder",
@@ -172,7 +203,7 @@ pub(crate) fn not_a_file(meta: &fs::Metadata) -> &'static str {
 
 /// Read a file that nobody changes meanwhile. `None` when somebody keeps doing so.
 pub(crate) fn read_steady(path: &Path, most: u64) -> io::Result<Option<(Vec<u8>, Stat, Extra)>> {
-    steady(|| open_file(path), most, || ())
+    steady(|| open_inside(path), most, || ())
 }
 
 /// The same for a file that somebody has opened.
@@ -329,6 +360,80 @@ mod system {
             Ok(Self { path: path.into(), open, gives_group, us })
         }
 
+        /// A file in it for reading, if it is one.
+        pub fn open_file(&self, name: &OsStr) -> io::Result<(File, fs::Metadata)> {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let file = File::from(rustix::fs::openat(&self.open, name, flags, Mode::empty())?);
+            let meta = file.metadata()?;
+            if !meta.is_file() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, not_a_file(&meta)));
+            }
+            Ok((file, meta))
+        }
+
+        /// Give a file or a folder in it another mode, also when it is closed to us, and return the
+        /// one it had. `None` when `choose` wants no other. A link is never followed.
+        pub fn change_mode(
+            &self,
+            name: &OsStr,
+            choose: impl FnOnce(bool, u32) -> Option<u32>,
+        ) -> io::Result<Option<u32>> {
+            #[cfg(target_os = "linux")]
+            let (handle, about) = {
+                let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                let handle = File::from(rustix::fs::openat(&self.open, name, flags, Mode::empty())?);
+                let about = rustix::fs::fstat(&handle)?;
+                (handle, about)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let about = rustix::fs::statat(&self.open, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            let kind = rustix::fs::FileType::from_raw_mode(about.st_mode);
+            if !kind.is_file() && !kind.is_dir() {
+                return Ok(None);
+            }
+            #[allow(clippy::useless_conversion, reason = "a Mac has 16 bits for it")]
+            let had = u32::from(about.st_mode) & 0o7777;
+            let Some(mode) = choose(kind.is_dir(), had) else { return Ok(None) };
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+                // The way to the very thing that is open, whatever has its name by now.
+                let open = format!("/proc/self/fd/{}", handle.as_raw_fd());
+                fs::set_permissions(open, fs::Permissions::from_mode(mode))?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            rustix::fs::chmodat(&self.open, name, Mode::from_raw_mode(mode as _), AtFlags::SYMLINK_NOFOLLOW)?;
+            Ok(Some(had))
+        }
+
+        /// Put a file of ours here as well, without using space: as a clone, or else as a second
+        /// name. Fails when the name is taken.
+        pub fn share(&self, name: &OsStr, from: &Path, mode: u32) -> io::Result<()> {
+            let file = File::open(from)?;
+            #[cfg(target_vendor = "apple")]
+            let cloned = rustix::fs::fclonefileat(&file, &self.open, name, rustix::fs::CloneFlags::NOFOLLOW);
+            #[cfg(target_os = "linux")]
+            let cloned = {
+                let create = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+                rustix::fs::openat(&self.open, name, create, Mode::from_raw_mode(0o600)).and_then(|new| {
+                    rustix::fs::ioctl_ficlone(&new, &file)
+                        .and_then(|()| rustix::fs::fchmod(&new, Mode::from_raw_mode(mode as _)))
+                        .inspect_err(|_| {
+                            let _ = rustix::fs::unlinkat(&self.open, name, AtFlags::empty());
+                        })
+                })
+            };
+            #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+            let cloned: rustix::io::Result<()> = Err(rustix::io::Errno::NOTSUP);
+            #[cfg(not(target_os = "linux"))]
+            let _ = mode;
+            match cloned {
+                Ok(()) => Ok(()),
+                Err(rustix::io::Errno::EXIST) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(_) => Ok(rustix::fs::linkat(CWD, from, &self.open, name, AtFlags::empty())?),
+            }
+        }
+
         pub fn put(
             &self,
             name: &OsStr,
@@ -359,6 +464,24 @@ mod system {
                     Ok(Way::WrittenOver)
                 }
             }
+        }
+
+        /// Put a whole file where nothing is: never a part of one, and never over another.
+        pub fn put_whole(&self, name: &OsStr, source: &Source, mode: u32) -> io::Result<()> {
+            let temporary = temporary_name(name)?;
+            let put = self.put_beside(&temporary, source, mode, &Extra::default(), true).and_then(|()| {
+                match rustix::fs::linkat(&self.open, &temporary, &self.open, name, AtFlags::empty()) {
+                    // Some disks know no second names.
+                    Err(rustix::io::Errno::PERM | rustix::io::Errno::NOTSUP)
+                        if self.stat(name)?.is_none() =>
+                    {
+                        Ok(rustix::fs::renameat(&self.open, &temporary, &self.open, name)?)
+                    }
+                    other => Ok(other?),
+                }
+            });
+            let _ = rustix::fs::unlinkat(&self.open, &temporary, AtFlags::empty());
+            put
         }
 
         /// Put a file where nothing is, under its own name from the start. Faster for many,
@@ -492,14 +615,15 @@ mod system {
 
         pub fn set_mode(&self, name: &OsStr, mode: u32) -> io::Result<()> {
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            let mode = Mode::from_raw_mode((mode & 0o777) as _);
+            let wanted = mode & 0o777;
+            let mode = Mode::from_raw_mode(wanted as _);
             match rustix::fs::openat(&self.open, name, flags, Mode::empty()) {
                 Ok(file) => Ok(rustix::fs::fchmod(file, mode)?),
                 // Not even readable by us, which is what may have to change.
-                Err(_) if matches!(self.stat(name)?, Some((Kind::File | Kind::Folder, _))) => {
-                    Ok(rustix::fs::chmodat(&self.open, name, mode, AtFlags::empty())?)
-                }
-                Err(e) => Err(e.into()),
+                Err(e) => match self.change_mode(name, |_, _| Some(wanted)) {
+                    Ok(Some(_)) => Ok(()),
+                    _ => Err(e.into()),
+                },
             }
         }
 
@@ -507,6 +631,11 @@ mod system {
             // The names in it. The contents were forced to the disk already.
             let _ = rustix::fs::fsync(&self.open);
         }
+    }
+
+    /// Whether an open file or folder is what this real path names.
+    pub(super) fn is_at(open: &File, path: &Path) -> bool {
+        real_path(open, path).is_ok_and(|real| real == path)
     }
 
     /// Where an open folder really is.
@@ -537,12 +666,26 @@ mod system {
 
     use super::*;
 
+    /// Commands have no sandbox here that they could leave through a folder.
+    pub(super) fn is_at(_: &File, path: &Path) -> bool {
+        let Some(parent) = path.parent() else { return false };
+        crate::project::real(parent).is_ok_and(|real| real == crate::project::plain(parent.into()))
+    }
+
     impl Folder {
         pub fn open(path: &Path) -> io::Result<Self> {
-            if crate::project::real(path)? != path {
+            if crate::project::real(path)? != crate::project::plain(path.into()) {
                 return Err(io::Error::other("a folder on the way to it was replaced; nothing was changed"));
             }
             Ok(Self { path: path.into() })
+        }
+
+        pub fn open_file(&self, name: &OsStr) -> io::Result<(File, fs::Metadata)> {
+            open_file(&self.path.join(name))
+        }
+
+        pub fn share(&self, name: &OsStr, from: &Path, _: u32) -> io::Result<()> {
+            fs::hard_link(from, self.path.join(name))
         }
 
         pub fn put(
@@ -587,6 +730,14 @@ mod system {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e),
             }
+        }
+
+        pub fn put_whole(&self, name: &OsStr, source: &Source, mode: u32) -> io::Result<()> {
+            // Taking the name first keeps it from everybody else.
+            drop(fs::File::create_new(self.path.join(name))?);
+            self.put(name, source, mode, &Extra::default(), true, &|| Ok(())).map(|_| ()).inspect_err(|_| {
+                let _ = fs::remove_file(self.path.join(name));
+            })
         }
 
         pub fn may_write(&self, name: &OsStr) -> bool {
@@ -657,6 +808,14 @@ pub(crate) fn patiently<T>(run: impl Fn() -> io::Result<T>) -> io::Result<T> {
     run()
 }
 
+/// Put a file of ours into a folder of the person as a new one.
+pub(crate) fn put_new_file(path: &Path, from: &Path) -> io::Result<()> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let folder = Folder::open(&crate::project::real(parent.unwrap_or(Path::new(".")))?)?;
+    folder.put_whole(name, &Source::Clone(from), 0o600)
+}
+
 /// Force everything that was written to the disk of `path`, at once instead of file by file.
 pub(crate) fn sync_all(path: &Path) {
     #[cfg(target_os = "linux")]
@@ -693,6 +852,7 @@ mod tests {
         let read = steady(|| open_file(&path), 1 << 30, || once.take().into_iter().for_each(|grow| grow()));
         let (bytes, stat, _) = read.unwrap().unwrap();
         assert_eq!((bytes.len() as u64, stat.size, size()), (405, 405, 405));
+        let path = crate::project::real(&path).unwrap();
         assert!(read_steady(&path, 3).is_err());
         assert!(read_steady(&path, 1 << 30).unwrap().is_some());
     }
