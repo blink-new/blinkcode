@@ -35,16 +35,18 @@ def pictures() -> dict[str, list[object]]:
     }
 
 
-def wait_for(terminal: probe.Terminal, words: str, limit: float) -> None:
-    """Until these words were written. Colors and moves between them are passed over."""
-    wanted = words.replace(" ", "").encode()
+def wait_for(terminal: probe.Terminal, choices: tuple[str, ...], limit: float) -> None:
+    """Until one of these was written. Colors and moves between the words are passed over. A letter that stood
+    in its cell before is not written again, so there is more than one to go by."""
+    wanted = [words.replace(" ", "").encode() for words in choices]
     until = time.monotonic() + limit
     while time.monotonic() < until:
         written = b"".join(data for _, data in list(terminal.output))
-        if wanted in probe.ESCAPES.sub(b"", written).replace(b" ", b""):
+        plain = probe.ESCAPES.sub(b"", written).replace(b" ", b"")
+        if any(words in plain for words in wanted):
             return
         time.sleep(0.05)
-    raise probe.Failed(f"{words!r} never came")
+    raise probe.Failed(f"none of {choices} came")
 
 
 def keep_screen(name: str, terminal: probe.Terminal, result: dict) -> None:
@@ -78,12 +80,21 @@ def go_on(job: dict, result: dict) -> None:
     result["began_at"] = time.monotonic()
     terminal = probe.Terminal(job["ours"], job["ours_env"], str(WORK), job["uid"])
     try:
-        wait_for(terminal, "stopped here", 30)
+        wait_for(terminal, ("stopped here", "See what would be sent", "Start fresh"), 30)
         time.sleep(1.5)
         result["entered_at"] = time.monotonic()
         terminal.send(b"\r")
-        wait_for(terminal, job["last_words"], 60)
-        time.sleep(1)
+        # Not by the words: our screen writes only the cells that differ, so one of their letters can be
+        # missing in what is written. The server knows when it gave its last answer.
+        until = time.monotonic() + 60
+        while not any(
+            turn["scene"] == job["goes_on"] and turn["last"] and turn["answered_at"]
+            for turn in probe.server_turns(job["server"])
+        ):
+            if time.monotonic() > until:
+                raise probe.Failed("it never asked for its last answer")
+            time.sleep(0.1)
+        time.sleep(2)
     finally:
         keep_screen("ours", terminal, result)
 
