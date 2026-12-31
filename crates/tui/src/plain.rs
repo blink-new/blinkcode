@@ -66,7 +66,7 @@ pub struct Plain {
     folder: String,
     /// Which call each open permission question is about.
     asked_about: Vec<(String, String)>,
-    /// Calls the person said no to.
+    /// Calls the person said no to, or nothing until now.
     declined: Vec<String>,
     out: Vec<String>,
     commands: Vec<Command>,
@@ -96,6 +96,11 @@ impl Plain {
         self.out.push(text.into());
     }
 
+    /// The newest call that runs and has this verb.
+    fn newest(&self, verb: &str) -> Option<String> {
+        self.titles.iter().rev().find(|(_, title)| title.starts_with(verb)).map(|(id, _)| id.clone())
+    }
+
     pub fn event(&mut self, event: &Event, now: u64) {
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
@@ -123,10 +128,11 @@ impl Plain {
                 if self.declined.contains(call_id) {
                     self.declined.retain(|id| id != call_id);
                     // It never started, so it can be without a title.
-                    self.say(if title.is_empty() {
-                        format!("{who}Declined.")
-                    } else {
-                        format!("{who}Declined: {title}")
+                    self.say(match title.split(' ').next() {
+                        None | Some("") => format!("{who}Declined."),
+                        Some("Plan") => format!("{who}Plan not approved. Plan mode is still on."),
+                        Some("Ask") => format!("{who}Not answered: {title}"),
+                        Some(_) => format!("{who}Declined: {title}"),
                     });
                 } else if display.as_ref().is_some_and(|display| display["stopped"] == true) {
                     self.say(format!("{who}Stopped after {}: {title}", format::took(*duration_ms)));
@@ -176,6 +182,7 @@ impl Plain {
                 self.ask_first(now, 1);
             }
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
+                self.declined.extend(self.newest("Ask "));
                 let (request_id, questions) = (request_id.clone(), questions.clone());
                 self.waiting.push(Waiting::Questions { request_id, questions, answers: Vec::new() });
                 self.ask_first(now, 1);
@@ -184,6 +191,7 @@ impl Plain {
                 let mut lines = vec!["The plan:".to_owned()];
                 lines.extend(text::prose(plan.trim()).lines().map(str::to_owned));
                 self.waiting.push(Waiting::Plan { request_id: request_id.clone(), lines });
+                self.declined.extend(self.newest("Plan "));
                 self.ask_first(now, 1);
             }
             EventBody::PlanAnswered { request_id, .. }
@@ -195,6 +203,12 @@ impl Plain {
                 {
                     self.declined.push(call.clone());
                 }
+                let given = match &event.body {
+                    EventBody::QuestionAnswered { .. } => self.newest("Ask "),
+                    EventBody::PlanAnswered { approved: true, .. } => self.newest("Plan "),
+                    _ => None,
+                };
+                self.declined.retain(|id| Some(id) != given.as_ref());
                 self.asked_about.retain(|(id, _)| id != request_id);
                 let before = self.waiting.len();
                 self.waiting.retain(|waiting| waiting.id() != request_id);

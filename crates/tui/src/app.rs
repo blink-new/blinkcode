@@ -22,6 +22,7 @@ mod prompts;
 mod reading;
 mod reading_page;
 mod selecting;
+mod skills_page;
 mod waiting;
 
 pub use keys::{OWN_LEVEL, RESULTS};
@@ -130,6 +131,8 @@ pub struct Look {
     /// What each answer and the session cost stands on the screen all the time.
     pub cost: bool,
     pub view: View,
+    /// The steps of the work stand above the prompt. No setting says that, only the person while they work.
+    pub steps: bool,
 }
 
 /// The pull request of the branch, with its checks.
@@ -205,6 +208,8 @@ pub struct App {
     /// one waits in `parked`, together with its prompt.
     shown_agent: Option<String>,
     parked: (Transcript, Prompt),
+    /// What the model hasn't read yet.
+    sent: Vec<prompts::Sent>,
     /// Prompts for after this turn. They are here until then, so they can still be changed. This and the rest of
     /// what is in [`Prompt`] belong to the conversation on the screen.
     queue: Vec<Composer>,
@@ -220,8 +225,8 @@ pub struct App {
     /// The first letter of the prompt is a slash that was typed, not pasted.
     is_command: bool,
     /// Looked like a command, wasn't one, and is sent if Enter comes again.
-    /// The last plan the person approved, and one that has no answer yet.
-    plan: Option<String>,
+    /// The last plan and whether the person approved it, and one that has no answer yet.
+    plan: Option<(String, bool)>,
     proposed: Option<String>,
     is_editing_plan: bool,
     selecting: selecting::Selecting,
@@ -284,6 +289,8 @@ pub struct App {
     /// The same for what the person ran after `!`.
     own_history: Vec<Words>,
     browsing: Option<usize>,
+    /// Those among them that were emptied and never sent. Up brings one back, and nobody looks for them.
+    emptied: Vec<String>,
     /// The draft that waits while an earlier prompt is shown.
     unsent: Option<Composer>,
     /// What stood in the prompt when a key opened a command. It comes back afterwards.
@@ -332,8 +339,8 @@ pub struct App {
     given_back: Option<Words>,
     /// How full the conversation was after which event, for the way back.
     contexts: Vec<(u64, u64)>,
-    /// The approved plan that held after which event, for the same.
-    plans: Vec<(u64, Option<String>)>,
+    /// The last plan after which event, for the same.
+    plans: Vec<(u64, Option<(String, bool)>)>,
     panel: Option<Panel>,
     paying: paying::Paying,
     /// Commands of the person that run, the newest last.
@@ -566,6 +573,7 @@ impl App {
             agent_list: None,
             shown_agent: None,
             parked: Default::default(),
+            sent: Vec::new(),
             queue: Vec::new(),
             draft: Composer::default(),
             commands: Vec::new(),
@@ -612,6 +620,7 @@ impl App {
             history: Vec::new(),
             own_history: Vec::new(),
             browsing: None,
+            emptied: Vec::new(),
             unsent: None,
             covered: None,
             keeps_choice: false,
@@ -779,6 +788,7 @@ impl App {
             }
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
+                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "not answered");
                 let agent = self.asker(event.agent_id);
                 self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
@@ -787,15 +797,25 @@ impl App {
                 self.notify("A plan needs your approval".to_owned());
                 let shown = Plan::new(request_id, &plan, &self.options.forbidden_modes);
                 self.questions.add(Pending::Plan(shown));
+                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Plan", "not approved");
                 self.proposed = Some(plan);
             }
             EventBody::PlanAnswered { request_id, approved, plan } => {
                 self.withdraw(&request_id);
                 let proposed = self.proposed.take();
-                if approved {
-                    self.plan = plan.or(proposed);
+                let note = match (approved, self.mode) {
+                    (true, _) => "You approved the plan. /plan shows it again",
+                    (false, PermissionMode::Plan) => {
+                        "Plan not approved. Plan mode is still on    /plan shows it again"
+                    }
+                    (false, _) => "Plan not approved    /plan shows it again",
+                };
+                let transcript = self.transcript_of(event.agent_id.as_deref());
+                if let Some(plan) = plan.or(proposed) {
+                    transcript.plan_answered(&plan, approved);
+                    transcript.note(note, SOFT);
+                    self.plan = Some((plan, approved));
                     self.plans.push((event.seq, self.plan.clone()));
-                    self.transcript.note("You approved the plan. /plan shows it again", SOFT);
                 }
             }
             EventBody::PermissionResolved { request_id, allowed, by } => {
@@ -807,7 +827,10 @@ impl App {
                 }
                 self.withdraw(&request_id);
             }
-            EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
+            EventBody::QuestionAnswered { request_id, .. } => {
+                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "answered");
+                self.withdraw(&request_id);
+            }
             EventBody::AgentStarted { id, name, model, task, .. } => {
                 let mut agent = Agent::new(id, name, model, task, happened);
                 agent.transcript.set_folder(&self.folder);
@@ -907,6 +930,8 @@ impl App {
                 if forked_from.is_some() {
                     // What was used until here belongs to the session this one is a copy of.
                     self.meter.begin_anew();
+                    // What a step back had put into the line belongs to that one as well.
+                    self.take_back_what_was_given();
                 }
                 self.transcript_of(None).set_folder(&cwd);
                 (self.folder, self.command_folder) = (cwd, None);
@@ -929,9 +954,11 @@ impl App {
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => {
                 self.take_back_what_was_given();
+                self.was_read(&message);
                 self.transcript_of(None).message(&message, now);
             }
             EventBody::PromptsReturned { prompts } => {
+                self.was_returned(&prompts);
                 let mut back = Composer::default();
                 for prompt in prompts {
                     if !back.is_empty() {
@@ -1153,6 +1180,8 @@ impl App {
         if outcome == TurnOutcome::Done && !was_stopped && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
             self.send_parts(next.take());
+            // The turn it begins is the next one, and that comes at once.
+            self.sent.iter_mut().for_each(|sent| sent.waits = false);
         } else {
             self.take_back_queue();
         }
@@ -1247,14 +1276,12 @@ impl App {
 
     /// What became of a copy. Claims only what is known.
     pub fn copied(&mut self, what: &str, how: &Copied) {
-        match how {
-            Copied::Yes => self.say(&format!("Copied {what}")),
-            Copied::Sent => self.say(&format!("Sent {what} to the terminal's clipboard")),
-            Copied::File(path) => {
-                self.say(&format!("Too long for the terminal's clipboard. It is in {path}"))
-            }
-            Copied::No(why) => self.say(&format!("Not copied: {why}")),
-        }
+        self.say(&how.words(what));
+    }
+
+    /// With the list of earlier sessions open.
+    pub fn choose_session(&mut self) {
+        self.type_command("/resume ");
     }
 
     /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also
@@ -1311,6 +1338,12 @@ impl App {
         self.held = held;
     }
 
+    /// How the screen is now, with all that was chosen on it. The next session is on the same one.
+    pub(crate) fn look(&self) -> Look {
+        let theme = self.themes.iter().find(|(file, _)| file.name == self.look.theme);
+        Look { theme_file: theme.map(|(file, _)| file.clone()), steps: self.shows_steps, ..self.look.clone() }
+    }
+
     pub fn set_look(&mut self, look: Look) {
         if let Some(file) = &look.theme_file {
             self.add_theme(file);
@@ -1319,6 +1352,7 @@ impl App {
             self.say(&why);
         }
         self.options.still |= look.still;
+        self.shows_steps |= look.steps;
         self.agents.has_cost = look.cost;
         self.look = look;
         self.transcript.set_view(self.look.view);
@@ -1433,10 +1467,17 @@ impl App {
         }
     }
 
-    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none.
-    pub fn show_changes(&mut self, since: &Since, found: Result<String, String>) {
+    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none. Without Git there is `None`,
+    /// and then the last turn is what one can look at.
+    pub fn show_changes(&mut self, since: &Since, found: Result<Option<String>, String>) {
+        let no_git = "This folder isn't in a Git repository";
         match found {
-            Ok(unified) => self.show_files(since, changes::read(&unified)),
+            Ok(Some(unified)) => self.show_files(since, changes::read(&unified)),
+            Ok(None) if *since == Since::Commit => match self.transcript.changes_of_turn(None) {
+                Some(files) if !files.is_empty() => self.show_files(&Since::Turn(None), files),
+                _ => self.say(&format!("{no_git}, and no file was changed in this session")),
+            },
+            Ok(None) => self.say(no_git),
             Err(why) => self.say(&why),
         }
     }

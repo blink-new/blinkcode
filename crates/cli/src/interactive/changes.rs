@@ -54,13 +54,13 @@ pub async fn keep(folder: String, mut changed: watch::Receiver<()>, inbox: Inbox
         changed.borrow_and_update();
         let began = Instant::now();
         let found = find(Path::new(&folder), &Since::Commit).await;
-        inbox.in_folder(found.ok().map(|unified| count_changes(&unified)));
+        inbox.in_folder(found.ok().flatten().map(|unified| count_changes(&unified)));
         sleep(began.elapsed() * REST).await;
     }
 }
 
-/// A unified diff as Git writes it.
-pub fn of(folder: &Path, since: &Since) -> Result<String, String> {
+/// A unified diff as Git writes it, or `None` in a folder without Git.
+pub fn of(folder: &Path, since: &Since) -> Result<Option<String>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -68,12 +68,8 @@ pub fn of(folder: &Path, since: &Since) -> Result<String, String> {
     runtime.block_on(find(folder, since))
 }
 
-async fn find(folder: &Path, since: &Since) -> Result<String, String> {
-    let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await else {
-        return Err(
-            "This folder isn't in a Git repository. /diff turn shows the edits of the last turn".into()
-        );
-    };
+async fn find(folder: &Path, since: &Since) -> Result<Option<String>, String> {
+    let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await else { return Ok(None) };
     if needs_trust(folder, PATIENCE).await {
         return Err(
             "This repository's own settings run programs on every file, or lead to the files of another \
@@ -97,7 +93,7 @@ async fn find(folder: &Path, since: &Since) -> Result<String, String> {
     for name in new.split('\0').filter(|name| !name.is_empty()).take(MOST_NEW) {
         text.push_str(&new_file(top, name));
     }
-    Ok(text)
+    Ok(Some(text))
 }
 
 async fn git(folder: &Path, arguments: &[&str]) -> Option<String> {

@@ -2,7 +2,7 @@
 
 use super::{
     frame::{Place, put_row, put_sign},
-    rows::{DIFF, TO_READ, counted},
+    rows::{BEFORE_DIFF, DIFF, TO_READ, counted},
     signs,
 };
 use crate::{
@@ -49,7 +49,8 @@ pub fn draw(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], vi
             let from = place.left + text::width(&row.line.text[..byte]);
             screen.areas.push(Area::new(top + at, from..place.left + row.line.width(), Hit::Call(row.item)));
         }
-        if let Some(before) = row.line.text.strip_suffix(DIFF).filter(|before| before.starts_with("… ")) {
+        if let Some(before) = row.line.text.strip_suffix(DIFF).filter(|before| before.ends_with(BEFORE_DIFF))
+        {
             let from = place.left + text::width(before);
             screen.areas.push(Area::new(top + at, from..from + DIFF.len(), Hit::Run(DIFF)));
         }

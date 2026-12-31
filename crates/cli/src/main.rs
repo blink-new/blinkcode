@@ -12,6 +12,7 @@ mod doctor;
 mod exit;
 mod first;
 mod headless;
+mod help;
 mod host;
 mod import;
 mod interactive;
@@ -22,6 +23,7 @@ mod out;
 mod plan_credits;
 mod plugin;
 mod presence;
+mod provider_check;
 mod provider_key;
 mod purge;
 mod report;
@@ -35,10 +37,11 @@ mod uninstall;
 mod update;
 mod usage;
 mod whose_key;
+mod without_blink;
 
 use std::path::PathBuf;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use exit::Exit;
 use headless::args::RunArgs;
 
@@ -130,7 +133,8 @@ fn main() -> Exit {
         ));
         return Exit::Usage;
     }
-    let mut arguments = Arguments::parse();
+    let matches = help::with(Arguments::command(), &given).get_matches();
+    let mut arguments = Arguments::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     if matches!(arguments.command, Some(Command::Version)) {
         out::line(&format!("blinkcode {VERSION}"));
         return Exit::Done;

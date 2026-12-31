@@ -19,10 +19,12 @@ use blinkcode_update::{How, Name, Reach, install_method, this_version};
 use serde_json::json;
 
 use crate::{
+    account::Failure,
     auth,
     exit::Exit,
     import, out, servers,
     session::{self, company},
+    without_blink::{self, Other},
 };
 
 /// A proxy that is there answers at once.
@@ -369,16 +371,15 @@ async fn sign_in(
     });
     let chosen = match chosen {
         Ok(chosen) => chosen,
-        // `provider:model` brings a key of its own. A Blink model has a slash before any colon.
-        Err(NoKey::SignedOut)
-            if config
-                .and_then(|config| config.settings().model.as_deref()?.split_once(':'))
-                .is_some_and(|(provider, _)| !provider.contains('/')) =>
-        {
-            let says = "You are not signed in to Blink, and your model comes from another provider.";
-            return found.add("sign-in", State::Note, says);
+        Err(error) => {
+            if matches!(error, NoKey::SignedOut)
+                && let Some(config) = config
+                && let Some(other) = without_blink::find(config, environment).await
+            {
+                return other_provider(found, other).await;
+            }
+            return found.add("sign-in", State::Problem, error.to_string());
         }
-        Err(error) => return found.add("sign-in", State::Problem, error.to_string()),
     };
     found.add("sign-in", State::Good, format!("{} {}", chosen.explain(), chosen.key));
     match account.standing(&chosen.key).await {
@@ -400,6 +401,23 @@ async fn sign_in(
             let part = if matches!(error, AccountError::Refused(_)) { "account" } else { "network" };
             let step = auth::what_helps(&error, account.hosts(), &chosen);
             found.add(part, State::Problem, format!("{error}\n{step}"));
+        }
+    }
+}
+
+/// Nobody is signed in to Blink, and nobody has to be.
+async fn other_provider(found: &mut Findings, other: Result<Other, Failure>) {
+    let other = match other {
+        Ok(other) => other,
+        Err(failure) => return found.add("sign-in", State::Problem, failure.words),
+    };
+    found.add("sign-in", State::Good, other.explain());
+    match other.check().await {
+        Ok(()) if other.key().is_none() => {}
+        Ok(()) => found.add("network", State::Good, format!("{} accepts your key", other.title())),
+        Err(problem) => {
+            let part = if problem.is_refused { "account" } else { "network" };
+            found.add(part, State::Problem, problem.words);
         }
     }
 }

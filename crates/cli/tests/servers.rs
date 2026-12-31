@@ -704,7 +704,11 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
     TcpStream::connect(("127.0.0.1", port)).await.unwrap().write_all(get.as_bytes()).await.unwrap();
     let (_, said) = finished(child, said).await;
 
-    let folder = stage.home.path().join("blinkcode/data/secrets/private");
+    // Part by part, because its name is compared with what the program says.
+    let folder: PathBuf =
+        [stage.home.path(), "blinkcode".as_ref(), "data".as_ref(), "secrets".as_ref(), "private".as_ref()]
+            .iter()
+            .collect();
     let files = std::fs::read_dir(&folder).into_iter().flatten().map(|file| file.unwrap().path());
     let files: Vec<PathBuf> = files.filter(|file| file.extension().unwrap() != "lock").collect();
     if let Keychain::None = keychain {

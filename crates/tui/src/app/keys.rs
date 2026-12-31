@@ -2,7 +2,7 @@
 
 use std::{cmp::Reverse, collections::HashSet};
 
-use super::*;
+use super::{prompts::Sent, *};
 use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
 use crate::{
@@ -527,7 +527,11 @@ impl App {
             (false, false) => self.say("esc again clear prompt"),
             (false, true) => {
                 let is_own = self.draft.is_own();
-                self.remember();
+                // The same words may have been sent before.
+                let text = self.draft.words().into_text();
+                let was_sent = self.earlier().iter().any(|earlier| earlier.text() == text);
+                let kept = self.keep_earlier().filter(|_| !was_sent);
+                self.emptied.extend(kept.map(Words::into_text));
                 self.draft.take();
                 self.draft.set_own(is_own);
                 self.say("Cleared    ↑ restore");
@@ -595,7 +599,6 @@ impl App {
         if self.is_command && text.starts_with('/') && self.run_command(&text) {
             return;
         }
-        self.remember();
         self.transcript.go_to_end();
         if let Some(agent_id) = self.shown_agent.clone() {
             let ended = self.agents.get(&agent_id).is_some_and(|agent| agent.ended.is_some());
@@ -603,6 +606,7 @@ impl App {
                 // It can't hear it. The words stay, and the screen says so.
                 return self.say("This agent has stopped    esc back");
             }
+            self.remember();
             self.draft.take();
             // It goes out as one text, so with a paste in it no word of it counts as the person's.
             let text = if words.is_typed() { text } else { format!("{}{text}{}", BROUGHT.0, BROUGHT.1) };
@@ -615,6 +619,7 @@ impl App {
                 self.model_name()
             ));
         }
+        self.remember();
         let parts = self.draft.take();
         self.send_parts(parts);
     }
@@ -627,6 +632,7 @@ impl App {
         if parts.is_empty() {
             return self.say("Add text or choose a model that accepts images");
         }
+        self.sent.push(Sent { parts: parts.clone(), waits: self.turn.is_some() });
         self.commands.push(Command::Prompt { parts });
     }
 
@@ -678,14 +684,33 @@ impl App {
 
     /// What is in the prompt, before it is sent or run.
     pub(super) fn remember(&mut self) {
-        let (words, is_own) = (self.draft.words(), self.draft.is_own());
-        (self.browsing, self.unsent) = (None, None);
-        let history = if is_own { &mut self.own_history } else { &mut self.history };
-        history.retain(|earlier| earlier.text() != words.text());
-        if !words.text().starts_with(' ') {
-            history.push(words.clone());
+        let is_own = self.draft.is_own();
+        if let Some(words) = self.keep_earlier() {
+            self.emptied.retain(|text| text != words.text());
             self.effects.push(Effect::Remember { words, is_own });
         }
+    }
+
+    /// Up finds it from now on. Gives it, unless it isn't meant to be kept.
+    fn keep_earlier(&mut self) -> Option<Words> {
+        let (words, is_own) = (self.draft.words(), self.draft.is_own());
+        (self.browsing, self.unsent) = (None, None);
+        if !is_own && self.is_command && self.only_shows(words.text()) {
+            return None;
+        }
+        let history = if is_own { &mut self.own_history } else { &mut self.history };
+        history.retain(|earlier| earlier.text() != words.text());
+        if words.text().starts_with(' ') {
+            return None;
+        }
+        history.push(words.clone());
+        Some(words)
+    }
+
+    /// The person may have a skill with the name of a page. That is a prompt.
+    fn only_shows(&self, text: &str) -> bool {
+        let is_theirs = |custom: &CustomCommand| text.strip_prefix('/') == Some(&custom.name);
+        commands::only_shows(text) && !self.custom.iter().any(is_theirs)
     }
 
     /// Commands remember commands, and prompts remember prompts.
@@ -778,7 +803,7 @@ impl App {
                 self.say("Still working. Press Esc to stop before you exit.");
             }
             Asked::Session(SessionWish::Fork) if self.transcript.has_not_begun() => {
-                self.say("No answer to copy yet");
+                self.say("Nothing to fork yet");
             }
             Asked::New => self.go(None),
             Asked::Session(wish) => self.effects.push(Effect::Session(wish)),
@@ -810,8 +835,9 @@ impl App {
             Asked::Copy => self.copy_answer(),
             Asked::Search(words) => self.search_conversation(&words),
             Asked::Plan => match self.plan.clone() {
-                Some(plan) => self.open_words("The plan you approved", &plan),
-                None => self.say("No approved plan yet    shift+tab switch to Plan mode"),
+                Some((plan, true)) => self.open_words("The plan you approved", &plan),
+                Some((plan, false)) => self.open_words("The last plan, not approved", &plan),
+                None => self.say("No plan yet    shift+tab switch to Plan mode"),
             },
             Asked::Redo => match self.redo.take() {
                 Some(to_event) => self.commands.push(Command::Rewind {
@@ -868,24 +894,6 @@ impl App {
         self.open_words("Help", &help);
     }
 
-    fn show_skills(&mut self) {
-        // One row for each, because people have hundreds. The text column of 80 columns has 66.
-        let width = if self.places.width > 0 { self.places.width } else { 66 };
-        let names = self.custom.iter().map(|custom| text::width(&custom.name) + 1).max().unwrap_or(0);
-        let room = width.saturating_sub(names + 3).max(20);
-        let mut page = String::from("| | |\n|---|---|\n");
-        for custom in &self.custom {
-            let what = text::shorten(&custom.description, room);
-            let [name, what] = [&*custom.name, &*what].map(crate::pages::cell);
-            page.push_str(&format!("| /{name} | {what} |\n"));
-        }
-        if self.custom.is_empty() {
-            page =
-                "None yet. A skill is a folder with a SKILL.md in ~/.claude/skills or .claude/skills.".into();
-        }
-        self.open_words("Skills", &page);
-    }
-
     /// The steps of the work stand above the prompt, or go again.
     fn show_steps(&mut self) {
         self.shows_steps = !self.shows_steps;
@@ -909,7 +917,9 @@ impl App {
 
     // ---- Earlier prompts ----
 
-    pub fn set_history(&mut self, earlier: Earlier) {
+    pub fn set_history(&mut self, mut earlier: Earlier) {
+        // Those of an earlier version of the program are still in the file.
+        earlier.prompts.retain(|words| !self.only_shows(words.text()));
         let before = earlier.aside.into_iter().map(|(name, draft)| (name, Composer::from_kept(draft)));
         let newer = std::mem::take(&mut self.aside);
         self.aside = before.filter(|(name, _)| !newer.iter().any(|(newer, _)| newer == name)).collect();
@@ -1254,7 +1264,8 @@ impl App {
             }
             _ => {
                 let item = |words: &Words| Item::new(words.text(), "").that_wants_more(true);
-                self.earlier().iter().rev().map(item).collect()
+                let was_sent = |words: &&Words| !self.emptied.iter().any(|text| text == words.text());
+                self.earlier().iter().rev().filter(was_sent).map(item).collect()
             }
         };
         let is_model = kind == Kind::Argument && is("model", self.command_name());
@@ -1386,7 +1397,6 @@ impl App {
             return true;
         }
         let Some(menu) = &mut self.menu else { return false };
-        let is_argument = menu.kind == Kind::Argument;
         match key.code {
             Code::Up => menu.go(false),
             Code::Down => menu.go(true),
@@ -1394,10 +1404,15 @@ impl App {
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
             Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
             Code::Escape => {
-                if !self.close_list() && is_argument {
+                let (kind, from, has_words) = (menu.kind, menu.from, !menu.query.is_empty());
+                if self.close_list() {
+                } else if kind == Kind::Argument {
                     // Nothing was chosen, so nothing stays behind.
                     self.draft.take();
                     self.is_command = false;
+                } else if matches!(kind, Kind::File | Kind::Command) && !has_words {
+                    // The sign was only there for the list.
+                    self.draft.complete(from - 1, "");
                 }
                 self.uncover_draft();
             }
@@ -1519,7 +1534,6 @@ impl App {
                 self.questions.done();
                 let mut back = Composer::default();
                 back.set(&words.into());
-                self.say("Nothing was approved. Plan mode is still on");
                 self.in_main_prompt(|app| app.give_back(back));
                 self.stop();
             }
@@ -1956,6 +1970,40 @@ mod tests {
             let rows: Vec<&str> = page.lines().filter(|row| row.contains("/team")).collect();
             assert!(rows.len() > 5 && rows.iter().all(|row| row.contains(says)), "{page}");
             assert!(page.contains(&format!("{} more", 300 - rows.len())), "{page}");
+        }
+    }
+
+    /// 80 columns are the usual window. There every command says whole what it does, by each of its names, and so
+    /// do the names of other programs, on the start page and in a conversation.
+    #[test]
+    fn what_a_command_does_is_never_cut_in_80_columns() {
+        for is_start in [true, false] {
+            let mut app = App::new(Options::default());
+            if !is_start {
+                app.event(Event { seq: 1, at: 0, agent_id: None, body: EventBody::TurnStarted { turn: 1 } });
+            }
+            let is_whole = |app: &mut App, what: &str| {
+                let mut screen = Screen::new(80, 24);
+                app.draw(&mut screen);
+                let text = screen.text();
+                assert!(text.contains(what) && !text.contains('…'), "{what}: {text}");
+            };
+            typed(&mut app, &letters("/"));
+            for builtin in BUILTINS {
+                is_whole(&mut app, builtin.description);
+                typed(&mut app, &[Code::Down]);
+            }
+            let ours = BUILTINS
+                .iter()
+                .map(|builtin| ([&[builtin.name], builtin.also].concat(), builtin.description));
+            let others = commands::ELSEWHERE.iter().map(|(names, why)| (names.to_vec(), *why));
+            for (names, what) in ours.chain(others) {
+                for name in names {
+                    app.draft.clear();
+                    typed(&mut app, &letters(&format!("/{name}")));
+                    is_whole(&mut app, what);
+                }
+            }
         }
     }
 

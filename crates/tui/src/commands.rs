@@ -39,18 +39,13 @@ const fn builtin(
 pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
     builtin("undo", &["rewind", "checkpoint"], "", "Undo the last turn, including file changes"),
-    builtin(
-        "diff",
-        &["changes"],
-        "since",
-        "Show changes since the last commit, on this branch, or in one turn",
-    ),
+    builtin("diff", &["changes"], "since", "Show changes since the last commit, branch or turn"),
     builtin("redo", &[], "", "Redo the last undo"),
     builtin(
         "agents",
         &["tasks", "subagents", "list-agents", "bashes", "ps"],
         "",
-        "List available agents    ctrl+t show running agents",
+        "List available agents    ctrl+t running agents",
     ),
     builtin("steps", &["todos", "todo"], "", "Show or hide steps"),
     builtin("view", &["focus", "verbose"], "how much", "Choose how much detail to show"),
@@ -78,18 +73,18 @@ pub const BUILTINS: &[Builtin] = &[
         "mode",
         "Choose when Blink Code asks for approval",
     ),
-    builtin("hooks", &[], "", "Show when hooks run and what they send to the model"),
+    builtin("hooks", &[], "", "Show when hooks run and what they tell the model"),
     builtin("skills", &["skill-doctor"], "", "List skills and commands"),
     builtin("trust", &[], "", "Review project settings that need your trust"),
-    builtin("mcp", &["servers"], "", "Manage MCP servers and import them from other tools"),
+    builtin("mcp", &["servers"], "", "Manage MCP servers and import them from elsewhere"),
     builtin("config", &["settings"], "key=value", "Change settings or find the settings file"),
     builtin("theme", &["themes", "colors", "color"], "name", "Change the color theme"),
     builtin("statusline", &["status-line"], "part, or words", "Customize the status line under the prompt"),
     builtin("keys", &["keybindings", "shortcuts", "keymap"], "action", "Change a keyboard shortcut"),
-    builtin("plan", &[], "", "Show the approved plan"),
+    builtin("plan", &[], "", "Show the last plan"),
     builtin("goal", &[], "for 2h max $3 what", "Work toward a goal and verify it with a command"),
     builtin("loop", &["proactive"], "5m what", "Repeat a prompt at an interval or stop a loop"),
-    builtin("schedule", &[], "17:30 what", "Schedule a prompt once or daily, or view the schedule"),
+    builtin("schedule", &[], "17:30 what", "Schedule a prompt once or daily, or list them"),
     builtin("compact", &[], "what to keep", "Summarize the conversation to free up context"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("search", &["find"], "words", "Search and copy from the conversation"),
@@ -102,45 +97,33 @@ pub const BUILTINS: &[Builtin] = &[
 
 /// Names that people know from Claude Code and Codex and that are no command here, with what to use. One of
 /// ours, or of the person's own, that has such a name goes before it. Without words there is nothing like it.
-const ELSEWHERE: &[(&[&str], &str)] = &[
-    (&["experimental", "update-config"], "Use /config to change settings or find the settings file"),
-    (
-        &["sandbox", "setup-default-sandbox"],
-        "Commands run in the sandbox unless sandbox.enabled is false. Use /mode to check approvals.",
-    ),
+pub const ELSEWHERE: &[(&[&str], &str)] = &[
+    (&["experimental", "update-config"], "Use /config to change settings"),
+    (&["sandbox", "setup-default-sandbox"], "On unless sandbox.enabled is false"),
     (&["vim"], "Vim shortcuts aren't available    ctrl+g open editor"),
-    (&["add-dir"], "Start with blinkcode --add-dir ../other to work in more folders"),
+    (&["add-dir"], "Start with blinkcode --add-dir ../other"),
     (&["cd"], "Start with blinkcode -C ../other to work in another folder"),
-    (
-        &["memory", "memories"],
-        "Say \"remember that ...\" to save a note. Put standing instructions in AGENTS.md.",
-    ),
+    (&["memory", "memories"], "Say \"remember that ...\", or write it to AGENTS.md"),
     (&["init"], "Ask the agent to write an AGENTS.md for this project"),
-    (&["plugin", "plugins"], "Run blinkcode plugin in your shell to install, update and remove plugins"),
-    (&["reload-plugins", "reload-skills"], "Use /new to reload skills and plugins in a new session"),
-    (&["export"], "Use /copy for the last answer or Ctrl+O to copy other parts of the conversation"),
-    (&["archive", "delete"], "Run blinkcode purge in your shell to delete a project's saved data"),
-    (
-        &["feedback", "bug", "share"],
-        "Run blinkcode report in your shell. You can review the report before sending it.",
-    ),
-    (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode --continue"),
-    (&["import"], "Run blinkcode import in your shell to bring over your settings"),
+    (&["plugin", "plugins"], "Run blinkcode plugin in your shell to manage plugins"),
+    (&["reload-plugins", "reload-skills"], "Use /new to load them again in a new session"),
+    (&["export"], "Use /copy for the last answer or ctrl+o for the rest"),
+    (&["archive", "delete"], "Run blinkcode purge in your shell to delete sessions"),
+    (&["feedback", "bug", "share"], "Run blinkcode report in your shell to preview one"),
+    (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode -c"),
+    (&["import"], "Run blinkcode import in your shell to copy settings"),
     (&["btw", "side"], "enter add to the current task    tab queue a follow-up"),
     (&["background", "bg"], "ctrl+b run in background"),
     (&["stop", "clean"], "esc stop    alt+x twice stop all agents"),
     (&["ultraplan"], "shift+tab switch to Plan mode"),
     (&["code-review", "ultrareview"], "Use /review"),
-    (&["fast"], "/effort low answers sooner, and /model has quicker models"),
-    (
-        &["autocompact"],
-        "Blink Code automatically summarizes long conversations. Use /compact to summarize now.",
-    ),
+    (&["fast"], "/effort low answers sooner, /model has quicker models"),
+    (&["autocompact"], "Long conversations are summarized automatically"),
     (&["output-style"], "Set outputStyle in your settings"),
     (&["mention"], "Type @ followed by a file or folder name"),
-    (&["terminal-setup"], "shift+enter, ctrl+j, or \\ and enter begin a new line"),
-    (&["tui", "raw", "scroll-speed"], "Run blinkcode --inline to use your terminal's scrollback"),
-    (&["setup-bedrock", "setup-vertex"], "Run blinkcode login in your shell to use a key of your own"),
+    (&["terminal-setup"], "shift+enter or ctrl+j begins a new line"),
+    (&["tui", "raw", "scroll-speed"], "Start with blinkcode --inline to use scrollback"),
+    (&["setup-bedrock", "setup-vertex"], "Run blinkcode login in your shell to use a key"),
     // Skills of theirs. Words do the same.
     (
         &[
@@ -178,7 +161,7 @@ const ELSEWHERE: &[(&[&str], &str)] = &[
             "whiteboard",
             "workflow-authoring",
         ],
-        "There's no matching command. Describe the task in your own words.",
+        "Describe the task in your own words",
     ),
     (
         &[
@@ -341,6 +324,28 @@ pub fn without_sandbox(mode: &str) -> Option<&'static str> {
         "bypass" => "Runs without approval or a sandbox",
         _ => return None,
     })
+}
+
+/// It only opens a page, so nobody looks for it among the earlier prompts.
+pub fn only_shows(text: &str) -> bool {
+    match read(text) {
+        Asked::Help
+        | Asked::Skills
+        | Asked::Status
+        | Asked::Changelog
+        | Asked::Usage
+        | Asked::Hooks
+        | Asked::Changes(_)
+        | Asked::Server(_)
+        | Asked::Plan
+        | Asked::Agents
+        | Asked::Kinds
+        | Asked::Goal
+        | Asked::Planned { .. }
+        | Asked::Engine(Command::Context) => true,
+        Asked::Config(words) | Asked::Search(words) => words.is_empty(),
+        _ => false,
+    }
 }
 
 /// What a person can want of the session as a whole. The program around the screen does it.

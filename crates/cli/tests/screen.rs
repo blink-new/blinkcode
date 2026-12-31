@@ -10,7 +10,7 @@ use std::{path::Path, time::Duration};
 
 use blinkcode_testkit::{
     Answers, Key, Reply, Terminal, TerminalOptions,
-    look::{has_begun, is_chosen, is_idle},
+    look::{has_begun, is_chosen, is_idle, is_over},
 };
 use serde_json::json;
 use support::{person::*, *};
@@ -393,11 +393,10 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     let terminal = open(&stage, &["--session-id", id], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "/fork");
-    terminal.wait_for("No answer to copy yet").unwrap();
+    terminal.wait_for("Nothing to fork yet").unwrap();
     let ask = |prompt: &str, answer: &str| {
         say(&terminal, prompt);
-        terminal.wait_for(answer).unwrap();
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+        terminal.wait_until("the turn to end", |screen| is_over(screen, answer)).unwrap();
     };
     ask("about apples", "Apples are red.");
     say(&terminal, "/rename all the fruit");
@@ -405,6 +404,10 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     say(&terminal, "/fork");
     let is_copy = |screen: &str| screen.contains("Apples are red.") && !screen.contains("/fork");
     terminal.wait_until("the copy to be there", is_copy).unwrap();
+    wait_for_words(
+        &terminal,
+        "This is a copy, called “all the fruit (fork)”. The original session stays as it is",
+    );
     ask("about pears", "Pears are green.");
 
     // The first one has only what was said in it.
@@ -416,6 +419,67 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     let (copy, first) = (asked[1].to_string(), asked[2].to_string());
     assert!(copy.contains("Apples are red.") && copy.contains("about pears"), "{copy}");
     assert!(first.contains("Apples are red.") && !first.contains("about pears"), "{first}");
+}
+
+/// What a hook stopped comes back into the line. Whoever deletes it there and sends something else has seen the
+/// last of it, in the session itself and in every copy.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_was_stopped_comes_back_once() {
+    let stage = Stage::new([Reply::text("Hello."), Reply::text("Pears are green.")]).await;
+    let stops = "grep -q APPLES && { echo no apples >&2; exit 2; }; exit 0";
+    let settings =
+        json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": stops}]}]}});
+    let settings = settings.to_string();
+    let args = ["--settings", &settings];
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "about APPLES");
+    terminal.wait_for("no apples").unwrap();
+    terminal.wait_for_marked("about APPLES").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty line", |screen| !screen.marks("about APPLES")).unwrap();
+    // Nothing was sent after it, and still the copy has the line as it is now.
+    say(&terminal, "/fork");
+    terminal.wait_for("This is a copy").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    assert!(!terminal.screen().marks("about APPLES"), "{}", terminal.screen());
+    say(&terminal, "about pears");
+    terminal.wait_for("Pears are green.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = open(&stage, &[&["--continue"], &args[..]].concat(), &[]);
+    terminal.wait_for("Pears are green.").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    assert!(!terminal.screen().marks("about APPLES"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+}
+
+/// `--resume` alone opens the list, and Enter takes the first one. Where nobody can choose it says what to type.
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_alone_opens_the_list() {
+    let stage = Stage::new([Reply::text("Apples are red.")]).await;
+    let mut terminal = open(&stage, &["--resume"], &[]);
+    assert_eq!(terminal.wait_for_exit().unwrap(), 2);
+    wait_for_words(&terminal, "No session to resume in this folder.");
+    assert_eq!(stage.run(&["-p", "about apples"]).await.code, Some(0));
+
+    for option in ["--resume", "-r"] {
+        let terminal = open(&stage, &[option], &[]);
+        terminal.wait_for("just now   1 prompt").unwrap();
+        terminal.wait_for_marked("about apples").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for("Apples are red.").unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
+    for args in [&["-p", "go on", "--resume"][..], &["-r"]] {
+        let ended = stage.run(args).await;
+        assert_eq!(ended.code, Some(2));
+        assert!(ended.stderr.contains("--resume <ID or name>"), "{}", ended.stderr);
+    }
 }
 
 /// Whatever there is to say about the set-up stays out of a conversation that goes on.
@@ -624,6 +688,55 @@ async fn files_of_the_project_are_offered() {
     terminal.type_text("@s").unwrap();
     let screen = terminal.wait_for("src/retry.rs").unwrap();
     assert!(!screen.contains("secret.txt") && !screen.contains("HEAD"), "{screen}");
+}
+
+/// 2N16, 2F11: `@` alone begins with what somebody has worked on lately, and then all follows by name. A name with
+/// a dot has to be asked for, and a file with keys by its whole name.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_stand_in_order_and_private_ones_are_asked_for() {
+    let stage = Stage::new([]).await;
+    let old = std::time::SystemTime::now() - Duration::from_secs(90_000);
+    for name in [
+        "lib/a.js",
+        "lib/b.js",
+        "test/app.js",
+        "index.js",
+        "LICENSE",
+        "zoo.md",
+        ".env",
+        ".env.example",
+        ".npmrc",
+        ".zshrc",
+        ".github/ci.yml",
+        "server.pem",
+    ] {
+        let file = std::fs::File::options().write(true).open(stage.write(name, "x")).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    stage.write("test/app.js", "changed");
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("@").unwrap();
+    let screen = terminal.wait_for("index.js").unwrap();
+    // The list stands below the line in which it was typed.
+    let names = |screen: &str| -> Vec<String> {
+        let row = |row: &str| row.trim_start_matches([' ', '›']).trim_end().to_owned();
+        let rows = screen.lines().map(row).skip_while(|row| !row.starts_with('@')).skip(1);
+        rows.filter(|row| !row.is_empty() && !row.contains(' ')).collect()
+    };
+    let wanted =
+        ["test/app.js", "test/", ".env.example", ".github/", "index.js", "lib/", "LICENSE", "zoo.md"];
+    assert_eq!(names(&screen)[..8], wanted, "{screen}");
+    let wait = |typed: &str, wanted: &[&str]| {
+        terminal.type_text(typed).unwrap();
+        terminal.wait_until(&format!("{typed}: {wanted:?}"), |screen| names(screen) == wanted).unwrap();
+    };
+    wait(".", &[".env.example", ".github/", ".zshrc", ".github/ci.yml"]);
+    wait("env", &[".env", ".env.example"]);
+    wait("\u{15}@.js", &["index.js", "test/app.js", "lib/a.js", "lib/b.js"]);
+    terminal.type_text("\u{15}@server").unwrap();
+    terminal.wait_for("No file fits").unwrap();
+    wait(".pem", &["server.pem"]);
 }
 
 /// TUI-273, TUI-314: the model never ends its answer, and leaving is still quick.

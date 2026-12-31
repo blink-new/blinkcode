@@ -98,7 +98,7 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
         let lines: String = (0..40).map(line).collect();
         format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1,40 +1,40 @@\n{lines}")
     };
-    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(file("a.txt") + &file("b.txt")));
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file("a.txt") + &file("b.txt"))));
     let page = person.screen();
     assert!(page.marks("Edit        a.txt") && page.contains("b.txt") && !page.contains("new 3"), "{page}");
     person.press(Code::Down);
@@ -122,7 +122,7 @@ fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
     };
     let mut person = Person::with_agents(0);
     let files: String = (1..=40).map(|n| file(&format!("f{n}.txt"), 2)).collect();
-    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(file("long.txt", 80) + &files));
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file("long.txt", 80) + &files)));
     person.screen();
     person.waits(1_000);
     person.screen();
@@ -470,4 +470,22 @@ fn the_context_before_the_first_word() {
     person.sees(None, filling());
     person.app.set_servers(vec![server(ServerState::Ready)]);
     assert_eq!(person.sent(), [], "nothing is waited for any more");
+}
+
+/// The word that a server runs can overtake the report that still waits for it. Then the agent looks once more, and
+/// not for ever when it says the same again.
+#[test]
+fn a_server_that_started_before_the_report_was_there_is_counted() {
+    let mut person = Person::new();
+    let server = |state: ServerState| Server { name: "quick".into(), state, ..Server::default() };
+    person.app.set_servers(vec![server(ServerState::Starting)]);
+    run(&mut person, "/context");
+    person.app.set_servers(vec![server(ServerState::Ready)]);
+    assert_eq!(person.sent(), [Command::Context]);
+    let mut report = filling();
+    report["report"]["starting"] = json!(["quick"]);
+    person.sees(None, report.clone());
+    assert_eq!(person.sent(), [Command::Context], "it runs already");
+    person.sees(None, report);
+    assert_eq!(person.sent(), []);
 }

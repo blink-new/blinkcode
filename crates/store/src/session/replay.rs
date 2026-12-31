@@ -283,7 +283,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
         if let Some(result) = result_of(answer, call) {
             return result;
         }
-        if started.contains(&(answer, call.id.clone())) {
+        if started.contains(&(answer, call.id.clone())) && WAIT_FOR_THE_PERSON.contains(&call.name.as_str()) {
+            ToolResult::error(&call.id, "The program stopped before the person answered. Nothing was run.")
+        } else if started.contains(&(answer, call.id.clone())) {
             state.interrupted.push(call.clone());
             ToolResult::error(
                 &call.id,
@@ -295,6 +297,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     });
     Ok(state)
 }
+
+/// These show something and wait, so they never have half done anything.
+const WAIT_FOR_THE_PERSON: [&str; 2] = ["ExitPlanMode", "AskUserQuestion"];
 
 /// What holds until something else takes its place, however long ago it was said.
 fn stands(body: &EventBody) -> bool {

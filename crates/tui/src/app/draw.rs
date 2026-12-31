@@ -152,7 +152,7 @@ impl App {
             panel.in_frame = false;
         }
         let above = bottom;
-        if !self.queue.is_empty() {
+        if !self.queue.is_empty() || self.on_its_way().next().is_some() {
             bottom = self.draw_queue(screen, place, bottom.saturating_sub(1));
         }
         bottom = self.draw_steps(screen, place, bottom);
@@ -407,21 +407,37 @@ impl App {
         row
     }
 
-    /// Prompts for after this turn, over the line, where they were typed.
+    /// Over the line, where they were typed: what was sent and nobody has read, and then the prompts for after this
+    /// turn.
     fn draw_queue(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         const MOST: usize = 3;
-        let shown = self.queue.len().min(MOST).min(bottom / 4);
+        const TAKES_BACK: &str = "up takes it back";
+        // It has gone out, so nothing here takes it back.
+        let sent = self.on_its_way().map(|sent| {
+            let words = Words::of(&sent.parts.iter().collect::<Vec<_>>()).into_text();
+            (
+                "Sent",
+                if words.trim().is_empty() { "a picture".to_owned() } else { words },
+                "read after this step",
+            )
+        });
+        let queued = self.queue.iter().enumerate().map(|(at, queued)| {
+            let hint = if at + 1 == self.queue.len() { TAKES_BACK } else { "" };
+            (if at == 0 { "Next" } else { "Then" }, queued.for_editor(), hint)
+        });
+        let all: Vec<_> = sent.chain(queued).collect();
         let mut row = bottom;
-        for (at, queued) in self.queue.iter().enumerate().rev().take(shown) {
+        for (name, words, hint) in all.iter().rev().take(MOST.min(bottom / 4)) {
             row -= 1;
-            let mut line = frame::label(if at == 0 { "Next" } else { "Then" }, SOFT);
-            let text = text::prose(&queued.for_editor()).replace('\n', " ");
-            let hint = if at + 1 == self.queue.len() { "up takes it back" } else { "" };
+            let mut line = frame::label(name, SOFT);
+            // Of a paste of megabytes only the beginning is seen.
+            let end = words.char_indices().nth(1_000).map_or(words.len(), |(at, _)| at);
+            let text = text::prose(&words[..end]).replace('\n', " ");
             line.push(&text::shorten(&text, place.width.saturating_sub(VERBS + hint.len() + 2)), TEXT);
             line.push(&" ".repeat(place.width.saturating_sub(line.width() + hint.len())), TEXT);
             line.push(hint, SOFT);
             screen.put_line(place.left, row, place.right, &line);
-            if !hint.is_empty() {
+            if *hint == TAKES_BACK {
                 let cols = place.right.saturating_sub(hint.len())..place.right;
                 screen.areas.push(Area::new(row, cols, Hit::Key(Code::Up.into())));
             }
@@ -570,8 +586,8 @@ impl App {
             &format!("Message {name}    esc back")
         } else if self.panel.is_some() {
             "Or ask for something else"
-        } else if self.turn.is_some() {
-            "Say more while it works"
+        } else if let Some(turn) = &self.turn {
+            if turn.retry.is_some() { "Say more for when it goes on" } else { "Say more while it works" }
         } else if is_start || self.transcript.has_not_begun() {
             self.idea.as_deref().unwrap_or("What should we work on?")
         } else {

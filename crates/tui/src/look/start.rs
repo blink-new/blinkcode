@@ -151,7 +151,7 @@ impl Head {
 }
 
 /// For somebody who has never seen it.
-pub const WHAT_IT_IS: &str = "An AI agent that writes, runs and fixes code in this folder";
+pub const WHAT_IT_IS: &str = "An AI agent that writes and runs code in this folder";
 
 fn what_it_is(width: usize) -> Drawn {
     Drawn::new(Line::new(&text::shorten(WHAT_IT_IS, width), TEXT))

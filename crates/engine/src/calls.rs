@@ -3,7 +3,7 @@
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use blinkcode_api::{Confinement, GoesOn, Tool, ToolContext, ToolError, ToolOutput};
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::{
     sync::{Semaphore, mpsc},
     task::{JoinSet, spawn_blocking},
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -232,8 +233,9 @@ impl AgentHost {
         };
         let began = self.shared.evidence.now();
         let started = Instant::now();
+        let asked = self.waited.so_far();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
-        let took = started.elapsed();
+        let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)
         {

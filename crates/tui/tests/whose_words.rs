@@ -252,3 +252,129 @@ fn another_session_never_interrupts_what_was_begun_since() {
     person.app.session_replied(Ok(SessionReply::Go("ses_2".into())));
     assert_eq!(person.sent(), [Command::Shutdown]);
 }
+
+/// 2F10: Esc on a list that opened with one sign takes the sign away with it. What was typed behind it stays.
+#[test]
+fn esc_leaves_no_sign_behind() {
+    let mut person = Person::new();
+    for sign in ["@", "/"] {
+        person.types(sign);
+        person.press(Code::Escape);
+        person.types("!pwd");
+        person.press(Code::Enter);
+        let sent = person.sent();
+        assert!(matches!(&sent[..], [Command::RunOwn(own)] if own.line() == "pwd"), "{sign}: {sent:?}");
+    }
+    person.types("read @");
+    person.press(Code::Escape);
+    person.types("it, and @map");
+    assert!(person.press(Code::Escape).marks("read it, and @map"), "{}", person.screen());
+}
+
+/// 2F16: a command that only opens a page isn't among the earlier prompts, also when the file still has it. One with
+/// words of the person's own is, and so is a skill of theirs with such a name.
+#[test]
+fn pages_are_no_earlier_prompts() {
+    let mut person = Person::new();
+    let words = |text: &str| blinkcode_tui::Words::from(text);
+    let prompts = ["fix the loader", "/diff", "/config", "/goal all tests pass"].map(words).to_vec();
+    person.app.set_history(blinkcode_tui::Earlier { prompts, ..Default::default() });
+    for page in ["/usage", "/hooks", "/diff turn 1", "/context"] {
+        person.types(page);
+        person.press(Code::Enter);
+        person.press(Code::Escape);
+    }
+    let kept = person.app.take_effects().into_iter().filter(|one| matches!(one, Effect::Remember { .. }));
+    assert_eq!(kept.count(), 0);
+    let screen = person.ctrl('r');
+    assert!(screen.contains("fix the loader") && screen.contains("/goal all tests pass"), "{screen}");
+    for page in ["/diff", "/config", "/usage", "/hooks", "/context"] {
+        assert!(!screen.contains(page), "{page}: {screen}");
+    }
+}
+
+/// 2A1: what goes out while the agent works stands over the prompt until the model has read it, and then in the
+/// conversation. It is never lost, and never there twice.
+#[test]
+fn what_was_sent_is_seen_until_it_is_read() {
+    let read = |texts: &[&str]| {
+        let parts: Vec<_> = texts.iter().map(|text| json!({"type": "text", "text": text})).collect();
+        json!({"type": "message_added", "message": {"role": "user", "parts": parts}})
+    };
+    let row = |screen: &str, words: &str| screen.lines().find(|row| row.contains(words)).unwrap().to_owned();
+    let mut person = Person::with_agents(1);
+    let send = |person: &mut Person, words: &str| {
+        person.types(words);
+        person.press(Code::Enter)
+    };
+    let screen = send(&mut person, "also the docs");
+    let waits = row(&screen, "also the docs");
+    assert!(waits.contains("Sent  ") && waits.trim_end().ends_with("read after this step"), "{screen}");
+    send(&mut person, "and the docs again");
+    person.types("then the tests");
+    let screen = person.press(Code::Tab);
+    let at = |words: &str| screen.lines().position(|row| row.contains(words)).unwrap();
+    assert!(at("also the docs") < at("the docs again") && at("the docs again") < at("Next  "), "{screen}");
+    assert!(!goes_to_agent(&mut person).contains("Sent  "), "{}", person.screen());
+    person.press(Code::Escape);
+
+    // The first one was read, and the second came a moment too late for that.
+    person.sees(None, read(&["also the docs"]));
+    let screen = person.screen();
+    assert_eq!(screen.matches("also the docs").count(), 1, "{screen}");
+    assert!(!row(&screen, "also the docs").contains("Sent") && row(&screen, "docs again").contains("Sent"));
+    // A hook says something beside it, and the program has taken an unseen letter out of it.
+    person.sees(
+        None,
+        read(&["<program-note>\nFrom a hook of the person: hm\n</program-note>", "and the docs, again"]),
+    );
+    let screen = person.screen();
+    assert!(!screen.contains("Sent  ") && screen.contains("and the docs, again"), "{screen}");
+    // Taking back is only for what is still here.
+    assert!(person.press(Code::Up).marks("then the tests"));
+    person.ctrl('u');
+
+    send(&mut person, "one more thing");
+    let part = json!({"type": "text", "text": "one more thing"});
+    person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]]}));
+    let screen = ends(&mut person, "interrupted");
+    assert!(screen.marks("one more thing") && !screen.contains("Sent  "), "{screen}");
+    // Nobody waits for the first words of a turn.
+    assert!(!person.press(Code::Enter).contains("Sent  "), "{}", person.screen());
+    person.sees(None, json!({"type": "turn_started", "turn": 2}));
+    assert!(!person.screen().contains("Sent  "), "{}", person.screen());
+}
+
+/// 2A15: what was emptied or refused, and so never sent, isn't among the earlier prompts. Up still brings it back.
+#[test]
+fn what_was_never_sent_is_no_earlier_prompt() {
+    let mut person = Person::with_agents(1);
+    person.turn_ends();
+    person.types("fix the loader");
+    person.press(Code::Enter);
+    person.app.take_effects();
+    person.types("never mind");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    let is_kept = |person: &mut Person| {
+        person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Remember { .. }))
+    };
+    assert!(!is_kept(&mut person), "the file is for what was sent");
+    let screen = person.ctrl('r');
+    assert!(screen.contains("fix the loader") && !screen.contains("never mind"), "{screen}");
+    person.press(Code::Escape);
+    assert!(person.press(Code::Up).marks("never mind"), "{}", person.screen());
+    person.press(Code::Enter);
+    assert!(is_kept(&mut person) && person.ctrl('r').contains("never mind"), "now it was sent");
+    person.press(Code::Escape);
+    person.types("fix the loader");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    assert!(person.ctrl('r').contains("fix the loader"), "it was sent before: {}", person.screen());
+    person.press(Code::Escape);
+
+    person.sees(None, json!({"type": "agent_finished", "id": "a1", "ok": true, "summary": "x"}));
+    goes_to_agent(&mut person);
+    person.types("too late");
+    assert!(person.press(Code::Enter).contains("has stopped") && !is_kept(&mut person));
+}

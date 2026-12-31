@@ -23,6 +23,7 @@
     "base_url": "https://api.anthropic.com",
     "formats": ["messages"],
     "models_url": "https://api.anthropic.com/v1/models?limit=1000",
+    "keys_page": "https://platform.claude.com/settings/keys",
     "key": { "env": ["ANTHROPIC_API_KEY"] },
     "key_header": "x-api-key",
     "dialect": { "eager_tools": true }
@@ -32,6 +33,7 @@
     "name": "OpenAI",
     "base_url": "https://api.openai.com/v1",
     "formats": ["responses", "chat"],
+    "keys_page": "https://platform.openai.com/api-keys",
     "key": { "env": ["OPENAI_API_KEY"] },
     "decisions": true,
     "dialect": {
@@ -46,6 +48,7 @@
     "name": "OpenRouter",
     "base_url": "https://openrouter.ai/api/v1",
     "formats": ["chat", "messages"],
+    "keys_page": "https://openrouter.ai/settings/keys",
     "key": { "env": ["OPENROUTER_API_KEY"] },
     "key_url": "https://openrouter.ai/api/v1/key",
     "generation_url": "https://openrouter.ai/api/v1/generation?id={id}",
@@ -73,6 +76,7 @@
     "formats": ["chat"],
     "urls": { "chat": "https://api.deepseek.com/chat/completions" },
     "models_url": "https://api.deepseek.com/models",
+    "keys_page": "https://platform.deepseek.com/api_keys",
     "key": { "env": ["DEEPSEEK_API_KEY"] },
     "dialect": { "reasoning": "thinking" }
   },
@@ -81,6 +85,7 @@
     "name": "Moonshot",
     "base_url": "https://api.moonshot.ai/v1",
     "formats": ["chat"],
+    "keys_page": "https://platform.kimi.ai/console/api-keys",
     "key": { "env": ["MOONSHOT_API_KEY", "KIMI_API_KEY"] },
     "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key" }
   },
@@ -89,6 +94,7 @@
     "name": "Z.ai",
     "base_url": "https://api.z.ai/api/paas/v4",
     "formats": ["chat"],
+    "keys_page": "https://z.ai/manage-apikey/apikey-list",
     "key": { "env": ["ZAI_API_KEY"] },
     "dialect": { "reasoning": "thinking" }
   },
@@ -106,6 +112,7 @@
     "base_url": "https://api.minimax.io/anthropic",
     "formats": ["messages"],
     "models_url": "",
+    "keys_page": "https://platform.minimax.io/console/keys",
     "key": { "env": ["MINIMAX_API_KEY"] },
     "key_header": "x-api-key"
   },
@@ -114,6 +121,7 @@
     "name": "Google",
     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
     "formats": ["chat"],
+    "keys_page": "https://aistudio.google.com/apikey",
     "key": { "env": ["GEMINI_API_KEY", "GOOGLE_API_KEY"] },
     "dialect": { "reasoning": "effort" }
   },

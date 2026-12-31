@@ -349,6 +349,7 @@ fn the_reason_to_wait_is_whole_and_stays() {
     }
     for delay in [2_000, 4_000, 8_000] {
         let screen = fails(&mut person, delay);
+        assert!(screen.contains("Say more for when it goes on"), "nothing works now: {screen}");
         assert_eq!(words(&screen).matches(reason).count(), 1, "{screen}");
     }
     let mut quick = working();

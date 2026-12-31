@@ -1,5 +1,6 @@
 // What Node.js in front of the program costs at each start:
 //   node packaging/npm/measure.mjs <packages>
+// A start that doesn't end is reported and ended, and then this fails.
 import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -20,14 +21,29 @@ for (const [file, to] of [[packed, `blinkcode-${system}`], [main, 'blinkcode']])
 }
 const program = path.join(place(`blinkcode-${system}`), `bin/blinkcode${isWindows ? '.exe' : ''}`)
 const starter = path.join(place('blinkcode'), 'bin/blinkcode')
+const LIMIT = 10_000
+const stuck = []
 const middle = (command, args) => {
-  const times = Array.from({ length: 41 }, () => {
+  const times = []
+  for (let count = 0; count < 41; count += 1) {
     const started = process.hrtime.bigint()
-    const ended = spawnSync(command, [...args, '--version'])
-    if (ended.status !== 0) throw new Error(`${command}: ${ended.stderr ?? ended.error}`)
-    return Number(process.hrtime.bigint() - started) / 1e6
-  })
-  return times.sort((a, b) => a - b)[20]
+    const ended = spawnSync(command, [...args, '--version'], { timeout: LIMIT, killSignal: 'SIGKILL' })
+    if (ended.error?.code === 'ETIMEDOUT') {
+      stuck.push(`${path.basename(command)}${args.length ? ' with the starter' : ''}, start ${count + 1}`)
+      // One is a fault to look for. More of them only take time.
+      if (stuck.length === 3) report()
+      continue
+    }
+    if (ended.status !== 0) throw new Error(`${command}: ${ended.error ?? ended.stderr}`)
+    times.push(Number(process.hrtime.bigint() - started) / 1e6)
+  }
+  return times.sort((a, b) => a - b)[times.length >> 1]
+}
+function report() {
+  if (stuck.length === 0) return
+  const words = `${system}: ${stuck.length} starts did not end within ${LIMIT / 1000} s (${stuck.join('; ')}).`
+  console.log(process.env.GITHUB_ACTIONS ? `::error title=A start hangs::${words}` : words)
+  process.exit(1)
 }
 middle(program, [])
 const [alone, behind] = [middle(program, []), middle(process.execPath, [starter])]
@@ -36,4 +52,5 @@ console.log(
   `${system}: the program has ${size} MB. --version takes ${alone.toFixed(0)} ms alone and ` +
     `${behind.toFixed(0)} ms behind Node.js ${process.version}, so the starter costs ${(behind - alone).toFixed(0)} ms.`
 )
+report()
 fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 })

@@ -245,7 +245,12 @@ async fn a_provider_describes_its_models() {
 #[tokio::test]
 async fn a_key_saved_for_an_address_of_ones_own_is_used_there() {
     let stage = Stage::new([]).await;
-    let server = provider([Reply::text("one"), Reply::text("two")]).await;
+    // It is asked once whether the key works, and says what is missing.
+    let needs = Reply::error(400, json!({"error": {"message": "messages is required"}}));
+    let server = provider([needs, Reply::text("one"), Reply::text("two")]).await;
+    for path in ["/v1/responses", "/v1/messages", "/anthropic/v1/messages", "/model/info"] {
+        server.route(path, Reply::error(404, json!({})));
+    }
     settings(&stage, &json!({"providers": {"corp": {"baseUrl": format!("{}/v1", server.url())}}}));
     let saved = stage.run_with_stdin(&["login", "corp", "--with-key", "--in-file"], "sk-of-the-corp").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
@@ -255,7 +260,7 @@ async fn a_key_saved_for_an_address_of_ones_own_is_used_there() {
     assert_eq!(run().await.stdout, "two\n", "without a key it goes on without one");
     let requests = asked(&server);
     let keys: Vec<_> = requests.iter().map(|request| request.header("authorization")).collect();
-    assert_eq!(keys, [Some("Bearer sk-of-the-corp"), None]);
+    assert_eq!(keys[keys.len() - 2..], [Some("Bearer sk-of-the-corp"), None]);
 }
 
 /// No command can see the data folder, so the file for keys lies there. It was beside the settings.

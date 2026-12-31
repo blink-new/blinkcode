@@ -9,6 +9,8 @@ pub enum News {
     Payer(Payer),
     /// `None` when the account didn't answer.
     Account(Option<Account>),
+    /// It couldn't be asked, because this computer has no network.
+    Offline,
     /// `None` when there is nothing to tell.
     Week(Option<Week>),
 }
@@ -76,6 +78,7 @@ pub struct Usage {
     pub payer: Option<Payer>,
     /// The outer one is `None` as long as the account hasn't answered.
     pub account: Option<Option<Account>>,
+    pub is_offline: bool,
     pub week: Option<Option<Week>>,
     pub has_details: bool,
     /// Somebody wants to add money. Where no browser opens, the address has to be there to read.
@@ -86,7 +89,8 @@ impl Usage {
     pub fn learn(&mut self, news: News) {
         match news {
             News::Payer(payer) => self.payer = Some(payer),
-            News::Account(account) => self.account = Some(account),
+            News::Account(account) => (self.account, self.is_offline) = (Some(account), false),
+            News::Offline => (self.account, self.is_offline) = (Some(None), true),
             News::Week(week) => self.week = Some(week),
         }
     }
