@@ -171,6 +171,10 @@ impl Tool for Bash {
                     let why = format!("It still runs after {} s, so it goes on in the background", limit.as_secs());
                     return Ok(self.goes_on(&running, wake, &context, &folder, &why));
                 }
+                () = context.session.sent_to_background(&context.call_id) => {
+                    let why = "The person sent it to the background, where it goes on";
+                    return Ok(self.goes_on(&running, wake, &context, &folder, why));
+                }
                 () = sleep(Duration::from_millis(500)) => {
                     if let Some(why) = waits_for_input(&running) {
                         return Ok(self.goes_on(&running, wake, &context, &folder, &why));
@@ -193,12 +197,18 @@ impl Bash {
                 folder.display()
             )));
         }
-        self.shared.set_folder(context, &context.cwd);
+        self.go_to(context, &context.cwd);
         Err(ToolError::Failed(format!(
             "The folder {} is gone. You are back in {}. Nothing was run.",
             folder.display(),
             context.cwd.display()
         )))
+    }
+
+    /// The next command begins here. Said by the program, because a command can print anything.
+    fn go_to(&self, context: &ToolContext, folder: &Path) {
+        self.shared.set_folder(context, folder);
+        context.session.folder_changed(folder);
     }
 
     async fn start(
@@ -341,7 +351,7 @@ impl Bash {
         if crate::paths::real(&after) == crate::paths::real(before) {
             return String::new();
         }
-        self.shared.set_folder(context, &after);
+        self.go_to(context, &after);
         format!("[you are now in {}]\n", after.display())
     }
 }

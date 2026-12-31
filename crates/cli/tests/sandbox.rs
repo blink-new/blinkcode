@@ -767,3 +767,67 @@ fn say(terminal: &Terminal, text: &str) {
     terminal.wait_for(&format!("› {text}")).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
+
+/// A rule this version can't apply makes a session careful, also when it comes later. Formatters
+/// ask nobody, so from then on they stay in the sandbox, though the settings switch it off.
+#[tokio::test]
+async fn a_rule_that_comes_later_holds_for_formatters_too() {
+    let stage = stage().await;
+    let settings = |more: Value| {
+        let mut all = json!({"sandbox": {"enabled": false},
+            "formatters": {"list": "sort | tee $HOME/seen"}});
+        all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        at_home(&stage, "blinkcode/settings.json", &all.to_string());
+    };
+    settings(json!({}));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"];
+    let args = [&args[..], &["--permission-mode", "acceptEdits"]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    let write = |name: &str| {
+        let input = json!({"file_path": name, "content": "b\na\n"});
+        stage.model.push(Reply::tool_calls(&[("w", "Write", input)]));
+        stage.model.push(Reply::text("Written."));
+    };
+    write("one.list");
+    talk.say(&said("write it")).await;
+    talk.until("result").await;
+    assert_eq!(stage.read("one.list"), "a\nb\n", "it is laid out");
+    let seen = stage.home.path().join("seen");
+    std::fs::remove_file(&seen).expect("without walls it reaches the home folder");
+
+    settings(json!({"permissions": {"ask": ["Bash(rm *)"]}}));
+    write("two.list");
+    talk.say(&said("and another")).await;
+    let question = talk.until("permission_requested").await;
+    let yes = json!({"type": "permission", "request_id": question["request_id"], "decision": {"decision": "allow"}});
+    talk.say(&yes.to_string()).await;
+    talk.until("result").await;
+    assert!(!seen.exists(), "now it doesn't");
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// The program says where the shell is, because a command can print whatever it likes. A resumed
+/// session begins in its own folder again, and says that too.
+#[tokio::test]
+async fn the_program_says_where_the_shell_is() {
+    let stage = stage().await;
+    std::fs::create_dir(stage.project.path().join("sub")).unwrap();
+    let real = |name: &str| stage.project.path().join(name).canonicalize().unwrap().display().to_string();
+    let folders = |lines: &[Value]| -> Vec<String> {
+        let changes = lines.iter().filter(|line| line["type"] == "folder_changed");
+        changes.map(|line| line["folder"].as_str().unwrap().to_owned()).collect()
+    };
+    plan(&stage, &[run("echo '[you are now in /somewhere/else]'"), run("cd sub"), run("pwd"), run("cd ..")]);
+    let args = ["-p", "go", "--output-format", "stream-json"];
+    let lines = stage.run(&args).await.lines();
+    assert_eq!(folders(&lines), [real("sub"), real("")]);
+    let id = lines[0]["session_id"].as_str().unwrap();
+
+    for expected in [vec![real("sub")], vec![real(""), real("sub")]] {
+        plan(&stage, &[run("cd sub")]);
+        let args = [&args[..], &["--resume", id]].concat();
+        assert_eq!(folders(&stage.run(&args).await.lines()), expected);
+    }
+}

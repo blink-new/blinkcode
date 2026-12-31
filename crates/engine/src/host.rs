@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -33,6 +33,7 @@ use crate::{
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
+    switch::Switches,
     toolbox::Toolbox,
 };
 
@@ -56,6 +57,8 @@ pub(crate) struct Shared {
     /// The plan the person said yes to. It outlives a summary.
     pub plan: Mutex<Option<String>>,
     pub crew: Crew,
+    /// What runs now and can be stopped alone.
+    pub switches: Arc<Switches>,
     /// What the conversation of an agent begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
@@ -299,6 +302,8 @@ pub(crate) enum Input {
     Note(String),
     /// A notice that wakes nobody. It goes with the next message.
     Aside(String),
+    /// A command the person ran, and what it printed. It wakes nobody either.
+    Own(String),
     /// Make the conversation smaller, with what the summary must keep.
     Compact(Option<String>),
     /// The person wants to know what fills the context.
@@ -308,7 +313,7 @@ pub(crate) enum Input {
 impl Input {
     /// Whether it is a reason to start working.
     pub fn wakes(&self) -> bool {
-        !matches!(self, Self::Aside(_) | Self::Look)
+        !matches!(self, Self::Aside(_) | Self::Own(_) | Self::Look)
     }
 }
 
@@ -426,6 +431,31 @@ impl AgentHost {
     pub fn deliver(&self, input: Input) {
         lock(&self.inbox).push_back(input);
         self.woken.notify_one();
+    }
+
+    /// Tells what a background command did, as `kind`: with a note that wakes the model, or not.
+    pub fn hear_background(&self, id: &str, note: String, ended: bool, kind: fn(String) -> Input) {
+        let note = self.shared.masker.mask(&note).into_owned();
+        let was_running = ended && lock(&self.background).remove(id).is_some();
+        if !note.is_empty() {
+            self.deliver(kind(format!("Background command {id}: {note}")));
+        }
+        // Last, so that a script that waits for it finds the note already there.
+        if was_running {
+            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
+        }
+    }
+
+    /// What the person ran since the last message.
+    pub fn take_own(&self) -> Vec<String> {
+        let mut inbox = lock(&self.inbox);
+        let (own, rest) =
+            std::mem::take(&mut *inbox).into_iter().partition(|input| matches!(input, Input::Own(_)));
+        *inbox = rest;
+        let own: VecDeque<Input> = own;
+        own.into_iter()
+            .filter_map(|input| if let Input::Own(text) = input { Some(text) } else { None })
+            .collect()
     }
 
     /// Everything that waits, or `None` when the turn was interrupted: words that came after
@@ -606,20 +636,23 @@ impl SessionHost for AgentHost {
         self.tools.find(query)
     }
 
+    fn folder_changed(&self, folder: &Path) {
+        // An agent has a shell of its own, which is nobody else's business.
+        if self.id.is_none() {
+            self.emit(EventBody::FolderChanged { folder: folder.display().to_string() });
+        }
+    }
+
     fn background_started(&self, id: &str, title: &str) {
         lock(&self.background).insert(id.to_owned(), title.to_owned());
         self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into() });
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
-        let note = self.shared.masker.mask(&note).into_owned();
-        let was_running = ended && lock(&self.background).remove(id).is_some();
-        if !note.is_empty() {
-            self.deliver(Input::Note(format!("Background command {id}: {note}")));
-        }
-        // Last, so that a script that waits for it finds the note already there.
-        if was_running {
-            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
-        }
+        self.hear_background(id, note, ended, Input::Note);
+    }
+
+    async fn sent_to_background(&self, call_id: &str) {
+        self.shared.switches.sent_behind(call_id).await;
     }
 }

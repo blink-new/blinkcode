@@ -146,6 +146,8 @@ pub struct Resume {
     pub todos: Vec<Todo>,
     /// The last plan the person said yes to.
     pub plan: Option<String>,
+    /// Where its shell was last.
+    pub folder: Option<String>,
     /// The number of the last turn.
     pub turn: u64,
     /// Limits go on counting from here.
@@ -200,6 +202,7 @@ impl Session {
             review: options.review,
             crew,
             opening: for_agents,
+            switches: Arc::default(),
             facts: options.agents.facts,
             lists,
             own_addresses: options.agents.own_addresses,
@@ -251,6 +254,11 @@ impl Session {
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             *lock(&host.shared.plan) = resume.plan;
+            // A new shell begins in the folder of the session, wherever the old one was.
+            let begins = host.shared.cwd.display().to_string();
+            if resume.folder.is_some_and(|folder| folder != begins) {
+                host.emit(EventBody::FolderChanged { folder: begins });
+            }
             agent.resume(resume.messages, resume.turn);
         }
         if let Some(look) = options.second_look {
@@ -275,6 +283,7 @@ impl Session {
             goal,
             goal_rests: true,
             beside: JoinSet::new(),
+            own: JoinSet::new(),
         };
         desk.tell(Ok(changes));
         Self { orders, shared, task: tokio::spawn(desk.run()) }
@@ -364,6 +373,8 @@ struct Desk {
     goal_rests: bool,
     /// Questions beside the work that are being answered.
     beside: JoinSet<()>,
+    /// Commands the person runs.
+    own: JoinSet<()>,
 }
 
 struct Running {
@@ -397,8 +408,12 @@ impl Desk {
                 done = finished(&mut self.running) => self.rest(done),
                 Some(_) = self.beside.join_next() => {}
                 () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
-                () = self.host.woken.notified(), if self.running.is_none() && !self.held => {
-                    self.start_if_needed();
+                Some(_) = self.own.join_next() => {}
+                () = self.host.woken.notified(), if self.running.is_none() => {
+                    self.take_in_own();
+                    if !self.held {
+                        self.start_if_needed();
+                    }
                 }
             }
         }
@@ -435,6 +450,21 @@ impl Desk {
             Command::Interrupt => self.end_loops(INTERRUPTED),
             Command::RetryNow => shared.try_now(),
             Command::Beside { question } => self.answer_beside(question),
+            Command::RunOwn(command) => {
+                self.own.spawn(Arc::clone(&self.host).run_own(command));
+            }
+            Command::Stop { id } => {
+                let found =
+                    shared.switches.stop(&id) || shared.crew.stop(&id) || self.host.kill_background(&id);
+                if !found {
+                    self.say(&format!("Nothing with the id {id} runs."));
+                }
+            }
+            Command::ToBackground { id } => {
+                if !shared.switches.send_behind(&id) && !shared.crew.send_behind(&id) {
+                    self.say(&format!("Nothing with the id {id} runs that anybody waits for."));
+                }
+            }
             Command::Usage => {
                 let report = lock(&shared.usage).clone();
                 self.host.emit(EventBody::Usage { report });
@@ -547,6 +577,16 @@ impl Desk {
         }
     }
 
+    /// Commands the person ran while nobody works belong to the conversation at once, so they are
+    /// also there after a resume. Before the first prompt there is none yet, and they go with it.
+    fn take_in_own(&mut self) {
+        if let Some(agent) = self.resting.as_mut().filter(|agent| !agent.history.is_empty()) {
+            for text in self.host.take_own() {
+                agent.add(Message::user(text));
+            }
+        }
+    }
+
     fn start_if_needed(&mut self) {
         if self.host.has_work() {
             self.start();
@@ -562,9 +602,9 @@ impl Desk {
         let only_compact = {
             let inbox = lock(&self.host.inbox);
             inbox.iter().any(|input| matches!(input, Input::Compact(_)))
-                && inbox
-                    .iter()
-                    .all(|input| matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Look))
+                && inbox.iter().all(|input| {
+                    matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Own(_) | Input::Look)
+                })
         };
         let task = tokio::spawn(async move {
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
@@ -585,6 +625,7 @@ impl Desk {
         let next = self.after_goal_round(outcome, &agent.history.last_answer());
         self.resting = Some(agent);
         self.held = outcome != TurnOutcome::Done;
+        self.take_in_own();
         if let Some(words) = next {
             self.start_round(words);
             return;
@@ -763,6 +804,9 @@ impl Desk {
             lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
         }
+        self.host.shared.switches.stop_all();
+        let own = async { while self.own.join_next().await.is_some() {} };
+        tokio::time::timeout(SHUTDOWN, own).await.ok();
         self.host.shared.crew.end(SHUTDOWN).await;
         self.host.end_hooks("other").await;
         if let Some(servers) = &self.host.shared.parts.servers {

@@ -16,7 +16,7 @@ use blinkcode_protocol::{
 };
 use serde_json::Value;
 
-use crate::{Hook, Resume};
+use crate::{Hook, PersonShell, Resume};
 
 /// Everything a session is assembled from.
 #[derive(Clone)]
@@ -28,6 +28,8 @@ pub struct Parts {
     /// Only named at the start, and brought in when the model wants one.
     pub later_tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
+    /// For commands the person runs themselves. `None` when they can't.
+    pub person: Option<PersonShell>,
     pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
@@ -51,6 +53,7 @@ impl Parts {
             tools: Vec::new(),
             later_tools: Vec::new(),
             commands,
+            person: None,
             files,
             permissions,
             surroundings: Arc::new(Nothing),
