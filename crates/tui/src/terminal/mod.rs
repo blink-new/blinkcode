@@ -442,7 +442,7 @@ impl Window<'_> {
                     Effect::DropDraft(name) => {
                         self.write_beside_history(move |path| drafts::drop_one(path, &name));
                     }
-                    Effect::Copy { text, what } => self.copy(text, what),
+                    Effect::Copy { text, what } => clipboard::copy_beside(self.inbox, text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -1142,18 +1142,6 @@ impl Window<'_> {
         thread::spawn(move || {
             let said = open::open(&address);
             inbox.system(Message::Said(said));
-        });
-    }
-
-    fn copy(&self, text: String, what: String) {
-        let inbox = self.inbox.clone();
-        thread::spawn(move || {
-            let write = |bytes: &[u8]| {
-                inbox.system(Message::Codes(bytes.to_vec()));
-                Ok(())
-            };
-            let how = clipboard::copy(&text, write);
-            inbox.system(Message::Copied { what, how });
         });
     }
 

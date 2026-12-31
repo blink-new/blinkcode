@@ -105,9 +105,9 @@ pub trait Host: Send + Sync {
         Err("can't be read here".into())
     }
 
-    /// What changed in the folder, as Git writes it. Never asked about a turn.
-    fn changes(&self, _since: &Since) -> Result<String, String> {
-        Err("There is no repository here".into())
+    /// What changed in the folder, as Git writes it. `None` without Git. Never asked about a turn.
+    fn changes(&self, _since: &Since) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     /// The file with the person's own keys. Empty when there is none.

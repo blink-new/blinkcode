@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::inbox::{Inbox, Message};
 use crate::attach::is_picture;
 
 /// A large picture takes the other program a moment.
@@ -27,6 +28,18 @@ pub enum Copied {
     /// Too long for that way, so it is in this file.
     File(String),
     No(String),
+}
+
+impl Copied {
+    /// `what` stands in the middle of the sentence.
+    pub fn words(&self, what: &str) -> String {
+        match self {
+            Self::Yes => format!("Copied {what}"),
+            Self::Sent => format!("Sent {what} to the terminal's clipboard"),
+            Self::File(path) => format!("Too long for the terminal's clipboard. It is in {path}"),
+            Self::No(why) => format!("Not copied: {why}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,8 +78,21 @@ fn ways(variable: &dyn Fn(&str) -> bool, system: &str) -> Vec<Way> {
     ways
 }
 
-/// Runs off the drawing thread. `write` sends bytes to the terminal.
-pub fn copy(text: &str, write: impl Fn(&[u8]) -> io::Result<()>) -> Copied {
+/// Copies on a thread of its own, and says to the inbox what came of it.
+pub fn copy_beside(inbox: &Inbox, text: String, what: String) {
+    let inbox = inbox.clone();
+    std::thread::spawn(move || {
+        let write = |bytes: &[u8]| {
+            inbox.system(Message::Codes(bytes.to_vec()));
+            Ok(())
+        };
+        let how = copy(&text, write);
+        inbox.system(Message::Copied { what, how });
+    });
+}
+
+/// `write` sends bytes to the terminal.
+fn copy(text: &str, write: impl Fn(&[u8]) -> io::Result<()>) -> Copied {
     let variable = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     for way in ways(&variable, std::env::consts::OS) {
         match way {

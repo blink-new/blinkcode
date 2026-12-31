@@ -174,7 +174,7 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     app.set_payer(Some("Blink Max".to_owned()));
     app.suggest("how does src/orders.rs work?");
     if let Some(path) = &arguments.changes {
-        app.show_changes(&Since::Commit, Ok(read(path)?));
+        app.show_changes(&Since::Commit, Ok(Some(read(path)?)));
     }
     for letter in arguments.typed.chars() {
         let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };

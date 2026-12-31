@@ -22,6 +22,7 @@ mod out;
 mod plan_credits;
 mod plugin;
 mod presence;
+mod provider_check;
 mod provider_key;
 mod purge;
 mod report;
@@ -35,6 +36,7 @@ mod uninstall;
 mod update;
 mod usage;
 mod whose_key;
+mod without_blink;
 
 use std::path::PathBuf;
 
