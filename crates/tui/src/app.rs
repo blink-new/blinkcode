@@ -9,6 +9,7 @@ use blinkcode_protocol::{
 };
 use serde::Deserialize;
 
+mod again;
 mod agent_keys;
 mod clicking;
 mod draw;
@@ -25,6 +26,7 @@ mod selecting;
 mod skills_page;
 mod waiting;
 
+use again::{Again, Once};
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
 use reading::Reading;
@@ -78,8 +80,11 @@ const OWN_LINES: usize = 3;
 const SAID_MS: u64 = 3_000;
 /// What somebody asked for stays until they do something else.
 const UNTIL_A_KEY: u64 = u64::MAX;
-/// How long the second press that leaves may take.
-const LEAVE_MS: u64 = 2_000;
+
+/// Long enough to be read.
+fn time_to_read(words: &str) -> u64 {
+    SAID_MS + words.len() as u64 * 40
+}
 
 /// How long the mark stays lit after a sign from the model.
 const BEAT_MS: u64 = 400;
@@ -220,8 +225,12 @@ pub struct App {
     said: Option<(String, u64)>,
     /// A command was run and no key pressed since, so what is said now is its answer.
     is_answering: bool,
-    /// Ctrl+C or Ctrl+D was pressed, and once more until then leaves.
-    leaving_until: u64,
+    /// A key was pressed that does something only the second time.
+    pressed_once: Option<Once>,
+    /// What the key that is handled now does, because it is the second one.
+    second: Option<Again>,
+    /// A command was run on the first screen, so what is told there may be its answer.
+    has_asked: bool,
     /// The first letter of the prompt is a slash that was typed, not pasted.
     is_command: bool,
     /// Looked like a command, wasn't one, and is sent if Enter comes again.
@@ -243,8 +252,6 @@ pub struct App {
     panels: u64,
     /// How many notices.
     notices: u64,
-    /// Until then the same key stops all agents.
-    stopping_all_until: u64,
     /// The steps of the work stand above the prompt.
     shows_steps: bool,
     models: Vec<commands::Choice>,
@@ -312,8 +319,6 @@ pub struct App {
     is_inline: bool,
     /// Drafts put aside for later with the names of their files, the newest last.
     aside: Vec<(String, Composer)>,
-    /// A second Esc until then does more.
-    escaping_until: u64,
     /// The mode that was asked for last, until the engine says which one holds.
     wanted_mode: Option<PermissionMode>,
     focused_at: Option<u64>,
@@ -580,7 +585,9 @@ impl App {
             effects: Vec::new(),
             said: None,
             is_answering: false,
-            leaving_until: 0,
+            pressed_once: None,
+            second: None,
+            has_asked: false,
             is_command: false,
             plan: None,
             proposed: None,
@@ -594,7 +601,6 @@ impl App {
             asked_for_older: false,
             panels: 0,
             notices: 0,
-            stopping_all_until: 0,
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
@@ -633,7 +639,6 @@ impl App {
             is_counting: false,
             is_inline: false,
             aside: Vec::new(),
-            escaping_until: 0,
             wanted_mode: None,
             focused_at: None,
             is_in_front: None,
@@ -1039,7 +1044,12 @@ impl App {
             }
             EventBody::Notice { text } => {
                 self.drop_refused_mode();
-                self.transcript_of(None).note(&text, SOFT);
+                if self.has_asked && self.transcript_of(None).has_not_begun() {
+                    // A note would stand on the first screen for as long as that is there.
+                    self.say(&text);
+                } else {
+                    self.transcript_of(None).note(&text, SOFT);
+                }
             }
             EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {
@@ -1569,8 +1579,9 @@ impl App {
 
     /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
-        // Long enough to be read.
-        let until = self.now + SAID_MS + text.len() as u64 * 40;
+        let until = self.now + time_to_read(text);
+        // Whatever asked for a second press isn't there any more, so that press does nothing.
+        self.pressed_once = None;
         self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
         self.notices += 1;
     }
