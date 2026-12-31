@@ -157,6 +157,12 @@ struct Waiting {
     lives: Option<bool>,
 }
 
+impl Waiting {
+    fn runs(&self, now: i64) -> bool {
+        self.lives.unwrap_or((0..STILL_RUNS).contains(&(now - self.at)))
+    }
+}
+
 /// A file that a program keeps locked for as long as it lives. The system lets go of it, however the program ends: so
 /// whoever gets the lock knows that it is gone. The number of its process wouldn't do. Those are used again, and
 /// nobody outside a container knows the ones in it.
@@ -226,7 +232,7 @@ impl Book {
         }
         let mut running = 0u64;
         for call in self.waiting.iter().filter(|call| call.day >= first) {
-            if call.lives.unwrap_or((0..STILL_RUNS).contains(&(now - call.at))) {
+            if call.runs(now) {
                 running = running.saturating_add(call.nano.max(call.most));
             } else {
                 all.nano = all.nano.saturating_add(call.nano);
@@ -262,8 +268,8 @@ impl Book {
 #[derive(Debug)]
 pub enum Room {
     Yes(SetAside),
-    /// Calls that still run stand in the way. When they end there may be room.
-    Wait,
+    /// Calls that still run stand in the way, as the text says. When they end there may be room.
+    Wait(String),
     /// Why not, until when, and what helps.
     No(String),
 }
@@ -332,10 +338,12 @@ impl Spending {
             ));
         }
         let (mut room, mut most) = (None, least);
+        let ours = self.name();
         let done = self.change(|book| {
             // What costs nothing crosses no limit.
             if least_usd != Some(0.0)
-                && let Some(answer) = limits.iter().find_map(|limit| in_the_way(book, limit, least, &now))
+                && let Some(answer) =
+                    limits.iter().find_map(|limit| in_the_way(book, limit, least, &now, ours.as_deref()))
             {
                 room = Some(answer);
                 return;
@@ -366,6 +374,12 @@ impl Spending {
 
     fn locks(&self) -> PathBuf {
         self.data.join("locks")
+    }
+
+    /// That of the file which this one keeps locked, from its first call on.
+    fn name(&self) -> Option<String> {
+        let alive = self.alive.lock().unwrap_or_else(PoisonError::into_inner);
+        alive.as_ref().and_then(Option::as_ref).map(|ours| ours.name.clone())
     }
 
     fn lock_of_ours(&self, id: &str, waiting: &[Waiting]) -> Option<String> {
@@ -495,14 +509,29 @@ impl Drop for SetAside {
     }
 }
 
-fn in_the_way(book: &Book, limit: &SpendingLimit, nano_usd: u64, now: &ZonedDateTime) -> Option<Room> {
+fn in_the_way(
+    book: &Book,
+    limit: &SpendingLimit,
+    nano_usd: u64,
+    now: &ZonedDateTime,
+    ours: Option<&str>,
+) -> Option<Room> {
     let (spent, running) = book.since(limit.period.first_day(now.date()), now.timestamp().as_millisecond());
     let most = nano(limit.usd);
+    let at = now.timestamp().as_millisecond();
+    let others_run =
+        book.waiting.iter().any(|call| call.runs(at) && (ours.is_none() || call.program.as_deref() != ours));
     if spent.nano < most && spent.nano.saturating_add(running).saturating_add(nano_usd) <= most {
         return None;
     }
     if spent.nano < most && spent.nano.saturating_add(nano_usd) <= most {
-        return Some(Room::Wait);
+        return Some(Room::Wait(format!(
+            "Only {} of {}'s {} is left, so this waits for {} call to end",
+            in_words(most - spent.nano),
+            limit.period.now(),
+            dollars(limit.usd),
+            if others_run { "another session's" } else { "another agent's" },
+        )));
     }
     let next = if nano_usd > 0 {
         format!(", and the next call costs at least {}", in_words(nano_usd))
@@ -702,7 +731,7 @@ mod tests {
         let (one, two) = (computer.program(), computer.program());
         let Room::Yes(first) = one.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
         assert!(
-            matches!(two.set_aside(&day(5.0), Some(3.0), |_| 3.0), Room::Wait),
+            matches!(two.set_aside(&day(5.0), Some(3.0), |_| 3.0), Room::Wait(_)),
             "the first may cost less"
         );
         first.settle(&day(5.0), Some(1.0));
@@ -711,9 +740,16 @@ mod tests {
         assert_eq!(two.totals().unwrap().today_usd, 1.0, "a call that wasn't made gives its money back");
         // For as long as its program lives, however long it takes.
         let Room::Yes(slow) = one.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
-        assert!(matches!(two.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait));
+        for (program, whose) in [(&two, "another session's"), (&one, "another agent's")] {
+            let Room::Wait(why) = program.set_aside(&day(5.0), Some(2.0), |_| 2.0) else { panic!() };
+            assert_eq!(
+                why,
+                format!("Only $4.00 of today's $5.00 is left, so this waits for {whose} call to end")
+            );
+        }
+        assert!(matches!(two.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait(_)));
         computer.set("2026-12-30T15:41");
-        assert!(matches!(two.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait));
+        assert!(matches!(two.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait(_)));
         // One whose program was killed counts with what was set aside, and nobody waits for it.
         kill(&one, slow);
         refusal(&two, &day(5.0), 2.0);
@@ -741,7 +777,7 @@ mod tests {
             free
         };
         let Room::Yes(second) = program.set_aside(&limits, Some(0.5), all) else { panic!() };
-        assert!(matches!(program.set_aside(&limits, Some(0.5), |_| 0.5), Room::Wait));
+        assert!(matches!(program.set_aside(&limits, Some(0.5), |_| 0.5), Room::Wait(_)));
         assert_eq!(program.totals().unwrap().today_usd, 4.0, "nobody has spent what is only held");
         first.settle(&limits, Some(2.5));
         second.settle(&limits, Some(2.5));
@@ -762,7 +798,7 @@ mod tests {
         let program = computer.program();
         let Room::Yes(killed) = program.set_aside(&day(10.0), Some(0.5), |free| free) else { panic!() };
         let beside = computer.program();
-        assert!(matches!(beside.set_aside(&day(10.0), Some(0.5), |_| 0.5), Room::Wait));
+        assert!(matches!(beside.set_aside(&day(10.0), Some(0.5), |_| 0.5), Room::Wait(_)));
         kill(&program, killed);
         let program = beside;
         assert_eq!(program.totals().unwrap().today_usd, 0.5, "at once");
@@ -791,9 +827,9 @@ mod tests {
             if let Some(name) = name {
                 fs::remove_file(two.locks().join(name)).unwrap();
             }
-            assert!(matches!(two.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait));
+            assert!(matches!(two.set_aside(&day(5.0), Some(2.5), |_| 2.5), Room::Wait(_)));
             computer.set("2026-12-30T15:11");
-            refusal(&two, &day(5.0), 2.0);
+            refusal(&two, &day(5.0), 2.5);
         }
     }
 
@@ -872,7 +908,7 @@ mod tests {
                                 made.fetch_add(1, Ordering::Relaxed);
                                 left -= 1;
                             }
-                            Room::Wait => std::thread::yield_now(),
+                            Room::Wait(_) => std::thread::yield_now(),
                             Room::No(_) => break,
                         }
                     }

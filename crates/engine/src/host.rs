@@ -31,7 +31,7 @@ use crate::{
     crew::{Crew, Touched, held_to},
     hooks::HookSet,
     lock,
-    meter::{Meter, Purses},
+    meter::{Meter, Purses, SetAside, Wish},
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
@@ -494,6 +494,11 @@ impl AgentHost {
     pub fn record(&self, body: EventBody) -> u64 {
         lock(&self.shared.usage).take(self.id.as_deref(), &body);
         self.shared.outbox.emit(self.id.as_deref(), body)
+    }
+
+    /// Sets money aside for a call, and says so when that has to wait.
+    pub async fn set_aside(&self, wish: Wish) -> Result<SetAside, String> {
+        self.purses.reserve(wish, &|reason| self.emit(EventBody::WaitsForMoney { reason })).await
     }
 
     pub fn deliver(&self, input: Input) {

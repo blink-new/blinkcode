@@ -51,8 +51,9 @@ pub trait Till: Send + Sync {
 /// Whether a call may be made.
 pub enum Room {
     Yes(Box<dyn FromTill>),
-    /// Calls that still run stand in the way. It is asked again a little later.
-    Wait,
+    /// Calls that still run stand in the way, with the reason in words for the person. It is asked again a little
+    /// later.
+    Wait(String),
     /// Why not, until when, and what helps, in words for the person.
     No(String),
 }

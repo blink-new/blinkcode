@@ -225,6 +225,12 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<u16>,
     },
+    /// The next call waits: a running one holds the rest of what may be spent in a day or a month. The reason is for
+    /// the person, and absent once the waiting is over.
+    WaitsForMoney {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     CompactionStarted,
     /// The conversation was made smaller, for the model only: every event stays in the file.
     Compacted {

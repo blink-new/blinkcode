@@ -912,7 +912,9 @@ impl App {
             EventBody::PermissionDenied { call, reason, .. } => transcript.refused(&call, &reason),
             EventBody::Retrying { .. } => transcript.void_live(),
             EventBody::TodosChanged { todos } => transcript.todos(&todos),
-            EventBody::Notice { text } => transcript.note(&text, SOFT),
+            EventBody::Notice { text } | EventBody::WaitsForMoney { reason: Some(text) } => {
+                transcript.note(&text, SOFT);
+            }
             EventBody::Error { message, .. } => transcript.note(&message, BAD),
             _ => {}
         }
@@ -1042,6 +1044,7 @@ impl App {
                 self.drop_refused_mode();
                 self.transcript_of(None).note(&text, SOFT);
             }
+            EventBody::WaitsForMoney { reason: Some(why) } => self.transcript_of(None).note(&why, SOFT),
             EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
