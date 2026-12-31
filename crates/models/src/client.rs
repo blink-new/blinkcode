@@ -9,7 +9,7 @@ use blinkcode_api::{ModelClient, ModelError, ModelStream};
 use blinkcode_net::{
     Net,
     reqwest::{
-        RequestBuilder, Response, Url,
+        RequestBuilder, Response,
         header::{HeaderName, HeaderValue},
     },
 };
