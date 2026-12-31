@@ -102,18 +102,34 @@ async fn tried(servers: &Servers) -> Vec<ServerStatus> {
 
 /// Ends when each has started or failed to.
 async fn begin_all(mcp: &Mcp) {
-    let mut starts = JoinSet::new();
-    // One whose tools are known from last time waits for its first use. The others have begun already.
+    // One whose tools are known from last time waits for its first use. That is found out only after the start.
     let is_known = |server: &ServerStatus| {
         server.state == ServerState::Ready && server.tools.len() + server.resources + server.prompts > 0
     };
-    for server in mcp.servers().into_iter().filter(is_known) {
-        let mcp = mcp.clone();
-        // Why it failed is in its state.
-        starts.spawn(async move { mcp.restart(&server.name).await.ok() });
+    let mut starts = JoinSet::new();
+    let mut begun: Vec<String> = Vec::new();
+    let mut begin = |starts: &mut JoinSet<Option<()>>| {
+        for server in mcp.servers().into_iter().filter(is_known) {
+            if !begun.contains(&server.name) {
+                begun.push(server.name.clone());
+                let mcp = mcp.clone();
+                // Why it failed is in its state.
+                starts.spawn(async move { mcp.restart(&server.name).await.ok() });
+            }
+        }
+    };
+    let mut changes = mcp.changes();
+    let settled = mcp.settled(PATIENCE);
+    tokio::pin!(settled);
+    loop {
+        begin(&mut starts);
+        tokio::select! {
+            () = &mut settled => break,
+            changed = changes.changed() => if changed.is_err() { break },
+        }
     }
+    begin(&mut starts);
     starts.join_all().await;
-    mcp.settled(PATIENCE).await;
 }
 
 fn in_full(files: &ServerFiles, server: &ServerStatus) {

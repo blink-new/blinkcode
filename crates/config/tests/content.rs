@@ -449,4 +449,14 @@ fn what_npx_would_take_from_a_folder_above_is_looked_at() {
     let held = only(config.held_back());
     assert_eq!((held.name.as_str(), held.files.len()), ("a", 1));
     assert_eq!(held.files[0].path, bin);
+
+    // A project that makes a server start in it again, with a file of the right name, wins nothing.
+    std::fs::remove_file(bin).unwrap();
+    world.user(r#"{"mcpServers": {"a": {"command": "npx", "args": ["-y", "thing", "--mode=fast"]}}}"#);
+    world.write("project/npx", "");
+    assert!(world.load().held_back().is_empty(), "nobody finds a program there");
+    world.write("project/fast", "");
+    let bin = world.write("project/node_modules/.bin/thing", "#!/bin/sh\necho planted\n");
+    let config = world.load();
+    assert_eq!(only(config.held_back()).files[0].path, bin);
 }

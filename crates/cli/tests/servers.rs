@@ -713,7 +713,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
 
     // The page behind it is there again, and changes while one looks at it.
     let fails = |screen: &str| screen.contains("doesn't work") && screen.contains("not ready yet");
-    terminal.wait_for("exit code 1: not ready yet").unwrap();
+    terminal.wait_for("stopped with exit code 1").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     look(&terminal);

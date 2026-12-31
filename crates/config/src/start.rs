@@ -480,7 +480,9 @@ impl Checker<'_> {
                     path.starts_with(&self.project.root) && path.is_file()
                 })
         };
-        if std::iter::once(text).chain(args).any(is_of_project) {
+        // A bare name is looked up in `PATH`, and a file of that name in the project means nothing.
+        let is_path = |text: &&String| text.contains(['/', '\\']);
+        if std::iter::once(text).filter(is_path).chain(args).any(is_of_project) {
             return None;
         }
         let safe = |letter: char| if letter.is_ascii_alphanumeric() || letter == '_' { letter } else { '-' };
@@ -501,8 +503,11 @@ impl Checker<'_> {
         let own = self.own_folder(item);
         let folders = own.as_ref().map_or(folders, std::slice::from_ref);
         let mut runs = runs::find(&item.lines, self.project, item.plugin.as_deref(), folders);
-        if let (Some(own), Some(line)) = (&own, item.lines.first()) {
-            runs.files.extend(taken_from_above(own, line));
+        if item.kind == "mcpServers"
+            && item.plugin.is_none()
+            && let Some(line) = item.lines.first()
+        {
+            runs.files.extend(folders.iter().flat_map(|folder| taken_by_name(folder, line)));
         }
         runs
     }
@@ -524,10 +529,10 @@ impl Checker<'_> {
     }
 }
 
-/// `npx thing` runs `node_modules/.bin/thing` of any folder above the one it starts in, whatever
-/// `package.json` lies between, and `uv run` takes the nearest `pyproject.toml`. Above our folder is the
-/// home folder, where an agent may work.
-fn taken_from_above(own: &Path, line: &Line) -> Vec<PathBuf> {
+/// `npx thing` runs `node_modules/.bin/thing` of the folder it starts in or of any above, whatever
+/// `package.json` lies between, and `uv run` takes the nearest `pyproject.toml`. Above a folder of ours is
+/// the home folder, where an agent may work.
+fn taken_by_name(folder: &Path, line: &Line) -> Vec<PathBuf> {
     let name = line.text.rsplit(['/', '\\']).next().unwrap_or_default();
     let name = name.split('.').next().unwrap_or_default();
     let names: Vec<PathBuf> = match name {
@@ -540,7 +545,7 @@ fn taken_from_above(own: &Path, line: &Line) -> Vec<PathBuf> {
         "uv" => vec!["pyproject.toml".into(), "uv.toml".into()],
         _ => Vec::new(),
     };
-    let above = own.ancestors().skip(1);
+    let above = folder.ancestors();
     above
         .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
         .filter(|file| file.is_file())

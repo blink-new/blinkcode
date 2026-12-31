@@ -217,7 +217,7 @@ fn a_server_is_looked_at_and_started_again() {
     terminal.type_text("/mcp").unwrap();
     terminal.wait_for_marked("/mcp").unwrap();
     terminal.press(Key::Enter).unwrap();
-    for state in ["needs a sign-in", "works, 3 tools", "right after its start: Error"] {
+    for state in ["needs a sign-in", "works, 3 tools", "It ended with code 1 right after its start"] {
         terminal.wait_for(state).unwrap();
     }
     let open = |name: &str| {

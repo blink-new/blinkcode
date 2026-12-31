@@ -10,7 +10,7 @@ use crate::{account::Failure, exit::Exit, out};
 pub async fn run(files: &ServerFiles, keys: &Keys, names: &[String], yes: bool) -> Result<Exit, Failure> {
     let mut found = files.elsewhere();
     if let Some(name) = names.iter().find(|name| !found.iter().any(|found| found.server.name == **name)) {
-        let is_here = files.places(name).first().is_some();
+        let is_here = !files.places(name).is_empty();
         let words = if is_here {
             format!("{name} is here already.")
         } else {
