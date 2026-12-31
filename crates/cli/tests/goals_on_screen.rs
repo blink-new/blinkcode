@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::time::Duration;
+
 use blinkcode_testkit::{
     Key, Reply, Terminal,
     look::{Marks, has_choice, is_chosen, is_idle},
@@ -99,6 +101,22 @@ async fn a_goal_whose_program_was_killed_rests() {
     type_command(&terminal, "/goal stop");
     wait_for_words(&terminal, "The goal rests: you stopped it.");
     assert_eq!(stage.asked().len(), 1);
+}
+
+/// F-0269: in the first session of all the price of the model comes after the start. A goal that is typed before
+/// that waits for it, and doesn't end with a budget that nobody has used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_typed_before_the_price_is_known_waits_for_it() {
+    let stage = Stage::new([Reply::text("Nobody can.\nGOAL: impossible")]).await;
+    let list = serde_json::json!({"data": [{"id": MODEL, "type": "language", "context_window": 200_000,
+        "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 1.0},
+                   {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]}]});
+    let late = Reply::json(list).with_pause(Duration::from_millis(1_500));
+    stage.model.route("/api/v1/ai/models", late);
+    let terminal = open(&stage, &MODE, &[]);
+    type_command(&terminal, "/goal square the circle");
+    let screen = wait_for_words(&terminal, "The goal is not reached: Nobody can.");
+    assert!(!screen.contains("used up") && !screen.contains("no known price"), "{screen}");
 }
 
 /// F-0269: the last line says whether a command showed it.

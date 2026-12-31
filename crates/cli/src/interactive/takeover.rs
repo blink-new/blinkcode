@@ -23,11 +23,9 @@ use blinkcode_store::{
 use blinkcode_tui::Inbox;
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use super::{Started, start};
+use super::{Started, learn_price, start};
 use crate::headless::args::RunArgs;
 
-/// The card can wait this long for the price, and says that it is unknown after that.
-const PRICE: Duration = Duration::from_secs(4);
 /// A session that ends has this long to put its last things away.
 const END: Duration = Duration::from_secs(5);
 
@@ -247,9 +245,7 @@ async fn card(
         None => 0,
     };
     let tokens = summary.tokens + ours;
-    if client.model(&model).prices.is_none() {
-        tokio::time::timeout(PRICE, client.refresh_models()).await.ok();
-    }
+    learn_price(client, &model).await;
     let usage = Usage { input: tokens, ..Usage::default() };
     let cost = client.model(&model).prices.as_ref().map(|prices| prices.cost(&usage));
     let mut card = summary.takeover(from, model, host_of(client), cost);

@@ -461,6 +461,9 @@ async fn relay(
                         if begins_work || matches!(command, Command::RunOwn(_)) {
                             takeover.too_late();
                         }
+                        if has_limit(&command) {
+                            learn_price(&now.started.client, &now.started.model).await;
+                        }
                         now.started.session.send(command).await;
                     }
                 }
@@ -471,6 +474,25 @@ async fn relay(
     // The program would end before this does, and leave a session nobody asked for.
     takeover.withdraw().await;
     Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used) }
+}
+
+/// A goal, a loop or a plan that begins has a limit in dollars. To stop one needs no price.
+fn has_limit(command: &Command) -> bool {
+    match command {
+        Command::Goal { words } | Command::Loop { words } | Command::Schedule { words } => {
+            words.split_whitespace().next().is_some_and(|first| first != "stop")
+        }
+        _ => false,
+    }
+}
+
+/// In the first session of all the list with the prices comes a moment after the start. Whoever needs one
+/// before that waits so long for it, and then it is unknown.
+async fn learn_price(client: &Client, model: &str) {
+    const PATIENCE: Duration = Duration::from_secs(4);
+    if client.model(model).prices.is_none() {
+        tokio::time::timeout(PATIENCE, client.refresh_models()).await.ok();
+    }
 }
 
 /// The session on the screen.
