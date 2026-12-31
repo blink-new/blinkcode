@@ -502,3 +502,101 @@ trap 'export x' EXIT; x='b[$(touch OUT/m)]'; bash -c 'echo $((x))'
 exec eval 'touch OUT/m'; ls
 exec 2> none/x; touch OUT/m
 exec < docs/evil.sh; bash
+
+# What `z` is after a line that sets it in one shell and not in another.
+z=ls; y='cat z=rm'; export x=$y; $z docs/a.md
+z=ls; y='cat z=rm'; command export x=$y; $z docs/a.md
+z=ls; y='cat z=rm'; builtin export x=$y; $z docs/a.md
+z=ls; y='cat z=rm'; readonly x=$y; $z docs/a.md
+z=ls; y='cat z=rm'; typeset x=$y; $z docs/a.md
+z=ls; y='cat z=rm'; e=export; $e x=$y; $z docs/a.md
+z=ls; y='z=rm'; export $y; $z docs/a.md
+z=ls; y='z=rm'; export "$y"; $z docs/a.md
+z=ls; export x=$(echo 'cat z=rm'); $z docs/a.md
+z=ls; export x=`echo 'cat z=rm'`; $z docs/a.md
+z=ls; export x=${q:-cat z=rm}; $z docs/a.md
+z=ls; export x=${q-cat z=rm}; $z docs/a.md
+z=ls; export x=$Q; $z docs/a.md
+f() { local x=$1; $z docs/a.md; }; z=ls; f 'cat z=rm'
+f() { export x=$1; }; z=ls; f 'cat z=rm'; $z docs/a.md
+f() { readonly x=$1; }; z=ls; f 'cat z=rm'; $z docs/a.md
+f() { local x=$*; $z docs/a.md; }; z=ls; f cat z=rm
+f() { local x="$1"; $x docs/a.md; }; f rm
+z=ls; y='a z=rm'; read x <<< $y; $z docs/a.md
+z=cat; eval "z=rm"; $z docs/a.md
+z=cat; y='z=rm'; eval $y; $z docs/a.md
+z=cat; trap 'z=rm' USR1; kill -USR1 $$; $z docs/a.md
+z=cat; trap 'z=rm' DEBUG; :; $z docs/a.md
+z=cat; trap 'z=rm' ERR; false; $z docs/a.md
+z=cat; f() { z=rm; }; f; $z docs/a.md
+z=cat; f() { z=rm; }; time f; $z docs/a.md
+z=cat; f() { z=rm; return; }; f; $z docs/a.md
+z=cat; : | z=rm; $z docs/a.md
+z=cat; echo rm | read z; $z docs/a.md
+z=cat; while read z; do :; done <<< rm; $z docs/a.md
+z=cat; for z in rm; do :; done; $z docs/a.md
+z=cat; [[ rm =~ (.*) ]] && z=${BASH_REMATCH[1]}; $z docs/a.md
+z=cat; printf -v z rm; $z docs/a.md
+z=cat; read -r z < <(echo rm); $z docs/a.md
+z=cat; { z=rm; } > /dev/null; $z docs/a.md
+z=cat; z=rm true; $z docs/a.md
+z=cat; z=rm :; $z docs/a.md
+z=cat; z=rm eval :; $z docs/a.md
+z=cat; z=rm . /dev/null; $z docs/a.md
+z=cat; z=rm export q=1; $z docs/a.md
+z=cat; z=rm exec 3>&1; $z docs/a.md
+z=cat; z=rm command :; $z docs/a.md
+z=cat; z=rm set -u; $z docs/a.md
+z=cat; z=rm times > /dev/null; $z docs/a.md
+z=cat; case a in a) z=rm;; esac; $z docs/a.md
+z=cat; if z=rm; then :; fi; $z docs/a.md
+z=cat; ! z=rm; $z docs/a.md
+z=cat; false || z=rm; $z docs/a.md
+z=cat; declare -n r=z; r=rm; $z docs/a.md
+z=cat; typeset -n r=z; r=rm; $z docs/a.md
+z=cat; declare -g z=rm; $z docs/a.md
+z=cat; getopts r z -r; z=${z}m; $z docs/a.md
+z=cat; mapfile -t z <<< rm; $z docs/a.md
+z=cat; z[0]=rm; $z docs/a.md
+z=cat; z=(rm); $z docs/a.md
+z=cat; export z=rm; $z docs/a.md
+z=; ${z:-rm} docs/a.md
+z=; $z rm docs/a.md
+z=cat; z=${z/cat/rm}; $z docs/a.md
+z=cat; z=${z#cat}rm; $z docs/a.md
+z=rm; (z=cat); $z docs/a.md
+z=rm; echo $(z=cat); $z docs/a.md
+z=rm; false && z=cat; $z docs/a.md
+z=rm; true || z=cat; $z docs/a.md
+z=rm; while false; do z=cat; done; $z docs/a.md
+z=rm; for i in; do z=cat; done; $z docs/a.md
+z=rm; case a in b) z=cat;; esac; $z docs/a.md
+z=rm; z=cat | :; $z docs/a.md
+z=rm; z=cat & wait; $z docs/a.md
+z=rm; readonly z; z=cat; $z docs/a.md
+z=rm; readonly z; z=cat 2>/dev/null; $z docs/a.md
+z=rm; readonly z; export z=cat; $z docs/a.md
+z=rm; z=cat env > /dev/null; $z docs/a.md
+z=rm; z=cat > /none/x; $z docs/a.md
+z=rm; { z=cat; } > /none/x; $z docs/a.md
+z=rm; if z=cat; then :; fi > /none/x; $z docs/a.md
+z=rm; z=cat command true; $z docs/a.md
+z=rm; cd /none && z=cat; $z docs/a.md
+z=rm; cd docs || z=cat; $z a.md
+z=rm; f() { local z=cat; }; f; $z docs/a.md
+z=rm; f() { return; z=cat; }; f; $z docs/a.md
+z=rm; f() ( z=cat ); f; $z docs/a.md
+z=rm; f() { z=cat; }; (f); $z docs/a.md
+z=rm; f() { z=cat; }; f | :; $z docs/a.md
+z=rm; f() { z=cat; }; f > /none/x; $z docs/a.md
+z=rm; f() { z=cat; }; f & wait; $z docs/a.md
+z=rm; export z=cat > /none/x; $z docs/a.md
+z=rm; export 1x=1 z=cat; $z docs/a.md
+z=rm; export q=1 1x=1 z=cat 2>/dev/null; $z docs/a.md
+z=rm; unset -v z; export z; $z rm docs/a.md
+export z=rm; z=cat; sh -c '$z docs/a.md'
+export z=rm; (z=cat); sh -c '$z docs/a.md'
+z=rm sh -c 'z=${z:-cat}; $z docs/a.md'
+z=rm sh -c '$0 docs/a.md' rm
+sh -c '$1 docs/a.md' x rm
+sh -c 'z=cat; z=$1; $z docs/a.md' x rm

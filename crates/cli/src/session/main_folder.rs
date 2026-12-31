@@ -11,7 +11,7 @@ use std::{
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_protocol::{Access, RuleScope};
 
-use super::{Ground, careful::real_part};
+use super::Ground;
 
 struct MainFolder {
     path: PathBuf,
@@ -73,6 +73,11 @@ impl MainFolder {
         let rest = rest.and_then(|there| path.strip_prefix(there).ok()).unwrap_or(Path::new(""));
         Some(self.worktree.join(inside).components().chain(rest.components()).collect())
     }
+}
+
+/// The part of a path that exists, with its links followed.
+fn real_part(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find(|part| part.symlink_metadata().is_ok())?.canonicalize().ok()
 }
 
 #[cfg(test)]

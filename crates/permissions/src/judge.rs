@@ -71,6 +71,8 @@ pub(crate) struct FileUse {
     pub partly: bool,
     /// It searches hidden files too, for something that stands in files with keys.
     pub finds_keys: bool,
+    /// Its name is known, and nobody but the command can follow it: `/proc/self/cwd/x`.
+    pub veiled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -348,6 +350,42 @@ fn take(
             keep(given, what, second);
         }
     }
+}
+
+/// The names of files that a program can find inside a word: behind `@` or `<`, as in `-d @x`,
+/// `-F f=@x` and `f@x`, in a list, as in `source=x,target=/y`, before the place where it is shown,
+/// as in `-v x:/y`, behind a letter, as in `-Tx`, and in `file://x`.
+fn names_inside(word: &Word) -> BTreeSet<String> {
+    /// No system opens a longer one.
+    const LONGEST: usize = 4096;
+    let known = |part: &Part| if let Part::Text(text) = part { text.clone() } else { "\0".into() };
+    let text: String = word.parts.iter().map(known).collect();
+    // A sentence is no list.
+    let parts = text.split([',', ';']).filter(|_| !text.contains(char::is_whitespace));
+    let mut found = BTreeSet::new();
+    for part in parts.chain([text.as_str()]).filter(|part| part.len() <= LONGEST) {
+        let value = part.split_once('=').map_or(part, |(_, value)| value);
+        let joined = part.strip_prefix('-').and_then(|part| part.strip_prefix(|c: char| c != '-'));
+        for name in [Some(value), joined].into_iter().flatten() {
+            if let Some((scheme, rest)) = name.split_once("://") {
+                // With a computer before the path, or without one.
+                if scheme.to_lowercase().starts_with("file") {
+                    found.insert(rest.to_owned());
+                    found.extend(rest.find('/').map(|at| rest[at..].to_owned()));
+                }
+                continue;
+            }
+            let behind = name.split_once('@').map(|(_, name)| name).or_else(|| name.strip_prefix('<'));
+            // `@"a b"`
+            let behind = behind.map(|name| name.split('"').find(|name| !name.is_empty()).unwrap_or(name));
+            let shown_as = name.split_once(":/").map(|(name, _)| name);
+            found.extend([Some(name), behind, shown_as].into_iter().flatten().map(str::to_owned));
+        }
+    }
+    found.retain(|name| {
+        !name.is_empty() && !name.starts_with('-') && !name.contains(['\0', '"', '\n']) && *name != text
+    });
+    found
 }
 
 impl Judge<'_> {
@@ -662,9 +700,7 @@ impl Judge<'_> {
             let files = self.file(folder, &judged.cwds, false, via);
             judged.files.extend(files.into_iter().map(|file| FileUse { names: true, ..file }));
             judged.cwds = match (folder.literal(), &judged.cwds.0) {
-                (Some(text), Some(cwds)) => {
-                    Cwds(Some(cwds.iter().map(|cwd| paths::join(cwd, text)).collect()))
-                }
+                (Some(text), Some(cwds)) => Cwds(cwds.iter().map(|cwd| paths::join(cwd, text)).collect()),
                 _ => Cwds(None),
             };
         }
@@ -813,6 +849,7 @@ impl Judge<'_> {
                         names: true,
                         partly: false,
                         finds_keys: false,
+                        veiled: false,
                     });
                 }
                 if judged.effect == Effect::Harmless && judged.files.iter().any(|file| file.writes) {
@@ -1065,6 +1102,7 @@ impl Judge<'_> {
                         names: true,
                         partly: false,
                         finds_keys: false,
+                        veiled: false,
                     });
                 }
                 judged.files.iter_mut().for_each(|file| file.names = true);
@@ -1587,15 +1625,20 @@ impl Judge<'_> {
 
     // ---- Files
 
-    /// Any word of an unknown command can be a file: a refusal must see it.
+    /// Any word of an unknown command can be a file, or name one: a refusal must see it.
     fn look_for_secrets(&self, judged: &mut Judged) {
         for word in judged.words.get(1..).unwrap_or_default().to_vec() {
             let value = match word.start().split_once('=') {
                 Some((name, _)) => word.after(name.len() + 1),
-                None => word,
+                None => word.clone(),
             };
-            if value.unknown().is_none() && !value.parts.is_empty() && !value.start().starts_with('-') {
-                judged.files.extend(self.file(&value, &judged.cwds, false, Via::Perhaps));
+            let is_name = value.unknown().is_none()
+                && !value.parts.is_empty()
+                && !value.start().starts_with('-')
+                && !value.start().contains("://");
+            let inside = names_inside(&word).into_iter().map(Word::text);
+            for name in is_name.then_some(value).into_iter().chain(inside) {
+                judged.files.extend(self.file(&name, &judged.cwds, false, Via::Perhaps));
             }
         }
     }
@@ -1604,7 +1647,9 @@ impl Judge<'_> {
         if word.literal().is_some_and(|text| text == "-" && !writes || text.is_empty()) {
             return Vec::new();
         }
-        let place = self.locate(word, cwds);
+        let place = self.place(word, cwds);
+        let veiled = place.is_none();
+        let place = place.unwrap_or(Where::Unknown);
         if let Where::At(spots) = &place
             && !spots.is_empty()
             && spots.iter().all(|spot| matches!(paths::device(&spot.written), Some(Device::Harmless)))
@@ -1619,14 +1664,20 @@ impl Judge<'_> {
             names: false,
             partly: false,
             finds_keys: false,
+            veiled,
         }]
     }
 
     fn locate(&self, word: &Word, cwds: &Cwds) -> Where {
+        self.place(word, cwds).unwrap_or(Where::Unknown)
+    }
+
+    /// `None`: the name is known, and still nobody can tell which file that is.
+    fn place(&self, word: &Word, cwds: &Cwds) -> Option<Where> {
         if let Some(unknown) = word.unknown() {
             // `<(…)` is a file only this command sees.
             if unknown.number && word.parts.len() == 1 {
-                return Where::At(Vec::new());
+                return Some(Where::At(Vec::new()));
             }
             // Below a known folder a number changes nothing about where it is.
             if word.parts.iter().all(|part| !matches!(part, Part::Unknown(unknown) if !unknown.number)) {
@@ -1638,7 +1689,7 @@ impl Judge<'_> {
                         _ => "0",
                     })
                     .collect();
-                return self.locate(&Word::text(text), cwds);
+                return self.place(&Word::text(text), cwds);
             }
             // `src/{}` with names from `ls src`.
             let in_folder = match word.parts.as_slice() {
@@ -1651,19 +1702,22 @@ impl Judge<'_> {
             };
             let from = unknown.from.filter(|_| in_folder);
             let listed = unknown.listed.clone().filter(|_| in_folder);
-            return listed
-                .or_else(|| from.and_then(|source| self.printed_files(source)))
-                .map_or(Where::Unknown, Where::Listed);
+            let listed = listed.or_else(|| from.and_then(|source| self.printed_files(source)));
+            return Some(listed.map_or(Where::Unknown, Where::Listed));
         }
         let text = word.shown();
         let absolute = Path::new(&text).is_absolute() || text.starts_with('/');
         let folders = match &cwds.0 {
             _ if absolute => vec![PathBuf::from("/")],
             Some(cwds) => cwds.clone(),
-            None => return Where::Unknown,
+            None => return Some(Where::Unknown),
         };
         if !word.is_pattern() {
-            return Where::At(folders.iter().map(|folder| self.spot(&paths::join(folder, &text))).collect());
+            return folders
+                .iter()
+                .map(|folder| self.spot(folder, &text))
+                .collect::<Option<_>>()
+                .map(Where::At);
         }
         // Too many files to look at: whatever is below its fixed folder.
         let fixed: String = match word.parts.first() {
@@ -1672,21 +1726,23 @@ impl Judge<'_> {
             }
             _ => String::new(),
         };
+        let below = folders.iter().map(|folder| self.spot(folder, &fixed)).collect::<Option<_>>()?;
         let leaves = text
             .split('/')
             .any(|name| name == ".." || name.starts_with('.') && name.contains(['*', '?', '[']));
         let last = text.rsplit('/').next().unwrap_or_default();
         if leaves || paths::may_name_a_secret(&Pattern::read(last)) {
-            return Where::Unknown;
+            return Some(Where::Unknown);
         }
-        Where::Below(folders.iter().map(|folder| self.spot(&paths::join(folder, &fixed))).collect())
+        Some(Where::Below(below))
     }
 
     /// The same as [`Spot::new`], for many files in one folder.
-    fn spot(&self, path: &Path) -> Spot {
+    fn spot(&self, folder: &Path, text: &str) -> Option<Spot> {
+        let path = &paths::join(folder, text)?;
         let written = paths::straight(path);
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-            return Spot::from_both(written, paths::real(path));
+            return Some(Spot::from_both(written, paths::real(path)));
         };
         let folder = self
             .folders
@@ -1699,7 +1755,9 @@ impl Judge<'_> {
             Ok(about) if !about.is_symlink() => there,
             _ => paths::real(path),
         };
-        Spot::from_both(written, real)
+        // A link can lead there too. Only Linux has such places.
+        let is_veiled = cfg!(target_os = "linux") && real != written && paths::has_a_link_through_proc(path);
+        (!is_veiled).then(|| Spot::from_both(written, real))
     }
 
     /// Replaces patterns by the files they stand for, as the shell will do.
@@ -1914,11 +1972,12 @@ impl Judge<'_> {
         }
         let text = if whole.parts.is_empty() { ".".to_owned() } else { whole.shown() };
         let folders = cwds.0.clone().unwrap_or_else(|| vec![PathBuf::from("/")]);
-        folders
-            .iter()
-            .map(|folder| self.spot(&paths::join(folder, &text)))
-            .find(|spot| spot.both().any(|path| self.places.holds_everything(path)))
-            .map(|spot| {
+        let Some(spots) = folders.iter().map(|folder| self.spot(folder, &text)).collect::<Option<Vec<_>>>()
+        else {
+            return Some(format!("what it deletes isn't known before it runs: only it can follow `{text}`"));
+        };
+        spots.into_iter().find(|spot| spot.both().any(|path| self.places.holds_everything(path))).map(
+            |spot| {
                 let path = spot.real.display();
                 if self.places.home.as_deref() == Some(&spot.real) {
                     format!("it takes your whole home folder {path}")
@@ -1927,7 +1986,8 @@ impl Judge<'_> {
                 } else {
                     format!("it takes {path} and everything in it, your files included")
                 }
-            })
+            },
+        )
     }
 
     /// Folders that a build or an install fills again.
