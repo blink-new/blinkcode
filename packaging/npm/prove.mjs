@@ -185,7 +185,7 @@ async function manyStarts() {
       const child = spawn('blinkcode', ['--version'], { env: computer.env, cwd: computer.project, shell: isWindows })
       let said = ''
       for (const pipe of [child.stdout, child.stderr]) pipe.on('data', (part) => (said += part))
-      child.on('close', (code) => resolve([code, said.trim()]))
+      child.on('close', (code, signal) => resolve([code ?? signal, said.trim()]))
     })
   const ends = await Promise.all(Array.from({ length: 20 }, start))
   for (const end of ends) assert.deepEqual(end, [0, `blinkcode ${now} (early preview)`])
