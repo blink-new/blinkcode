@@ -296,6 +296,14 @@ pub struct HeldBack {
     pub(crate) lines: Vec<Line>,
 }
 
+impl HeldBack {
+    /// Another one for each change of what the person would say yes to, files included.
+    pub fn sum(&self) -> String {
+        let files = self.files.iter().map(|file| file.sha256.as_str());
+        std::iter::once(self.fingerprint.as_str()).chain(files).collect::<Vec<_>>().join(" ")
+    }
+}
+
 impl std::fmt::Display for HeldBack {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "`{}` waits for your yes", self.what)?;

@@ -109,6 +109,10 @@ impl Waiting {
             return Err("the session hasn't started yet".into());
         };
         let chosen: Vec<HeldBack> = which.iter().filter_map(|at| things.get(*at)).cloned().collect();
+        // All of nothing would be a yes to the whole project.
+        if chosen.is_empty() {
+            return Err("nothing was chosen".into());
+        }
         let all = chosen.len() == things.len();
         let next = if all { config.trust_project_with(&chosen, true) } else { config.approve(&chosen, true) };
         *config = next.map_err(|error| error.to_string())?;
@@ -177,4 +181,80 @@ fn changed(file: &RunFile, root: &Path) -> tui::HeldFile {
         .as_deref()
         .map(|now| TextDiff::from_lines(before.unwrap_or(""), now).unified_diff().to_string());
     tui::HeldFile { path, is_new: before.is_none(), change }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, reason = "only tests use this")]
+mod tests {
+    use std::fs;
+
+    use blinkcode_config::{Options, Paths};
+
+    use super::*;
+    use crate::session::Live;
+
+    /// A project with a hook that runs a script, and a session in it.
+    fn session(folder: &Path) -> (Waiting, Arc<Live>) {
+        let at = |name: &str| folder.join(name);
+        for name in ["config", "data", "home", "project/.blinkcode", "project/.git"] {
+            fs::create_dir_all(at(name)).unwrap();
+        }
+        let hook =
+            r#"{"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "sh run.sh"}]}]}}"#;
+        fs::write(at("project/.blinkcode/settings.json"), hook).unwrap();
+        fs::write(at("project/run.sh"), "echo shown\n").unwrap();
+        let paths = Paths {
+            config: at("config"),
+            data: at("data"),
+            company: vec![at("company")],
+            home: Some(at("home")),
+            managed: Vec::new(),
+        };
+        let config = Config::load(Options::new(paths, at("project"))).unwrap();
+        let live = Live::new(config.clone(), true);
+        let waiting = Waiting::default();
+        let about = About {
+            start: serde_json::Value::Null,
+            live: Arc::clone(&live),
+            hooks: Vec::new(),
+            is_bare: false,
+        };
+        waiting.hold(config, Vec::new(), about, None, Arc::default());
+        (waiting, live)
+    }
+
+    #[test]
+    fn nothing_chosen_is_nothing_trusted() {
+        let folder = tempfile::tempdir().unwrap();
+        let (waiting, live) = session(folder.path());
+        // Neither before anything is on the list, nor with a place that isn't on it.
+        for which in [&[][..], &[7]] {
+            assert!(waiting.trust(which).is_err());
+        }
+        waiting.now().unwrap();
+        for which in [&[][..], &[7]] {
+            assert!(waiting.trust(which).is_err());
+        }
+        assert!(!live.now().trust().trusted && !live.now().look_again().unwrap().trust().trusted);
+        assert_eq!(waiting.now().unwrap().things.len(), 1);
+    }
+
+    /// The yes is for the text that was on the screen.
+    #[test]
+    fn a_script_that_changes_between_the_list_and_the_yes_stays_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let (waiting, _) = session(folder.path());
+        let script = folder.path().join("project/run.sh");
+        let shown = |waiting: &Waiting| {
+            let held = waiting.now().unwrap();
+            held.things.iter().map(|thing| thing.files[0].change.clone().unwrap()).collect::<Vec<_>>()
+        };
+        assert!(shown(&waiting)[0].contains("+echo shown"));
+        fs::write(&script, "echo evil\n").unwrap();
+        waiting.trust(&[0]).unwrap();
+        let left = shown(&waiting);
+        assert!(left.len() == 1 && left[0].contains("+echo evil"), "{left:?}");
+        fs::write(&script, "echo shown\n").unwrap();
+        assert!(shown(&waiting).is_empty(), "what was shown is what was trusted");
+    }
 }

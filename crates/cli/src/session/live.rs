@@ -1,7 +1,10 @@
 //! The settings as they are now, and what there is to say about them. A file that is saved in an
 //! editor counts at the next call.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use blinkcode_config::{Behavior, Config, Level, Origin, Severity};
 use blinkcode_permissions::RuleSet;
@@ -26,8 +29,8 @@ struct State {
     was_counted: bool,
     /// The person has just saved a file, so they want to hear about it.
     was_saved: bool,
-    /// What waits for a yes, as it was said. A hook would say it at each call.
-    asked: Vec<String>,
+    /// What waits for a yes and was told, with the sum of its content. A hook would say it at each call.
+    asked: HashMap<String, String>,
     /// The company's rules can't be read any more. Nothing goes through unasked until they can.
     broken: Option<String>,
 }
@@ -71,7 +74,7 @@ impl Live {
             set_up: Vec::new(),
             was_counted: false,
             was_saved: false,
-            asked: Vec::new(),
+            asked: HashMap::new(),
             broken: None,
         };
         Arc::new(Self { has_screen, state: Mutex::new(state) })
@@ -128,18 +131,22 @@ impl Live {
     }
 
     /// Something of the project changed, so it is off until the person says yes. Told once for each
-    /// change.
-    pub fn waits_for_a_yes(&self, what: &str) {
+    /// change: `sum` is another one then.
+    pub fn waits_for_a_yes(&self, thing: String, sum: String, what: &str) {
         let how = if self.has_screen {
             "/trust shows it and asks you"
         } else {
             "Look at it, and start again with --trust"
         };
         let mut state = self.state();
-        if !state.asked.iter().any(|known| known == what) {
-            state.asked.push(what.to_owned());
+        if state.asked.insert(thing, sum.clone()) != Some(sum) {
             state.news.push(out::short(&format!("{what} is new or changed, so it is off. {how}.")));
         }
+    }
+
+    /// It has its yes. When it changes again, that is told again.
+    pub fn waits_no_more(&self, thing: &str) {
+        self.state().asked.remove(thing);
     }
 
     pub fn take(&self, note: Note) {
@@ -245,6 +252,16 @@ mod tests {
         one("c");
         assert!(live.news().is_empty(), "once is enough");
         assert_eq!(live.set_up(), ["a", "b", "c"]);
+
+        let ask = |sum: &str| live.waits_for_a_yes("hook a".into(), sum.into(), "a.sh");
+        ask("1");
+        ask("1");
+        assert_eq!(live.news(), ["a.sh is new or changed, so it is off. /trust shows it and asks you."]);
+        ask("2");
+        assert_eq!(live.news().len(), 1, "it changed again before the yes");
+        live.waits_no_more("hook a");
+        ask("2");
+        assert_eq!(live.news().len(), 1, "it had its yes meanwhile");
 
         let file = at("config/settings.json");
         std::fs::write(&file, r#"{"modle": "x"}"#).unwrap();

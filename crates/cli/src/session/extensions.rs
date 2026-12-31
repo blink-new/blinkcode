@@ -205,6 +205,12 @@ struct Checked {
     folder: PathBuf,
 }
 
+impl Checked {
+    fn name(&self) -> String {
+        format!("hook {} {}", self.hook.event, self.hook.shown())
+    }
+}
+
 #[async_trait::async_trait]
 impl HookCommand for Checked {
     fn shown(&self) -> String {
@@ -216,18 +222,20 @@ impl HookCommand for Checked {
             |refusal| match refusal {
                 Refusal::Other(reason) => reason,
                 Refusal::Held(held) => {
+                    let sum = held.sum();
                     let files: Vec<String> =
                         held.files.iter().map(|file| file.path.display().to_string()).collect();
                     let what = if files.is_empty() { held.what } else { files.join(", ") };
                     if !GUARDING_EVENTS.contains(&self.hook.event.as_str()) {
                         // One that guards is named by the engine already.
-                        self.live
-                            .waits_for_a_yes(&format!("What a hook for {} runs, {what},", self.hook.event));
+                        let said = format!("What a hook for {} runs, {what},", self.hook.event);
+                        self.live.waits_for_a_yes(self.name(), sum, &said);
                     }
                     format!("it is new or changed, and waits for your yes: {what}")
                 }
             },
         )?;
+        self.live.waits_no_more(&self.name());
         let run = |program: Program| async move {
             // No shell reads arguments, so the places are filled in here.
             let command = if program.args.is_some() {

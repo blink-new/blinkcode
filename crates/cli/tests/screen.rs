@@ -351,7 +351,7 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
     stage.write(".blinkcode/settings.json", &hooks.to_string());
     stage.write("scripts/count.sh", "echo one >> ran\n");
     stage.write("a.txt", "x");
-    for call in ["c1", "c2", "c3"] {
+    for call in ["c1", "c2", "c3", "c4", "c5"] {
         stage.model.push(Reply::tool_calls(&[(call, "Read", json!({"file_path": "a.txt"}))]));
         stage.model.push(Reply::text(&format!("Read {call}.")));
     }
@@ -363,6 +363,10 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
         let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
         let screen = terminal.wait_until("the question", is_open).unwrap();
         assert!(screen.contains(words), "{screen}");
+        // The answer to the yes before may still be there.
+        terminal
+            .wait_until("the old answer to go", |screen| !screen.contains("It counts from now on"))
+            .unwrap();
         terminal.type_text("y").unwrap();
         terminal.wait_for("It counts from now on").unwrap();
     };
@@ -382,6 +386,19 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
     assert!(screen.contains("/trust shows it and asks you"), "{screen}");
     trust("+ echo two >> ran");
     read("c3");
+    assert_eq!(stage.read("ran"), "one\ntwo\n");
+
+    // The next change is a new one, and is told like the first, once and not at each call.
+    // It can come a moment before the next prompt, too: the session looks at its files by itself.
+    let is_told_since = |answer: &str, screen: &str| {
+        let (_, latest) = screen.split_once(answer).unwrap();
+        latest.contains("/trust shows it and asks you")
+    };
+    stage.write("scripts/count.sh", "echo three >> ran\n");
+    let screen = read("c4");
+    assert!(is_told_since("Read c3.", &screen), "{screen}");
+    let screen = read("c5");
+    assert!(!is_told_since("Read c4.", &screen), "{screen}");
     assert_eq!(stage.read("ran"), "one\ntwo\n");
     assert_eq!(leave(terminal), 0);
 }
