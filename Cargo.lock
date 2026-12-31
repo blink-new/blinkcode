@@ -490,8 +490,10 @@ version = "0.1.0"
 dependencies = [
  "blinkcode-config",
  "blinkcode-protocol",
+ "ignore",
  "memchr",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
