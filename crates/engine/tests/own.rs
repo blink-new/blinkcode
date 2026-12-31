@@ -127,6 +127,10 @@ async fn a_turn_goes_on_beside_it() {
     session.send(typed("mine", "echo beside; touch go")).await;
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Done);
+    // Either of the two can end first.
+    if !events.iter().any(|event| is_done(&event.body)) {
+        wait_for(&session, "its end", is_done).await;
+    }
     session.idle().await;
     let all = format!("{:?}", stage.requests().last().unwrap().messages);
     let saved = format!("{:?}", messages(&stage.disk.events.lock().unwrap()));
@@ -139,8 +143,10 @@ async fn a_turn_goes_on_beside_it() {
 async fn one_that_runs_is_stopped_alone() {
     let (stage, folder) = stage([bash("touch model; sleep 600"), say("It was stopped.")]);
     let session = stage.start();
-    session.send(typed("mine", "sleep 601 & echo $! > child; touch runs; echo begun; wait")).await;
-    until_there(&folder.path().join("runs")).await;
+    session.send(typed("mine", "sleep 601 & echo $! > child; echo begun; wait")).await;
+    let has_begun =
+        |body: &EventBody| matches!(body, EventBody::ToolOutputDelta { text, .. } if text.contains("begun"));
+    wait_for(&session, "its output", has_begun).await;
     session.send(Command::Stop { id: "mine".into() }).await;
     let (how, code, output) = end_of(wait_for(&session, "its end", is_done).await);
     assert_eq!((how, code), (OwnEnd::Stopped, None));
