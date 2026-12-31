@@ -161,6 +161,17 @@ impl ChangeJournal {
         self.core.allow(self.agent.as_deref(), call_id, paths);
     }
 
+    /// The person runs a command of their own. Whatever changes until it has ended may be its work, also when
+    /// a command of the agent runs beside it, and undo asks before it takes that back.
+    pub fn person_begins(&self) {
+        self.core.person_begins();
+    }
+
+    /// It has ended, or `goes_on` in the background.
+    pub fn person_ends(&self, goes_on: bool) {
+        self.core.person_ends(goes_on);
+    }
+
     /// Save the project as it is, so that the first command doesn't have to wait.
     /// [`baseline`](Self::baseline) says how far it is.
     pub fn prepare(&self) -> Result<()> {

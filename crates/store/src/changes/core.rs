@@ -9,7 +9,10 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock,
-        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicI64, AtomicUsize,
+            Ordering::{Relaxed, SeqCst},
+        },
         mpsc,
     },
     thread,
@@ -46,6 +49,7 @@ const MOST_NAMES: usize = 1000;
 type CallOfAgent = (Option<String>, String);
 
 pub(crate) struct Core {
+    person: Person,
     /// Histories of other folders in which this session has changes too.
     elsewhere: Vec<PathBuf>,
     dir: PathBuf,
@@ -69,6 +73,28 @@ pub(crate) struct Core {
     repository: Mutex<Repository>,
     /// Forces the files of the last undo to the disk.
     syncing: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// What the person does themselves in this session, beside the commands of the agent.
+#[derive(Debug, Default)]
+struct Person {
+    /// Their commands that run now.
+    running: AtomicUsize,
+    /// One has run since the last look, so any change may be its work.
+    has_worked: AtomicBool,
+    /// One goes on in the background.
+    goes_on: AtomicBool,
+}
+
+/// A look that fails has told nobody what changed, so the next one has to know who was at work.
+struct Unfinished<'a>(Option<&'a AtomicBool>);
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if let Some(has_worked) = self.0 {
+            has_worked.store(true, SeqCst);
+        }
+    }
 }
 
 impl Drop for Core {
@@ -122,6 +148,7 @@ impl Core {
             ready: AtomicBool::new(db.fact("ready")? == 1),
             dir,
             elsewhere,
+            person: Person::default(),
             session,
             limits,
             roots: RwLock::new(roots),
@@ -334,7 +361,12 @@ impl Core {
             catalog.left_out.iter().filter(|(_, (reason, _))| *reason == UncoveredReason::Ignored);
         let known_large: HashSet<PathBuf> = known_large.map(|(name, _)| self.path(name)).collect();
         let mut opened = Opened::default();
+        // One that still runs goes on changing files after this look.
+        let goes_on = self.person.running.load(SeqCst) > 0;
+        let had_worked = self.person.has_worked.swap(goes_on, SeqCst);
         let walked = self.walk_all(&known_large, &mut opened);
+        let person_worked = had_worked || goes_on || self.person.has_worked.load(SeqCst);
+        let mut unfinished = Unfinished(person_worked.then_some(&self.person.has_worked));
 
         // What the journal itself recorded since the last look is no news.
         let mut recorded: HashMap<String, Kept> = HashMap::new();
@@ -511,7 +543,12 @@ impl Core {
                 && (!differences.is_empty() || uncovered.iter().any(|u| u.changed))
             {
                 absorbed = db::put_change(db, origin, ChangeSource::Command, &differences, true)?;
-                for name in self.maybe_theirs(db, watch, &differences)? {
+                let theirs = if person_worked {
+                    differences.iter().map(|(name, ..)| name.as_str()).collect()
+                } else {
+                    self.maybe_theirs(db, watch, &differences)?
+                };
+                for name in theirs {
                     db.prepare_cached("UPDATE files SET maybe_theirs = 1 WHERE change = ?1 AND path = ?2")?
                         .execute(params![absorbed, name])?;
                 }
@@ -542,6 +579,7 @@ impl Core {
             db::set_fact(db, "ready", 1)?;
             Ok(absorbed)
         })?;
+        unfinished.0 = None;
         let clones = locked(&self.db).clones();
         for id in spare {
             // One that stays is found when the history is cleaned.
@@ -1657,8 +1695,24 @@ impl Core {
         Ok(db.db.last_insert_rowid())
     }
 
-    /// The person was looking on all the time, so whatever changes is the work of the command.
+    pub fn person_begins(&self) {
+        self.person.running.fetch_add(1, SeqCst);
+        self.person.has_worked.store(true, SeqCst);
+    }
+
+    pub fn person_ends(&self, goes_on: bool) {
+        self.person.goes_on.fetch_or(goes_on, SeqCst);
+        // In this order, or a look between the two would miss it.
+        self.person.has_worked.store(true, SeqCst);
+        self.person.running.fetch_sub(1, SeqCst);
+    }
+
+    /// The person was looking on all the time, so whatever changes is the work of the command. Not when
+    /// something of their own runs in the background.
     pub fn nobody_else(&self, watch: i64) -> Result<()> {
+        if self.person.goes_on.load(SeqCst) {
+            return Ok(());
+        }
         locked(&self.db).db.execute("UPDATE watches SET began = 0 WHERE id = ?1", [watch])?;
         Ok(())
     }

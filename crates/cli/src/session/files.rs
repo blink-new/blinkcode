@@ -112,6 +112,14 @@ impl Files for ProjectFiles {
         Some(Box::new(Watched { watch, began: Instant::now(), work: self.work.clone() }))
     }
 
+    fn person_begins(&self) {
+        self.journal.person_begins();
+    }
+
+    fn person_ends(&self, goes_on: bool) {
+        self.journal.person_ends(goes_on);
+    }
+
     fn changed_since(&self, event: u64) -> FileCount {
         let mut count = FileCount::default();
         // Going back would do the opposite of what was done.
