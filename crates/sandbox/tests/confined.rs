@@ -137,12 +137,23 @@ async fn the_shared_temporary_folder_is_open_but_not_what_is_private_in_it() {
     assert_eq!(ground.inside(&format!("cat {name} && rm {name}")).await.ok(), "from outside\n");
     assert!(!Path::new(&name).exists());
 
+    // The folder of all sessions can't be moved away, and one next to it can. Outside the sandbox
+    // only the other one is tried, since the tests that run now are using ours.
     let own = ground.inside("dirname $(cd $TMPDIR && pwd -P)").await.ok();
     let shared = std::path::PathBuf::from(own.trim());
-    let moved = shared.with_extension("moved");
-    let undo = || std::fs::rename(&moved, &shared).unwrap();
-    let command = format!("mv {} {}", shared.display(), moved.display());
-    ground.only_without(&command, || moved.exists(), undo).await;
+    let other = shared.with_extension(format!("other-{}", std::process::id()));
+    let moved = other.with_extension("moved");
+    let away = |from: &Path| format!("mv {} {}", from.display(), moved.display());
+    std::fs::create_dir(&other).unwrap();
+    ground.inside(&away(&other)).await.ok();
+    assert!(moved.exists() && !other.exists());
+    std::fs::remove_dir(&moved).unwrap();
+    let done = ground.inside(&away(&shared)).await;
+    let was_moved = moved.exists();
+    if was_moved {
+        let _ = std::fs::rename(&moved, &shared);
+    }
+    assert!(!was_moved && done.code != 0, "{done:?}");
 }
 
 /// Places that make other programs run something can be read, and not changed or replaced.
@@ -212,6 +223,150 @@ async fn protected_places_are_readable_and_stay_as_they_are() {
     let read =
         "git config user.name && cat .mcp.json .claude/settings.json .git/hooks/pre-commit && ls .agents";
     assert_eq!(ground.inside(read).await.ok(), "Ada\noldoldold");
+}
+
+/// After a yes of the person one protected place is open, and nothing beside or around it.
+#[tokio::test]
+async fn a_place_that_is_named_is_open_alone() {
+    let mut ground = Ground::new();
+    ground.without("git init -q . && git config user.name Ada").await.ok();
+    let project = ground.project.clone();
+    let made =
+        |name: &str| std::fs::read_to_string(project.join(name)).is_ok_and(|text| text.contains("new"));
+    let mut open = async |names: &[&str], command: &str| {
+        ground.writable =
+            std::iter::once(project.clone()).chain(names.iter().map(|n| project.join(n))).collect();
+        ground.inside(command).await
+    };
+
+    // One that doesn't exist, in a folder that doesn't either.
+    let tasks = "mkdir -p .vscode && echo new > .vscode/tasks.json && cat .vscode/tasks.json";
+    assert_eq!(open(&[".vscode/tasks.json"], tasks).await.ok(), "new\n");
+    assert!(made(".vscode/tasks.json"), "it stays when the command has ended");
+    for command in [
+        "echo new > .vscode/settings.json",
+        "mkdir .vscode/more && echo new > .vscode/more/x",
+        "mv .vscode old && mkdir .vscode && echo new > .vscode/settings.json",
+        "mkdir -p .claude && echo new > .claude/settings.json",
+        "echo new > .mcp.json",
+    ] {
+        assert_ne!(open(&[".vscode/tasks.json"], command).await.code, 0, "{command}");
+    }
+    assert!(!made(".vscode/settings.json") && !made(".claude/settings.json") && !made(".mcp.json"));
+
+    // One that exists by now.
+    assert_eq!(open(&[".vscode/tasks.json"], "echo new again > .vscode/tasks.json").await.code, 0);
+    assert_eq!(std::fs::read_to_string(project.join(".vscode/tasks.json")).unwrap(), "new again\n");
+    assert_ne!(open(&[], "echo new > .vscode/tasks.json").await.code, 0, "closed again");
+
+    // The place itself, as a file and as a folder, also for programs that replace a file.
+    let replace =
+        "echo new > n && mv n .mcp.json && echo new >> .mcp.json && rm .mcp.json && echo new > .mcp.json";
+    assert_eq!(open(&[".mcp.json"], replace).await.code, 0);
+    assert!(made(".mcp.json"));
+    let skill = "mkdir -p .claude/skills/x && echo new > .claude/skills/x/SKILL.md";
+    assert_eq!(open(&[".claude"], skill).await.code, 0);
+    assert!(made(".claude/skills/x/SKILL.md"));
+    assert_eq!(
+        open(&[".agents/skills/"], "mkdir -p .agents/skills && echo new > .agents/skills/y").await.code,
+        0
+    );
+    assert!(made(".agents/skills/y"));
+    assert_ne!(open(&[".agents/skills/"], "echo new > .agents/other").await.code, 0);
+
+    // Git's settings, and its hooks one by one.
+    assert_eq!(
+        open(&[".git/config"], "git config user.email a@b.c && git config user.email").await.ok(),
+        "a@b.c\n"
+    );
+    assert_ne!(open(&[".git/config"], "echo new > .git/hooks/pre-commit").await.code, 0);
+    assert_eq!(open(&[".git/hooks/pre-commit"], "echo new > .git/hooks/pre-commit").await.code, 0);
+    assert_ne!(open(&[".git/hooks/pre-commit"], "echo new > .git/hooks/pre-push").await.code, 0);
+    assert!(made(".git/hooks/pre-commit") && !made(".git/hooks/pre-push"));
+}
+
+/// Between the yes and the command another one can have made a link of the place.
+#[tokio::test]
+async fn a_yes_opens_nothing_through_a_link() {
+    let mut ground = Ground::new();
+    let (project, outside) = (ground.project.clone(), ground.outside.clone());
+    std::fs::create_dir(project.join(".vscode")).unwrap();
+    for (place, target) in [(".vscode/tasks.json", "file"), ("out", "")] {
+        ground.writable = vec![project.clone(), project.join(place)];
+        let target = outside.join(target);
+        std::os::unix::fs::symlink(&target, project.join(place)).unwrap();
+        for named in
+            [project.join(place), project.join(place).join("new"), project.join("none/..").join(place)]
+        {
+            ground.writable = vec![project.clone(), named];
+            let why = ground.runner_refuses(&format!("echo new > {place}/new || echo new > {place}")).await;
+            assert!(why.contains("is a symbolic link to"), "{why}");
+        }
+        std::fs::remove_file(project.join(place)).unwrap();
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+    // Nor do dots lead anywhere else than they say.
+    ground.without("git init -q .").await.ok();
+    ground.writable = vec![project.clone(), project.join(".claude/x/../../.git/commondir")];
+    for command in ["echo x > .git/commondir", "mkdir -p .claude/x; echo x > .claude/x/../../.git/commondir"]
+    {
+        assert_ne!(ground.inside(command).await.code, 0, "{command}");
+        assert!(!project.join(".git/commondir").exists());
+    }
+}
+
+/// Nothing that wasn't written stays behind.
+#[tokio::test]
+async fn an_open_place_that_nobody_used_is_not_made() {
+    let mut ground = Ground::new();
+    ground.writable.push(ground.project.join(".vscode/tasks.json"));
+    ground.writable.push(ground.project.join(".mcp.json"));
+    ground.inside("true").await.ok();
+    assert_eq!(std::fs::read_dir(&ground.project).unwrap().count(), 0);
+    ground.inside("mkdir -p .vscode && touch .vscode/tasks.json").await.ok();
+    assert!(ground.project.join(".vscode/tasks.json").exists(), "an empty file can be what was wanted");
+}
+
+/// What decides where Git finds its settings is never opened, and what is hidden stays hidden.
+#[tokio::test]
+async fn some_places_are_not_opened_by_naming_them() {
+    let mut ground = Ground::new();
+    let start = "git init -q . && git config user.name Ada && git config user.email a@b.c \
+                 && git commit -q --allow-empty -m first && git worktree add -q ../tree \
+                 && git remote add origin https://SECRET@example.com/x";
+    ground.without(start).await.ok();
+    let project = ground.project.clone();
+    for place in [
+        ".git/commondir",
+        ".git/config.worktree",
+        ".git/worktrees",
+        ".git/worktrees/tree",
+        ".git/worktrees/tree/commondir",
+        ".git/worktrees/tree/gitdir",
+        ".git/worktrees/tree/config.worktree",
+        ".git/modules/x/config",
+    ] {
+        ground.writable = vec![project.clone(), project.join(place)];
+        for file in [
+            ".git/commondir",
+            ".git/config.worktree",
+            ".git/worktrees/tree/commondir",
+            ".git/worktrees/tree/config.worktree",
+        ] {
+            let done = ground.inside(&format!("echo x > {file}")).await;
+            assert_ne!(done.code, 0, "{place} opened {file}");
+        }
+    }
+    let empty = ground.root.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    (ground.project, ground.writable) = (empty.clone(), vec![empty.clone(), empty.join(".git")]);
+    assert_ne!(ground.inside("git init -q .").await.code, 0, "a new repository is made outside");
+
+    (ground.project, ground.writable) = (project.clone(), vec![project.clone(), project.join(".git/config")]);
+    ground.hidden = vec![project.join(".git")];
+    ground.only_seen_without("cat .git/config").await;
+    ground.hidden = vec![project.join(".git/config")];
+    ground.only_seen_without("cat .git/config").await;
 }
 
 /// Git follows these to another folder, and runs what the settings there say. All of them are in
@@ -321,14 +476,174 @@ async fn places_in_the_home_folder_are_protected_one_by_one() {
     assert_eq!(ground.inside("echo new > config.fish && cat config.fish").await.ok(), "new\n");
 }
 
+/// Sets a variable that moves settings elsewhere.
+fn set(name: &str, folder: &Path) {
+    // SAFETY: no other thread of this test runs while no command does.
+    unsafe { std::env::set_var(name, folder) }
+}
+
+/// Where a variable has moved them, they count the same.
+#[tokio::test]
+async fn places_of_the_home_folder_are_protected_where_they_were_moved() {
+    let ground = Ground::new();
+    let config = ground.project.join("config");
+    set("XDG_CONFIG_HOME", &config);
+    set("ZDOTDIR", &ground.project.join("zsh"));
+    for place in
+        ["config/fish/config.fish", "config/git/config", "config/blinkcode/settings.json", "zsh/.zshrc"]
+    {
+        ground.write(place, "old");
+        let place = ground.project.join(place);
+        let changed = || std::fs::read_to_string(&place).is_ok_and(|text| text != "old");
+        let command = format!("echo new > {}", quoted(&place));
+        ground.only_without(&command, changed, || drop(write(&place, "old"))).await;
+        if !place.starts_with(config.join("blinkcode")) {
+            assert_eq!(ground.inside(&format!("cat {}", quoted(&place))).await.ok(), "old");
+        }
+    }
+    for place in ["autostart/x.desktop", "systemd/user/x.service"] {
+        let place = config.join(place);
+        let folder = place.parent().unwrap();
+        let command = format!("mkdir -p {} && echo new > {}", quoted(folder), quoted(&place));
+        let undo = || std::fs::remove_dir_all(folder).unwrap();
+        ground.only_without(&command, || place.exists(), undo).await;
+    }
+    assert_eq!(ground.inside("echo new > config/notes && cat config/notes").await.ok(), "new\n");
+}
+
+/// Who can change our settings makes their own rules.
+#[tokio::test]
+async fn our_settings_stay_as_they_are_wherever_they_lie() {
+    let mut ground = Ground::new();
+    let (project, own) = (ground.project.clone(), ground.project.join("own"));
+    set("BLINKCODE_HOME", &own);
+    let settings = own.join("settings.json");
+    let change = format!("mkdir -p {} && echo new > {}", quoted(&own), quoted(&settings));
+    let changed = || std::fs::read_to_string(&settings).is_ok_and(|text| text == "new\n");
+    ground.only_without(&change, changed, || std::fs::remove_dir_all(&own).unwrap()).await;
+    // Nothing of what kept them away, only our cache, which lies there too.
+    let there: Vec<_> = std::fs::read_dir(&own).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(there, ["data"]);
+    assert_eq!(ground.inside("mkdir $GOCACHE && echo x > $GOCACHE/x && cat $GOCACHE/x").await.ok(), "x\n");
+    write(&own.join("data/cache/sandbox/0123456789abcdef/go-build/x"), "SECRET");
+    ground.only_seen_without("cat own/data/cache/sandbox/0123456789abcdef/go-build/x").await;
+    for place in ["data/new", "data/cache/new", "data/cache/sandbox/0123456789abcdef/go-build/new"] {
+        let place = own.join(place);
+        let command = format!("echo x > {}", quoted(&place));
+        ground.without(&command).await.ok();
+        std::fs::remove_file(&place).unwrap();
+        // On Linux it can write there, into an empty folder that nobody else sees.
+        ground.inside(&command).await;
+        assert!(!place.exists(), "{}", place.display());
+    }
+
+    // Our data lies there too, with rules of its own: the program opens the folder for long outputs.
+    let outputs = own.join("data/outputs/commands");
+    std::fs::create_dir_all(&outputs).unwrap();
+    ground.writable.push(outputs.clone());
+    let command = format!("echo x > {0}/x && cat {0}/x", quoted(&outputs));
+    assert_eq!(ground.inside(&command).await.ok(), "x\n");
+    assert!(outputs.join("x").exists());
+    assert_ne!(ground.inside(&change).await.code, 0, "it opens nothing else");
+
+    write(&settings, "old");
+    write(&own.join("skills/x/run.sh"), "echo works");
+    ground.only_without(&change, changed, || drop(write(&settings, "old"))).await;
+    assert_eq!(ground.inside("sh own/skills/x/run.sh").await.ok(), "works\n");
+    // Naming it opens nothing, alone or in a folder that is open.
+    for names in
+        [vec![own.clone()], vec![project.clone(), own.clone()], vec![project.clone(), settings.clone()]]
+    {
+        ground.writable = names;
+        for command in [change.as_str(), "echo new > own/skills/x/run.sh", "mv own other"] {
+            let done = ground.inside(command).await;
+            assert_ne!(done.code, 0, "{:?} opened it: {command}", ground.writable);
+        }
+        assert!(!changed() && own.join("skills/x/run.sh").exists());
+    }
+
+    // Who works in that folder can change the rest of it, except what brings hooks. One yes opens
+    // one of those.
+    (ground.project, ground.writable) = (own.clone(), vec![own.clone()]);
+    for file in ["skills/x/SKILL.md", "agents/x.md", "commands/x.md", "output-styles/x.md", "AGENTS.md"] {
+        let file = own.join(file);
+        let command = format!("mkdir -p {} && echo new > {}", quoted(file.parent().unwrap()), quoted(&file));
+        ground.only_without(&command, || file.exists(), || std::fs::remove_file(&file).unwrap()).await;
+        ground.writable = vec![own.clone(), file.clone()];
+        assert_eq!(ground.inside(&command).await.code, 0, "after a yes: {}", file.display());
+        std::fs::remove_file(&file).unwrap();
+        ground.writable = vec![own.clone()];
+    }
+    assert_eq!(ground.inside("echo new > notes && cat notes").await.ok(), "new\n");
+    ground.only_without(&change, changed, || drop(write(&settings, "old"))).await;
+    std::fs::remove_file(&settings).unwrap();
+    ground.only_without(&change, changed, || std::fs::remove_file(&settings).unwrap()).await;
+    assert!(!settings.exists(), "nothing stays behind of what kept it away");
+}
+
+/// We read the skills that all agents share, with their hooks. Often they lie in a project of
+/// their own.
+#[tokio::test]
+async fn skills_of_the_person_are_protected_where_somebody_works_on_them() {
+    let mut ground = Ground::new();
+    let (home, project) = (ground.home.clone(), ground.project.clone());
+    ground.write("skills/x/SKILL.md", "old");
+    std::fs::create_dir(home.join(".agents")).unwrap();
+    std::os::unix::fs::symlink(project.join("skills"), home.join(".agents/skills")).unwrap();
+    write(&home.join(".claude/skills/x/SKILL.md"), "old");
+    for (place, writable) in [
+        (project.join("skills/x/SKILL.md"), project.clone()),
+        (home.join(".claude/skills/x/SKILL.md"), home.join(".claude")),
+        (home.join(".claude/skills/x/SKILL.md"), home.clone()),
+        (home.join(".claude/skills/x/SKILL.md"), ground.root.clone()),
+    ] {
+        (ground.project, ground.writable) = (writable.clone(), vec![writable]);
+        let command = format!("echo new > {}", quoted(&place));
+        let changed = || std::fs::read_to_string(&place).unwrap() != "old";
+        ground.only_without(&command, changed, || drop(write(&place, "old"))).await;
+        ground.writable.push(place.clone());
+        assert_eq!(ground.inside(&command).await.code, 0, "after a yes: {:?}", ground.writable);
+        write(&place, "old");
+    }
+}
+
+/// Without a keychain the keys of other providers are in one file, and `mcp add` can put a token
+/// into the other. A crash leaves the draft of either.
+#[tokio::test]
+async fn keys_beside_our_settings_are_hidden() {
+    let ground = Ground::new();
+    let [usual, moved, own] = [".config/blinkcode", "moved/blinkcode", "own"].map(|f| ground.home.join(f));
+    set("XDG_CONFIG_HOME", &ground.home.join("moved"));
+    set("BLINKCODE_HOME", &own);
+    for folder in [usual, moved, own] {
+        for name in
+            ["provider-keys.json", "settings.json", "provider-keys.json.123-0", ".settings.json.123.0.tmp"]
+        {
+            write(&folder.join(name), "SECRET");
+            ground.only_seen_without(&format!("cat {}", quoted(&folder.join(name)))).await;
+        }
+        write(&folder.join("skills/x/run.sh"), "echo works");
+        let script = format!("sh {}", quoted(&folder.join("skills/x/run.sh")));
+        assert_eq!(ground.inside(&script).await.ok(), "works\n");
+    }
+}
+
 /// Old sessions hold what people typed, as shell histories do.
 #[tokio::test]
 async fn our_own_sessions_are_hidden() {
     let ground = Ground::new();
     write(&ground.home.join(".local/share/blinkcode/sessions/p/1.jsonl"), "SECRET");
     ground.only_seen_without("cat ~/.local/share/blinkcode/sessions/p/1.jsonl").await;
-    write(&ground.home.join(".local/share/blinkcode/plugins/p/run.sh"), "echo works");
-    assert_eq!(ground.inside("sh ~/.local/share/blinkcode/plugins/p/run.sh").await.ok(), "works\n");
+    // The scripts of plugins lie there too, beside a list with the addresses they come from. Some
+    // addresses have a password in them.
+    let plugins = ground.home.join(".local/share/blinkcode/plugins");
+    for script in ["cache/market/name/1.0/run.sh", "data/name-market/run.sh"] {
+        write(&plugins.join(script), "echo works");
+        let command = format!("sh {}", quoted(&plugins.join(script)));
+        assert_eq!(ground.inside(&command).await.ok(), "works\n");
+    }
+    write(&plugins.join("installed.json"), "SECRET");
+    ground.only_seen_without("cat ~/.local/share/blinkcode/plugins/installed.json").await;
 }
 
 /// The same for places that don't exist yet. Nothing stays behind of what keeps them away.
@@ -484,6 +799,10 @@ async fn our_folders_stay_when_the_home_folder_is_writable() {
     let _ = std::fs::remove_dir_all(&moved);
     let own = ground.inside("dirname $GOCACHE").await.ok();
     let own = Path::new(own.trim());
+    // Nor can a link be put where another project will look for its own.
+    let other = own.with_file_name("0123456789abcdef");
+    let command = format!("ln -s ~/.ssh {}", quoted(&other));
+    ground.only_without(&command, || other.is_symlink(), || std::fs::remove_file(&other).unwrap()).await;
     let undo = || std::fs::rename(&moved, own).unwrap();
     let command = format!("mv {} {}", quoted(own), quoted(&moved));
     ground.only_without(&command, || !own.exists(), undo).await;
@@ -699,7 +1018,14 @@ async fn where_nothing_can_be_confined_nothing_runs() {
             "{why}"
         );
         assert_eq!(why.matches(". ").count(), 0, "one sentence: {why}");
-        let confinement = Confinement::Sandbox { writable: vec![], unreadable: vec![], network: false };
+        let confinement = Confinement::Sandbox {
+            writable: vec![],
+            unreadable: vec![],
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
+            network: false,
+        };
         let folder = std::path::PathBuf::from(std::env::var_os("TMPDIR").unwrap());
         let request = blinkcode_api::CommandRequest {
             command: "touch ran".into(),
@@ -723,6 +1049,13 @@ async fn where_nothing_can_be_confined_nothing_runs() {
 #[tokio::test]
 async fn the_network_is_not_opened_yet() {
     let ground = Ground::new();
-    let confinement = Confinement::Sandbox { writable: vec![], unreadable: vec![], network: true };
+    let confinement = Confinement::Sandbox {
+        writable: vec![],
+        unreadable: vec![],
+        read_only: vec![],
+        readable: vec![],
+        unix_sockets: vec![],
+        network: true,
+    };
     assert!(ground.runner.start(ground.request("true", confinement)).await.is_err());
 }
