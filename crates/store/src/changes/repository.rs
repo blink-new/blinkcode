@@ -6,16 +6,19 @@
 //! The second copy costs almost no space: Git never changes an object once it is written, so
 //! objects are shared with it, by a clone or a second name. Where the disk can do neither,
 //! only a small repository is copied, and a large one is not covered.
+//!
+//! Commands write in Git's folder all the time, so nothing in it is trusted to stay what it was a
+//! moment ago: see `place`.
 
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
-use super::place;
+use super::place::{self, Extra, Folder, Source};
 use crate::fsio;
 
 /// What is copied when nothing can be shared.
@@ -134,24 +137,25 @@ impl Repository {
 
     fn save_file(&mut self, inside: &Path, never_changes: bool) -> io::Result<()> {
         let (from, to) = (self.git.join(inside), self.copy.join(inside));
-        let meta = fs::symlink_metadata(&from)?;
+        let (file, meta) = place::open_inside(&from)?;
         if let Ok(old) = fs::symlink_metadata(&to) {
             if old.len() == meta.len() && (never_changes || old.modified()? == meta.modified()?) {
                 return Ok(());
             }
             fs::remove_file(&to)?;
         }
-        if never_changes && share(&from, &to).is_ok() {
+        if never_changes && share(&file, &meta, &from, &to).is_ok() {
             return Ok(());
         }
         self.copied += meta.len();
         if self.copied > MOST_COPIED {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
-        fs::copy(&from, &to)?;
+        let mut copy = fs::File::create_new(&to)?;
+        io::copy(&mut &file, &mut copy)?;
         // With the same time it is known to be the same at the next look.
-        fs::File::options().append(true).open(&to).and_then(|file| file.set_modified(meta.modified()?)).ok();
-        Ok(())
+        copy.set_modified(meta.modified()?).ok();
+        copy.set_permissions(meta.permissions())
     }
 
     /// Whether a command destroyed the repository and it can come back.
@@ -161,48 +165,88 @@ impl Repository {
 
     /// Puts back what is missing. What is there stays, except a `HEAD` that says nothing.
     pub fn bring_back(&mut self) -> io::Result<()> {
-        if head_of(&self.git).is_none() {
-            let _ = fs::remove_file(self.git.join("HEAD"));
+        let git = open_or_make(&self.git)?;
+        if head_of(&self.git).is_none() && git.stat(OsStr::new("HEAD"))?.is_some() {
+            let _ = git.remove(OsStr::new("HEAD"));
         }
         self.same.clear();
-        put_back(&self.copy, &self.git, false)
+        put_back(&self.copy, &git, &self.git, false)
     }
 }
 
 /// Beside the files of the copy, once all of them are there.
 const WHOLE: &str = "blinkcode-whole";
 
-fn put_back(from: &Path, to: &Path, are_objects: bool) -> io::Result<()> {
-    match fs::symlink_metadata(to) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{} is in the way", to.display()),
-            ));
-        }
-        Err(_) => fs::create_dir_all(to)?,
+fn make_folder(folder: &Folder, name: &OsStr) -> io::Result<()> {
+    match folder.make_folder(name, 0o755) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        other => other,
     }
+}
+
+/// A command can have deleted the project with everything in it.
+fn open_or_make(path: &Path) -> io::Result<Folder> {
+    match (Folder::open(path), path.parent(), path.file_name()) {
+        (Err(error), Some(parent), Some(name)) if error.kind() == io::ErrorKind::NotFound => {
+            make_folder(&open_or_make(parent)?, name)?;
+            Folder::open(path)
+        }
+        (opened, ..) => opened,
+    }
+}
+
+/// `at` is the real path of `to`. A folder of it that was swapped for a link is refused when it is
+/// opened, and then nothing more is put back.
+fn put_back(from: &Path, to: &Folder, at: &Path, are_objects: bool) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let (name, path) = (entry.file_name(), entry.path());
-        let target = to.join(&name);
         if entry.file_type()?.is_dir() {
-            put_back(&path, &target, are_objects || name == "objects")?;
+            make_folder(to, &name)?;
+            let inside = at.join(&name);
+            put_back(&path, &Folder::open(&inside)?, &inside, are_objects || name == "objects")?;
             continue;
         }
-        let is_missing = name != WHOLE && fs::symlink_metadata(&target).is_err();
-        if is_missing && (!are_objects || share(&path, &target).is_err()) {
-            fs::copy(&path, &target)?;
+        if name == WHOLE || to.stat(&name)?.is_some() {
+            continue;
+        }
+        let mode = place::stat_of(&fs::symlink_metadata(&path)?).mode & 0o777;
+        match put_file(to, &name, &path, mode, are_objects) {
+            // Somebody was faster, and what is there stays.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            other => other?,
         }
     }
     Ok(())
 }
 
-/// Two files with one content on the disk.
-fn share(from: &Path, to: &Path) -> io::Result<()> {
-    let (file, _) = place::open_file(from)?;
-    place::clone_file(&file, to).or_else(|_| fs::hard_link(from, to))
+fn put_file(to: &Folder, name: &OsStr, from: &Path, mode: u32, is_object: bool) -> io::Result<()> {
+    if is_object {
+        match to.share(name, from, mode) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
+            done => return done,
+        }
+    }
+    let source = Source::Clone(from);
+    #[cfg(unix)]
+    return to.put_new(name, &source, mode, &Extra::default());
+    #[cfg(not(unix))]
+    to.put(name, &source, mode, &Extra::default(), false, &|| Ok(())).map(|_| ())
+}
+
+/// Two files with one content on the disk. `file` is what is open at `from`.
+fn share(file: &fs::File, meta: &fs::Metadata, from: &Path, to: &Path) -> io::Result<()> {
+    if place::clone_file(file, to).is_ok() {
+        return Ok(());
+    }
+    fs::hard_link(from, to)?;
+    // The name can lead to another file by now, and that one is none of ours.
+    let is_same = place::stat_of(&fs::symlink_metadata(to)?).number == place::stat_of(meta).number;
+    if is_same {
+        return Ok(());
+    }
+    fs::remove_file(to)?;
+    Err(io::Error::other("it was replaced at this very moment"))
 }
 
 /// Files of a program that runs right now.
@@ -210,8 +254,12 @@ fn is_passing(name: &str) -> bool {
     name.ends_with(".lock") || name.starts_with("tmp_") || name.starts_with("fsmonitor--daemon")
 }
 
+fn text_of(path: &Path) -> Option<String> {
+    String::from_utf8(place::read_some(path, 64 << 20).ok()?).ok()
+}
+
 fn head_of(git: &Path) -> Option<String> {
-    let head = fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = text_of(&git.join("HEAD"))?;
     let head = head.trim();
     let is_commit = head.len() >= 40 && head.bytes().all(|b| b.is_ascii_hexdigit());
     (is_commit || head.starts_with("ref: ")).then(|| head.to_owned())
@@ -225,13 +273,11 @@ fn is_whole(git: &Path) -> bool {
     }
     let commit = match head.strip_prefix("ref: ") {
         None => Some(head),
-        Some(name) => {
-            fs::read_to_string(git.join(name)).ok().map(|text| text.trim().to_owned()).or_else(|| {
-                let packed = fs::read_to_string(git.join("packed-refs")).ok()?;
-                let line = packed.lines().find(|line| line.ends_with(&format!(" {name}")))?;
-                line.split(' ').next().map(str::to_owned)
-            })
-        }
+        Some(name) => text_of(&git.join(name)).map(|text| text.trim().to_owned()).or_else(|| {
+            let packed = text_of(&git.join("packed-refs"))?;
+            let line = packed.lines().find(|line| line.ends_with(&format!(" {name}")))?;
+            line.split(' ').next().map(str::to_owned)
+        }),
     };
     // Without a commit it is a new repository, unless it had some: then its branches are gone.
     let Some(commit) = commit else { return !has_history(git) };

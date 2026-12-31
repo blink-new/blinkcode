@@ -39,6 +39,9 @@ const BATCH: usize = 2000;
 /// Paths named in a `Rewound` event.
 const MOST_NAMES: usize = 1000;
 
+/// The agent, when it isn't the main one, and its id for the call.
+type CallOfAgent = (Option<String>, String);
+
 pub(crate) struct Core {
     dir: PathBuf,
     pub session: SessionWriter,
@@ -46,7 +49,8 @@ pub(crate) struct Core {
     /// Real paths. The first is the project.
     roots: RwLock<Vec<PathBuf>>,
     project: PathBuf,
-    allowed: Mutex<HashMap<String, Vec<PathBuf>>>,
+    /// What the person allowed outside the project, by agent and call. The call takes it with it.
+    allowed: Mutex<HashMap<CallOfAgent, Vec<PathBuf>>>,
     db: Mutex<Db>,
     /// The project as it was when we last looked. Locked for as long as a look takes.
     catalog: Mutex<Option<Catalog>>,
@@ -133,8 +137,8 @@ impl Core {
         self.roots.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    pub fn allow(&self, call: &str, paths: Vec<PathBuf>) {
-        locked(&self.allowed).insert(call.to_owned(), paths);
+    pub fn allow(&self, agent: Option<&str>, call: &str, paths: Vec<PathBuf>) {
+        locked(&self.allowed).insert((agent.map(str::to_owned), call.to_owned()), paths);
     }
 
     pub fn contents(&self) -> Result<Contents> {
@@ -638,7 +642,7 @@ impl Core {
         if found.stat.size > self.limits.command_file {
             // It is recognised later, but only when there is something to compare it with.
             let file = before.and_then(|_| {
-                let (file, meta) = place::open_file(&found.path).ok()?;
+                let (file, meta) = place::open_inside(&found.path).ok()?;
                 let hash = db::hash_file(&file).ok()?;
                 file_of(Saved::only_hash(&hash), place::stat_of(&meta), place::extra_of(&file, &meta))
             });
@@ -679,9 +683,9 @@ impl Core {
     ) -> io::Result<Option<(Saved, Stat, Extra)>> {
         let mode = fs::symlink_metadata(path).map(|meta| place::stat_of(&meta).mode)?;
         for _ in 0..3 {
-            let (file, meta) = match place::open_file(path) {
+            let (file, meta) = match place::open_inside(path) {
                 Err(e) if e.kind() == ErrorKind::PermissionDenied && opened.open(path) => {
-                    place::open_file(path)?
+                    place::open_inside(path)?
                 }
                 other => other?,
             };
@@ -708,7 +712,7 @@ impl Core {
     // ---- Changing files ----
 
     /// The real path behind what a tool names, if it may be changed.
-    fn target(&self, path: &Path, call: &str) -> Result<PathBuf, ToolError> {
+    fn target(&self, path: &Path, allowed: &[PathBuf]) -> Result<PathBuf, ToolError> {
         let shown = path.display();
         let failed = |why: String| ToolError::Failed(format!("{shown}: {why}"));
         if path.as_os_str().as_encoded_bytes().contains(&0) {
@@ -740,8 +744,7 @@ impl Core {
             }
         };
         let inside = self.roots().iter().any(|root| real.starts_with(root) && real != *root);
-        let allowed = locked(&self.allowed).get(call).is_some_and(|paths| paths.contains(&real));
-        if inside || allowed {
+        if inside || allowed.contains(&real) {
             return Ok(real);
         }
         let leads = if real == full { String::new() } else { format!(" It leads to {}.", real.display()) };
@@ -753,10 +756,17 @@ impl Core {
         if path.as_os_str().as_encoded_bytes().contains(&0) {
             return Err(failed("a path can't contain a zero byte".into()));
         }
-        let real = project::real(&self.project.join(path)).map_err(|e| match e.kind() {
+        let full = self.project.join(path);
+        let real = project::real(&full).map_err(|e| match e.kind() {
             ErrorKind::NotFound => failed("no such file".into()),
             _ => failed(e.to_string()),
         })?;
+        // Whoever allowed it saw a path in the project. Tools name the real one, so a way out of
+        // here was made since then.
+        let is_ours = |path: &Path| self.roots().iter().any(|root| path.starts_with(root));
+        if is_ours(&full) && !is_ours(&real) {
+            return Err(failed(format!("it leads out of the project now, to {}", real.display())));
+        }
         let read = place::read_steady(&real, MOST_READ).map_err(|e| match e.kind() {
             ErrorKind::FileTooLarge => {
                 failed("it is too large to read as a whole; read or search a part of it".into())
@@ -778,8 +788,11 @@ impl Core {
         changes: Vec<FileChange>,
     ) -> Result<(), ToolError> {
         let fail = |e: StoreError| ToolError::Failed(format!("{e}. Nothing was changed."));
+        // Some models count their calls from zero again, so a yes must not outlive its call.
+        let key = (agent.map(str::to_owned), call.to_owned());
+        let allowed = locked(&self.allowed).remove(&key).unwrap_or_default();
         let _alone = self.alone().map_err(fail)?;
-        let steps = self.prepare(seen, call, changes)?;
+        let steps = self.prepare(seen, &allowed, changes)?;
         if steps.is_empty() {
             return Ok(());
         }
@@ -826,7 +839,7 @@ impl Core {
     fn prepare(
         &self,
         seen: &Mutex<HashMap<PathBuf, String>>,
-        call: &str,
+        allowed: &[PathBuf],
         changes: Vec<FileChange>,
     ) -> Result<Vec<Step>, ToolError> {
         let mut steps: Vec<Step> = Vec::new();
@@ -834,7 +847,7 @@ impl Core {
         for change in changes {
             let shown = change.path.display().to_string();
             let failed = |why: &str| ToolError::Failed(format!("{shown}: {why}. Nothing was changed."));
-            let path = self.target(&change.path, call)?;
+            let path = self.target(&change.path, allowed)?;
             if steps.iter().any(|step| step.path == path) {
                 return Err(failed("it is named twice in one change; put its changes together"));
             }
@@ -1175,8 +1188,10 @@ impl Core {
             return Err(StoreError::io(path)(io::Error::other(place::not_a_file(&meta))));
         }
         let mut opened = Opened::default();
-        let (file, meta) = match place::open_file(path) {
-            Err(e) if e.kind() == ErrorKind::PermissionDenied && opened.open(path) => place::open_file(path),
+        let (file, meta) = match place::open_inside(path) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && opened.open(path) => {
+                place::open_inside(path)
+            }
             other => other,
         }
         .map_err(StoreError::io(path))?;
@@ -1671,8 +1686,11 @@ fn is_beginning(path: &Path, row: &Row, contents: &Contents) -> bool {
     else {
         return false;
     };
-    let small = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= *bytes);
-    small && fs::read(path).is_ok_and(|now| contents.bytes(content).is_ok_and(|all| all.starts_with(&now)))
+    let Ok((file, meta)) = place::open_inside(path) else { return false };
+    let mut now = Vec::new();
+    meta.len() <= *bytes
+        && io::Read::read_to_end(&mut io::Read::take(file, *bytes), &mut now).is_ok()
+        && contents.bytes(content).is_ok_and(|all| all.starts_with(&now))
 }
 
 fn modified(path: &Path) -> i64 {
@@ -1680,9 +1698,11 @@ fn modified(path: &Path) -> i64 {
 }
 
 fn remove_temporaries(path: &Path) {
-    for entry in path.parent().and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
+    let Some(parent) = path.parent() else { return };
+    let Ok(folder) = Folder::open(parent) else { return };
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
         if place::is_temporary(&entry.file_name().to_string_lossy()) {
-            let _ = fs::remove_file(entry.path());
+            let _ = folder.remove(&entry.file_name());
         }
     }
 }
@@ -1717,8 +1737,9 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], run: impl Fn(&[T]) -> Result<Vec<R
 /// Files and folders that were closed even to their owner, opened for a moment.
 #[derive(Default)]
 struct Opened {
+    /// With the mode each had.
     #[cfg(unix)]
-    paths: Vec<(PathBuf, fs::Permissions)>,
+    paths: Vec<(PathBuf, u32)>,
 }
 
 impl Opened {
@@ -1733,19 +1754,14 @@ impl Opened {
     fn open(&mut self, path: &Path) -> bool {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let Ok(meta) = fs::symlink_metadata(path) else { return false };
-            let closed = meta.permissions();
-            let need = if meta.is_dir() { 0o700 } else { 0o400 };
-            if meta.is_symlink() || closed.mode() & need == need {
-                return false;
-            }
-            let open = fs::Permissions::from_mode(closed.mode() | need);
-            let done = fs::set_permissions(path, open).is_ok();
-            if done {
-                self.paths.push((path.into(), closed));
-            }
-            done
+            let need = |is_folder| if is_folder { 0o700 } else { 0o400 };
+            let open = |is_folder, mode| {
+                (mode & need(is_folder) != need(is_folder)).then_some(mode | need(is_folder))
+            };
+            let had = open_parent(path).and_then(|(folder, name)| folder.change_mode(&name, open));
+            let Ok(Some(had)) = had else { return false };
+            self.paths.push((path.into(), had));
+            true
         }
         #[cfg(not(unix))]
         {
@@ -1759,8 +1775,8 @@ impl Opened {
 impl Drop for Opened {
     fn drop(&mut self) {
         // From the inside out, or the outer one closes the way.
-        for (path, closed) in self.paths.drain(..).rev() {
-            let _ = fs::set_permissions(path, closed);
+        for (path, had) in self.paths.drain(..).rev() {
+            let _ = open_parent(&path).and_then(|(folder, name)| folder.change_mode(&name, |_, _| Some(had)));
         }
     }
 }

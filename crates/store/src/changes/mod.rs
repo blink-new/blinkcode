@@ -23,7 +23,7 @@ use blinkcode_protocol::report;
 use serde::{Deserialize, Serialize};
 
 use self::core::Core;
-pub(crate) use self::place::open_file;
+pub(crate) use self::place::{open_file, put_new_file, read_some};
 pub use self::project_copy::{Fingerprint, ProjectCopy, copy_project};
 pub use self::text::{Encoding, LineEnd, TextFormat};
 use crate::{Result, SessionWriter};
@@ -139,7 +139,7 @@ impl ChangeJournal {
     /// The person allowed this one call to write these files outside the folders. Pass real
     /// paths: a symlink that leads elsewhere when the write happens is refused.
     pub fn allow(&self, call_id: &str, paths: Vec<PathBuf>) {
-        self.core.allow(call_id, paths);
+        self.core.allow(self.agent.as_deref(), call_id, paths);
     }
 
     /// Save the project as it is, so that the first command doesn't have to wait. Run it in

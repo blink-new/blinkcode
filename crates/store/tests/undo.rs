@@ -361,7 +361,8 @@ fn nothing_is_written_outside_what_was_allowed() {
         std::os::unix::fs::symlink(outside.join("secret"), work.root.join("link")).unwrap();
         std::os::unix::fs::symlink(outside.join("nothing"), work.root.join("dangling")).unwrap();
         std::os::unix::fs::symlink("loop", work.root.join("loop")).unwrap();
-        work.journal.read(&work.root.join("link")).unwrap();
+        // Whoever may read it names the file itself, as the tools do.
+        assert!(work.journal.read(&work.root.join("link")).is_err());
         assert!(refuse(work.root.join("link")).contains("outside"));
         refuse(work.root.join("way/secret"));
         refuse(work.root.join("way/new"));
@@ -378,6 +379,13 @@ fn nothing_is_written_outside_what_was_allowed() {
     work.journal.read(&real).unwrap();
     work.write(vec![(real.clone(), Some("changed"))]).unwrap();
     assert_eq!(fs::read_to_string(&real).unwrap(), "changed");
+    // It was for one call. The next one can have the same id, and so can one of another agent.
+    assert!(work.write(vec![(real.clone(), Some("again"))]).unwrap_err().contains("outside"));
+    work.journal.allow("call", vec![real.clone()]);
+    let other = work.journal.for_agent(Some("a1"));
+    other.read(&real).unwrap();
+    let change = FileChange { path: real.clone(), content: Some(b"theirs".to_vec()) };
+    assert!(other.apply("call", vec![change]).is_err());
     work.back(prompt);
     assert_eq!(fs::read_to_string(&real).unwrap(), "keep");
 }

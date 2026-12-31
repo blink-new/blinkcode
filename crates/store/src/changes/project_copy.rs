@@ -56,7 +56,7 @@ impl Fingerprint {
                 Kind::Folder => Part::Folder { mode },
                 Kind::Link => Part::Link(fs::read_link(&found.path).map_err(failed)?),
                 Kind::File => {
-                    let (file, _) = place::open_file(&found.path).map_err(StoreError::io(&found.path))?;
+                    let (file, _) = place::open_inside(&found.path).map_err(StoreError::io(&found.path))?;
                     Part::File { hash: db::hash_file(&file).map_err(failed)?, bytes: found.stat.size, mode }
                 }
                 Kind::Other => return Ok(()),
@@ -160,7 +160,7 @@ pub fn copy_project(from: &Path, to: &Path) -> Result<ProjectCopy> {
 
 /// Never by a second name: whatever changes the copy must not reach the original.
 fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
-    let (file, meta) = place::open_file(from)?;
+    let (file, meta) = place::open_inside(from)?;
     if place::clone_file(&file, to).is_err() {
         let mut target = fs::File::create_new(to)?;
         io::copy(&mut &file, &mut target)?;
@@ -280,7 +280,7 @@ fn stays_inside(repository: &Path) -> std::result::Result<(), String> {
 
 fn can_share(from: &Path, to: &Path) -> bool {
     let test = to.join("blinkcode-test");
-    let shares = place::open_file(&from.join("HEAD")).and_then(|(file, _)| place::clone_file(&file, &test));
+    let shares = place::open_inside(&from.join("HEAD")).and_then(|(file, _)| place::clone_file(&file, &test));
     let _ = fs::remove_file(test);
     shares.is_ok()
 }
