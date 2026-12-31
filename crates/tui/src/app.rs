@@ -495,7 +495,7 @@ impl App {
             stopping_all_until: 0,
             shows_steps: false,
             models: Vec::new(),
-            more_models_come: false,
+            more_models_come: true,
             has_alt: !cfg!(target_os = "macos"),
             payer: String::new(),
             is_signed_out: false,
