@@ -164,11 +164,14 @@ async fn a_session_is_named_copied_saved_and_left_from_inside() {
     let text = stage.read("the-count.md");
     assert!(text.contains("count them") && text.contains("Seven."), "{text}");
 
+    let original = agents(&stage).await[0]["id"].clone();
     say(&terminal, "/fork");
+    // Both look the same, so the screen can't say when it is the copy. What is typed in the moment between
+    // them is lost on Windows.
+    wait_for_agent(&stage, "is the copy", |one| one["id"] != original).await;
     terminal
         .wait_until("the copy", |screen| screen.contains("count them") && screen.contains("Seven."))
         .unwrap();
-    wait_for_sessions(&stage, 2).await;
     say(&terminal, "count again");
     terminal.wait_for("Eight.").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
@@ -192,15 +195,6 @@ async fn a_session_is_named_copied_saved_and_left_from_inside() {
         .unwrap();
     assert_eq!(leave(terminal), 0);
     assert_eq!(list(&stage, &[]).await.len(), 3);
-}
-
-async fn wait_for_sessions(stage: &Stage, count: usize) {
-    for _ in 0..200 {
-        if list(stage, &[]).await.len() == count {
-            return;
-        }
-    }
-    panic!("{:?}", titles(&list(stage, &[]).await));
 }
 
 async fn agents(stage: &Stage) -> Vec<Value> {
