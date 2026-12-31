@@ -17,6 +17,7 @@ use crate::{
     Places,
     judge::{Effect, Judged, Where},
     paths::{self, Repository, Text},
+    starts::files_beside,
     table::{Names, table},
 };
 
@@ -492,8 +493,9 @@ fn folder_in(address: &str) -> Option<&str> {
 fn settings_with_remotes(cwd: &Path, places: &Places) -> Option<Vec<Setting>> {
     let (_, git) = repository(cwd).ok().flatten()?;
     let common = paths::common_folder(&git)?;
-    let home = places.home.iter().flat_map(|home| [home.join(".config/git/config"), home.join(".gitconfig")]);
-    let files = home.chain([common.join("config"), git.join("config.worktree")]);
+    let beside = files_beside(|name| std::env::var_os(name), places.home.as_deref());
+    let beside = beside.into_iter().map(|(file, _)| file);
+    let files = beside.chain([common.join("config"), git.join("config.worktree")]);
     let mut all = Vec::new();
     for file in files {
         match paths::small_text(&file) {

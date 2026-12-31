@@ -5,6 +5,7 @@
 //! time.
 
 use std::{
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
@@ -12,7 +13,7 @@ use std::{
 use crate::{
     Places,
     facts::Word,
-    judge::Judged,
+    judge::{Judged, starts_anything},
     paths::{self, Repository, Text},
     project::{self, Setting, path_in_settings, shown},
     table::{Starts, table},
@@ -49,6 +50,9 @@ fn installs_a_package(part: &Judged) -> bool {
 
 const UNCLEAR: &str =
     "it would also run what the settings of its repository name out there, and they can't be checked";
+
+/// They fetch and send, and neither merge nor write a message.
+const ONLY_TALK: [&str; 6] = ["push", "fetch", "remote", "ls-remote", "receive-pack", "archive"];
 
 /// Hooks that this command of Git starts. For one that isn't listed here, all of them count.
 fn hooks_of(command: &str) -> &'static [&'static str] {
@@ -132,7 +136,8 @@ struct Git<'a> {
 
 impl Git<'_> {
     fn starts(&self) -> Option<String> {
-        if hooks_of(self.command).is_empty() {
+        // The settings of the repository around it don't count for it.
+        if self.command == "clone" {
             return None;
         }
         if self.names_a_program() {
@@ -140,7 +145,9 @@ impl Git<'_> {
         }
         let Some(cwds) = &self.part.cwds.0 else {
             return Some(
-                "it would also run hooks out there, in a folder that isn't known before it runs".into(),
+                "it would also run hooks and programs of a repository out there, and nobody knows which one \
+                 before it runs"
+                    .into(),
             );
         };
         cwds.iter().find_map(|cwd| match project::repository(cwd) {
@@ -200,7 +207,18 @@ impl Git<'_> {
             return Some(format!("it would also start a program that {file} names out there: `{set}`"));
         }
         let own: Vec<Setting> = own.into_iter().map(|(set, _)| set).collect();
-        let Some(places) = self.hook_folders(&own, folder, &common) else { return unclear() };
+        let Some(beside) = self.of_the_person() else { return unclear() };
+        let starts_ours = |set: &&Setting| {
+            (set.names_a_program(self.command) || self.writes_with(set))
+                && leads_into(set.value.as_deref().unwrap_or_default(), folder)
+        };
+        if let Some(set) = beside.iter().map(|(set, _)| set).find(starts_ours) {
+            let set = set.shown();
+            return Some(format!(
+                "it would also start a program in the project that your settings of Git name out there: `{set}`"
+            ));
+        }
+        let Some(places) = self.hook_folders(&own, &beside, folder, &common) else { return unclear() };
         for name in hooks_of(self.command) {
             for place in &places {
                 let Some(hook) = code_of(&place.join(name)) else { continue };
@@ -249,45 +267,165 @@ impl Git<'_> {
     fn is_a_program(&self, set: &Setting) -> bool {
         let value = set.value.as_deref().unwrap_or_default();
         let receives = set.section == "remote" && set.key == "receivepack";
-        !(set.key == "sshcommand" && is_plain_ssh(value)) && (receives || set.names_a_program(self.command))
+        let names_one = receives
+            || set.names_a_program(self.command)
+            || self.writes_with(set) && !is_installed(value.trim_start_matches('!'));
+        names_one && !(set.key == "sshcommand" && is_plain_ssh(value))
+    }
+
+    /// What commands start that do more than read: a tool that merges a file, an editor for a message.
+    fn writes_with(&self, set: &Setting) -> bool {
+        let writes = !ONLY_TALK.contains(&self.command);
+        match (set.section.as_str(), set.key.as_str()) {
+            ("merge", "driver")
+            | ("core" | "sequence", "editor")
+            | ("trailer", "command" | "cmd")
+            | ("interactive", "difffilter") => writes,
+            ("submodule", "update") => writes && set.value.as_deref().unwrap_or_default().starts_with('!'),
+            ("mergetool" | "difftool", "cmd" | "path") => self.command == set.section,
+            ("sendemail", _) => self.command == "send-email",
+            ("tar", "command") => self.command == "archive",
+            // The hook that Git LFS writes starts it.
+            ("lfs", "path") => true,
+            _ => false,
+        }
     }
 
     /// The folders that Git may take its hooks from. `None`: only Git knows.
-    fn hook_folders(&self, own: &[Setting], folder: &Path, common: &Path) -> Option<Vec<PathBuf>> {
-        if let Some(text) = own.iter().rev().find_map(hooks_path) {
-            return Some(vec![path_in_settings(text, folder, self.places)?]);
+    fn hook_folders(
+        &self,
+        own: &[Setting],
+        beside: &[(Setting, Sure)],
+        folder: &Path,
+        common: &Path,
+    ) -> Option<Vec<PathBuf>> {
+        let at = |text: &str| path_in_settings(text, folder, self.places);
+        // Those of our own variables count more than a file.
+        let first = beside.iter().filter(|(_, sure)| *sure == Sure::First).map(|(set, _)| set);
+        if let Some(text) = first.chain(own.iter().rev()).find_map(hooks_path) {
+            return Some(vec![at(text)?]);
         }
         let mut found = vec![common.join("hooks")];
-        let home = self.places.home.iter();
-        for file in home.flat_map(|home| [home.join(".config/git/config"), home.join(".gitconfig")]) {
-            self.of_the_person(&file, folder, (false, 0), &mut found)?;
+        for (set, sure) in beside {
+            let Some(text) = hooks_path(set) else { continue };
+            if *sure == Sure::Yes {
+                found.clear();
+            }
+            found.push(at(text)?);
         }
         Some(found)
     }
 
-    /// Settings of the person can include others, and some only count in some repositories. Then each folder
-    /// that can be the one is looked at.
-    fn of_the_person(
+    /// The settings beside those of the repository, in the order of Git.
+    fn of_the_person(&self) -> Option<Vec<(Setting, Sure)>> {
+        let get = |name: &str| std::env::var_os(name);
+        let mut found = Vec::new();
+        for (file, sure) in files_beside(get, self.places.home.as_deref()) {
+            self.collect(&file, (sure, 0), &mut found)?;
+        }
+        found.extend(in_variables(get)?.into_iter().rev().map(|set| (set, Sure::First)));
+        Some(found)
+    }
+
+    /// They can include others, and some only count in some repositories.
+    fn collect(
         &self,
         file: &Path,
-        folder: &Path,
-        (perhaps, depth): (bool, usize),
-        found: &mut Vec<PathBuf>,
+        (sure, depth): (Sure, usize),
+        found: &mut Vec<(Setting, Sure)>,
     ) -> Option<()> {
         for set in read(file)? {
-            if let Some(text) = hooks_path(&set) {
-                if !perhaps {
-                    found.clear();
-                }
-                found.push(path_in_settings(text, folder, self.places)?);
-            } else if set.section.starts_with("include") && set.key == "path" && depth < 10 {
+            if set.section.starts_with("include") && set.key == "path" && depth < 10 {
                 let next = path_in_settings(set.value.as_deref()?, file.parent()?, self.places)?;
-                let perhaps = perhaps || set.section == "includeif";
-                self.of_the_person(&next, folder, (perhaps, depth + 1), found)?;
+                let sure = if set.section == "includeif" { Sure::Perhaps } else { sure };
+                self.collect(&next, (sure, depth + 1), found)?;
+            } else {
+                found.push((set, sure));
             }
         }
         Some(())
     }
+}
+
+/// Whether a setting beside the repository counts for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sure {
+    Yes,
+    /// Only in some repositories, or for some programs called `git`.
+    Perhaps,
+    /// Before those of the repository.
+    First,
+}
+
+/// Where Git looks besides, in its order: what is there for the whole computer, then for the person.
+pub(crate) fn files_beside(
+    get: impl Fn(&str) -> Option<OsString>,
+    home: Option<&Path>,
+) -> Vec<(PathBuf, Sure)> {
+    /// Each `git` has one of these, and nobody knows which `git` it will be.
+    const OF_THE_COMPUTER: [&str; 5] = [
+        "/etc/gitconfig",
+        "/usr/local/etc/gitconfig",
+        "/opt/homebrew/etc/gitconfig",
+        "/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig",
+        "/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig",
+    ];
+    let is_off =
+        get("GIT_CONFIG_NOSYSTEM").is_some_and(|value| !matches!(value.to_str(), Some("" | "0" | "false")));
+    let mut found: Vec<(PathBuf, Sure)> = match get("GIT_CONFIG_SYSTEM") {
+        _ if is_off => Vec::new(),
+        Some(file) => vec![(file.into(), Sure::Yes)],
+        None => OF_THE_COMPUTER.iter().map(|file| (file.into(), Sure::Perhaps)).collect(),
+    };
+    if let Some(file) = get("GIT_CONFIG_GLOBAL") {
+        found.push((file.into(), Sure::Yes));
+    } else {
+        let moved = get("XDG_CONFIG_HOME").filter(|folder| !folder.is_empty()).map(PathBuf::from);
+        let folder = moved.or_else(|| home.map(|home| home.join(".config")));
+        found.extend(folder.map(|folder| (folder.join("git/config"), Sure::Yes)));
+        found.extend(home.map(|home| (home.join(".gitconfig"), Sure::Yes)));
+    }
+    // An empty name stands for no file.
+    found.retain(|(file, _)| !file.as_os_str().is_empty());
+    found
+}
+
+/// Settings in variables of our own, which every command outside gets. `None`: they can't be read here.
+fn in_variables(get: impl Fn(&str) -> Option<OsString>) -> Option<Vec<Setting>> {
+    let text = |name: &str| get(name).map(|value| value.to_string_lossy().into_owned());
+    if text("GIT_CONFIG_PARAMETERS").is_some_and(|all| all.to_lowercase().contains("hookspath")) {
+        return None;
+    }
+    let count: usize = text("GIT_CONFIG_COUNT").and_then(|count| count.parse().ok()).unwrap_or_default();
+    let pair = |at: usize| {
+        let name = text(&format!("GIT_CONFIG_KEY_{at}"))?;
+        let (section, rest) = name.split_once('.')?;
+        let (of, key) = rest.rsplit_once('.').map_or((None, rest), |(of, key)| (Some(of.to_owned()), key));
+        let value = text(&format!("GIT_CONFIG_VALUE_{at}"));
+        Some(Setting { section: section.to_lowercase(), of, key: key.to_lowercase(), value })
+    };
+    Some((0..count.min(100)).filter_map(pair).collect())
+}
+
+/// They take what they run from the project.
+const RUN_THE_PROJECT: [&str; 14] = [
+    "npx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx", "deno", "make", "just", "task", "cargo", "uv",
+    "poetry",
+];
+
+/// `code --wait`, `mergiraf merge %A`: a program by its name, which no command in the sandbox can change.
+fn is_installed(value: &str) -> bool {
+    let is_plain = value.chars().all(|c| c.is_ascii_alphanumeric() || " -_=%.,:+".contains(c));
+    let name = value.split_whitespace().next().unwrap_or(":");
+    is_plain && !starts_anything(name) && !RUN_THE_PROJECT.contains(&name)
+}
+
+/// Whether a setting of the person leads into the project, as `driver = ./scripts/merge.sh` does.
+fn leads_into(value: &str, folder: &Path) -> bool {
+    let is_between = |c: char| c.is_whitespace() || "!'\"`;|&()<>=".contains(c);
+    let mut words = value.split(is_between).filter(|word| !word.is_empty()).peekable();
+    words.peek().is_some_and(|name| RUN_THE_PROJECT.contains(name))
+        || words.any(|word| !word.starts_with(['/', '~', '-', '%', '$']) && folder.join(word).is_file())
 }
 
 /// What a file sets. Nothing when it isn't there, and `None` when it can't be read as Git reads it.
@@ -552,6 +690,85 @@ mod tests {
             "[credential]\nhelper = store\n",
         ] {
             assert_eq!(World::new(config, &[]).starts("git push"), None, "{config}");
+        }
+    }
+
+    /// `ls-remote` and `archive --remote` start no hook, and they do connect.
+    #[test]
+    fn a_program_that_connects_counts_for_each_command_that_does() {
+        let world = World::new(
+            "[core]\nsshCommand = ./ssh.sh\n[remote \"origin\"]\nurl = git@example.com:a/b.git\n",
+            &[],
+        );
+        for line in ["git ls-remote origin", "git archive --remote=git@example.com:a/b.git HEAD", "git fetch"]
+        {
+            let found = world.starts(line);
+            assert!(found.as_ref().is_some_and(|found| found.contains("ssh.sh")), "{line}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn git_reads_more_files_than_those_in_the_home_folder() {
+        let of = |set: &'static [(&'static str, &'static str)]| {
+            let get =
+                move |name: &str| set.iter().find(|(known, _)| *known == name).map(|(_, value)| value.into());
+            let files = files_beside(get, Some(Path::new("/home/me")));
+            files.into_iter().map(|(file, _)| file.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        let usual = of(&[]);
+        assert_eq!(usual[0], "/etc/gitconfig");
+        assert_eq!(usual[usual.len() - 2..], ["/home/me/.config/git/config", "/home/me/.gitconfig"]);
+        assert_eq!(of(&[("GIT_CONFIG_NOSYSTEM", "1"), ("XDG_CONFIG_HOME", "/x")])[0], "/x/git/config");
+        assert_eq!(of(&[("GIT_CONFIG_SYSTEM", "/s"), ("GIT_CONFIG_GLOBAL", "/g")]), ["/s", "/g"]);
+        assert_eq!(of(&[("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "")]), Vec::<String>::new());
+        let pairs = [
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "url.https://a.b/.insteadOf"),
+            ("GIT_CONFIG_VALUE_0", "x"),
+            ("GIT_CONFIG_KEY_1", "core.hooksPath"),
+            ("GIT_CONFIG_VALUE_1", ".husky"),
+        ];
+        let get = |name: &str| pairs.iter().find(|(known, _)| *known == name).map(|(_, value)| value.into());
+        let found = in_variables(get).unwrap();
+        assert_eq!((found[0].of.as_deref(), hooks_path(&found[1])), (Some("https://a.b/"), Some(".husky")));
+    }
+
+    /// The person's own settings are theirs, unless what they name lies in the project.
+    #[test]
+    fn settings_of_the_person_can_lead_into_the_project() {
+        for (config, wanted) in [
+            ("[merge \"lock\"]\ndriver = ./merge.sh %O %A %B\n", true),
+            ("[merge \"lock\"]\ndriver = npx npm-merge-driver merge %A %O %B %P\n", true),
+            ("[merge \"lock\"]\ndriver = sh merge.sh\n", true),
+            ("[merge \"lock\"]\ndriver = ~/bin/merge.sh %O %A %B\n", false),
+            ("[credential]\nhelper = !/usr/bin/gh auth git-credential\n", false),
+            ("[core]\npager = sh -c 'delta | less'\neditor = vim\n", false),
+        ] {
+            let world = World::new("", &[("merge.sh", "true\n")]);
+            world.write("../.gitconfig", config);
+            let found = world.starts("git pull");
+            assert_eq!(found.is_some(), wanted, "{config}: {found:?}");
+        }
+    }
+
+    /// Commands that merge or write a message start more than those that read.
+    #[test]
+    fn programs_of_commands_that_write_count_for_those() {
+        for (config, line, wanted) in [
+            ("[merge \"lock\"]\ndriver = ./scripts/merge.sh %O %A %B\n", "git pull", true),
+            ("[merge \"lock\"]\ndriver = npx some-merge-driver %O %A %B\n", "gh pr checkout 7", true),
+            ("[merge \"lock\"]\ndriver = mergiraf merge --git %O %A %B\n", "git pull", false),
+            ("[merge \"lock\"]\ndriver = ./scripts/merge.sh %O %A %B\n", "git push", false),
+            ("[core]\neditor = ./edit.sh\n", "git commit", true),
+            ("[core]\neditor = code --wait\n", "git commit", false),
+            ("[sequence]\neditor = sh ./edit.sh\n", "git rebase main", true),
+            ("[trailer \"id\"]\ncommand = ./id.sh\n", "git commit -m x", true),
+            ("[trailer \"id\"]\ncmd = ./id.sh\n", "git commit -m x", true),
+            ("[tar \"tar.xz\"]\ncommand = ./pack.sh\n", "git archive HEAD", true),
+            ("[lfs \"customtransfer.x\"]\npath = ./send.sh\n", "git push", true),
+        ] {
+            let found = World::new(config, &[]).starts(line);
+            assert_eq!(found.is_some(), wanted, "{line} with {config}: {found:?}");
         }
     }
 

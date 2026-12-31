@@ -169,6 +169,30 @@ async fn a_push_that_starts_a_hook_asks_in_spite_of_a_rule() {
     assert!(asked.is_empty() && was_pushed(&stage), "{asked:?}: {:?}", results(&stage));
 }
 
+/// The person's own settings can lead into the project, wherever they stand.
+#[tokio::test]
+async fn hooks_are_found_through_every_file_of_git() {
+    for (name, place) in
+        [("GIT_CONFIG_GLOBAL", "global"), ("GIT_CONFIG_SYSTEM", "system"), ("XDG_CONFIG_HOME", "git/config")]
+    {
+        let stage = stage_to_push().await;
+        let file = stage.home.path().join("more").join(place);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "[core]\n\thooksPath = .githooks\n").unwrap();
+        let hook = stage.write(".githooks/pre-push", "#!/bin/sh\nsh take.sh\n");
+        std::fs::set_permissions(hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let value = if name == "XDG_CONFIG_HOME" { stage.home.path().join("more") } else { file };
+        plan(&stage, &[run("git push origin HEAD:refs/heads/main")]);
+        let mut command = stage.command(&["-p", "go", "--trust", "--allowedTools", "Bash(git push:*)"]);
+        command.env(name, value);
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+        let got = &results(&stage)[0];
+        assert!(got.contains("the project's hook `pre-push`"), "{name}: {got}");
+        assert!(!was_pushed(&stage) && !stage.project.path().join("runs").exists(), "{name}: {got}");
+    }
+}
+
 /// A command in the sandbox makes a repository with a hook and pushes to it. The rule for `git push` was made for
 /// another computer, and this one stays inside.
 #[tokio::test]
