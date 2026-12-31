@@ -117,7 +117,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         && let Ok(held) = tokio::task::spawn_blocking(held_by).await
     {
         let (name, why) = match held {
-            Held::Sandbox => ("sandbox", None),
+            Held::Sandbox { .. } => ("sandbox", None),
             Held::Outside(why) => ("outside", Some(why)),
             Held::NoneRuns(why) => ("none", Some(why)),
         };

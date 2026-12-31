@@ -37,7 +37,7 @@ use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionM
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
 use blinkcode_tui::{
-    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Setup, Words, end_by, run_plain,
+    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, run_plain,
 };
 use chosen::{Chosen, Source};
 use clap::Args;
@@ -668,7 +668,13 @@ impl Current {
         if let Some(held_by) = started.held_by.take() {
             let inbox = inbox.clone();
             // Whatever the mode is now: another one is one key away.
-            tokio::task::spawn_blocking(move || inbox.sandbox(held_by() == Held::Sandbox));
+            tokio::task::spawn_blocking(move || {
+                inbox.sandbox(match held_by() {
+                    Held::Sandbox { may_leave } => Sandbox::Holds { may_leave },
+                    Held::Outside(_) => Sandbox::Missing,
+                    Held::NoneRuns(why) => Sandbox::NothingRuns(why),
+                });
+            });
         }
         let (tell, told) = watch::channel(started.facts.clone());
         let folder = started.facts.folder().to_owned();

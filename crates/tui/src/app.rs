@@ -146,6 +146,39 @@ pub struct PullRequest {
     pub running: usize,
 }
 
+/// What holds the commands of the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sandbox {
+    Holds {
+        /// A yes, a rule or a mode can let one run outside.
+        may_leave: bool,
+    },
+    /// There is none, or the settings switch it off.
+    Missing,
+    /// There is none, and without one no command may run. Says why.
+    NothingRuns(String),
+}
+
+impl Sandbox {
+    /// For `/status`. What the person types after `!` runs outside in every mode, so this is about the agent.
+    fn in_words(&self, mode: PermissionMode) -> String {
+        match (self, mode) {
+            (Self::Missing, _) => "Off. Any command that runs can read and change anything you can".into(),
+            (Self::NothingRuns(why), _) => format!("Not available, so the agent runs no commands. {why}"),
+            (_, PermissionMode::Plan) => {
+                "On. The agent's commands write only to temporary folders of this session".into()
+            }
+            (Self::Holds { may_leave: false }, _) => {
+                "On, and no command of the agent runs outside it".into()
+            }
+            (_, PermissionMode::Bypass) => "On, but commands may run outside it without asking".into(),
+            (_, PermissionMode::DontAsk) => "On. Only a rule lets a command of the agent run outside it".into(),
+            _ => "On. The agent's commands write only to allowed folders, unless you, a rule or a hook allows more"
+                .into(),
+        }
+    }
+}
+
 /// How somebody who looks elsewhere is told that they are needed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Attention {
@@ -275,7 +308,7 @@ pub struct App {
     /// What the project would run, and may not yet.
     held: HeldBack,
     /// Unknown until somebody has looked.
-    sandbox: Option<bool>,
+    sandbox: Option<Sandbox>,
     look: Look,
     /// Themes from files, and what was read in each.
     themes: Vec<(ThemeFile, Result<Arc<OwnTheme>, String>)>,
@@ -1316,8 +1349,8 @@ impl App {
     }
 
     /// Whether commands run inside walls. The last line says so for as long as the session lasts.
-    pub fn set_sandbox(&mut self, holds: bool) {
-        self.sandbox = Some(holds);
+    pub fn set_sandbox(&mut self, sandbox: Sandbox) {
+        self.sandbox = Some(sandbox);
     }
 
     /// How many notes about their set-up the person finds in `/doctor`. Only the start page says it.

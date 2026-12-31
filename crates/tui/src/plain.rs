@@ -18,6 +18,7 @@ use blinkcode_protocol::{
 };
 
 use crate::{
+    app::Sandbox,
     commands::{self, Asked, BUILTINS},
     format,
     goals::{self, Goals},
@@ -656,7 +657,9 @@ pub fn run_plain(
         for message in batch.system {
             match message {
                 Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
-                Arrived::Sandbox(false) => plain.say("There is no sandbox here."),
+                Arrived::Sandbox(Sandbox::Missing | Sandbox::NothingRuns(_)) => {
+                    plain.say("There is no sandbox here.")
+                }
                 Arrived::Elsewhere(what, place) => {
                     plain.say(format!("{what} · {place}"));
                     knows_of_notes = true;
