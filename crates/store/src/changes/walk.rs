@@ -291,6 +291,9 @@ impl Walk<'_> {
                 continue;
             }
             let path = entry.path();
+            if self.limits.own.contains(&path) {
+                continue;
+            }
             if self.exclude.matched(&path, kind == Kind::Folder).is_ignore() {
                 out.left_out.push((path, UncoveredReason::Excluded));
                 continue;
@@ -347,7 +350,7 @@ impl Walk<'_> {
             for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
                 let Ok(meta) = entry.metadata() else { continue };
                 let kind = kind_of(&meta);
-                if kind == Kind::Other {
+                if kind == Kind::Other || self.limits.own.contains(&entry.path()) {
                     continue;
                 }
                 if kind == Kind::Folder {

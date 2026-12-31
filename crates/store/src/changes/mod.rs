@@ -61,6 +61,8 @@ pub const BEYOND_UNDO: [&str; 4] = [
 /// * files larger than [`ChangeLimits::command_file`], on a disk that can't share space;
 /// * what the person excludes.
 ///
+/// The program's own folders are no part of the project, wherever they lie: see [`ChangeLimits::own`].
+///
 /// [`CommandWatch::uncovered`] names them before the command runs, and
 /// [`CommandChanges::uncovered`] says which of them it changed. Edits by the agent's own
 /// tools are always covered. See also [`BEYOND_UNDO`].
@@ -91,6 +93,9 @@ pub struct ChangeLimits {
     pub include: Vec<String>,
     /// Never cover these files and folders. Patterns as in `.gitignore`.
     pub exclude: Vec<String>,
+    /// Folders of the program itself. What commands change there is its own work: never saved, counted or
+    /// told, also where they lie in the project. The store adds its own.
+    pub own: Vec<PathBuf>,
     /// It has to outlive a power cut. Without that nobody waits for the disk, which can take many seconds
     /// while others write to it. For a project that goes away with its undo.
     pub lasts: bool,
@@ -107,6 +112,7 @@ impl Default for ChangeLimits {
             folder_bytes: 50 << 20,
             include: Vec::new(),
             exclude: Vec::new(),
+            own: Vec::new(),
             lasts: true,
         }
     }

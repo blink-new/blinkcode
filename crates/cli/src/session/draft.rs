@@ -9,7 +9,7 @@ use blinkcode_engine::{
 };
 use blinkcode_models::Client;
 use blinkcode_protocol::{Effort, Masker, PermissionMode, RuleScope};
-use blinkcode_store::{ChangeLimits, SessionWriter};
+use blinkcode_store::SessionWriter;
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
@@ -19,7 +19,9 @@ use super::{
     own_models,
     parts::{Log, Models},
     payer::Payer,
-    prompt, rules, servers, stand_ins, start, swarm, tools,
+    prompt, rules,
+    saved::undo_limits,
+    servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
 
@@ -80,7 +82,7 @@ impl Draft {
         let client = provider.client.clone();
         let journal = saved
             .store
-            .journal(&saved.writer, ground.roots.clone(), ChangeLimits::default())
+            .journal(&saved.writer, ground.roots.clone(), undo_limits(ground.config.paths()))
             .map_err(failed)?;
         let parts = Parts::new(
             Arc::new(client.clone()),
