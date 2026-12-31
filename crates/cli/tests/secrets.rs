@@ -33,8 +33,10 @@ fn run(command: &str) -> (&'static str, Value) {
 
 async fn play(stage: &Stage, args: &[&str], calls: &[(&str, Value)]) -> (Ended, Vec<String>) {
     plan(stage, calls);
-    // A command in the background can end after the last answer, and then the model is woken once more.
-    stage.model.push(Reply::text("Done."));
+    // The model hears of it when a command in the background ends after the last answer.
+    if calls.iter().any(|(_, input)| input["run_in_background"] == true) {
+        stage.model.push(Reply::text("Done."));
+    }
     let mut command = stage.command(&[WITH_IT, args].concat());
     command.env("STRIPE_KEY", VALUE);
     let ended = stage.end(command, None).await;
@@ -291,8 +293,7 @@ async fn no_command_in_the_sandbox_can_look_into_it() {
     // walls can hold.
     const LOOK: &str = r#"
 import glob, os, time
-until = time.time() + 20
-while not os.path.exists("started") and time.time() < until:
+while not os.path.exists("started"):
     time.sleep(0.05)
 with open("seen", "w") as seen:
     for file in glob.glob("/proc/[0-9]*/environ"):
@@ -312,16 +313,15 @@ open("go", "w").close()
     };
     let stage = self::stage().await;
     stage.write("look.py", LOOK);
-    let (_, got) = play(&stage, &[], &[beside(None), with_secret(wait)]).await;
-    assert!(stage.project.path().join("started").exists(), "the one with the secret did not run: {got:#?}");
+    play(&stage, &[], &[beside(None), with_secret(wait)]).await;
     assert!(stage.read("seen").contains("HOME=") && !stage.read("seen").contains(VALUE));
 
     let stage = self::stage().await;
     stage.write("look.py", LOOK);
     let twin = format!("MARK=of_the_twin bash -c '{wait}'");
     let twin = ("Bash", json!({"command": twin, "unconfined_reason": "the test wants it"}));
-    let (_, got) = play(&stage, &[], &[beside(Some("the test wants it")), twin]).await;
-    assert!(stage.read("seen").contains("MARK=of_the_twin"), "{got:#?}");
+    play(&stage, &[], &[beside(Some("the test wants it")), twin]).await;
+    assert!(stage.read("seen").contains("MARK=of_the_twin"));
 }
 
 /// F-0692. Outside of the sandbox, and on macOS everywhere, one program can read the variables of
