@@ -15,6 +15,7 @@ use crate::{
     choices,
     code::{self, Language, Open},
     diff::{Change, Diff, Hunk},
+    plan::Plan,
     style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
     transcript::VERBS,
@@ -73,6 +74,7 @@ pub struct Answered {
 pub enum Pending {
     Permission(Permission),
     Ask(Ask),
+    Plan(Plan),
 }
 
 impl Pending {
@@ -80,6 +82,7 @@ impl Pending {
         match self {
             Self::Permission(permission) => &permission.request_id,
             Self::Ask(ask) => &ask.request_id,
+            Self::Plan(plan) => &plan.request_id,
         }
     }
 }
@@ -116,6 +119,14 @@ impl Questions {
         }
     }
 
+    /// The plan that waits for a yes, when that is what is on screen.
+    pub fn planned(&mut self) -> Option<&mut Plan> {
+        match self.waiting.front_mut() {
+            Some(Pending::Plan(plan)) => Some(plan),
+            _ => None,
+        }
+    }
+
     /// The model's question is answered, or put aside.
     pub fn done(&mut self) {
         self.waiting.pop_front();
@@ -128,6 +139,7 @@ impl Questions {
             match pending {
                 Pending::Permission(permission) => permission.agent.as_ref(),
                 Pending::Ask(ask) => ask.agent.as_ref(),
+                Pending::Plan(_) => None,
             }
         }
         self.waiting.iter().filter_map(agent).map(|agent| agent.id.clone()).collect()
@@ -253,6 +265,9 @@ impl Questions {
     }
 
     pub fn scroll(&mut self, by: isize) {
+        if let Some(plan) = self.planned() {
+            return plan.scroll(by);
+        }
         self.scroll = self.scroll.saturating_add_signed(by);
     }
 
@@ -308,6 +323,15 @@ impl Questions {
         let armed = self.is_armed(now);
         if let Some(ask) = self.asked() {
             return ask.rows(width, height, armed);
+        }
+        if let Some(plan) = self.planned() {
+            let was_read = plan.is_read();
+            let panel = plan.rows(width, height, armed);
+            if !was_read && plan.is_read() {
+                // Its end is only now in view, so a key that was meant to read on is no yes.
+                self.quiet_since = None;
+            }
+            return panel;
         }
         let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(width, self.len() - 1)];

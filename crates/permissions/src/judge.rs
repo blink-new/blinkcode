@@ -352,6 +352,42 @@ fn take(
     }
 }
 
+/// The names of files that a program can find inside a word: behind `@` or `<`, as in `-d @x`,
+/// `-F f=@x` and `f@x`, in a list, as in `source=x,target=/y`, before the place where it is shown,
+/// as in `-v x:/y`, behind a letter, as in `-Tx`, and in `file://x`.
+fn names_inside(word: &Word) -> BTreeSet<String> {
+    /// No system opens a longer one.
+    const LONGEST: usize = 4096;
+    let known = |part: &Part| if let Part::Text(text) = part { text.clone() } else { "\0".into() };
+    let text: String = word.parts.iter().map(known).collect();
+    // A sentence is no list.
+    let parts = text.split([',', ';']).filter(|_| !text.contains(char::is_whitespace));
+    let mut found = BTreeSet::new();
+    for part in parts.chain([text.as_str()]).filter(|part| part.len() <= LONGEST) {
+        let value = part.split_once('=').map_or(part, |(_, value)| value);
+        let joined = part.strip_prefix('-').and_then(|part| part.strip_prefix(|c: char| c != '-'));
+        for name in [Some(value), joined].into_iter().flatten() {
+            if let Some((scheme, rest)) = name.split_once("://") {
+                // With a computer before the path, or without one.
+                if scheme.to_lowercase().starts_with("file") {
+                    found.insert(rest.to_owned());
+                    found.extend(rest.find('/').map(|at| rest[at..].to_owned()));
+                }
+                continue;
+            }
+            let behind = name.split_once('@').map(|(_, name)| name).or_else(|| name.strip_prefix('<'));
+            // `@"a b"`
+            let behind = behind.map(|name| name.split('"').find(|name| !name.is_empty()).unwrap_or(name));
+            let shown_as = name.split_once(":/").map(|(name, _)| name);
+            found.extend([Some(name), behind, shown_as].into_iter().flatten().map(str::to_owned));
+        }
+    }
+    found.retain(|name| {
+        !name.is_empty() && !name.starts_with('-') && !name.contains(['\0', '"', '\n']) && *name != text
+    });
+    found
+}
+
 impl Judge<'_> {
     /// A command as it stands in the line, with its redirections and variables.
     fn whole(&self, command: &CommandFacts, all: &mut Vec<Judged>) {
@@ -1589,15 +1625,20 @@ impl Judge<'_> {
 
     // ---- Files
 
-    /// Any word of an unknown command can be a file: a refusal must see it.
+    /// Any word of an unknown command can be a file, or name one: a refusal must see it.
     fn look_for_secrets(&self, judged: &mut Judged) {
         for word in judged.words.get(1..).unwrap_or_default().to_vec() {
             let value = match word.start().split_once('=') {
                 Some((name, _)) => word.after(name.len() + 1),
-                None => word,
+                None => word.clone(),
             };
-            if value.unknown().is_none() && !value.parts.is_empty() && !value.start().starts_with('-') {
-                judged.files.extend(self.file(&value, &judged.cwds, false, Via::Perhaps));
+            let is_name = value.unknown().is_none()
+                && !value.parts.is_empty()
+                && !value.start().starts_with('-')
+                && !value.start().contains("://");
+            let inside = names_inside(&word).into_iter().map(Word::text);
+            for name in is_name.then_some(value).into_iter().chain(inside) {
+                judged.files.extend(self.file(&name, &judged.cwds, false, Via::Perhaps));
             }
         }
     }

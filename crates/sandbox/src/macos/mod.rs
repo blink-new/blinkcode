@@ -13,8 +13,11 @@ use std::{
     time::Duration,
 };
 
+use tokio::net::TcpSocket;
+
 use crate::{
     plan::{Lookup, Plan, Rule, Wanted},
+    proxy::{Policy as Hosts, Proxy},
     runner::Confined,
     spawn::{Launch, STATUS, entrance},
 };
@@ -23,32 +26,71 @@ use crate::{
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const POLICY: &str = include_str!("policy.sbpl");
 
-/// The process groups of the commands that run in this session. They may talk to each other's
-/// servers.
-#[derive(Debug, Default, Clone)]
-pub struct Session(Arc<Mutex<BTreeSet<i32>>>);
+/// What the commands of a session share.
+#[derive(Debug, Default)]
+pub struct Session {
+    groups: Groups,
+    door: tokio::sync::Mutex<Option<Door>>,
+}
 
-impl Session {
-    fn groups(&self) -> std::sync::MutexGuard<'_, BTreeSet<i32>> {
+/// Every proxy of ours listens on one of these, whichever session, person and version it belongs
+/// to. A policy closes all of them but the command's own. So one that opens later, for commands
+/// that may reach more, is no way out for those that run already. The system gives none of these
+/// to a program that asks for any port.
+const DOORS: std::ops::Range<u16> = 42_600..42_664;
+
+/// The one of this session, once a command may use the network.
+#[derive(Debug)]
+struct Door {
+    port: u16,
+    _proxy: Proxy,
+}
+
+/// The process groups of the commands that run. They may talk to each other's servers.
+#[derive(Debug, Default, Clone)]
+struct Groups(Arc<Mutex<BTreeSet<i32>>>);
+
+impl Groups {
+    fn get(&self) -> std::sync::MutexGuard<'_, BTreeSet<i32>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
+impl Session {
+    /// The port of the proxy, which listens from now on.
+    async fn open_door(&self, hosts: &Hosts) -> io::Result<u16> {
+        let mut door = self.door.lock().await;
+        if let Some(door) = &*door {
+            return Ok(door.port);
+        }
+        let listener = DOORS.into_iter().find_map(|port| {
+            let socket = TcpSocket::new_v4().ok()?;
+            socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).ok()?;
+            Some((port, socket.listen(CALLERS_WAITING).ok()?))
+        });
+        let (port, listener) = listener.ok_or(io::ErrorKind::AddrInUse)?;
+        *door = Some(Door { port, _proxy: Proxy::start(listener, hosts.clone()) });
+        Ok(port)
+    }
+}
+
+const CALLERS_WAITING: u32 = 128;
+
 pub struct Setup {
-    session: Session,
+    groups: Groups,
 }
 
 /// Seatbelt holds for a process and all it starts, for good. There is nothing to watch.
 pub struct Walls {
-    session: Session,
+    groups: Groups,
     group: i32,
 }
 
 impl Setup {
     pub async fn enter(&mut self, first: Option<i32>) -> io::Result<Option<Walls>> {
         Ok(first.map(|group| {
-            self.session.groups().insert(group);
-            Walls { session: self.session.clone(), group }
+            self.groups.get().insert(group);
+            Walls { groups: self.groups.clone(), group }
         }))
     }
 }
@@ -71,11 +113,11 @@ impl Walls {
 
 impl Drop for Walls {
     fn drop(&mut self) {
-        self.session.groups().remove(&self.group);
+        self.groups.get().remove(&self.group);
     }
 }
 
-pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
+pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), String> {
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
@@ -99,7 +141,14 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
             "(allow file-read* file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))"
         );
     }
-    policy.servers(confined.session)?;
+    policy.servers(&confined.session.groups)?;
+    policy.doors();
+    if let Some(hosts) = confined.network {
+        let port = confined.session.open_door(hosts).await;
+        let port = port.map_err(|error| format!("there is no port for the proxy: {error}"))?;
+        let _ = writeln!(policy.rules, "(allow network-outbound (remote ip \"localhost:{port}\"))");
+        confined.reach_through(port);
+    }
     // Two commands to the disk that change a file which is only open for reading.
     policy.rules.push_str("(deny system-fcntl (fcntl-command 80 110))\n");
 
@@ -115,7 +164,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         keep: vec![],
         terminal: confined.terminal.map(|_| STATUS + 1),
     };
-    Ok((launch, Setup { session: confined.session.clone() }))
+    Ok((launch, Setup { groups: confined.session.groups.clone() }))
 }
 
 #[derive(Default)]
@@ -143,6 +192,13 @@ impl Policy {
             }
             // Before what lies inside.
             self.hide(&std::mem::take(&mut hidden));
+            // From a hidden folder down to here each one can be looked at, and not read: `mkdir -p`
+            // and `realpath` ask all of them.
+            let way = path.ancestors().skip(1).take_while(|folder| plan.rule(folder) == Some(Rule::Hidden));
+            for folder in way {
+                let folder = self.path(folder);
+                let _ = writeln!(self.rules, "(allow file-read-metadata (literal {folder}))");
+            }
             let name = self.path(path);
             let _ = match rule {
                 // Reading is opened again, in case this lies in a hidden folder. The folder itself
@@ -215,10 +271,22 @@ impl Policy {
         }
     }
 
+    /// Nor may a command take one of them, or none would be left one day.
+    fn doors(&mut self) {
+        for (what, side) in [("network-outbound", "remote ip \"localhost"), ("network-bind", "local ip \"*")]
+        {
+            let _ = write!(self.rules, "(deny {what}");
+            for port in DOORS {
+                let _ = write!(self.rules, " ({side}:{port}\")");
+            }
+            self.rules.push_str(")\n");
+        }
+    }
+
     /// Without a network of its own a command would reach every server on this computer:
     /// databases, a proxy, other people's tests. Those that listen now are closed to it.
-    fn servers(&mut self, session: &Session) -> Result<(), String> {
-        let groups = session.groups().clone();
+    fn servers(&mut self, groups: &Groups) -> Result<(), String> {
+        let groups = groups.get().clone();
         let ports = servers::ports_of_others(&groups)
             .map_err(|error| format!("the servers on this computer can't be listed: {error}"))?;
         let Some(ports) = ports else {

@@ -205,13 +205,6 @@ impl Rules {
 
 impl Permissions for Rules {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
-        if cfg!(windows) && matches!(request.access, Access::Execute { .. }) {
-            return Verdict::Deny {
-                reason: "This version can't run commands on Windows yet. Do what you can with the file \
-                         tools, and say which command is left to run."
-                    .into(),
-            };
-        }
         let config = self.live.now();
         let request = &PermissionCheck { mode: self.mode(request.mode, &config), ..*request };
         let (engine, walls) = self.engine_for(config);

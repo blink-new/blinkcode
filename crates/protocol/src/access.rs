@@ -102,7 +102,12 @@ pub enum RuleScope {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlanAnswer {
     /// Do it, in this mode from now on.
-    Approve { mode: PermissionMode },
+    Approve {
+        mode: PermissionMode,
+        /// The plan as the person changed it. Nothing when it is as it was shown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<String>,
+    },
     /// Not like this. The plan is changed and shown again.
     Revise {
         #[serde(default, skip_serializing_if = "Option::is_none")]

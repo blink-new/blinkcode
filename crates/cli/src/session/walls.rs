@@ -191,7 +191,7 @@ impl Walls {
         // While something can't be read, even a command that only reads takes a yes.
         let may_ask = attended && !matches!(mode, PermissionMode::Plan | PermissionMode::DontAsk);
         let runs = may_ask || !self.cautious;
-        if runs && !cfg!(windows) { Held::Outside(why) } else { Held::NoneRuns(why) }
+        if runs { Held::Outside(why) } else { Held::NoneRuns(why) }
     }
 
     pub fn confinement(

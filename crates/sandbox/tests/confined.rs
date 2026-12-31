@@ -141,8 +141,9 @@ async fn the_shared_temporary_folder_is_open_but_not_what_is_private_in_it() {
     // only the other one is tried, since the tests that run now are using ours.
     let own = ground.inside("dirname $(cd $TMPDIR && pwd -P)").await.ok();
     let shared = std::path::PathBuf::from(own.trim());
-    let other = shared.with_extension(format!("other-{}", std::process::id()));
-    let moved = other.with_extension("moved");
+    // Names of this process alone: `mv` puts it into a folder that is there already.
+    let [other, moved] =
+        ["other", "moved"].map(|what| shared.with_extension(format!("{what}-{}", std::process::id())));
     let away = |from: &Path| format!("mv {} {}", from.display(), moved.display());
     std::fs::create_dir(&other).unwrap();
     ground.inside(&away(&other)).await.ok();
@@ -313,6 +314,32 @@ async fn a_yes_opens_nothing_through_a_link() {
         assert_ne!(ground.inside(command).await.code, 0, "{command}");
         assert!(!project.join(".git/commondir").exists());
     }
+}
+
+/// The model is told about them, or it looks into each.
+#[tokio::test]
+async fn the_empty_folders_a_command_sees_are_known() {
+    let ground = Ground::new();
+    let names = || {
+        let mut names = ground.runner.empty_folders(&ground.project);
+        names.sort_unstable();
+        names
+    };
+    let seen = async || ground.inside("ls -A").await.ok();
+    let expected = if cfg!(target_os = "linux") {
+        vec![".agents", ".blinkcode", ".claude", ".git", ".mcp.json", ".vscode"]
+    } else {
+        vec![]
+    };
+    assert_eq!(names(), expected);
+    assert_eq!(seen().await.lines().collect::<Vec<_>>(), expected);
+    ground.without("git init -q . && mkdir .claude && echo {} > .mcp.json").await.ok();
+    let expected: &[&str] =
+        if cfg!(target_os = "linux") { &[".agents", ".blinkcode", ".vscode"] } else { &[] };
+    assert_eq!(names(), expected);
+    // Git leaves them alone, so none of them ends up in a commit.
+    let git = "git status --short | cut -c4- && git ls-files --others --exclude-standard";
+    assert_eq!(ground.inside(git).await.ok(), ".mcp.json\n.mcp.json\n");
 }
 
 /// Nothing that wasn't written stays behind.
@@ -818,6 +845,15 @@ async fn a_project_inside_a_hidden_folder_works() {
     (ground.project, ground.writable) = (project.clone(), vec![project]);
     assert_eq!(ground.inside("cat file && echo more > new && cat new").await.ok(), "textmore\n");
     ground.only_seen_without("cat ../config").await;
+
+    // Deeper in there each folder on the way can be looked at, and none of them read.
+    let project = ground.home.join(".kube/a/b/project");
+    write(&project.join("file"), "text");
+    write(&ground.home.join(".kube/a/SECRET"), "x");
+    (ground.project, ground.writable) = (project.clone(), vec![project.clone()]);
+    let make = format!("mkdir -p {0}/c/d && cd {0}/c/d && pwd -P", quoted(&project));
+    assert_eq!(ground.inside(&make).await.ok(), format!("{}/c/d\n", project.display()));
+    ground.only_seen_without("ls ../..").await;
 }
 
 /// SAFE-036, SAFE-213: a link inside the project leads nowhere new.
@@ -1044,18 +1080,4 @@ async fn where_nothing_can_be_confined_nothing_runs() {
     let again = format!("{} --exact where_nothing_can_be_confined_nothing_runs --nocapture", quoted(&test));
     let said = ground.inside(&again).await.ok();
     assert!(said.contains("1 passed") && said.contains("can't be confined"), "{said}");
-}
-
-#[tokio::test]
-async fn the_network_is_not_opened_yet() {
-    let ground = Ground::new();
-    let confinement = Confinement::Sandbox {
-        writable: vec![],
-        unreadable: vec![],
-        read_only: vec![],
-        readable: vec![],
-        unix_sockets: vec![],
-        network: true,
-    };
-    assert!(ground.runner.start(ground.request("true", confinement)).await.is_err());
 }
