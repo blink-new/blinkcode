@@ -414,13 +414,23 @@ impl Composer {
         }
     }
 
+    /// The characters before and behind the cursor, and where they stand.
+    fn beside_cursor(&self) -> impl Iterator<Item = (usize, char)> + use<> {
+        let (text, at) = (self.now.text(), self.now.cursor);
+        let before = text[..at].char_indices().next_back();
+        let after = text[at..].chars().next().map(|letter| (at, letter));
+        [before, after].into_iter().flatten()
+    }
+
+    /// [`Self::open_chip`] would show a paste now.
+    pub fn is_beside_paste(&self) -> bool {
+        let mut chips = self.beside_cursor().filter_map(|(_, letter)| self.chip(letter));
+        chips.next().is_some_and(|chip| matches!(chip.content, Content::Paste(_)))
+    }
+
     /// Turn the chip beside the cursor into text: a paste into all of it, an image into its path.
     pub fn open_chip(&mut self) -> bool {
-        let text = self.now.text();
-        let before = text[..self.now.cursor].char_indices().next_back();
-        let after =
-            text[self.now.cursor..].char_indices().next().map(|(_, letter)| (self.now.cursor, letter));
-        for (at, letter) in [before, after].into_iter().flatten() {
+        for (at, letter) in self.beside_cursor() {
             let text = match self.chip(letter).map(|chip| &chip.content) {
                 Some(Content::Paste(pasted)) => Words::brought(&typed(pasted)),
                 Some(Content::Image { path, .. }) => typed(path).into(),

@@ -10,7 +10,7 @@ use crate::{
         conversation::{self, Reader},
         foot::{self, Foot},
         frame::{self, ledger, put_row, put_sign},
-        rows::step_rows,
+        rows::{TO_READ, step_rows},
         signs::{GAP, NARROW, VERBS},
         start::{self, Head, Start},
         wordmark,
@@ -520,6 +520,14 @@ impl App {
             let used = self.what_may_follow().map_or(0, |hint| text::width(&hint) + 1);
             if place.left + col + used + 3 < from {
                 screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
+            }
+        }
+        if self.draft.is_beside_paste() && self.menu.is_none() {
+            let (from, at) = (place.right.saturating_sub(2 + text::width(TO_READ)), top + row - skipped);
+            if place.left + rows[row].line.width() + 3 < from {
+                let end = screen.put(from, at, place.right, TO_READ, SOFT.on(Paper::Field));
+                let key = Key { ctrl: true, ..Key::new(Code::Char('o')) };
+                screen.areas.push(Area::new(at, from..end, Hit::Key(key)));
             }
         }
         self.places.prompt = (top, count, place.left);

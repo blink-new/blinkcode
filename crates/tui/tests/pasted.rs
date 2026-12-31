@@ -234,3 +234,28 @@ fn earlier_prompts_come_back_as_they_were() {
     let [Command::Prompt { parts }] = &commands[..] else { panic!("{commands:?}") };
     assert_eq!(parts[1..], [Part::brought(MAIL)]);
 }
+
+/// 3N8: a paste in short says how it is read, for as long as that key means it, and only where there is room.
+#[test]
+fn a_paste_says_how_it_is_read() {
+    let mut person = Person::new();
+    let lines: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+    person.app.input(Input::Paste(lines));
+    let row = |screen: &str| screen.lines().find(|row| row.contains("[pasted 12 lines]")).unwrap().to_owned();
+    let screen = person.screen();
+    assert!(row(&screen).trim_end().ends_with("ctrl+o to read"), "{screen}");
+    // Behind other words the key is for the conversation.
+    let screen = person.types(" and what is wrong here?");
+    assert!(!row(&screen).contains("ctrl+o"), "{screen}");
+    person.ctrl('u');
+    person.app.input(Input::Paste((1..=12).map(|n| format!("line {n}\n")).collect()));
+    person.size = (30, 24);
+    assert!(!person.screen().contains("ctrl+o"), "{}", person.screen());
+    person.size = (90, 40);
+    person.screen();
+    let open = person.ctrl('o');
+    assert!(
+        open.contains("line 1") && open.contains("line 12") && !open.contains("ctrl+o to read"),
+        "{open}"
+    );
+}
