@@ -26,6 +26,7 @@ use crate::{
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN},
     filling::estimate_spec,
+    fit::{fit_message, fit_specs},
     history::History,
     hooks::{Moment, Said},
     host::{AgentHost, Input, Wanted},
@@ -33,7 +34,7 @@ use crate::{
     lock,
     loop_guard::LoopGuard,
     receipt::Mark,
-    record::{server_of, words_in},
+    record::{rules_carried_in, server_of, words_in},
     retry::{Failures, Next, random, wait},
     review::{self, NoReview, REVIEW, ReviewWhen},
     unseen,
@@ -54,8 +55,9 @@ const LAST_STEP: &str = "This is your last step. Make no call any more: give you
                          were asked for, with what you know.";
 /// Answers in a row in which no call could be read.
 const UNREADABLE_AGAIN: u32 = 10;
-/// How often a provider may say that a request is too long before that is the answer.
-const OVERFLOWS: u32 = 2;
+/// How often a provider may say that a request is too long before that is the answer. Each time
+/// the window is taken for a quarter smaller, so this reaches a third of what it was said to be.
+const OVERFLOWS: u32 = 4;
 const PLAN_MODE: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, call ExitPlanMode with a plan the person can judge: the steps in order, the files of each, what could go wrong, and how you will check the result. A question that needs no change is simply answered.";
 /// Where no tool shows a plan.
 const PLAN_MODE_AS_ANSWER: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, end with the whole plan as your answer: the steps in order, the files of each, what could go wrong, and how you will check the result. The person switches the mode when it is to be carried out. A question that needs no change is simply answered.";
@@ -63,7 +65,9 @@ const PLAN_MODE_OF_AGENT: &str = "Plan mode is on: look and think, and change no
 /// How often in a row hooks may keep a turn from ending.
 const HOLD_AGAIN: u32 = 8;
 /// Room for counting errors between our guess and the provider's count.
-pub(crate) const MARGIN: u64 = 2_000;
+pub(crate) fn margin(window: u64) -> u64 {
+    (window / 16).min(2_000)
+}
 
 pub(crate) struct Agent {
     pub host: Arc<AgentHost>,
@@ -86,6 +90,8 @@ pub(crate) struct Agent {
     pub room: Room,
     /// Everything the person wrote, for when the messages are replaced by a summary.
     pub words: Vec<String>,
+    /// What they ruled in messages that a record had no room for.
+    pub rules: Vec<String>,
     /// The hooks at the start of the session. The first turn waits for what they say.
     pub start_hooks: Option<JoinHandle<Said>>,
     guard: LoopGuard,
@@ -154,6 +160,7 @@ impl Agent {
             compaction: Compaction::default(),
             room: Room::default(),
             words: Vec::new(),
+            rules: Vec::new(),
             start_hooks: None,
             limits,
             using,
@@ -185,7 +192,7 @@ impl Agent {
 
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
-        let specs = self.host.tools.specs();
+        let specs = fit_specs(self.host.tools.specs(), self.info().context_window);
         if self.fixed_tokens > 0 && self.specs == specs {
             return;
         }
@@ -204,6 +211,7 @@ impl Agent {
         for message in messages {
             if message.role == Role::User {
                 self.words.extend(words_in(&message));
+                self.rules.extend(rules_carried_in(&message));
             }
             self.history.push(message, None);
         }
@@ -212,20 +220,18 @@ impl Agent {
 
     /// Makes the conversation smaller between two turns, because the person asked for it.
     pub async fn compact(&mut self, cancel: CancellationToken) -> TurnOutcome {
-        let inbox = self.host.take_inbox(&cancel).unwrap_or_default();
+        let wishes = self.host.take_wishes();
         self.take_over_tools();
-        for wishes in self.add_inputs(inbox) {
-            if self.history.is_only_the_person() {
-                self.host.emit(EventBody::Notice { text: "There is nothing to summarise yet.".into() });
-                continue;
-            }
-            match self.shrink(Why::Asked(wishes), &cancel).await {
-                Ok(()) => {}
-                Err(Stop::Interrupted) => return TurnOutcome::Interrupted,
-                Err(Stop::Budget(text) | Stop::Hook(text)) => self.host.emit(EventBody::Notice { text }),
-                Err(Stop::Failed { kind, message, url }) => {
-                    self.host.emit(EventBody::Error { kind, message, url });
-                }
+        if self.history.is_only_the_person() {
+            self.keep_for_later(wishes);
+            return TurnOutcome::Done;
+        }
+        match self.shrink(Why::asked(wishes), &cancel).await {
+            Ok(()) => {}
+            Err(Stop::Interrupted) => return TurnOutcome::Interrupted,
+            Err(Stop::Budget(text) | Stop::Hook(text)) => self.host.emit(EventBody::Notice { text }),
+            Err(Stop::Failed { kind, message, url }) => {
+                self.host.emit(EventBody::Error { kind, message, url });
             }
         }
         TurnOutcome::Done
@@ -326,8 +332,9 @@ impl Agent {
             if tries.calls == 0 && came > 0 && inbox.is_empty() {
                 return Ok(TurnOutcome::Done);
             }
-            for wishes in self.add_inputs(inbox) {
-                self.shrink(Why::Asked(wishes), cancel).await?;
+            let wishes = self.add_inputs(inbox);
+            if !wishes.is_empty() {
+                self.shrink(Why::asked(wishes), cancel).await?;
             }
             self.make_room(cancel).await?;
             if self.limits.turns.is_some_and(|most| tries.calls >= most) {
@@ -632,6 +639,7 @@ impl Agent {
         self.history = History::default();
         self.room = Room::default();
         self.words.clear();
+        self.rules.clear();
         self.notes.clear();
         self.guard = LoopGuard::default();
         *lock(&self.host.todos) = now.todos;
@@ -689,14 +697,7 @@ impl Agent {
         parts.extend(notes.iter().map(|note| Part::Text { text: from_program(note) }));
         for input in inputs {
             match input {
-                Input::Prompt(prompt) => {
-                    let texts = prompt.iter().filter_map(|part| match part {
-                        Part::Text { text } => Some(text.clone()),
-                        _ => None,
-                    });
-                    self.words.extend(texts);
-                    parts.extend(prompt);
-                }
+                Input::Prompt(prompt) => parts.extend(prompt),
                 Input::Compact(wishes) => compact.push(wishes),
                 Input::Look => {}
                 Input::Own(text) => parts.push(Part::Text { text }),
@@ -706,9 +707,28 @@ impl Agent {
             }
         }
         if !parts.is_empty() {
-            self.add(Message { role: Role::User, parts });
+            let mut message = Message { role: Role::User, parts };
+            self.fit_prompt(&mut message);
+            self.words.extend(message.words_of_person().map(str::to_owned));
+            self.add(message);
         }
         compact
+    }
+
+    /// A text or a picture can be larger than the window. The model gets the start and the end,
+    /// and can open the file with all of it.
+    fn fit_prompt(&self, message: &mut Message) {
+        let begins_with_ours = self.history.is_empty() && self.opening.is_some();
+        let log = &*self.host.shared.parts.log;
+        let lost = fit_message(message, usize::from(begins_with_ours), self.room_for_unread(), log);
+        if lost > 0 && self.host.id.is_none() {
+            let text = format!(
+                "What you sent is larger than {} can read at once, so it gets the start and the end. Long texts are \
+                 kept whole in a file it can open.",
+                self.using.model
+            );
+            self.host.emit(EventBody::Notice { text });
+        }
     }
 
     pub fn add(&mut self, message: Message) {
@@ -721,6 +741,7 @@ impl Agent {
         let wanted = lock(&self.host.wanted).clone();
         if wanted.model != self.using.model {
             self.host.emit(EventBody::ModelChanged { model: wanted.model.clone() });
+            self.room.other_model();
         }
         if let Some(effort) = wanted.effort.filter(|effort| Some(*effort) != self.using.effort) {
             self.host.emit(EventBody::EffortChanged { effort });
@@ -737,7 +758,12 @@ impl Agent {
         loop {
             // Also between two tries, because changing the model is what a person does when a
             // provider is down.
+            let before = self.using.model.clone();
             self.take_over_settings();
+            if self.using.model != before {
+                // The new one may read less at once than the old one did.
+                self.make_room(cancel).await?;
+            }
             let info = self.info();
             if let Some(error) = shared.outbox.storage_error() {
                 let message =
@@ -753,11 +779,14 @@ impl Agent {
                 reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
             };
             let request = self.request(&info, input);
+            let asked_for = input + request.max_output_tokens.map_or(0, u64::from);
             *lock(&self.host.last_request) = Some(request.clone());
             let call = Call { host: &self.host, info: &info, input, live: true };
             match call.make(request, reservation, cancel).await {
                 Heard::Finished { draft, reason, usage, model } => {
                     self.say_who_answered(model);
+                    self.see_where_the_window_ends(reason, usage);
+                    self.room.read_by = Some(self.using.clone());
                     let answer = draft.finish(reason);
                     self.add_answer(&answer, usage);
                     return Ok(answer);
@@ -766,12 +795,15 @@ impl Agent {
                     self.keep_partial(draft);
                     return Err(Stop::Interrupted);
                 }
-                Heard::Failed { error: ModelError::ContextTooLong { .. }, .. }
-                    if overflows < OVERFLOWS
-                        && self.compaction.auto
-                        && !self.history.is_only_the_person() =>
+                Heard::Failed { error: error @ ModelError::ContextTooLong { .. }, .. }
+                    if overflows < OVERFLOWS && self.compaction.auto =>
                 {
                     overflows += 1;
+                    let is_smaller = self.learn_from_refusal(&info, asked_for, overflows > 1);
+                    if self.history.is_only_the_person() && !is_smaller {
+                        // There is nothing to shorten, and the same would be refused again.
+                        return Err(failed(error, None));
+                    }
                     self.shrink(Why::Refused, cancel).await?;
                 }
                 Heard::Failed { error: ModelError::BadRequest { message }, .. }
@@ -851,19 +883,25 @@ impl Agent {
     }
 
     pub fn request(&self, info: &ModelInfo, input: u64) -> ModelRequest {
+        self.request_to(&self.using, info, input)
+    }
+
+    /// The same conversation for a model of its own.
+    pub fn request_to(&self, using: &Wanted, info: &ModelInfo, input: u64) -> ModelRequest {
         let mut extras = self.of_servers.clone();
         for (part, tokens) in self.history.extras() {
             *extras.entry(part.clone()).or_default() += tokens;
         }
         *lock(&self.host.extras) = extras;
-        let left = info.context_window.saturating_sub(input + MARGIN).clamp(1_000, u32::MAX.into()) as u32;
+        let left = info.context_window.saturating_sub(input + margin(info.context_window));
+        let left = left.clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
-            model: self.using.model.clone(),
+            model: using.model.clone(),
             conversation: self.conversation.clone(),
             system: self.system.clone(),
             messages: self.history.messages(),
             tools: self.specs.clone(),
-            effort: self.using.effort,
+            effort: using.effort,
             temperature: None,
             max_output_tokens: info.max_output_tokens.map(|most| most.min(left)),
             output_schema: None,
@@ -970,7 +1008,10 @@ impl Agent {
             last.content.extend(notes.iter().map(|note| ToolContent::Text { text: from_program(note) }));
         }
         let parts = results.into_iter().map(Part::ToolResult).collect();
-        self.add(Message { role: Role::Tool, parts });
+        let mut message = Message { role: Role::Tool, parts };
+        // Each has a size of its own that fits; all of them together may not.
+        fit_message(&mut message, 0, self.room_for_unread(), &*self.host.shared.parts.log);
+        self.add(message);
     }
 
     fn go_on_after_limit(&mut self, answer: &Answer, tries: &mut Tries) -> Step {

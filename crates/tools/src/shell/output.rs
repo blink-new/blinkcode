@@ -112,6 +112,16 @@ impl Output {
         matches!(self.file.state, FileState::Open(_)).then_some(&*self.file.path)
     }
 
+    /// The file itself, for somebody who writes on in our place. Never by its name: commands may write to its
+    /// folder, and could have put a link there that leads out of their sandbox.
+    pub fn hand_on(&mut self) -> Option<File> {
+        self.flush();
+        match &self.file.state {
+            FileState::Open(file) => file.get_ref().try_clone().ok(),
+            FileState::Waiting | FileState::Failed(_) => None,
+        }
+    }
+
     pub fn flush(&mut self) {
         if let FileState::Open(file) = &mut self.file.state
             && let Err(error) = file.flush()

@@ -114,6 +114,49 @@ impl Reply {
         self
     }
 
+    /// What the server says it has counted, instead of a hundred tokens for whatever it was sent.
+    /// `cached` is the part of `input` it had read before.
+    pub fn with_usage(mut self, input: u64, cached: u64, output: u64) -> Self {
+        // A refusal counts nothing.
+        if self.status != 200 {
+            return self;
+        }
+        self.pieces.retain(|piece| !String::from_utf8_lossy(piece).contains("\"prompt_tokens\""));
+        let mut chunk = usage(input, output);
+        chunk["usage"]["prompt_tokens_details"] = json!({"cached_tokens": cached});
+        let end = self.pieces.len().saturating_sub(1);
+        self.pieces.insert(end, format!("data: {chunk}\n\n").into_bytes());
+        self
+    }
+
+    /// The bytes of the words and calls in this answer, for a server that counts them.
+    pub fn written(&self) -> usize {
+        let chunks = self.pieces.iter().filter_map(|piece| {
+            let text = std::str::from_utf8(piece).ok()?.strip_prefix("data: ")?;
+            serde_json::from_str::<Value>(text).ok()
+        });
+        let of = |value: &Value| value.as_str().map_or(0, str::len);
+        chunks
+            .map(|chunk| {
+                let delta = &chunk["choices"][0]["delta"];
+                let calls = delta["tool_calls"].as_array().into_iter().flatten();
+                let calls: usize = calls.map(|call| of(&call["function"]["arguments"])).sum();
+                of(&delta["content"]) + of(&delta["reasoning_content"]) + calls
+            })
+            .sum()
+    }
+
+    /// Why the answer ended, in place of what this form of answer would say.
+    pub fn with_finish(mut self, reason: &str) -> Self {
+        for piece in &mut self.pieces {
+            let text = String::from_utf8_lossy(piece);
+            if text.contains("\"finish_reason\":\"") {
+                *piece = format!("data: {}\n\n", finish(reason)).into_bytes();
+            }
+        }
+        self
+    }
+
     /// Wait this long before each piece.
     pub fn with_pause(mut self, pause: Duration) -> Self {
         self.pause = pause;
@@ -190,7 +233,10 @@ struct State {
     texts: Vec<(String, Reply)>,
     conversations: Vec<(String, VecDeque<Reply>)>,
     requests: Vec<RecordedRequest>,
+    thinks: Option<Arc<Thinks>>,
 }
+
+type Thinks = dyn Fn(&RecordedRequest) -> Reply + Send + Sync;
 
 /// A model server on a free local port. Replies are given out in order; a request with no
 /// reply left gets a 500 that says so, so a test never hangs.
@@ -215,6 +261,17 @@ impl FakeModel {
             }
         });
         Ok(Self { address, state, server })
+    }
+
+    /// A server that looks at each request and answers it, for conversations too long to write
+    /// down. It keeps no requests, because all of them together can be gigabytes. Routes count
+    /// first.
+    pub async fn start_with(
+        answer: impl Fn(&RecordedRequest) -> Reply + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let server = Self::start([]).await?;
+        lock(&server.state).thinks = Some(Arc::new(answer));
+        Ok(server)
     }
 
     pub fn url(&self) -> &str {
@@ -269,10 +326,16 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 async fn serve(mut stream: TcpStream, state: &Mutex<State>) -> Result<()> {
     let request = read_request(&mut stream).await?;
-    let reply = {
-        let mut state = lock(state);
-        let path = request.path.split('?').next().unwrap_or_default().to_owned();
+    let path = request.path.split('?').next().unwrap_or_default().to_owned();
+    let (routed, thinks) = {
+        let state = lock(state);
         let routed = state.routes.iter().find(|(route, _)| *route == path).map(|(_, reply)| reply.clone());
+        (routed, state.thinks.clone())
+    };
+    let reply = if let Some(thinks) = thinks {
+        routed.unwrap_or_else(|| thinks(&request))
+    } else {
+        let mut state = lock(state);
         let last = request.body["messages"].as_array().and_then(|all| all.last()).map(Value::to_string);
         let to_text = last.and_then(|last| {
             state.texts.iter().find(|(text, _)| last.contains(text.as_str())).map(|(_, reply)| reply.clone())

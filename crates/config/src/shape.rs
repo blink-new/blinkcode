@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use blinkcode_protocol::{PermissionMode, model::Effort};
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 /// What a value must look like.
@@ -18,6 +19,8 @@ pub enum Shape {
     Text,
     List(&'static Shape),
     Map(&'static Shape),
+    /// A map in the order it was written, or a list of names when there is no more to say.
+    Names(&'static Shape),
     Object(&'static [Field]),
     Choice(&'static [Choice]),
 }
@@ -112,6 +115,10 @@ impl<T: Shaped + 'static> Shaped for BTreeMap<String, T> {
     const SHAPE: Shape = Shape::Map(&T::SHAPE);
 }
 
+impl<T: Shaped + 'static> Shaped for IndexMap<String, T> {
+    const SHAPE: Shape = Shape::Names(&T::SHAPE);
+}
+
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
@@ -195,6 +202,9 @@ fn schema_of(shape: &Shape) -> Value {
         Shape::Text => json!({ "type": "string" }),
         Shape::List(item) => json!({ "type": "array", "items": schema_of(item) }),
         Shape::Map(item) => json!({ "type": "object", "additionalProperties": schema_of(item) }),
+        Shape::Names(item) => {
+            json!({ "anyOf": [schema_of(&Shape::Map(item)), schema_of(&Shape::List(&Shape::Text))] })
+        }
         Shape::Choice(choices) => {
             let mut words: Vec<Value> = choices.iter().map(|choice| json!(choice.name)).collect();
             if choices.iter().any(|choice| choice.name == "on") {

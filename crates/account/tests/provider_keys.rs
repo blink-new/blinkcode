@@ -229,11 +229,13 @@ fn the_real_keychain_keeps_a_key() {
         return;
     }
     let account = format!("test-{}", std::process::id());
-    let secret = Secret::new("sk-real-é");
-    SystemKeychain.write(&account, &secret).unwrap();
-    let read = SystemKeychain.read(&account);
-    SystemKeychain.delete(&account).unwrap();
-    assert_eq!(read.unwrap(), Some(secret));
+    // One with letters that mean something to a shell, and one that takes several entries.
+    for secret in ["sk-real-é' \"$HOME\" -w", &"a🙂é".repeat(1_500)] {
+        SystemKeychain.write(&account, &Secret::new(secret)).unwrap();
+        let read = SystemKeychain.read(&account);
+        SystemKeychain.delete(&account).unwrap();
+        assert_eq!(read.unwrap(), Some(Secret::new(secret)));
+    }
     assert_eq!(SystemKeychain.read(&account).unwrap(), None);
 }
 

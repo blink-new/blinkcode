@@ -39,6 +39,29 @@ impl NetworkPolicy {
     }
 }
 
+/// The hosts of one command. A name means that host alone: who gives a key to `github.io` doesn't
+/// mean every page below it. `*.example.com` says that all of them are meant.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+pub(crate) struct OnlyHosts {
+    hosts: Vec<String>,
+    domains: NetworkPolicy,
+}
+
+#[cfg(unix)]
+impl OnlyHosts {
+    pub fn new(named: &[String]) -> Self {
+        let is_wide = |name: &&String| name.trim() == "*" || name.trim().starts_with("*.");
+        let (domains, hosts): (Vec<_>, Vec<_>) = named.iter().partition(is_wide);
+        let hosts = hosts.into_iter().map(|host| plain(host)).filter(|host| !host.is_empty()).collect();
+        Self { hosts, domains: NetworkPolicy::new(domains) }
+    }
+
+    pub fn allows(&self, host: &str) -> bool {
+        self.hosts.contains(&plain(host)) || self.domains.allows_domain(host)
+    }
+}
+
 fn domains(domains: impl IntoIterator<Item = impl Into<String>>) -> Vec<String> {
     domains.into_iter().map(|domain| plain(&domain.into())).filter(|domain| !domain.is_empty()).collect()
 }
@@ -63,6 +86,26 @@ fn is_address(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_of_one_command_is_that_host_alone() {
+        let only =
+            |named: &[&str]| OnlyHosts::new(&named.iter().map(|&name| name.into()).collect::<Vec<_>>());
+        let hosts = only(&["API.example.com.", "*.example.org", " github.io ", "1.1.1.1", ""]);
+        for allowed in
+            ["api.example.com", "Api.Example.Com.", "example.org", "a.b.example.org", "github.io", "1.1.1.1"]
+        {
+            assert!(hosts.allows(allowed), "{allowed}");
+        }
+        for refused in
+            ["example.com", "x.api.example.com", "evil.github.io", "example.org.evil.test", "8.8.8.8", ""]
+        {
+            assert!(!hosts.allows(refused), "{refused}");
+        }
+        assert!(only(&["*"]).allows("a.test") && !only(&["*"]).allows("1.1.1.1"));
+        assert!(!only(&[]).allows("a.test"));
+    }
 
     #[test]
     fn a_domain_covers_what_is_below_it_and_nothing_that_only_looks_like_it() {

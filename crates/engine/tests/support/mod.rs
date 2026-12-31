@@ -444,6 +444,7 @@ impl Permissions for Rules {
                         readable: Vec::new(),
                         unix_sockets: Vec::new(),
                         network: false,
+                        only_hosts: None,
                     },
                     None => Confinement::None,
                 },
@@ -460,12 +461,22 @@ impl Permissions for Rules {
     }
 }
 
-pub struct Catalog(pub ModelInfo, pub std::collections::BTreeMap<String, Price>);
+pub struct Catalog(
+    pub ModelInfo,
+    pub std::collections::BTreeMap<String, Price>,
+    /// Windows that are smaller than that of `main`, given or learned.
+    Mutex<std::collections::BTreeMap<String, u64>>,
+);
 
 impl ModelCatalog for Catalog {
     fn info(&self, model: &str) -> ModelInfo {
         let price = self.1.get(model).copied().or(self.0.price);
-        ModelInfo { price, ..self.0.clone() }
+        let window = self.2.lock().unwrap().get(model).copied().unwrap_or(u64::MAX);
+        ModelInfo { price, context_window: self.0.context_window.min(window), ..self.0.clone() }
+    }
+
+    fn learn_window(&self, model: &str, window: u64) {
+        self.2.lock().unwrap().insert(model.into(), window);
     }
 
     fn find(&self, name: &str) -> Result<String, String> {
@@ -638,6 +649,8 @@ pub struct Stage {
     pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
+    /// The same for windows that are smaller.
+    pub windows: std::collections::BTreeMap<String, u64>,
     pub swarm: Option<SwarmSetup>,
 }
 
@@ -686,6 +699,7 @@ impl Stage {
             more_tools: Vec::new(),
             later_tools: Vec::new(),
             prices: Default::default(),
+            windows: std::collections::BTreeMap::new(),
             swarm: None,
         }
     }
@@ -708,7 +722,11 @@ impl Stage {
     pub fn start(&self) -> Session {
         let parts = Parts {
             model: self.model.clone(),
-            catalog: Arc::new(Catalog(self.info.clone(), self.prices.clone())),
+            catalog: Arc::new(Catalog(
+                self.info.clone(),
+                self.prices.clone(),
+                Mutex::new(self.windows.clone()),
+            )),
             tools: self
                 .tools
                 .iter()

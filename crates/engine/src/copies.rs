@@ -139,6 +139,7 @@ impl InCopy {
                 readable: Vec::new(),
                 unix_sockets: Vec::new(),
                 network: false,
+                only_hosts: None,
             },
         }
     }
@@ -209,6 +210,7 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
             readable,
             unix_sockets: _,
             network,
+            only_hosts,
         } => {
             // Every path begins with an empty one.
             let has_ours = !ours.as_os_str().is_empty();
@@ -231,6 +233,8 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
                 readable,
                 unix_sockets: Vec::new(),
                 network,
+                // It takes hosts away for this one command, here as in the project.
+                only_hosts,
             }
         }
     }
@@ -250,7 +254,15 @@ mod tests {
 
     fn walls(writable: Vec<PathBuf>, read_only: Vec<PathBuf>, unreadable: Vec<PathBuf>) -> Confinement {
         let (readable, unix_sockets) = (vec!["/keys/open".into()], vec![]);
-        Confinement::Sandbox { writable, read_only, unreadable, readable, unix_sockets, network: false }
+        Confinement::Sandbox {
+            writable,
+            read_only,
+            unreadable,
+            readable,
+            unix_sockets,
+            network: false,
+            only_hosts: None,
+        }
     }
 
     #[test]
@@ -305,6 +317,20 @@ mod tests {
         let held = held_to_copy(open, &copy, Path::new("/project"), Path::new(""));
         let read_only = ["/project/ci", "/etc/x", "/copy/ci"].map(PathBuf::from).to_vec();
         assert_eq!(held, walls(vec!["/copy".into()], read_only, vec![]));
+    }
+
+    /// A command with a key reaches only the hosts the key is for, also when a worker runs it.
+    #[test]
+    fn a_command_in_a_copy_reaches_no_more_hosts_than_it_may() {
+        let copy = Copy { root: "/copy".into(), cwd: "/copy".into(), claims: vec![] };
+        for only in [None, Some(vec![]), Some(vec!["api.example.com".to_owned()])] {
+            let mut open = walls(vec!["/project".into()], vec![], vec![]);
+            let Confinement::Sandbox { network, only_hosts, .. } = &mut open else { panic!() };
+            (*network, *only_hosts) = (true, only.clone());
+            let held = held_to_copy(open, &copy, Path::new("/project"), Path::new(""));
+            let Confinement::Sandbox { network: true, only_hosts, .. } = held else { panic!() };
+            assert_eq!(only_hosts, only);
+        }
     }
 
     /// Rules as the program has them: they know the project by its folder, and nothing of copies.

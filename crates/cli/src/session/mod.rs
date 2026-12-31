@@ -17,6 +17,7 @@ mod notes;
 pub mod offered;
 mod outputs;
 mod own_models;
+mod own_providers;
 mod parts;
 mod prompt;
 mod provider;
@@ -47,7 +48,8 @@ pub use facts::{brings_filters, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 pub use live::Live;
-use provider::{connect, other_provider};
+use own_providers::other_provider;
+use provider::connect;
 pub use swarm::homes as swarm_homes;
 pub use walls::Held;
 
