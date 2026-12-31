@@ -12,6 +12,7 @@ mod tool;
 
 pub use command::{
     CommandError, CommandOutput, CommandRequest, CommandRunner, Confinement, LetGo, RunningCommand, Stream,
+    Unreached,
 };
 pub use files::{FileChange, FileJournal};
 pub use model::{ModelClient, ModelError, ModelStream};

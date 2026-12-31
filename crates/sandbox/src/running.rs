@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandError, CommandOutput, LetGo, RunningCommand, Stream};
+use blinkcode_api::{CommandError, CommandOutput, LetGo, RunningCommand, Stream, Unreached};
 use blinkcode_protocol::Secret;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, unix::AsyncFd},
@@ -323,6 +323,10 @@ impl RunningCommand for Running {
 
     fn refused_hosts(&self) -> Vec<String> {
         self.pass.as_ref().map(Pass::refused).unwrap_or_default()
+    }
+
+    fn unreached_hosts(&self) -> Vec<(String, Unreached)> {
+        self.pass.as_ref().map(Pass::unreached).unwrap_or_default()
     }
 
     fn own_secrets(&self) -> Vec<Secret> {
