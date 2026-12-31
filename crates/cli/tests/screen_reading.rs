@@ -147,9 +147,12 @@ async fn a_tiny_window_and_a_hundred_sizes() {
     terminal.wait_for_marked("go").unwrap();
     terminal.press(Key::Enter).unwrap();
     // What must be read before a yes: the file, both sides of the change, and each choice.
-    for part in ["a.txt", "one", "two", "Yes", "No"] {
+    for part in ["a.txt", "two", "Yes", "No"] {
         terminal.wait_for(part).unwrap();
     }
+    // A folder with a long name takes the room of a row, and then it says so.
+    let screen = terminal.screen();
+    assert!(screen.contains("−  one") || screen.contains("hidden"), "{screen}");
     // The window is too low for the row that names the keys, and a key that comes too soon does nothing.
     let answers = (0..20).any(|_| {
         terminal.press(Key::Enter).unwrap();

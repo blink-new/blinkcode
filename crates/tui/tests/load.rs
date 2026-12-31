@@ -222,11 +222,14 @@ fn a_frame_allocates_and_writes_little() {
     let before = ALLOCATIONS.load(Ordering::Relaxed);
     stage.frame();
     let same = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    // Now it says that nothing was heard for a while, and from then on only a number changes.
     stage.app.set_time(60_000);
+    stage.frame();
+    stage.app.set_time(61_000);
     stage.frame();
     println!("allocations for a frame: {same}; bytes when a clock moves: {}", stage.bytes.len());
     assert!(same < 60, "{same} allocations");
-    assert!(stage.bytes.len() < 260, "{} bytes", stage.bytes.len());
+    assert!(stage.bytes.len() < 200, "{} bytes", stage.bytes.len());
 }
 
 /// The real program in a real terminal.

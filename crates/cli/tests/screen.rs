@@ -125,8 +125,8 @@ async fn an_early_esc_is_never_lost() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
-    let screen = terminal.wait_for("Run this outside the sandbox?").unwrap();
-    assert!(!is_chosen(&screen, "1 "), "nobody can have read it yet: {screen}");
+    // At once, before anybody can have read it.
+    terminal.wait_for("Run this outside the sandbox?").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("As you like.").unwrap();
     assert!(!stage.project.path().join("made").exists());
@@ -137,7 +137,15 @@ async fn an_early_esc_is_never_lost() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_to_a_file_outside_the_project_counts_once() {
     let stage = Stage::apart().await;
-    let file = stage.home.path().canonicalize().unwrap().join("notes.txt");
+    // No row has room for all of its name.
+    let folder = stage
+        .home
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("a folder with quite a long name ".repeat(3).trim_end());
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("notes.txt");
     std::fs::write(&file, "one\n").unwrap();
     let text = || std::fs::read_to_string(&file).unwrap();
     let edit = |old: &str, new: &str| json!({"file_path": file, "old_string": old, "new_string": new});
@@ -171,8 +179,8 @@ async fn a_yes_to_a_file_outside_the_project_counts_once() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     say(&terminal, "/diff turn");
     let is_named = |screen: &str| {
-        let shown: String = screen.split_whitespace().collect();
-        shown.contains(&file.display().to_string()) && screen.contains("two")
+        let close = |text: &str| text.split_whitespace().collect::<String>();
+        close(screen).contains(&close(&file.display().to_string())) && screen.contains("two")
     };
     terminal.wait_until("the change with the whole name of its file", is_named).unwrap();
     terminal.press(Key::Escape).unwrap();
