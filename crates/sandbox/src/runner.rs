@@ -172,6 +172,7 @@ mod unix {
     use crate::{
         environment::{environment, shell, without_retries},
         folders::{self, Temporary},
+        guard::{Ticket, Unready},
         plan::{self, real},
         private,
         proxy::{Pass, Policy},
@@ -434,9 +435,10 @@ mod unix {
                 };
                 let (launch, setup) = system::launch(&mut confined).await?;
                 let pass = confined.pass.take();
-                match enter(launch, setup, theirs).await {
+                let ticket = Ticket::new();
+                match enter(launch, setup, theirs, ticket.as_ref()).await {
                     Ok((child, walls)) => {
-                        return Ok(Running::new(child, ends, Some((walls, temporary)), pass));
+                        return Ok(Running::new(child, ends, Some((walls, temporary)), pass, ticket));
                     }
                     Err(error) => why = error,
                 }
@@ -463,15 +465,17 @@ mod unix {
     fn plain(request: &CommandRequest) -> std::io::Result<Running> {
         let (ends, theirs) = Ends::new(request.terminal)?;
         let mut command = shell_command(&request.command).into_iter();
+        let ticket = Ticket::new();
         let launch = Launch {
             program: command.next().unwrap_or_default().into(),
             args: command.collect(),
             environment: environment(&request.env, &request.cwd, None),
             folder: request.cwd.clone(),
             terminal: request.terminal.map(|_| 0),
+            noted: ticket.as_ref().map(Ticket::in_child),
             ..Launch::default()
         };
-        Ok(Running::new(launch.start(theirs)?, ends, None, None))
+        Ok(Running::new(launch.start(theirs)?, ends, None, None, ticket))
     }
 
     /// Builds the walls and waits until the command starts behind them. What goes wrong before
@@ -480,24 +484,29 @@ mod unix {
         mut launch: Launch,
         mut setup: system::Setup,
         theirs: [OwnedFd; 3],
+        ticket: Option<&Ticket>,
     ) -> Result<(tokio::process::Child, system::Walls), String> {
         let system = |error: std::io::Error| error.to_string();
         let (ready, ready_theirs) = spawn::pipe().map_err(system)?;
         let (said, said_theirs) = spawn::pipe().map_err(system)?;
         let numbers = STATUS..;
         launch.keep.extend(std::iter::once(ready_theirs).chain(theirs).zip(numbers));
+        launch.noted = ticket.map(Ticket::in_child);
         let nothing = File::options().read(true).write(true).open("/dev/null").map_err(system)?;
         let stdio = [nothing.try_clone().map_err(system)?.into(), nothing.into(), said_theirs];
         let mut ready = pipe::Receiver::from_owned_fd(ready).map_err(system)?;
         let mut said = pipe::Receiver::from_owned_fd(said).map_err(system)?;
 
         let child = launch.start(stdio).map_err(system)?;
-        let first = child.id().and_then(|id| i32::try_from(id).ok());
+        let unready = Unready::new(&child);
         let slow = |_| Err(std::io::Error::other("it was not ready in time"));
-        let entered = timeout(LONGEST_SETUP, setup.enter(first)).await.unwrap_or_else(slow);
+        let entered = timeout(LONGEST_SETUP, setup.enter(unready.group(), ticket)).await.unwrap_or_else(slow);
         let failure = match entered {
             Ok(Some(walls)) => match timeout(LONGEST_SETUP, ready.read_u8()).await {
-                Ok(Ok(_)) => return Ok((child, walls)),
+                Ok(Ok(_)) => {
+                    unready.done();
+                    return Ok((child, walls));
+                }
                 _ => {
                     walls.kill();
                     None
@@ -506,10 +515,7 @@ mod unix {
             Ok(None) => None,
             Err(error) => Some(error.to_string()),
         };
-        if let Some(first) = first {
-            // SAFETY: a signal to a group we made, whose leader is not cleared away yet.
-            unsafe { libc::kill(-first, libc::SIGKILL) };
-        }
+        drop(unready);
         // Not earlier: this lets go of a command that waits behind walls we don't watch.
         drop(setup);
         let mut words = Vec::new();

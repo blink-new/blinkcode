@@ -29,6 +29,7 @@ use space::Space;
 use tokio::{io::AsyncReadExt, net::unix::pipe};
 
 use crate::{
+    guard::Ticket,
     plan::{Filler, Lookup, Plan, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS},
@@ -204,14 +205,18 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
 
 impl Setup {
     /// Takes hold of the sandbox before anything runs in it. `None` when bubblewrap gave up.
-    pub async fn enter(&mut self, _: Option<i32>) -> io::Result<Option<Walls>> {
+    pub async fn enter(&mut self, _: Option<i32>, ticket: Option<&Ticket>) -> io::Result<Option<Walls>> {
         let Some(pid) = read_pid(&mut self.status).await? else { return Ok(None) };
         let space = match Space::open(pid) {
             // It gave up in between, and its own words say why.
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
             space => space?,
         };
-        // Before it goes on.
+        // The first process in there, before it goes on. When we end sooner than that, it finds nobody to
+        // tell that it starts, and ends as well.
+        if let Some(ticket) = ticket {
+            ticket.note(pid);
+        }
         let (net, ports) = (self.net.enter(pid), self.ports.iter().map(|port| port.admit(pid)).collect());
         drop(self.hold.take());
         Ok(Some(Walls { space, placeholders: self.placeholders.take(), _net: net, _ports: ports }))

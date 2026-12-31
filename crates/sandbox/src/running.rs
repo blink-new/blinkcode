@@ -28,7 +28,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::{folders::Temporary, proxy::Pass, spawn, system};
+use crate::{folders::Temporary, guard::Ticket, proxy::Pass, spawn, system};
 
 const CHUNK: usize = 64 * 1024;
 const CHUNKS_WAITING: usize = 16;
@@ -179,6 +179,8 @@ pub struct Running {
     temporary: Option<Arc<Temporary>>,
     /// Its way through the proxy.
     pass: Option<Pass>,
+    /// It ends with us as long as this is there.
+    ticket: Option<Ticket>,
 }
 
 impl Running {
@@ -187,11 +189,12 @@ impl Running {
         ends: Ends,
         walls: Option<(system::Walls, Arc<Temporary>)>,
         pass: Option<Pass>,
+        ticket: Option<Ticket>,
     ) -> Self {
         let first = shell.id().and_then(|id| i32::try_from(id).ok()).unwrap_or_default();
         let (walls, temporary) = walls.unzip();
         let group = walls.as_ref().and_then(system::Walls::group).unwrap_or(first);
-        Self { shell, ends, group, gone: first == 0, walls, temporary, pass }
+        Self { shell, ends, group, gone: first == 0, walls, temporary, pass, ticket }
     }
 
     /// The process groups that are ours.
@@ -232,7 +235,8 @@ impl Running {
     }
 
     /// From now on dropping it ends nothing.
-    fn stay(&self) {
+    fn stay(&mut self) {
+        self.ticket = None;
         self.pass.iter().for_each(Pass::end);
         self.ends.detached.store(true, Ordering::Release);
         if let Some(temporary) = &self.temporary {
@@ -313,11 +317,12 @@ impl RunningCommand for Running {
         self.gone = !alive;
         if self.gone {
             self.pass.iter().for_each(Pass::end);
+            self.ticket = None;
         }
         alive
     }
 
-    fn detach(self: Box<Self>) {
+    fn detach(mut self: Box<Self>) {
         self.stay();
     }
 

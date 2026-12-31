@@ -221,9 +221,10 @@ async fn a_killed_run_leaves_nothing_for_long() {
             alone: false,
             local_ports: vec![],
         };
-        // It goes on until the test has seen what is left. All sessions clean up for each other, and
-        // one that runs beside this test would do it as soon as the sandbox has ended.
-        let command = "echo up; until [ -e seen ]; do sleep 0.02; done".into();
+        // It goes on until the test has seen what is left, or for a second when nobody listens to the
+        // signal. All sessions clean up for each other, and one that runs beside this test would do it
+        // as soon as the sandbox has ended.
+        let command = "trap '' TERM; echo up; until [ -e seen ]; do sleep 0.02; done".into();
         let request = CommandRequest { command, cwd, env: vec![], confinement, terminal: None };
         let mut command = runner().start(request).await.unwrap();
         support::until(&mut command, "up").await;
