@@ -9,9 +9,9 @@ const isWindows = process.platform === 'win32'
 const folder = path.resolve(process.argv[2])
 const system = `${process.platform}-${process.arch}`
 const packed = fs.readdirSync(folder).find((file) => file.startsWith(`blinkdotnew-blinkcode-${system}-`))
-const main = fs.readdirSync(folder).find((file) => /^blinkdotnew-blinkcode-\d/.test(file))
+const main = fs.readdirSync(folder).find((file) => /^blinkcode-\d/.test(file))
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'blinkcode-measure-'))
-const place = (name) => path.join(home, 'node_modules/@blinkdotnew', name)
+const place = (name) => path.join(home, 'node_modules', name === 'blinkcode' ? name : `@blinkdotnew/${name}`)
 for (const [file, to] of [[packed, `blinkcode-${system}`], [main, 'blinkcode']]) {
   fs.mkdirSync(place(to), { recursive: true })
   // By its input: the tar of Git for Windows takes `D:` for the name of a computer.
