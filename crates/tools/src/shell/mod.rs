@@ -243,7 +243,7 @@ impl Bash {
         let Some(place) = shells.beside.enter(has_secret, beside::can_look(is_confined)) else {
             return Err(self.not_beside(has_secret));
         };
-        let secrets = context.session.take_secrets(&context.call_id);
+        let secrets = context.secrets.take(&args.secrets);
         if let Some(name) = args.secrets.iter().find(|name| !secrets.iter().any(|(given, _)| given == *name))
         {
             return Err(ToolError::Failed(format!("The secret {name} isn't there, so nothing was run.")));

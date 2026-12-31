@@ -135,6 +135,12 @@ pub enum EventBody {
         /// What that command can reach.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reach: Option<Reach>,
+        /// Why the rules ask about that command. The yes on the card answers this too, once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// The command can destroy something. A yes should take more than one careless key.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        destructive: bool,
         /// The choices there are.
         keep: Vec<Keep>,
     },

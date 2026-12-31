@@ -274,6 +274,8 @@ pub struct PermissionCheck<'a> {
     pub access: &'a Access,
     pub mode: PermissionMode,
     pub cwd: &'a Path,
+    /// The secrets of the person that this command gets, by the names of their variables.
+    pub secrets: &'a [String],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -308,30 +310,46 @@ impl Verdict {
     /// may have changed, because that opens nothing.
     pub(crate) fn asks_the_same(&self, other: &Self) -> bool {
         let question = |verdict: &Self| match verdict {
-            Self::Ask { reason, destructive, answered_by, facts, .. } => {
-                Some((reason.clone(), *destructive, *answered_by, facts.clone(), verdict.opens()))
+            Self::Ask { reason, destructive, answered_by, facts, confinement, .. } => {
+                Some((reason.clone(), *destructive, *answered_by, facts.clone(), what_opens(confinement)))
             }
             _ => None,
         };
         matches!(self, Self::Ask { .. }) && question(self) == question(other)
     }
+}
 
-    /// Whether a command that runs after a yes to this one gets no more than it was shown with. For a
-    /// secret, also when a new mode or rule would let the command through by itself.
-    pub(crate) fn opens_as_much_as(&self, now: &Self) -> bool {
-        let (shown, now) = (self.opens(), now.opens());
-        now.is_some() && (shown == now || shown == Some(Confinement::None))
+/// What a command gets, without the places that are hidden or kept from being written to: more or
+/// fewer of those open nothing.
+pub(crate) fn what_opens(confinement: &Confinement) -> Confinement {
+    let mut opens = confinement.clone();
+    if let Confinement::Sandbox { unreadable, read_only, .. } = &mut opens {
+        (*unreadable, *read_only) = (Vec::new(), Vec::new());
     }
+    opens
+}
 
-    /// What the command gets, without the places that are hidden or kept from being written to: more or
-    /// fewer of those open nothing. `None` for a refusal.
-    fn opens(&self) -> Option<Confinement> {
-        let (Self::Allow { confinement, .. } | Self::Ask { confinement, .. }) = self else { return None };
-        let mut opens = confinement.clone();
-        if let Confinement::Sandbox { unreadable, read_only, .. } = &mut opens {
-            (*unreadable, *read_only) = (Vec::new(), Vec::new());
+/// Whether a command gets nothing now that it didn't have when somebody said yes to it.
+pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
+    match (shown, now) {
+        (Confinement::None, _) => true,
+        (Confinement::Sandbox { .. }, Confinement::None) => false,
+        (
+            Confinement::Sandbox { writable, readable, unix_sockets, network, .. },
+            Confinement::Sandbox {
+                writable: now_writable,
+                readable: now_readable,
+                unix_sockets: now_sockets,
+                network: now_network,
+                ..
+            },
+        ) => {
+            let all_in = |now: &[PathBuf], shown: &[PathBuf]| now.iter().all(|place| shown.contains(place));
+            all_in(now_writable, writable)
+                && all_in(now_readable, readable)
+                && all_in(now_sockets, unix_sockets)
+                && (*network || !now_network)
         }
-        Some(opens)
     }
 }
 

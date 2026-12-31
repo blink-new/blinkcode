@@ -301,6 +301,7 @@ dependencies = [
  "image",
  "jiff",
  "jsonschema",
+ "libc",
  "rcgen",
  "rustix",
  "serde",
@@ -314,6 +315,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+ "zeroize",
  "zstd",
 ]
 

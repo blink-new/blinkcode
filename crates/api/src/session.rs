@@ -1,4 +1,4 @@
-use blinkcode_protocol::{Access, Masker, PermissionMode, Question, Secret, Todo, ToolSpec};
+use blinkcode_protocol::{Access, Masker, PermissionMode, Question, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
 
@@ -40,12 +40,6 @@ pub trait SessionHost: Send + Sync {
     /// and never what it is.
     async fn request_secret(&self, _wish: SecretWish) -> Result<ToolOutput, ToolError> {
         Err(ToolError::Failed("This session can't take a secret.".into()))
-    }
-
-    /// The secrets the person allowed this call, by the names of their variables. A second time
-    /// there are none.
-    fn take_secrets(&self, _call_id: &str) -> Vec<(String, Secret)> {
-        Vec::new()
     }
 
     /// Hides the secrets of this session, also those that are still to come.

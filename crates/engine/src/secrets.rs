@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use blinkcode_api::{Confinement, SecretWant, SecretWish, ToolError, ToolOutput};
+use blinkcode_api::{CallSecrets, Confinement, SecretWant, SecretWish, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, EventBody, Keep, Masker, Message, Part, PermissionMode, Reach, RuleScope, Secret, SecretUse,
     ToolContent,
@@ -19,9 +19,10 @@ use blinkcode_protocol::{
 use tokio::sync::oneshot;
 
 use crate::{
-    Verdict,
+    PermissionCheck, Verdict,
     host::{AgentHost, OpenRequest},
     lock,
+    ports::{opens_no_more, what_opens},
 };
 
 /// The longest value anybody has a reason to paste, such as the key file of a service account.
@@ -63,10 +64,13 @@ impl GivenSecret {
 pub struct SecretOptions {
     /// The front end has a hidden field for them, and a person in front of it.
     pub can_ask: bool,
-    /// Those the person named at the start. Naming them was the yes for this run.
+    /// Those the person named at the start. Without anybody there, naming them was the yes.
     pub given: Vec<(String, Secret)>,
     /// Where those of the project are kept. Without one, none can be.
     pub safe: Option<Arc<dyn Safe>>,
+    /// A folder of this session alone. That a command may write there says nothing to a person, and
+    /// the next session has another one.
+    pub own_folder: Option<PathBuf>,
 }
 
 /// Keeps secrets of one project from one session to the next.
@@ -96,24 +100,22 @@ pub struct KeptSecret {
     pub allowed: Vec<Allowed>,
 }
 
-/// One command the person said yes to: these words, in this folder, with no more reach.
+/// One command the person said yes to: these words, in this folder, behind these walls.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Allowed {
     pub command: String,
     pub cwd: PathBuf,
-    pub reach: Reach,
+    /// What it got, without the places that are hidden or kept from being written to.
+    pub walls: Confinement,
 }
 
 impl Allowed {
     fn covers(&self, wanted: &Self) -> bool {
-        let reaches = match (&self.reach, &wanted.reach) {
-            (Reach::Anywhere, _) | (_, Reach::Nowhere) => true,
-            (Reach::Hosts { list }, Reach::Hosts { list: wanted }) => {
-                wanted.iter().all(|host| list.contains(host))
-            }
-            _ => false,
-        };
-        reaches && self.command == wanted.command && self.cwd == wanted.cwd
+        self.is_for(wanted) && opens_no_more(&self.walls, &wanted.walls)
+    }
+
+    fn is_for(&self, wanted: &Self) -> bool {
+        self.command == wanted.command && self.cwd == wanted.cwd
     }
 }
 
@@ -121,18 +123,28 @@ impl Allowed {
 struct Held {
     value: Secret,
     keep: Keep,
-    /// For the next command that fits, once.
-    once: Option<Allowed>,
     /// As long as it is kept.
     allowed: Vec<Allowed>,
+    /// The card named a command and what the rules said about it. Its yes counts for both, once.
+    card: Option<(Allowed, Verdict)>,
 }
 
-/// What the person has to be asked before a command gets secrets.
+/// What was taken out of the store for one call. It goes back when no command ran.
+pub(crate) struct Handed(Vec<(String, Held)>);
+
+impl Handed {
+    pub fn for_call(&self) -> CallSecrets {
+        CallSecrets::new(self.0.iter().map(|(name, held)| (name.clone(), held.value.clone())).collect())
+    }
+}
+
+/// What the person has to be asked before a command gets secrets. It says nothing about whether the
+/// command may run at all.
 pub(crate) enum Question {
-    /// They said yes to exactly this already.
-    Settled,
-    /// They named the secrets when they started the run. The command is one like any other.
-    None,
+    /// Nobody is there, and they named the secrets when they started the run.
+    Named,
+    /// They said yes to exactly this already. A card that was just answered also showed this verdict.
+    Settled(Option<Verdict>),
     Ask(SecretUse),
 }
 
@@ -141,8 +153,6 @@ pub(crate) struct Secrets {
     options: SecretOptions,
     masker: Masker,
     held: Mutex<BTreeMap<String, Held>>,
-    /// Allowed, and not yet taken by the tool. By the number of the call.
-    handed: Mutex<BTreeMap<String, Vec<(String, Held)>>>,
     /// The person said no to these, and has said nothing since.
     declined: Mutex<BTreeSet<String>>,
     /// Without it the run can't go on, and nobody is there to give it.
@@ -153,18 +163,11 @@ impl Secrets {
     pub fn new(options: SecretOptions, masker: Masker) -> Self {
         let held = options.given.iter().map(|(name, value)| {
             masker.learn(value);
-            let held = Held { value: value.clone(), keep: Keep::Session, once: None, allowed: Vec::new() };
+            let held = Held { value: value.clone(), keep: Keep::Session, allowed: Vec::new(), card: None };
             (name.clone(), held)
         });
         let held = Mutex::new(held.collect());
-        Self {
-            masker,
-            held,
-            options,
-            handed: Mutex::default(),
-            declined: Mutex::default(),
-            missing: Mutex::default(),
-        }
+        Self { masker, held, options, declined: Mutex::default(), missing: Mutex::default() }
     }
 
     /// The person said something, so what they declined may be asked again.
@@ -211,7 +214,12 @@ impl Secrets {
         let info = |(name, held): (&String, &Held)| SecretInfo {
             name: name.clone(),
             keep: held.keep,
-            allowed: held.once.iter().chain(&held.allowed).cloned().collect(),
+            allowed: held
+                .allowed
+                .iter()
+                .chain(held.card.iter().map(|(allowed, _)| allowed))
+                .cloned()
+                .collect(),
         };
         Ok(lock(&self.held).iter().map(info).collect())
     }
@@ -249,21 +257,23 @@ impl Secrets {
                 absent.join(", ")
             ));
         }
-        if !self.options.can_ask {
-            return Ok(Question::None);
+        if !attended {
+            return Ok(Question::Named);
         }
-        let reach = reach_of(confinement);
         let held = lock(&self.held);
         let theirs = |name: &String| held.get(name);
-        let is_settled = allowed_of(access, reach.clone()).is_some_and(|wanted| {
-            want.names.iter().all(|name| {
+        if let Some(wanted) = self.allowed_of(access, confinement).filter(|_| !want.has_them) {
+            let is_settled = want.names.iter().all(|name| {
                 theirs(name).is_some_and(|held| {
-                    held.once.iter().chain(&held.allowed).any(|allowed| allowed.covers(&wanted))
+                    let card = held.card.iter().map(|(allowed, _)| allowed);
+                    held.allowed.iter().chain(card).any(|allowed| allowed.covers(&wanted))
                 })
-            })
-        });
-        if is_settled && !want.has_them {
-            return Ok(Question::Settled);
+            });
+            if is_settled {
+                let cards = want.names.iter().filter_map(theirs).filter_map(|held| held.card.as_ref());
+                let mut cards = cards.filter(|(allowed, _)| allowed.is_for(&wanted));
+                return Ok(Question::Settled(cards.next().map(|(_, verdict)| verdict.clone())));
+            }
         }
         // Typing is no command of its own, so there is nothing to say yes to for longer.
         let least =
@@ -277,7 +287,7 @@ impl Secrets {
             Some(Keep::Session) => vec![Keep::Command, Keep::Session],
             Some(Keep::Project) => vec![Keep::Command, Keep::Session, Keep::Project],
         };
-        Ok(Question::Ask(SecretUse { names: want.names.clone(), reach, keep }))
+        Ok(Question::Ask(SecretUse { names: want.names.clone(), reach: reach_of(confinement), keep }))
     }
 
     /// The person said yes for longer than this once. Gives what went wrong with keeping it.
@@ -288,7 +298,7 @@ impl Secrets {
         confinement: &Confinement,
         scope: RuleScope,
     ) -> Option<String> {
-        let allowed = allowed_of(access, reach_of(confinement))?;
+        let allowed = self.allowed_of(access, confinement)?;
         let mut to_keep = Vec::new();
         {
             let mut held = lock(&self.held);
@@ -319,33 +329,30 @@ impl Secrets {
         safe.keep(name, &KeptSecret { value, allowed: all }).await
     }
 
-    /// Puts the values where the tool of this call finds them, after the yes.
-    pub fn hand_over(&self, call_id: &str, want: &SecretWant) {
-        if want.has_them {
-            return;
-        }
-        let mut held = lock(&self.held);
+    /// Takes out what one call gets, after the yes. What counted once is used up with it.
+    pub fn hand_over(&self, want: &SecretWant) -> Handed {
+        let mut all = lock(&self.held);
         let mut handed = Vec::new();
         for name in &want.names {
-            let one = match held.get(name) {
-                Some(one) if one.keep == Keep::Command => held.remove(name),
-                other => other.cloned(),
-            };
-            handed.extend(one.map(|one| (name.clone(), one)));
+            let Some(held) = all.get_mut(name) else { continue };
+            handed.push((name.clone(), held.clone()));
+            held.card = None;
+            if held.keep == Keep::Command {
+                all.remove(name);
+            }
         }
-        lock(&self.handed).insert(call_id.to_owned(), handed);
+        Handed(handed)
     }
 
-    pub fn take(&self, call_id: &str) -> Vec<(String, Secret)> {
-        let handed = lock(&self.handed).remove(call_id).unwrap_or_default();
-        handed.into_iter().map(|(name, one)| (name, one.value)).collect()
-    }
-
-    /// The call is over. When its tool took nothing, no command ran, and the person doesn't have to
-    /// type it again.
-    pub fn give_back(&self, call_id: &str) {
-        for (name, one) in lock(&self.handed).remove(call_id).unwrap_or_default() {
-            lock(&self.held).entry(name).or_insert(one);
+    /// No command ran, so nothing is used up, and the person doesn't have to type it again.
+    pub fn put_back(&self, Handed(handed): Handed) {
+        let mut all = lock(&self.held);
+        for (name, before) in handed {
+            match all.get_mut(&name) {
+                Some(now) if now.value == before.value && now.card.is_none() => now.card = before.card,
+                Some(_) => {}
+                None => drop(all.insert(name, before)),
+            }
         }
     }
 
@@ -383,19 +390,27 @@ impl Secrets {
                  what is left for them to do."
             ));
         }
-        let mut wanted = None;
+        let mut card = None;
         if let Some(access) = &wish.command {
             // What really holds this command, and not what the model says about it.
             let command = if let Access::Execute { command, .. } = access { command.as_str() } else { "" };
             let input = serde_json::json!({ "command": command });
-            let confinement = match host.verdict(&host.check("Bash", &input, access)) {
+            let names = std::slice::from_ref(name);
+            let check = PermissionCheck { secrets: names, ..host.check("Bash", &input, access) };
+            let verdict = host.verdict(&check);
+            let confinement = match &verdict {
                 Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. } => confinement,
                 Verdict::Deny { reason } => {
                     return failed(format!("This command may not run, so nobody was asked. {reason}"));
                 }
             };
-            wanted = allowed_of(access, reach_of(&confinement));
+            let reach = reach_of(confinement);
+            card = self.allowed_of(access, confinement).map(|allowed| (allowed, verdict, reach));
         }
+        let (reason, destructive) = match &card {
+            Some((_, Verdict::Ask { reason, destructive, .. }, _)) => (Some(reason.clone()), *destructive),
+            _ => (None, false),
+        };
         let mut keep = vec![Keep::Command, Keep::Session];
         if let Some(safe) = &self.options.safe
             && safe.is_there().await
@@ -412,8 +427,10 @@ impl Secrets {
             label: wish.label,
             why: wish.why,
             page: wish.page,
-            command: wanted.as_ref().map(|wanted| wanted.command.clone()),
-            reach: wanted.as_ref().map(|wanted| wanted.reach.clone()),
+            command: card.as_ref().map(|(allowed, ..)| allowed.command.clone()),
+            reach: card.as_ref().map(|(.., reach)| reach.clone()),
+            reason,
+            destructive,
             keep,
         });
         let answer = tokio::select! {
@@ -439,8 +456,10 @@ impl Secrets {
             }
             Some(Some(given)) => {
                 let for_command =
-                    if wanted.is_some() { " It is allowed for exactly the command you named." } else { "" };
-                if let Some(problem) = self.store(name, given, wanted).await {
+                    if card.is_some() { " It is allowed for exactly the command you named." } else { "" };
+                if let Some(problem) =
+                    self.store(name, given, card.map(|(allowed, verdict, _)| (allowed, verdict))).await
+                {
                     host.emit(EventBody::Notice { text: problem });
                 }
                 Ok(ToolOutput::text(format!("The person gave it. {}{for_command}", how_to_use(name))))
@@ -453,21 +472,33 @@ impl Secrets {
         self.store(name, given, None).await
     }
 
-    async fn store(&self, name: &str, given: GivenSecret, wanted: Option<Allowed>) -> Option<String> {
+    async fn store(
+        &self,
+        name: &str,
+        given: GivenSecret,
+        card: Option<(Allowed, Verdict)>,
+    ) -> Option<String> {
         let GivenSecret { value, mut keep } = given;
         let mut problem = None;
+        let allowed = card.as_ref().map(|(allowed, _)| allowed.clone());
         if keep == Keep::Project
-            && let Err(why) = self.keep(name, value.clone(), wanted.clone()).await
+            && let Err(why) = self.keep(name, value.clone(), allowed.clone()).await
         {
             problem = Some(format!("{name} is kept for this session only: {why}"));
             keep = Keep::Session;
         }
-        let (once, allowed) = match keep {
-            Keep::Command => (wanted, Vec::new()),
-            Keep::Session | Keep::Project => (None, wanted.into_iter().collect()),
-        };
-        lock(&self.held).insert(name.to_owned(), Held { value, keep, once, allowed });
+        let allowed = allowed.filter(|_| keep != Keep::Command).into_iter().collect();
+        lock(&self.held).insert(name.to_owned(), Held { value, keep, allowed, card });
         problem
+    }
+
+    fn allowed_of(&self, access: &Access, confinement: &Confinement) -> Option<Allowed> {
+        let Access::Execute { command, cwd, .. } = access else { return None };
+        let mut walls = what_opens(confinement);
+        if let (Confinement::Sandbox { writable, .. }, Some(own)) = (&mut walls, &self.options.own_folder) {
+            writable.retain(|place| !place.starts_with(own));
+        }
+        Some(Allowed { command: command.clone(), cwd: cwd.clone(), walls })
     }
 }
 
@@ -507,11 +538,48 @@ fn reach_of(confinement: &Confinement) -> Reach {
     }
 }
 
-fn allowed_of(access: &Access, reach: Reach) -> Option<Allowed> {
-    match access {
-        Access::Execute { command, cwd, .. } => {
-            Some(Allowed { command: command.clone(), cwd: cwd.clone(), reach })
+/// For the question about a command: which secrets it gets, and where they can go from there.
+pub(crate) fn in_words(secret: &SecretUse) -> String {
+    let names = secret.names.join(", ");
+    match &secret.reach {
+        Reach::Anywhere => format!("The command gets {names} and can send it anywhere."),
+        Reach::Nowhere => format!("The command gets {names}. It has no network."),
+        Reach::Hosts { list } => {
+            format!("The command gets {names} and can send it only to {}.", list.join(", "))
         }
-        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A yes for the project counts in the next session, whose own folder is another one, and only
+    /// where the command gets nothing more.
+    #[test]
+    fn a_yes_is_for_the_walls_and_not_for_the_folder_of_one_session() {
+        let sandbox = |writable: &[&str], network| Confinement::Sandbox {
+            writable: writable.iter().map(PathBuf::from).collect(),
+            unreadable: vec!["/home/.ssh".into()],
+            read_only: Vec::new(),
+            readable: Vec::new(),
+            unix_sockets: Vec::new(),
+            network,
+        };
+        let command = Access::Execute { command: "one".into(), cwd: "/p".into(), unconfined_reason: None };
+        let in_session = |own: &str, walls: &Confinement| {
+            let options = SecretOptions { own_folder: Some(own.into()), ..SecretOptions::default() };
+            Secrets::new(options, Masker::default()).allowed_of(&command, walls).unwrap()
+        };
+        let first = in_session("/data/1", &sandbox(&["/data/1/out", "/p", "/tmp"], false));
+        let next = |writable: &[&str], network| in_session("/data/2", &sandbox(writable, network));
+        assert!(first.covers(&next(&["/data/2/out", "/p", "/tmp"], false)));
+        assert!(first.covers(&next(&["/p"], false)), "less is no question");
+        assert!(!first.covers(&next(&["/p", "/tmp", "/added"], false)));
+        assert!(!first.covers(&next(&["/p"], true)));
+        let outside = in_session("/data/2", &Confinement::None);
+        assert!(!first.covers(&outside) && outside.covers(&first));
+        assert!(!first.covers(&Allowed { cwd: "/other".into(), ..first.clone() }));
+        assert!(!first.covers(&Allowed { command: "two".into(), ..first.clone() }));
     }
 }

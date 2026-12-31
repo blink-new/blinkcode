@@ -423,7 +423,7 @@ impl AgentHost {
 
     /// A call of this agent, as the rules want to see it.
     pub fn check<'a>(&'a self, tool: &'a str, input: &'a Value, access: &'a Access) -> PermissionCheck<'a> {
-        PermissionCheck { tool, input, access, mode: self.mode(), cwd: &self.place.cwd }
+        PermissionCheck { tool, input, access, mode: self.mode(), cwd: &self.place.cwd, secrets: &[] }
     }
 
     /// Tells the one who waits for its first answer. Only once.
@@ -525,10 +525,6 @@ impl SessionHost for AgentHost {
 
     fn masker(&self) -> Masker {
         self.shared.masker.clone()
-    }
-
-    fn take_secrets(&self, call_id: &str) -> Vec<(String, Secret)> {
-        self.shared.secrets.take(call_id)
     }
 
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {

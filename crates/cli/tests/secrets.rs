@@ -204,6 +204,24 @@ async fn no_hook_and_no_other_command_inherits_it() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// F-0692. The system shows other programs of the person what we were started with, for as long as we run. The
+/// value is wiped there. The home folder stands beside it, which shows that the test looks at the right place.
+#[tokio::test]
+async fn a_command_outside_finds_nothing_in_our_old_environment() {
+    let stage = stage().await;
+    let look = if cfg!(target_os = "macos") {
+        "ps -E -ww -o command= -p $PPID"
+    } else {
+        "tr '\\0' '\\n' < /proc/$PPID/environ"
+    };
+    let outside =
+        ("Bash", json!({"command": format!("({look}) > seen; echo looked"), "unconfined_reason": "a test"}));
+    play(&stage, &[], &[outside]).await;
+    let seen = stage.read("seen");
+    assert!(seen.contains(&format!("HOME={}", stage.home.path().display())), "{seen}");
+    assert_eq!(traces("our environment", seen.as_bytes()), Vec::<String>::new());
+}
+
 /// F-0692. `ps` shows the arguments of every program to everybody on the computer.
 #[tokio::test]
 async fn no_list_of_programs_shows_it() {

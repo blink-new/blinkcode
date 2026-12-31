@@ -3,6 +3,8 @@
 use blinkcode_engine::{GivenSecret, SecretOptions};
 use blinkcode_protocol::{Keep, Secret};
 use blinkcode_tools::secret_name_problem;
+#[cfg(unix)]
+use zeroize::Zeroize;
 
 use super::{Draft, Ground};
 
@@ -35,16 +37,66 @@ pub unsafe fn take_from_environment(names: &[String]) -> Result<Vec<(String, Sec
             format!("--secret-env {name}: the variable {name} is empty, or nothing a command could be given.")
         })?;
         // SAFETY: the caller promises that there is no other thread.
-        unsafe { std::env::remove_var(name) };
+        unsafe {
+            wipe(name);
+            std::env::remove_var(name);
+        }
         taken.push((name.clone(), value));
     }
     Ok(taken)
 }
 
+/// Writes zeros over the value where the program was started with it. The system shows that place to
+/// other programs of the person, and removing a variable only makes us forget where it is.
+///
+/// # Safety
+///
+/// No other thread may run yet, and nothing may still read this variable.
+#[cfg(unix)]
+unsafe fn wipe(name: &str) {
+    // SAFETY: the list ends with a null, and each entry is a text that ends with a zero. All of it is
+    // memory of ours that may be written to.
+    unsafe {
+        let mut entry = environment();
+        while !entry.is_null() && !(*entry).is_null() {
+            let text = std::ffi::CStr::from_ptr(*entry).to_bytes();
+            let value = text.strip_prefix(name.as_bytes()).and_then(|rest| rest.strip_prefix(b"="));
+            if let Some(length) = value.map(<[u8]>::len) {
+                let start = (*entry).add(text.len() - length);
+                std::slice::from_raw_parts_mut(start.cast::<u8>(), length).zeroize();
+            }
+            entry = entry.add(1);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+unsafe fn wipe(_: &str) {}
+
+#[cfg(target_vendor = "apple")]
+unsafe fn environment() -> *const *mut libc::c_char {
+    // SAFETY: it gives the place of the list, which is there as long as the program.
+    unsafe { *libc::_NSGetEnviron() }
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+unsafe fn environment() -> *const *mut libc::c_char {
+    unsafe extern "C" {
+        static environ: *const *mut libc::c_char;
+    }
+    // SAFETY: nobody changes it meanwhile.
+    unsafe { environ }
+}
+
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     leave_no_memory_behind();
     let can_ask = ground.attended && SCREEN_ASKS;
-    draft.options.secrets = SecretOptions { can_ask, given: ground.cli.secrets.clone(), safe: None };
+    draft.options.secrets = SecretOptions {
+        can_ask,
+        given: ground.cli.secrets.clone(),
+        safe: None,
+        own_folder: Some(ground.outputs.clone()),
+    };
     crate::debug_log::hide_too(&draft.options.masker);
 }
 

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_api::{Confinement, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{CallSecrets, Confinement, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, AnsweredBy, Decision, EventBody, Masker, PermissionMode, SecretUse, ToolCall, ToolContent,
     ToolResult,
@@ -27,7 +27,8 @@ use crate::{
     host::{AgentHost, PermissionQuestion},
     lock,
     loop_guard::LoopGuard,
-    secrets::Question,
+    ports::opens_no_more,
+    secrets::{Question, in_words},
 };
 
 /// Calls that only read run side by side, up to this many.
@@ -44,7 +45,15 @@ pub(crate) struct CallsDone {
     pub all_unreadable: bool,
 }
 
-pub(crate) enum Plan {
+/// What is still to be answered about a call.
+struct Open<'a> {
+    verdict: &'a Verdict,
+    /// Whether that verdict needs no answer any more.
+    may_run: bool,
+    secret: Option<SecretUse>,
+}
+
+enum Plan {
     Run(Ready),
     /// The same writing call as an earlier one of this answer.
     SameAs(usize),
@@ -213,11 +222,15 @@ impl AgentHost {
         let watch = self.watch(&id, &access, &context.confinement).await;
         let began = self.shared.evidence.now();
         let started = Instant::now();
-        if let Some(secrets) = &secrets {
-            self.shared.secrets.hand_over(&id, secrets);
+        let handed = secrets.filter(|want| !want.has_them).map(|want| self.shared.secrets.hand_over(&want));
+        if let Some(handed) = &handed {
+            context.secrets = handed.for_call();
         }
+        let of_call = context.secrets.clone();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
-        self.shared.secrets.give_back(&id);
+        if let Some(handed) = handed.filter(|_| !of_call.were_taken()) {
+            self.shared.secrets.put_back(handed);
+        }
         let took = started.elapsed();
         self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
@@ -322,6 +335,7 @@ impl AgentHost {
             },
             files: Arc::clone(&self.place.files),
             session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
+            secrets: CallSecrets::default(),
         }
     }
 
@@ -458,52 +472,59 @@ impl AgentHost {
         secrets: Option<&SecretWant>,
         cancel: &CancellationToken,
     ) -> Result<Confinement, ToolResult> {
+        let names = secrets.map(|want| &*want.names).unwrap_or_default();
+        // What was said yes to so far: the verdict, and the walls a secret was shown with.
         let mut agreed: Option<Verdict> = None;
+        let mut shown: Option<Confinement> = None;
         loop {
-            let check =
-                PermissionCheck { mode: self.mode(), ..self.check(&ready.call.name, &ready.input, access) };
+            let check = PermissionCheck {
+                mode: self.mode(),
+                secrets: names,
+                ..self.check(&ready.call.name, &ready.input, access)
+            };
             let verdict = self.verdict(&check);
-            // Before the yes of a hook, a rule or a mode: for a secret only the person's counts.
-            if let (Some(want), Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. }) =
-                (secrets, &verdict)
-            {
-                match self.shared.secrets.question(want, access, confinement, self.shared.attended).await {
-                    Ok(Question::None) => {}
-                    Ok(Question::Settled) => return Ok(confinement.clone()),
-                    // They have just said yes, and to walls that open no less.
-                    Ok(Question::Ask(_))
-                        if agreed.as_ref().is_some_and(|agreed| agreed.opens_as_much_as(&verdict)) =>
-                    {
-                        return Ok(confinement.clone());
-                    }
-                    Ok(Question::Ask(_)) if check.mode == PermissionMode::DontAsk => {
-                        let reason = "In this mode nobody is asked, and the person has not said yes to exactly \
-                                      this command with this secret.";
-                        return Err(self.deny(ready, access, reason.into()));
-                    }
-                    Ok(Question::Ask(secret)) => {
-                        self.ask(ready, access, &verdict, Some(secret), cancel).await?;
-                        agreed = Some(verdict);
-                        continue;
+            let confinement = match &verdict {
+                Verdict::Deny { reason } => return Err(self.deny(ready, access, reason.clone())),
+                Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. } => confinement.clone(),
+            };
+            // Two questions, and neither answer is one to the other.
+            let (mut secret, mut card) = (None, None);
+            if let Some(want) = secrets {
+                let store = &self.shared.secrets;
+                match store.question(want, access, &confinement, self.shared.attended).await {
+                    Ok(Question::Named) => {}
+                    Ok(Question::Settled(verdict)) => card = verdict,
+                    Ok(Question::Ask(wanted)) => {
+                        let is_shown = shown.as_ref().is_some_and(|shown| opens_no_more(shown, &confinement));
+                        secret = (!is_shown).then_some(wanted);
                     }
                     Err(problem) => return Err(ToolResult::error(&ready.call.id, problem)),
                 }
             }
-            let is_agreed = agreed.as_ref().is_some_and(|agreed| agreed.asks_the_same(&verdict));
-            match &verdict {
-                Verdict::Deny { reason } => return Err(self.deny(ready, access, reason.clone())),
-                Verdict::Ask { confinement, .. } if is_agreed => return Ok(confinement.clone()),
-                // A hook that wants the person to decide wants it once.
-                Verdict::Allow { confinement, .. } if agreed.is_some() || hook != Some(Permission::Ask) => {
-                    return Ok(confinement.clone());
-                }
+            let is_same =
+                |said: &Option<Verdict>| said.as_ref().is_some_and(|said| said.asks_the_same(&verdict));
+            let may_run = match &verdict {
                 // The yes of a hook answers a question. It never beats a rule that says no.
-                Verdict::Ask { confinement, answered_by, .. }
-                    if hook == Some(Permission::Allow) && *answered_by <= AnsweredBy::Hook =>
-                {
-                    return Ok(confinement.clone());
+                Verdict::Ask { answered_by, .. } => {
+                    is_same(&agreed)
+                        || is_same(&card)
+                        || (hook == Some(Permission::Allow) && *answered_by <= AnsweredBy::Hook)
                 }
-                _ => self.ask(ready, access, &verdict, None, cancel).await?,
+                // A hook that wants the person to decide wants it once.
+                _ => agreed.is_some() || hook != Some(Permission::Ask),
+            };
+            if secret.is_none() && may_run {
+                return Ok(confinement);
+            }
+            if secret.is_some() && check.mode == PermissionMode::DontAsk {
+                let reason = "In this mode nobody is asked, and the person has not said yes to exactly this \
+                              command with this secret.";
+                return Err(self.deny(ready, access, reason.into()));
+            }
+            let open = Open { verdict: &verdict, may_run, secret };
+            self.ask(ready, access, &open, cancel).await?;
+            if open.secret.is_some() {
+                shown = Some(confinement);
             }
             agreed = Some(verdict);
         }
@@ -514,8 +535,7 @@ impl AgentHost {
         self: &Arc<Self>,
         ready: &Ready,
         access: &Access,
-        verdict: &Verdict,
-        secret: Option<SecretUse>,
+        open: &Open<'_>,
         cancel: &CancellationToken,
     ) -> Result<(), ToolResult> {
         let id = &ready.call.id;
@@ -523,18 +543,19 @@ impl AgentHost {
         // may ask again, and then only the person answers.
         let same = format!("{} {}", ready.call.name, ready.call.arguments);
         let was_refused = lock(&self.shared.refused).contains(&same);
-        let (reason, suggested_rule, destructive, answered_by) = match verdict.clone() {
+        let Open { verdict, may_run, secret } = open;
+        let (reason, mut suggested_rule, destructive, mut answered_by) = match (*verdict).clone() {
             Verdict::Ask { reason, suggested_rule, destructive, answered_by, .. } => {
                 (reason, suggested_rule, destructive, answered_by)
             }
-            _ if secret.is_some() => {
-                ("The command gets a secret of yours.".into(), None, false, AnsweredBy::Person)
-            }
             _ => ("A hook wants you to decide.".into(), None, false, AnsweredBy::Hook),
         };
-        // A rule would cover more than this one command, and nobody answers it for the person.
-        let (suggested_rule, answered_by) =
-            if secret.is_some() { (None, AnsweredBy::Person) } else { (suggested_rule, answered_by) };
+        let mut reason = if *may_run { String::new() } else { reason };
+        if let Some(secret) = secret {
+            // A rule would cover more than this one command, and nobody answers for the person.
+            (suggested_rule, answered_by) = (None, AnsweredBy::Person);
+            reason = format!("{reason} {}", in_words(secret)).trim().to_owned();
+        }
         if self.shared.hooks.has("PermissionRequest") {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
             let said = self.call_hooks("PermissionRequest", ready, access, more, cancel).await;
@@ -573,7 +594,7 @@ impl AgentHost {
                     if let (
                         Some(secret),
                         Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. },
-                    ) = (&secret, verdict)
+                    ) = (secret, verdict)
                         && let Some(problem) =
                             self.shared.secrets.allow(&secret.names, access, confinement, scope).await
                     {

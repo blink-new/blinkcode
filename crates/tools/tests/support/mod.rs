@@ -110,6 +110,7 @@ impl Bench {
             confinement: self.confinement.clone(),
             files: self.files.clone(),
             session: self.host.clone(),
+            secrets: blinkcode_api::CallSecrets::default(),
         }
     }
 

@@ -80,11 +80,12 @@ impl Tool for Shell {
                 looked.notified().await;
             }
         }
-        let secrets = context.session.take_secrets(&context.call_id);
+        let names: Vec<String> = self.secrets(&input).map(|want| want.names).unwrap_or_default();
+        let secrets = context.secrets.take(&names);
         if let Some((_, looked)) = &self.pair {
             looked.notify_one();
         }
-        assert!(context.session.take_secrets(&context.call_id).is_empty(), "a second time there are none");
+        assert!(context.secrets.take(&names).is_empty(), "a second time there are none");
         let said: Vec<&str> = secrets.iter().map(|(_, value)| value.expose()).collect();
         let text = format!("ran with {}", said.join(" "));
         self.got.lock().unwrap().push((input["command"].as_str().unwrap().into(), secrets));
@@ -350,7 +351,7 @@ async fn another_command_is_a_question_in_every_mode() {
 #[tokio::test]
 async fn nobody_is_asked_in_the_mode_that_never_asks() {
     let safe = Arc::new(Drawer::default());
-    let allowed = Allowed { command: "one".into(), cwd: "/p".into(), reach: Reach::Anywhere };
+    let allowed = Allowed { command: "one".into(), cwd: "/p".into(), walls: Confinement::None };
     let kept = KeptSecret { value: Secret::new(VALUE), allowed: vec![allowed] };
     safe.0.lock().unwrap().insert("KEY".into(), kept);
     let calls = [runs("one"), runs("two"), asks(json!({"replace": true}))];
