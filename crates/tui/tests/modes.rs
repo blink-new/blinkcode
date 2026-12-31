@@ -4,8 +4,8 @@
 
 mod support;
 
-use blinkcode_protocol::{Command, PermissionMode};
-use blinkcode_tui::{App, Code, Effect, Key, Options, Sandbox};
+use blinkcode_protocol::{Command, Effort, PermissionMode};
+use blinkcode_tui::{App, Choice, Code, Effect, Key, Model, Options, Sandbox};
 use serde_json::json;
 use support::*;
 
@@ -177,9 +177,11 @@ fn saves(person: &mut Person) -> Vec<String> {
     let effects = person.app.take_effects().into_iter();
     effects
         .filter_map(|effect| match effect {
-            Effect::Save { key, value } => Some(format!("{key}={value}")),
+            Effect::KeepChoice { choices, .. } => Some(choices),
             _ => None,
         })
+        .flatten()
+        .map(|(key, value)| format!("{key}={}", value.unwrap_or_default()))
         .collect()
 }
 
@@ -205,15 +207,87 @@ fn a_choice_is_kept_once_it_counts() {
     round(&mut person, 1);
     assert_eq!(saves(&mut person), Vec::<String>::new());
 
-    // The level of thinking waits for the same yes.
+    // No level of thinking is ever refused.
     let mut person = starts_with("default");
     chooses(&mut person, "Thinking", "low");
-    assert!(saves(&mut person).is_empty(), "the engine hasn't taken it over yet");
-    person.sees(None, json!({"type": "effort_changed", "effort": "low"}));
     assert_eq!(saves(&mut person), ["effort=low"]);
 
     // What counts already is only kept.
     let mut person = starts_with("auto");
     chooses(&mut person, "Mode ", "auto");
     assert_eq!(saves(&mut person), ["permissions.defaultMode=auto"]);
+}
+
+/// `/model` and `/effort` by hand count for new sessions, too, as soon as the engine has said yes. A mode by hand
+/// is for this session.
+#[test]
+fn a_model_and_a_level_are_kept_from_everywhere() {
+    let mut person = starts_with("default");
+    // Otherwise Enter waits for the models.
+    person.app.set_models(Vec::new(), false);
+    person.types("/effort high");
+    person.press(Code::Enter);
+    assert_eq!(saves(&mut person), ["effort=high"]);
+
+    // What comes within a moment after Enter would be part of a paste.
+    person.waits(2_000);
+    person.types("/model a/small");
+    person.press(Code::Enter);
+    assert_eq!(saves(&mut person), Vec::<String>::new(), "the engine hasn't said yes yet");
+    person.sees(None, json!({"type": "model_changed", "model": "a/small"}));
+    assert_eq!(saves(&mut person), ["model=a/small"]);
+
+    // Of all that the engine goes on with, only what was chosen: not the model of the start or of a plan.
+    person.waits(2_000);
+    person.types("/model acme:org/coder");
+    person.press(Code::Enter);
+    person.sees(None, json!({"type": "model_changed", "model": "a/big"}));
+    assert_eq!(saves(&mut person), Vec::<String>::new(), "that is another one");
+    // Its provider is the one the session began with.
+    person.sees(None, json!({"type": "model_changed", "model": "org/coder"}));
+    assert_eq!(saves(&mut person), ["model=org/coder"]);
+    person.waits(2_000);
+    person.types("/model kimi");
+    person.press(Code::Enter);
+    person.sees(None, json!({"type": "model_changed", "model": "moonshotai/kimi-k3.2-flash"}));
+    assert_eq!(saves(&mut person), ["model=moonshotai/kimi-k3.2-flash"]);
+
+    person.waits(2_000);
+    person.types("/model a/nothing");
+    person.press(Code::Enter);
+    person.sees(None, json!({"type": "notice", "text": "There is no model a/nothing."}));
+    person.sees(None, json!({"type": "model_changed", "model": "a/big"}));
+    assert_eq!(saves(&mut person), Vec::<String>::new(), "it was refused");
+
+    round(&mut person, 1);
+    person.sees(None, json!({"type": "permission_mode_changed", "mode": "accept-edits"}));
+    assert_eq!(saves(&mut person), Vec::<String>::new());
+}
+
+/// A level that is chosen in the list of models goes with its model, in one answer.
+#[test]
+fn a_level_beside_a_model_is_kept_with_it() {
+    let model = Model {
+        id: "a/small".into(),
+        name: "Small".into(),
+        efforts: vec![Effort::Low, Effort::High],
+        ..Model::default()
+    };
+    let mut person = starts_with("default");
+    person
+        .app
+        .set_models(vec![Choice { value: "a/small".into(), model: Some(model), ..Choice::default() }], false);
+    person.types("/model small");
+    // From the model's own level to the first of its levels.
+    person.press(Code::Tab);
+    person.press(Code::Enter);
+    let (model, effort) = ("a/small".to_owned(), Effort::Low);
+    assert_eq!(person.sent(), [Command::SetModel { model }, Command::SetEffort { effort }]);
+    person.sees(None, json!({"type": "model_changed", "model": "a/small"}));
+    let kept = person.app.take_effects().into_iter().find_map(|effect| match effect {
+        Effect::KeepChoice { choices, said } => Some((choices, said)),
+        _ => None,
+    });
+    let both = vec![("model", Some("a/small".to_owned())), ("effort", Some("low".to_owned()))];
+    assert_eq!(kept, Some((both, "Small, thinking low".to_owned())));
 }

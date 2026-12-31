@@ -754,7 +754,8 @@ impl App {
             }
             _ => {}
         }
-        if std::mem::take(&mut self.keeps_choice) && self.covered.is_some() && !self.keep_choice(&asked) {
+        let on_the_page = std::mem::take(&mut self.keeps_choice) && self.covered.is_some();
+        if on_the_page && !self.is_on_the_list(&asked) {
             self.type_command(&format!("/{name} "));
             self.keeps_choice = true;
             self.say("Choose one from the list");
@@ -762,7 +763,10 @@ impl App {
         }
         self.remember();
         self.draft.take();
+        let level = self.level_beside.take();
+        self.keep_choice(&asked, level, on_the_page);
         self.carry_out(asked);
+        self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
         true
     }
 
@@ -1103,8 +1107,12 @@ impl App {
             };
             let levels = commands::choices(name).iter().filter(|(level, _)| knows(level));
             // Nobody has chosen one yet, and Enter right away leaves it at that.
-            let own = self.effort.is_none().then(|| item(OWN_LEVEL, "Use the model's default"));
-            return own.into_iter().chain(levels.map(|(level, detail)| item(level, detail))).collect();
+            let own = || item(OWN_LEVEL, "Use the model's default");
+            let first = self.effort.is_none().then(own);
+            // With a level there is a way back from it, for new sessions.
+            let last = self.effort.is_some().then(own);
+            let levels = levels.map(|(level, detail)| item(level, detail));
+            return first.into_iter().chain(levels).chain(last).collect();
         }
         let mode = |value: &str| match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
@@ -1514,14 +1522,16 @@ impl App {
                 self.draft.take();
                 self.is_command = false;
                 self.uncover_draft();
+                self.effects.extend(self.effort.map(|stays| Effect::OwnLevel { stays }));
             }
             Kind::Argument => {
                 let level = self.chosen_level(&item.label);
                 self.draft.hold_behind(usize::MAX);
                 self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
+                    self.level_beside = level;
                     self.send();
-                    self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
+                    self.level_beside = None;
                 }
             }
         }

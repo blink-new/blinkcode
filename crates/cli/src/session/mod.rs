@@ -151,6 +151,8 @@ pub struct Request<'a> {
     pub attended: bool,
     /// Without a screen, notes go to standard error at once.
     pub has_screen: bool,
+    /// Somebody reads what the start has to say before anything is sent to a model.
+    pub reads_first: bool,
     /// The folder to work in. Absent, the one the program is in.
     pub folder: Option<PathBuf>,
 }

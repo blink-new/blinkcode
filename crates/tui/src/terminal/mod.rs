@@ -50,6 +50,7 @@ use crate::{
     app::{Effect, key_name},
     attach, drafts, history,
     input::Input,
+    look::foot::effort_name,
     own, shortcuts, small,
     theme::Wish,
     words::Words,
@@ -457,6 +458,31 @@ impl Window<'_> {
                                 Ok(()) => Message::Saved { said: format!("{value}, from now on"), notices },
                                 Err(why) => Message::Said(format!("{value}, for this session: {why}")),
                             });
+                        });
+                    }
+                    Effect::KeepChoice { choices, said } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        let notices = app.notices();
+                        self.saver.add(move || {
+                            let said = match host.keep_choice(&choices) {
+                                Ok(None) => format!("{said}, also for new sessions"),
+                                Ok(Some(others)) => format!("{said}, for this session. {others}"),
+                                Err(why) => format!("{said}, for this session: {why}"),
+                            };
+                            inbox.system(Message::Saved { said, notices });
+                        });
+                    }
+                    Effect::OwnLevel { stays } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        let notices = app.notices();
+                        self.saver.add(move || {
+                            let said = match host.keep_choice(&[("effort", None)]) {
+                                Ok(None) => "New sessions think as long as their model does by itself".into(),
+                                Ok(Some(others)) => others,
+                                Err(why) => why,
+                            };
+                            let said = format!("{said}. This one stays at {}", effort_name(stays));
+                            inbox.system(Message::Saved { said, notices });
                         });
                     }
                     Effect::ReadOutput { call, file } => {

@@ -53,6 +53,12 @@ pub async fn look_for_new(client: &Client, model: &str) {
     }
 }
 
+/// When the gateway has no such model: a word about the nearest one, or nothing.
+pub fn not_there(client: &Client, model: &str) -> Option<String> {
+    let near = || nearest(client.catalog(), model).map(|near| format!("Did you mean {near}? "));
+    is_not_listed(client.catalog(), model).then(|| near().unwrap_or_default())
+}
+
 /// Somebody waits for it.
 const LONGEST_FETCH: Duration = Duration::from_secs(3);
 
@@ -112,10 +118,11 @@ impl ModelCatalog for Models {
             return Err(problem);
         }
         let is_own = || own_models::settings(&config, &provider).contains_key(&model);
-        if provider == BLINK && is_not_listed(client.catalog(), &model) && !is_own() {
-            let near = nearest(client.catalog(), &model);
-            let near = near.map(|near| format!(" Did you mean {near}?")).unwrap_or_default();
-            return Err(format!("There is no model {model}.{near}"));
+        if provider == BLINK
+            && let Some(near) = not_there(&client, &model)
+            && !is_own()
+        {
+            return Err(format!("There is no model {model}. {near}").trim_end().to_owned());
         }
         Ok(self.providers.name(&provider, &model))
     }

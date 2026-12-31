@@ -184,7 +184,8 @@ impl Takeover {
                 fork_session: false,
                 ..self.args.clone()
             };
-            let started = match start(&args).await {
+            // What the start has to say about the model stands on the screen of the session before.
+            let started = match start(&args, false).await {
                 Ok(started) => started,
                 Err(failure) => {
                     // Else it would stay, and pass for one of the person's own the next time.

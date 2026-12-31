@@ -12,6 +12,7 @@ use support::*;
 #[tokio::test]
 async fn mine_or_the_projects_can_be_left_out_and_refusals_stay() {
     let stage = Stage::new((0..3).map(|_| Reply::text("ok"))).await;
+    stage.has_models(&[("mine/model", 200_000), ("project/model", 200_000)]);
     let mine = stage.home.path().join("blinkcode/settings.json");
     std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
     std::fs::write(mine, r#"{"model": "mine/model", "permissions": {"deny": ["Write"]}}"#).unwrap();
