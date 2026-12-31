@@ -97,7 +97,8 @@ async fn a_key_stays_closed_however_its_path_is_written() {
         format!("cat '{}'", key.to_str().unwrap()),
         format!("cat '/{bash}'"),
         format!("cat '/cygdrive{bash}'"),
-        // `/proc/cygdrive/c/…` is one more, which the rules don't know yet.
+        format!("cat '/proc/cygdrive{bash}'"),
+        format!("cat '/dev/fs{}'", bash.replacen("/c/", "/C/", 1)),
         format!("cat '//?/{windows}'"),
         format!("cd '{home}' && cat .ssh/id_ed25519"),
         format!("cat '{home}/x/../.ssh/id_ed25519'"),
