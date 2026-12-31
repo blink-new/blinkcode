@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use blinkcode_api::holds_a_home;
 use ignore::WalkBuilder;
 
 /// A large project gives what was found by then.
@@ -22,7 +23,8 @@ const CODE: [&str; 27] = [
 const NOT_SHOWN: [&str; 7] = ["secret", "password", "passwd", "credential", "token", "private", "key"];
 
 pub fn about(folder: &Path) -> String {
-    let is_project = folder.ancestors().any(|folder| folder.join(".git").exists());
+    // A home folder can be in Git, too, and nobody goes through all of that for a suggestion.
+    let is_project = !holds_a_home(folder) && folder.ancestors().any(|folder| folder.join(".git").exists());
     let newest = is_project.then(|| newest(folder)).flatten();
     newest.map_or_else(|| "what is in this folder?".to_owned(), |file| ask(&file))
 }
