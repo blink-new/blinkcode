@@ -28,11 +28,45 @@ impl App {
                 self.focused_at = is_front.then_some(self.now);
                 self.is_away = !is_front;
             }
-            Input::PasteKey => {}
+            Input::PasteKey => self.effects.push(Effect::TakeClipboard),
         }
     }
 
     fn key(&mut self, key: Key) {
+        if let Some(action) = self.rekeying.take() {
+            return self.new_key(action, key);
+        }
+        match self.shortcuts.press(key, self.now) {
+            Taken::Key(key) => self.known_key(key),
+            Taken::Command(command) => {
+                self.type_command(&command);
+                self.menu = None;
+                self.send();
+            }
+            Taken::Wait(next) => {
+                let next: Vec<_> = next.iter().map(|(key, does)| format!("{key} {does}")).collect();
+                self.say(&format!("Next: {}", next.join("   ")));
+            }
+            Taken::Nothing => self.said = None,
+        }
+    }
+
+    /// The key that was asked for with `/keys`.
+    fn new_key(&mut self, action: &'static str, key: Key) {
+        if key.code == Code::Escape {
+            return self.say("The keys stay as they are");
+        }
+        match shortcuts::may_change(key) {
+            Ok(key) => self.effects.push(Effect::SaveKey { key, action }),
+            Err(why) => {
+                self.rekeying = Some(action);
+                self.say(&format!("{why}. Another one, or esc"));
+            }
+        }
+    }
+
+    fn known_key(&mut self, key: Key) {
+        self.asked_for_older = false;
         if key.ctrl && !key.alt && self.control_key(key) || self.scroll_key(key) {
             return;
         }
@@ -52,17 +86,18 @@ impl App {
 
     /// A paste is always text. It opens no list, runs no command and answers nothing.
     fn paste(&mut self, text: &str) {
-        if self.questions.is_armed(self.now)
+        if self.questions.is_armed()
             && let Some(ask) = self.questions.asked()
         {
             return ask.paste(text);
         }
-        if self.questions.is_armed(self.now)
+        if self.questions.is_armed()
             && let Some(plan) = self.questions.planned()
         {
             return plan.paste(text);
         }
         self.reading = None;
+        self.shortcuts.forget_waiting();
         self.uncover_prompt();
         self.questions.key_pressed(self.now);
         if self.draft.cursor() == 0 {
@@ -202,11 +237,18 @@ impl App {
             Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
             Code::Escape if self.turn.is_some() => self.stop(),
             Code::Escape => self.escape(),
+            Code::Char('u')
+                if is_plain && !key.burst && self.draft.is_empty() && self.transcript.offers_undo() =>
+            {
+                self.asked_with_u = true;
+                self.commands.push(Command::PlanRewind { to_event: None });
+            }
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
-                self.transcript.page(&keys_page())
+                self.transcript.page(&keys_page(&self.shortcuts))
             }
             Code::Char('s') if key.ctrl => self.put_aside(),
+            Code::Char('v') if key.ctrl => self.effects.push(Effect::TakeClipboard),
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
             Code::Char('t') if key.alt => self.type_command("/effort "),
@@ -239,6 +281,13 @@ impl App {
     }
 
     pub(super) fn edit_draft(&mut self, key: Key) {
+        if std::mem::take(&mut self.asked_with_u)
+            && matches!(key.code, Code::Char(_))
+            && !key.ctrl
+            && self.draft.is_empty()
+        {
+            self.draft.type_text("u");
+        }
         self.typed_at = self.now;
         let was_empty = self.draft.is_empty();
         self.draft.key(key);
@@ -359,7 +408,50 @@ impl App {
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }
-        self.commands.push(Command::Prompt { parts: self.draft.take() });
+        if self.draft.has_pictures() && self.is_model_blind() && !self.is_confirmed(&text) {
+            return self.say(&format!(
+                "{} can't see pictures. Enter again sends the words without them, /model has others",
+                self.model_name()
+            ));
+        }
+        let parts = self.draft.take();
+        self.send_parts(parts);
+    }
+
+    /// A model that gets a picture it can't read refuses it, and every later message with it.
+    pub(super) fn send_parts(&mut self, mut parts: Vec<Part>) {
+        if self.is_model_blind() {
+            parts.retain(|part| !matches!(part, Part::Image { .. }));
+        }
+        if parts.is_empty() {
+            return self.say("Without the picture nothing is left to send");
+        }
+        self.commands.push(Command::Prompt { parts });
+    }
+
+    fn model_name(&self) -> String {
+        text::exact(self.model.rsplit('/').next().unwrap_or(&self.model)).into_owned()
+    }
+
+    fn is_model_blind(&self) -> bool {
+        self.models.iter().any(|model| model.value == self.model && model.is_blind)
+    }
+
+    /// Said when the picture comes in, so that nobody writes a question about it first.
+    pub(super) fn warn_of_blind_model(&mut self) {
+        if self.is_model_blind() {
+            self.say(&format!("{} can't see pictures. /model has others", self.model_name()));
+        }
+    }
+
+    /// The second Enter for the same words. The first one only says what is wrong.
+    fn is_confirmed(&mut self, text: &str) -> bool {
+        let before = self.confirmed_message.take();
+        let is_confirmed = before.as_deref() == Some(text);
+        if !is_confirmed {
+            self.confirmed_message = Some(text.to_owned());
+        }
+        is_confirmed
     }
 
     /// For when this turn is done. Until then it is ours, and can be taken back.
@@ -383,18 +475,14 @@ impl App {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
         match asked {
-            Asked::Unknown if self.custom.iter().any(|custom| custom.name == name) => return false,
-            Asked::Unknown if name.contains('/') || self.confirmed_message.as_deref() == Some(text) => {
-                self.confirmed_message = None;
-                return false;
-            }
+            _ if self.custom.iter().any(|custom| custom.name == name) => return false,
+            Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
                 // Not a paid message by accident.
                 self.say(&format!(
                     "There is no command /{}. Enter again sends it as a message",
                     text::exact(&name)
                 ));
-                self.confirmed_message = Some(text.to_owned());
                 return true;
             }
             Asked::Wrong(why) => {
@@ -428,6 +516,15 @@ impl App {
             Asked::Theme(name) => {
                 self.look.theme.clone_from(&name);
                 self.effects.push(Effect::Save { key: "screen.theme", value: name });
+            }
+            Asked::Changes(Since::Turn(turn)) => match self.transcript.changes_of_turn(turn) {
+                Some(files) => self.show_files(&Since::Turn(turn), files),
+                None => self.say("There is no such turn in this session"),
+            },
+            Asked::Changes(since) => self.effects.push(Effect::Changes(since)),
+            Asked::Keys(action) => {
+                self.rekeying = Some(action);
+                self.say(&format!("Press the new key for {action}. esc leaves it as it is"));
             }
             Asked::Copy => self.copy_answer(),
             Asked::Plan => match self.plan.clone() {
@@ -467,7 +564,7 @@ impl App {
     }
 
     fn show_help(&mut self) {
-        let mut help = keys_page();
+        let mut help = keys_page(&self.shortcuts);
         help.push_str("\n**Commands**\n\n| | |\n|---|---|\n");
         for builtin in BUILTINS {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
@@ -487,9 +584,14 @@ impl App {
         let newer = std::mem::replace(&mut self.history, prompts);
         self.history.retain(|prompt| !newer.contains(prompt));
         self.history.extend(newer);
+        if std::mem::take(&mut self.asked_for_older) {
+            self.older();
+        }
     }
 
     fn older(&mut self) {
+        // Right after the start they may not have been read yet. Then they come a moment later.
+        self.asked_for_older = self.history.is_empty();
         let next = self.browsing.unwrap_or(self.history.len()).checked_sub(1);
         if let Some(at) = next {
             if self.browsing.is_none() {
@@ -566,7 +668,7 @@ impl App {
         let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
         let is_one_word = !rest.contains(char::is_whitespace);
         // Models are known a moment after the start, and whoever types faster still gets their list.
-        let is_known = !commands::choices(name).is_empty() || is("model", name);
+        let is_known = !commands::choices(name).is_empty() || is("keys", name) || is("model", name);
         // Sessions are found by what was said in them, so by any number of words.
         ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
     }
@@ -579,6 +681,13 @@ impl App {
                 format!("{detail}{}", if self.is_in_use(name, label) { "   in use" } else { "" }),
             )
         };
+        if is("keys", name) {
+            let row = |(name, _, what): &(&str, &str, &str)| {
+                let keys = self.shortcuts.keys_of(name);
+                Item::new(*name, format!("{:<16} {what}", if keys.is_empty() { "no key" } else { &keys }))
+            };
+            return shortcuts::ACTIONS.iter().map(row).collect();
+        }
         if is("model", name) {
             return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
         }
@@ -613,6 +722,9 @@ impl App {
     /// The models to choose from, best known first.
     pub fn set_models(&mut self, models: Vec<commands::Choice>, more_come: bool) {
         (self.models, self.more_models_come) = (models, more_come);
+        if self.draft.has_pictures() {
+            self.warn_of_blind_model();
+        }
         if !is("model", self.command_name()) {
             return;
         }
@@ -687,11 +799,19 @@ impl App {
 
     fn all_commands(&self) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
-            Item::new(format!("/{}", builtin.name), builtin.description)
-                .that_wants_more(matches!(builtin.name, "model" | "effort" | "mode" | "resume" | "theme"))
+            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(matches!(
+                builtin.name,
+                "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys"
+            ))
         });
-        let custom =
-            self.custom.iter().map(|custom| Item::new(format!("/{}", custom.name), &custom.description));
+        let custom = self.custom.iter().map(|custom| {
+            let what = [&*custom.argument, &*custom.description].join(if custom.argument.is_empty() {
+                ""
+            } else {
+                "  "
+            });
+            Item::new(format!("/{}", custom.name), what).that_wants_more(!custom.argument.is_empty())
+        });
         builtin.chain(custom).collect()
     }
 
@@ -828,10 +948,16 @@ impl App {
     }
 
     fn question_key(&mut self, key: Key) {
-        let counts = self.questions.is_armed(self.now) && !key.repeat && !key.burst;
+        // Esc allows nothing, so nobody has to have read the question first, and it is never lost. The
+        // question that isn't on the terminal yet is no question to anybody: Esc is for the work then.
+        let is_no = key.code == Code::Escape && !key.repeat;
+        if is_no && !self.questions.was_shown() {
+            return self.stop();
+        }
+        let counts = is_no || self.questions.is_armed() && !key.repeat && !key.burst;
         // Once it takes answers, typing is the answer in one's own words. Enter still has to
         // stand alone.
-        let is_armed = self.questions.is_armed(self.now) && (counts || key.code != Code::Enter);
+        let is_armed = is_no || self.questions.is_armed() && (counts || key.code != Code::Enter);
         if is_armed && let Some(ask) = self.questions.asked() {
             if key.code == Code::Escape {
                 if !ask.back() {
@@ -848,6 +974,10 @@ impl App {
             return;
         }
         if is_armed && !matches!(key.code, Code::PageUp | Code::PageDown) && self.plan_key(key) {
+            return;
+        }
+        // It answers nothing, so it needs no quiet moment.
+        if key.code == Code::Tab && !key.shift && !key.burst && self.questions.put_off() {
             return;
         }
         let is_first = self.draft.is_empty();
@@ -889,14 +1019,11 @@ impl App {
     }
 
     pub(super) fn open(&mut self, what: What) {
-        self.panel = Some(Panel { what, selected: 0, quiet_since: None });
+        self.panel = Some(Panel { what, selected: 0, quiet: Quiet::default() });
     }
 
     pub(super) fn panel_is_armed(&self) -> bool {
-        self.panel
-            .as_ref()
-            .and_then(|panel| panel.quiet_since)
-            .is_some_and(|since| self.now.saturating_sub(since) >= question::QUIET_MS)
+        self.panel.as_ref().is_some_and(|panel| panel.quiet.is_armed())
     }
 
     /// Undo and trust stand where the prompt is.
@@ -908,6 +1035,10 @@ impl App {
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
             let was_undo = self.panel.take().is_some_and(|panel| matches!(panel.what, What::Undo(_)));
+            if self.asked_with_u {
+                // Somebody writes a word that begins with it, and never asked for anything.
+                return;
+            }
             self.say(if was_undo {
                 "Nothing was undone. /undo asks again"
             } else {
@@ -919,7 +1050,9 @@ impl App {
     fn panel_key(&mut self, key: Key) {
         let covers = self.panel_covers_prompt();
         let is_empty = self.draft.is_empty();
-        let counts = self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
+        // Esc leaves everything as it is, so it counts at once.
+        let is_no = key.code == Code::Escape && !key.repeat && covers;
+        let counts = is_no || self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
         let Some(panel) = &mut self.panel else { return };
         let (count, leaves, trusts) = match &panel.what {
             What::Takeover(_) => (3, 2, false),
@@ -939,7 +1072,7 @@ impl App {
         if let Some(choice) = answer.filter(|_| counts) {
             return self.take_panel(choice);
         }
-        panel.quiet_since = panel.quiet_since.map(|_| self.now);
+        panel.quiet.begin_again(self.now);
         let goes_on_writing = !is_empty && matches!(key.code, Code::Char(_));
         if covers && answer.is_some() && !key.burst && !goes_on_writing {
             // Too early to be an answer, and nobody would see it in the prompt.
@@ -954,6 +1087,7 @@ impl App {
     }
 
     fn take_panel(&mut self, choice: usize) {
+        self.asked_with_u = false;
         let Some(Panel { what, .. }) = self.panel.take() else { return };
         match (what, choice) {
             (What::Takeover(offer), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
@@ -981,9 +1115,11 @@ impl App {
     }
 }
 
-fn keys_page() -> String {
+fn keys_page(own: &Shortcuts) -> String {
+    let mine: String = own.own().map(|(keys, does)| format!("| {keys} | {does} |\n")).collect();
+    let mine = if mine.is_empty() { mine } else { format!("**Your keys**\n\n| | |\n|---|---|\n{mine}\n") };
     let rows = KEYS.iter().map(|(keys, what)| format!("| {keys} | {what} |\n"));
-    format!("**Keys**\n\n| | |\n|---|---|\n{}", rows.collect::<String>())
+    format!("{mine}**Keys**\n\n| | |\n|---|---|\n{}", rows.collect::<String>())
 }
 
 /// Is `name` this command, or another word for it?
@@ -1000,9 +1136,12 @@ const KEYS: &[(&str, &str)] = &[
     ("ctrl+g", "Write the prompt in your own editor"),
     ("esc", "Stop the work, or close what is open"),
     ("ctrl+c", "Stop, then clear the prompt, then leave"),
+    ("ctrl+v", "Put in what is in the clipboard, a picture too"),
     ("@", "Name a file or folder"),
     ("/", "Commands"),
+    ("u", "After a turn that changed files: see what can go back, and take it back"),
     ("ctrl+p", "Everything that can be done. What you are writing waits meanwhile"),
+    ("tab", "While several questions wait: look at the next one first"),
     ("shift+tab", "What it may do without asking: the next mode"),
     ("alt+p, alt+t", "Another model; how long it thinks"),
     ("ctrl+s", "Put the prompt aside, and bring it back"),

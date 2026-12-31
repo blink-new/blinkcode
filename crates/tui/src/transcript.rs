@@ -7,10 +7,12 @@ use blinkcode_protocol::{
     Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
     message::PROGRAM_MARKS,
+    report::FileCount,
 };
 use serde_json::Value;
 
 use crate::{
+    changes::Changed,
     diff::Diff,
     format,
     markdown::Document,
@@ -34,6 +36,8 @@ const MAX_LIVE: usize = 64 * 1024;
 /// a glance needs; the session file has the rest.
 const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
+/// Changed lines up to which a view of changes shows all of them at once.
+const MOST_OPEN: usize = 80;
 /// Rows of an opened block. Longer output has its own view.
 const MAX_OPEN: usize = 400;
 
@@ -52,6 +56,8 @@ pub struct Transcript {
     anchor: Option<Anchor>,
     /// Width and height of the last view.
     size: (usize, usize),
+    /// The items before this one are in the terminal's scrollback, where nothing changes.
+    printed: usize,
     undone: Option<Undone>,
 }
 
@@ -196,7 +202,8 @@ impl Transcript {
     /// Something that is complete. An answer that is still being written stays the last thing,
     /// because its message will take the place of all its pieces.
     fn add(&mut self, body: Body) {
-        let at = self.live_from.min(self.items.len());
+        // What is printed can't get anything put before it any more.
+        let at = self.live_from.clamp(self.printed.min(self.items.len()), self.items.len());
         self.items.insert(at, Item { seq: self.seq, body, rows: None });
         self.live_from = at + 1;
         if let Some(anchor) = self.anchor.as_mut().filter(|anchor| anchor.item >= at) {
@@ -283,6 +290,7 @@ impl Transcript {
         });
         self.items.extend(back);
         (self.live_from, self.anchor) = (self.items.len(), None);
+        self.printed = self.printed.min(from);
         self.output.1 = self.output.1.min(from);
         self.undone = Some(Undone { event, from, items });
         prompt
@@ -496,9 +504,9 @@ impl Transcript {
         self.size = (width, height);
         let from = match self.anchor {
             Some(anchor) if anchor.item < self.items.len() => anchor,
-            _ => self.back_from_end(height),
+            _ => self.newest(height),
         };
-        let (mut rows, mut item, mut skip) = (Vec::new(), from.item, from.row);
+        let (mut item, mut skip) = (from.item, from.row);
         let mut height_so_far = 0;
         while item < self.items.len() && height_so_far < height {
             height_so_far += self.height(item).saturating_sub(skip);
@@ -508,10 +516,43 @@ impl Transcript {
         if item == self.items.len() && height_so_far <= height {
             self.anchor = None;
         }
-        let first = if self.anchor.is_none() { self.back_from_end(height) } else { from };
+        let first = if self.anchor.is_none() { self.newest(height) } else { from };
+        self.collect(first, item, height)
+    }
+
+    /// Where a view of the newest rows begins: not in what the scrollback has already.
+    fn newest(&mut self, height: usize) -> Anchor {
+        let from = self.back_from_end(height);
+        if from.item < self.printed { Anchor { item: self.printed, row: 0 } } else { from }
+    }
+
+    /// The rows of what will not change any more and isn't in the scrollback yet. With `is_over`
+    /// that is everything.
+    pub fn take_settled(&mut self, width: usize, works: bool, is_over: bool) -> Vec<Row<'_>> {
+        let is_done = |index: usize, item: &Item| {
+            index < self.live_from
+                && match &item.body {
+                    Body::Tool(tool) => matches!(tool.state, State::Done | State::Failed),
+                    Body::Todos(_) => !works,
+                    _ => true,
+                }
+        };
+        let from = self.printed.min(self.items.len());
+        let waits = self.items.iter().enumerate().skip(from).find(|(index, item)| !is_done(*index, item));
+        let end = waits.map_or(self.items.len(), |(index, _)| index);
+        let end = if is_over { self.items.len() } else { end };
+        self.printed = end;
+        self.size.0 = width;
+        let height = (from..end).map(|item| self.height(item)).sum();
+        self.collect(Anchor { item: from, row: 0 }, end, height)
+    }
+
+    /// The rows from `first` up to the item `end`. They have been laid out.
+    fn collect(&self, first: Anchor, end: usize, height: usize) -> Vec<Row<'_>> {
+        let mut rows = Vec::new();
         static BLANK: Line =
             Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: false, fill: TEXT };
-        for index in first.item..item {
+        for index in first.item..end {
             let skip = if index == first.item { first.row } else { 0 };
             let gap = self.gap_before(index);
             for _ in skip..gap {
@@ -642,12 +683,79 @@ impl Transcript {
         }
     }
 
+    /// The last thing is the receipt of a turn that changed files.
+    pub fn offers_undo(&self) -> bool {
+        let last = self.items.last().map(|item| &item.body);
+        matches!(last, Some(Body::Receipt { receipt, .. }) if receipt.files != FileCount::default())
+    }
+
     /// The prompts of the session, each with its number, the newest first.
     pub fn prompts(&self) -> impl Iterator<Item = (u64, &str)> {
         self.items.iter().rev().filter_map(|item| match &item.body {
             Body::Prompt { text, .. } => Some((item.seq, text.as_str())),
             _ => None,
         })
+    }
+
+    /// The edits of one turn, or of the last one that had any. `None` when there is no such turn.
+    pub fn changes_of_turn(&self, turn: Option<usize>) -> Option<Vec<Changed>> {
+        let mut turns: Vec<Vec<Changed>> = Vec::new();
+        for item in &self.items {
+            match (&item.body, turns.last_mut()) {
+                (Body::Prompt { .. }, _) => turns.push(Vec::new()),
+                (Body::Tool(tool), Some(turn)) if !tool.call_id.is_empty() => {
+                    if let Detail::Diff(diff) = &tool.detail {
+                        let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
+                        turn.push(Changed { verb, diff: diff.clone(), is_binary: false });
+                    }
+                }
+                _ => {}
+            }
+        }
+        match turn {
+            Some(turn) => turns.into_iter().nth(turn - 1),
+            None => Some(turns.into_iter().rfind(|turn| !turn.is_empty()).unwrap_or_default()),
+        }
+    }
+
+    /// A view of what changed. Gives the item that is its first file.
+    pub fn changes(&mut self, title: &str, files: Vec<Changed>) -> usize {
+        let sum = |count: fn(&Diff) -> usize| files.iter().map(|file| count(&file.diff)).sum::<usize>();
+        let (added, removed) = (sum(|diff| diff.added), sum(|diff| diff.removed));
+        let count = format::plural(files.len(), "file", "files");
+        self.note(&format!("{title}: {count}, +{added} −{removed}"), TEXT.bold());
+        let first = self.live_from;
+        // A few lines are read at once. Many are a list to choose from.
+        let is_open = added + removed <= MOST_OPEN;
+        for Changed { verb, diff, is_binary } in files {
+            let result = if is_binary { Line::new("not text", SOFT) } else { diff.summary() };
+            let detail = if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff.clone()) };
+            self.add(Body::Tool(Box::new(Tool {
+                call_id: String::new(),
+                verb: verb.to_owned(),
+                object: diff.path,
+                state: State::Done,
+                result,
+                detail,
+                refused: None,
+                open: Some(is_open),
+            })));
+        }
+        first
+    }
+
+    /// Put the item at the top of the view, with what stands right above it.
+    pub fn show_top(&mut self, item: usize) {
+        self.go_to_end();
+        let (width, height) = self.size;
+        let below: usize = if width == 0 {
+            0
+        } else {
+            (item.saturating_sub(1)..self.items.len()).map(|item| self.height(item)).sum()
+        };
+        if below > height {
+            self.anchor = Some(Anchor { item: item.saturating_sub(1), row: 0 });
+        }
     }
 
     /// Move the view as little as possible so that the item can be seen.

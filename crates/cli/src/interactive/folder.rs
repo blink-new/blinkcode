@@ -8,10 +8,10 @@ use std::{
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, Trusted};
+use blinkcode_tui::{Choice, Host, Since, Trusted};
 use ignore::WalkBuilder;
 
-use super::{look, trust::Waiting};
+use super::{changes, look, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
     models,
@@ -107,6 +107,19 @@ impl Host for Folder {
         find().unwrap_or_default()
     }
 
+    fn changes(&self, since: &Since) -> Result<String, String> {
+        changes::of(&self.path, since)
+    }
+
+    fn shortcuts(&self) -> String {
+        look::shortcuts().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default()
+    }
+
+    fn save_shortcuts(&self, text: &str) -> Result<(), String> {
+        let file = look::shortcuts().ok_or("your home folder isn't known")?;
+        look::replace(&file, text).map_err(|error| error.to_string())
+    }
+
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
     }
@@ -165,8 +178,8 @@ fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
 fn of_blink(mut models: Vec<ModelInfo>) -> Vec<Choice> {
     models.sort_by_key(|model| std::cmp::Reverse(model.released));
     let short = short_names().filter_map(|(short, full)| {
-        let Choice { detail, .. } = choice(String::new(), models.iter().find(|m| m.id == full)?, false);
-        Some(Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") })
+        let known = choice(String::new(), models.iter().find(|m| m.id == full)?, false);
+        Some(Choice { value: short.to_owned(), detail: format!("{full}   {}", known.detail), ..known })
     });
     let all = models.iter().map(|model| choice(model.id.clone(), model, false));
     short.chain(all).collect()
@@ -181,7 +194,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
         None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
         None => {}
     }
-    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail }
+    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }
 }
 
 fn ago(ms: u64) -> String {
@@ -203,7 +216,7 @@ fn choice(value: String, model: &ModelInfo, is_local: bool) -> Choice {
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }
-    Choice { value, label: None, detail: detail.join("   ") }
+    Choice { value, label: None, detail: detail.join("   "), is_blind: model.images == Some(false) }
 }
 
 #[cfg(test)]
