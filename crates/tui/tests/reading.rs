@@ -6,7 +6,7 @@ mod support;
 
 use std::io::{Seek, Write};
 
-use blinkcode_tui::{AllOutput, Code, Effect, Input, Mouse, MouseKind};
+use blinkcode_tui::{AllOutput, Code, Effect, Input, Key, Mouse, MouseKind};
 use serde_json::{Value, json};
 use support::*;
 
@@ -517,6 +517,25 @@ fn the_page_has_all_that_was_printed() {
     person.waits(60_000);
     person.screen();
     assert_eq!(asked(&mut person), None, "once is enough");
+}
+
+/// Keys come as they are typed, also before the file is read and before the next frame is drawn. What they look for
+/// is shown all the same.
+#[test]
+fn a_search_quicker_than_the_file_finds_its_place() {
+    let words = "/10000";
+    for before in 0..=words.len() {
+        let mut person = Person::with_agents(0);
+        prints_twenty_thousand(&mut person, false, true);
+        person.ctrl('o');
+        let mut keys = words.chars().map(|letter| Input::Key(Key::new(Code::Char(letter))));
+        keys.by_ref().take(before).for_each(|key| person.app.input(key));
+        person.app.output_is_read("o", Ok(file_of(20_000)));
+        keys.for_each(|key| person.app.input(key));
+        let screen = person.screen();
+        let is_there = ["1 of 1", "9999", "10001"].iter().all(|words| screen.contains(words));
+        assert!(is_there, "{before} keys before the file: {screen}");
+    }
 }
 
 /// Whoever has gone to the end before the file was read stays there.

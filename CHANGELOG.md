@@ -68,18 +68,18 @@ Press Esc to stop a task and get your queued messages back. If agents keep runni
 
 #### Keys and pages
 
-- `?` shows common shortcuts. `/help` lists them all. `blinkcode -h` fits one screen. `--help` groups all options.
+- `?` shows common shortcuts. `/help` lists all. `blinkcode -h` fits one screen. `--help` groups all options.
 - The list after `@` starts with recently changed files.
 - `/help`, `/status`, `/usage`, `/context`, `/plan`, `/hooks` and `/diff` open on separate pages. Scroll with `j` and `k`. Close with Esc or `q`.
 - In the `/` menu, Enter runs commands without arguments. For commands and skills with arguments, Enter completes the name. Press Enter again to send.
 - Spaces in command and skill names become dashes.
-- Page Up and Page Down scroll lists. Esc restores your draft from the Ctrl+P menu. Ctrl+C does the same in Ctrl+R history search.
-- Ctrl+O expands long output. Press `/` to search or Enter on a prompt to see instructions and hook messages.
+- Page Up and Page Down scroll lists. Esc restores your draft from the Ctrl+P menu. Ctrl+C does the same in Ctrl+R search.
+- Ctrl+O expands long output. Press `/` to search, even while it loads, or Enter on a prompt to see instructions and hook messages.
 - Alt+S toggles steps. Alt+O switches views. `/view verbose` keeps the model's thinking visible between steps.
 - Use `/undo` in place of the old `u` shortcut. Click `/diff turn` or `/undo` in the header without losing your draft.
 - `/usage` shows remaining plan credits, reset date, session cost and 7 days of usage. Press `d` for tokens.
 - Outside `/usage`, costs appear for limits and spending decisions. Set `screen.cost: true` to always show them.
-- `/context` shows how much space your files and servers take up. Press `d` for details.
+- `/context` shows how much space your files and servers take. Press `d` for details.
 - `/status` (or `/doctor`) shows settings, setup issues and how to resume. `/hooks` shows hook activity. Manage project trust with `/trust`.
 - The header counts uncommitted files in Git projects. Small changes stay expanded. `/undo` groups ignored files and restores them too.
 - Answers wrap at 88 columns unless you change `screen.proseWidth`. Code uses the full width.
