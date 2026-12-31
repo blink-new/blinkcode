@@ -24,6 +24,10 @@ use crate::{
 
 pub const NOT_A_KEY: &str = "Keys can't contain spaces. Copy the key again.";
 
+/// What to do with the key of a provider that we have never heard of.
+pub const ANOTHER: &str = "For another provider, set its name and `baseUrl` under `providers` in your settings \
+     first. Then: blinkcode login NAME";
+
 /// The name of the file for people without a keychain.
 pub const FILE: &str = "provider-keys.json";
 
@@ -197,11 +201,7 @@ fn begin_with(here: &Here, model: &str) -> Result<(), Failure> {
 fn nobody(config: &Config, provider: &str) -> Failure {
     let words = complaint(config, provider).unwrap_or_else(|| {
         let known: Vec<_> = first::providers().map(|one| one.id.as_str()).collect();
-        format!(
-            "There is no provider \"{provider}\". Use one of these: {}. For another one, set its `baseUrl` in \
-             your provider settings first.",
-            known.join(", ")
-        )
+        format!("There is no provider \"{provider}\". Use one of these: {}.\n{ANOTHER}", known.join(", "))
     });
     Failure::new(words, Exit::Usage)
 }

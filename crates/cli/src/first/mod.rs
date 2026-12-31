@@ -396,6 +396,9 @@ impl<'a> Asking<'a> {
         loop {
             match self.ask(&page::whose_key(likely, length)).await? {
                 Did::Chose(Answer::Provider(provider)) => return Ok(Some(provider)),
+                Did::Chose(Answer::OtherProvider) if likely.is_empty() => {
+                    return Err(Failure::new(provider_key::ANOTHER, Exit::Usage));
+                }
                 Did::Chose(Answer::OtherProvider) => likely = &[],
                 Did::WentBack => return Ok(None),
                 _ => {}

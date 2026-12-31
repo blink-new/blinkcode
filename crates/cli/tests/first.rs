@@ -5,7 +5,7 @@
 
 mod support;
 
-use blinkcode_testkit::look::is_idle;
+use blinkcode_testkit::look::{is_chosen, is_idle};
 use blinkcode_testkit::{Answers, FakeModel, Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -292,17 +292,24 @@ async fn enter_after_a_key_sends_it_to_nobody() {
         }
         terminal.wait_for("35 characters, not shown").unwrap();
         terminal.press(Key::Enter).unwrap();
-        let screen = terminal.wait_for("Whose key is this?").unwrap();
-        assert!(screen.contains("1 to 4 choose") && !screen.contains("enter"), "nothing is marked: {screen}");
+        // The mark begins where nobody gets the key, and says so.
+        terminal.wait_until("the last answer to be marked", |screen| is_chosen(screen, "4 ")).unwrap();
+        assert!(terminal.screen().contains("Another one"), "{}", terminal.screen());
         terminal.press(Key::Enter).unwrap();
         terminal.press(Key::Enter).unwrap();
-        // The next key is read after those two, and the page is still there.
+        // The next keys are read after those two, and the page is still there.
+        terminal.press(Key::Up).unwrap();
+        terminal.wait_until("the mark to go up", |screen| is_chosen(screen, "3 ")).unwrap();
+        assert!(terminal.screen().contains("Several begin like it"), "{}", terminal.screen());
         terminal.press(Key::Down).unwrap();
-        let screen = terminal.wait_for("enter choose").unwrap();
-        assert!(screen.contains("Whose key is this?"), "{screen}");
+        terminal.wait_until("the mark to go down", |screen| is_chosen(screen, "4 ")).unwrap();
+        // That answer asks among all of them, and there the mark begins at the same one.
+        terminal.press(Key::Enter).unwrap();
+        let screen = terminal.wait_for("Vercel AI Gateway").unwrap();
+        assert!(screen.contains("Whose key is this?") && screen.contains("Another one"), "{screen}");
         assert_eq!(other.requests().len(), 0, "nobody has got it");
         // Now somebody has chosen.
-        terminal.press(Key::Enter).unwrap();
+        terminal.type_text("2").unwrap();
         terminal.wait_until("an empty prompt", is_idle).unwrap();
         let got = other.requests()[0].header("authorization").unwrap_or_default().to_owned();
         assert_eq!(got, format!("Bearer {key}"));
@@ -325,9 +332,10 @@ async fn after_a_refused_key_one_stays_where_the_key_goes() {
     terminal.paste("sk-or-v1-refused").unwrap();
     terminal.wait_for("16 characters").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("OpenRouter refused this key").unwrap();
+    // 2N8: with what the provider says about it, and nothing of the key.
+    terminal.wait_for("OpenRouter refused this key: Incorrect API key provided").unwrap();
     let screen = terminal.wait_for("Paste your API key").unwrap();
-    assert!(!screen.contains("Incorrect") && !screen.contains("sk-or"), "{screen}");
+    assert!(!screen.contains("fused\"") && !screen.contains("sk-or"), "{screen}");
     other.route("/v1/models", list);
     terminal.paste("sk-or-v1-good").unwrap();
     terminal.wait_for("13 characters").unwrap();

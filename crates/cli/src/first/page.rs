@@ -36,9 +36,10 @@ impl Page {
         self
     }
 
-    /// What is chosen here can't be taken back, so no Enter from before may choose it.
-    fn that_starts_unmarked(mut self) -> Self {
-        self.shown.starts_unmarked = true;
+    /// What is chosen here can't be taken back, so an Enter from before finds the last answer, which sends
+    /// nothing to anybody.
+    fn that_starts_at_the_end(mut self) -> Self {
+        self.shown.starts_at_the_end = true;
         self
     }
 
@@ -157,16 +158,16 @@ pub fn own_key(found: &Found) -> Page {
 pub fn whose_key(likely: &[&str], length: usize) -> Page {
     let title = |id: &str| whose::all().find(|one| one.id == id).map(|one| one.title().to_owned());
     let provider = |id: &str| Some(way(&title(id)?, "", Answer::Provider(id.into())));
-    let (question, ways) = if likely.is_empty() {
+    let (question, mut ways): (_, Vec<_>) = if likely.is_empty() {
         let ways = whose::all().filter_map(|one| provider(&one.id)).collect();
         (format!("Whose key is this? It has {length} characters."), ways)
     } else {
-        let mut ways: Vec<_> = likely.iter().filter_map(|id| provider(id)).collect();
-        ways.push(way("Another one", "", Answer::OtherProvider));
+        let ways = likely.iter().filter_map(|id| provider(id)).collect();
         (format!("Whose key is this? Several begin like it. It has {length} characters."), ways)
     };
-    let sent = "Press its number. The key goes only to the provider you choose.";
-    Page::new(question, ways).that_starts_unmarked().after_another([sent.into()])
+    ways.push(way("Another one", "", Answer::OtherProvider));
+    let sent = "The key goes only to the provider you choose.";
+    Page::new(question, ways).that_starts_at_the_end().after_another([sent.into()])
 }
 
 pub fn which_model(title: &str, models: &[String]) -> Page {

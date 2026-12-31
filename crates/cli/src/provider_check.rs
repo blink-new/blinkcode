@@ -21,6 +21,11 @@ const TO_BEGIN: [(&str, &[&str]); 9] = [
     ("minimax", &["minimax-m4", "minimax-m"]),
 ];
 
+/// As many letters of a key in a row may be a word by themselves.
+const MOST_OF_KEY: usize = 4;
+/// A longer one is for nobody who only wants to paste a key.
+const LONGEST_REASON: usize = 100;
+
 /// Why a key was not taken, in words without any key.
 pub struct Problem {
     pub words: String,
@@ -48,14 +53,32 @@ pub async fn models_with(endpoint: &Endpoint, key: &Secret) -> Result<Vec<String
     let models = match seen {
         Ok(seen) => seen.models,
         Err(trouble) if matches!(trouble.kind, Kind::NoList) => Vec::new(),
-        // What the provider says about it often has a part of the key in it.
         Err(trouble) if trouble.kind == Kind::WrongKey => {
-            return Err(Problem { words: format!("{title} refused this key"), is_refused: true });
+            let why = reason(&trouble.message, key).map(|why| format!(": {why}")).unwrap_or_default();
+            let page = endpoint.keys_page.as_ref();
+            let page = page.map(|page| format!(". Get one at {page}")).unwrap_or_default();
+            return Err(Problem { words: format!("{title} refused this key{why}{page}"), is_refused: true });
         }
         Err(trouble) => return Err(unknown(format!("{title}: {}", trouble.message))),
     };
     let can_work = models.into_iter().filter(|model| model.tools != Some(false) && !model.decides);
     Ok(can_work.map(|model| model.id).collect())
+}
+
+/// The first sentence of what the provider says, which often has a part of the key in it.
+fn reason(message: &str, key: &Secret) -> Option<String> {
+    let (_, says) = message.split_once(": ")?;
+    let first = says.split(['\n']).next()?.split(". ").next()?;
+    let key = key.expose().to_lowercase();
+    let is_of_key = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        word.len() >= MOST_OF_KEY && key.contains(&word)
+    };
+    let hides = |word: &&str| word.contains(['*', '•', '…', '[']) || word.contains("..") || is_of_key(word);
+    let words: Vec<_> = first.split_whitespace().filter(|word| !hides(word)).collect();
+    let words = words.join(" ");
+    let words = words.trim_end_matches([':', '.', ',', ' ']);
+    (!words.is_empty() && words.chars().count() <= LONGEST_REASON).then(|| words.to_owned())
 }
 
 /// Of those that are there. Routes such as `:batch` answer much later, and are never meant.
@@ -74,6 +97,30 @@ pub fn to_begin(provider: &str, names: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the providers wrote them on December 31, 2026, to a key that nobody has.
+    #[test]
+    fn a_reason_holds_nothing_of_the_key() {
+        let key = Secret::new("sk-proj-hello0123456789");
+        for (says, reason_is) in [
+            (
+                "Incorrect API key provided: sk-proj-********6789. You can find your API key at \
+                 https://platform.openai.com/account/api-keys.",
+                Some("Incorrect API key provided"),
+            ),
+            ("invalid x-api-key", Some("invalid x-api-key")),
+            (
+                "Authentication Fails, Your api key: ****6789 is invalid",
+                Some("Authentication Fails, Your api key: is invalid"),
+            ),
+            ("The key hello0123456789 is unknown", Some("The key is unknown")),
+            ("[hidden]", None),
+        ] {
+            let found = reason(&format!("The server rejected this key: {says}"), &key);
+            assert_eq!(found.as_deref(), reason_is, "{says}");
+        }
+        assert_eq!(reason("The server rejected this key", &key), None);
+    }
 
     #[test]
     fn the_first_model_is_the_plain_one_that_is_there() {
