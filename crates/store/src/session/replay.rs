@@ -171,6 +171,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
         };
     }
 
+    // Some models count the ids of their calls from the start in every answer. So a call is known by its
+    // answer too, by how many came before.
+    let mut answers = 0;
     let mut started = Vec::new();
     let mut finished = BTreeMap::new();
     let mut messages = Vec::new();
@@ -208,12 +211,13 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                             path.is_file().then(|| path.display().to_string())
                         });
                     }
+                    answers += usize::from(message.role == Role::Assistant);
                     messages.push(message);
                 }
             }
-            Some(EventBody::ToolStarted { call, .. }) => started.push(call.id.clone()),
+            Some(EventBody::ToolStarted { call, .. }) => started.push((answers, call.id.clone())),
             Some(EventBody::ToolFinished { call_id, .. }) => {
-                finished.insert(call_id.clone(), record);
+                finished.insert((answers, call_id.clone()), record);
             }
             Some(EventBody::TurnStarted { .. }) => state.open_permissions.clear(),
             Some(body @ EventBody::PermissionRequested { .. }) => state.open_permissions.push(body.clone()),
@@ -224,20 +228,20 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             _ => {}
         }
     }
-    let result_of = |call: &ToolCall| {
+    let result_of = |answer: usize, call: &ToolCall| {
         // It ran to its end, and only the message that carries the result was cut off.
-        let record = finished.get(&call.id)?;
+        let record = finished.get(&(answer, call.id.clone()))?;
         let record = reader.whole(record).unwrap_or_else(|_| record.clone());
         match record.known() {
             Some(EventBody::ToolFinished { result, .. }) => Some(result.clone()),
             _ => None,
         }
     };
-    state.messages = answer_every_call(messages, |call| {
-        if let Some(result) = result_of(call) {
+    state.messages = answer_every_call(messages, |answer, call| {
+        if let Some(result) = result_of(answer, call) {
             return result;
         }
-        if started.contains(&call.id) {
+        if started.contains(&(answer, call.id.clone())) {
             state.interrupted.push(call.clone());
             ToolResult::error(
                 &call.id,
@@ -259,16 +263,17 @@ fn stands(body: &EventBody) -> bool {
 }
 
 /// Every model API wants a result for each call, right after the message that makes them,
-/// and no result without its call.
+/// and no result without its call. `missing` hears which answer the call is from, counted from 1.
 fn answer_every_call(
     messages: Vec<Message>,
-    mut missing: impl FnMut(&ToolCall) -> ToolResult,
+    mut missing: impl FnMut(usize, &ToolCall) -> ToolResult,
 ) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::with_capacity(messages.len());
     let mut open: Vec<ToolCall> = Vec::new();
-    let mut close = |open: &mut Vec<ToolCall>, out: &mut Vec<Message>| {
+    let mut answers = 0;
+    let mut close = |answer: usize, open: &mut Vec<ToolCall>, out: &mut Vec<Message>| {
         if !open.is_empty() {
-            let parts = open.drain(..).map(|call| Part::ToolResult(missing(&call))).collect();
+            let parts = open.drain(..).map(|call| Part::ToolResult(missing(answer, &call))).collect();
             out.push(Message { role: Role::Tool, parts });
         }
     };
@@ -285,12 +290,13 @@ fn answer_every_call(
                 continue;
             }
         } else {
-            close(&mut open, &mut out);
+            close(answers, &mut open, &mut out);
+            answers += usize::from(message.role == Role::Assistant);
             open = message.tool_calls().cloned().collect();
         }
         out.push(message);
     }
-    close(&mut open, &mut out);
+    close(answers, &mut open, &mut out);
     out
 }
 
