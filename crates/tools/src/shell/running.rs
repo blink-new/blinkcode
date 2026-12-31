@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandOutput, LetGo, RunningCommand, SessionHost};
+use blinkcode_api::{CommandOutput, LetGo, RunningCommand, SessionHost, Unreached};
 use blinkcode_protocol::{MaskStream, Masker, Secret};
 use memchr::memmem::Finder;
 use regex::Regex;
@@ -114,7 +114,7 @@ struct Facts {
     open_line: String,
     last_output: Option<Instant>,
     folder: Option<PathBuf>,
-    refused: Refused,
+    missed: Missed,
     /// Someone returns the end of this command as a result, so no note is needed.
     watched: usize,
     host: Option<Arc<dyn SessionHost>>,
@@ -181,48 +181,66 @@ impl WayOut {
     }
 }
 
-/// The hosts a command was refused. It chose their names.
+/// The hosts a command didn't reach, and why. It chose their names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Refused {
-    /// Those a person can be asked about.
+pub struct Missed {
+    /// Those that were refused, and that a person can be asked about.
     pub hosts: Vec<String>,
     /// With what only the model hears: a name with a secret in it, hidden there, or one too many.
-    pub all: Vec<String>,
+    refused: Vec<String>,
+    /// A line for each other reason. No yes changes these.
+    others: Vec<String>,
 }
 
-impl Refused {
+impl Missed {
     /// More than these nobody reads in a question.
     const MOST: usize = 5;
 
-    fn new(names: Vec<String>, hidden: &[Masker]) -> Self {
-        let mut refused = Self::default();
-        for name in names {
-            // The longest name that DNS knows, and what a name or an address is made of.
-            let is_name = |c: char| c.is_ascii_alphanumeric() || ".-_:[]".contains(c);
-            if name.is_empty() || name.len() > 253 || !name.chars().all(is_name) {
-                continue;
-            }
-            if refused.all.len() == Self::MOST {
-                refused.all.push("others".into());
-                break;
-            }
-            let shown = hidden.iter().fold(name.clone(), |name, masker| masker.mask(&name).into_owned());
-            if shown == name {
-                refused.hosts.push(name);
-            }
-            refused.all.push(shown);
-        }
+    fn new(command: &dyn RunningCommand, hidden: &[Masker]) -> Self {
+        let names = command.refused_hosts();
+        let refused = Self::shown(&names, hidden);
         // To open only some of what it needs would run it again for nothing.
-        if refused.hosts != refused.all {
-            refused.hosts.clear();
-        }
-        refused
+        let hosts = if refused == names { names } else { Vec::new() };
+        let unreached = command.unreached_hosts();
+        let others = [
+            (Unreached::Private, "led to this computer or a private network, which the sandbox never allows"),
+            (Unreached::NotFound, "could not be found"),
+            (Unreached::NoAnswer, "was found and did not answer"),
+        ];
+        let others = others.into_iter().filter_map(|(why, words)| {
+            let names = unreached.iter().filter(|(_, reason)| *reason == why).map(|(name, _)| name.clone());
+            let names = Self::shown(&names.collect::<Vec<_>>(), hidden);
+            (!names.is_empty()).then(|| format!("{}: {words}.", names.join(", ")))
+        });
+        Self { hosts, refused, others: others.collect() }
     }
 
-    /// `None` when nothing was refused.
-    pub fn told(&self) -> Option<String> {
-        (!self.all.is_empty())
-            .then(|| format!("The sandbox, not the server, kept it from reaching {}.", self.all.join(", ")))
+    /// As the model may read them.
+    fn shown(names: &[String], hidden: &[Masker]) -> Vec<String> {
+        // The longest name that DNS knows, and what a name or an address is made of.
+        let is_name = |c: char| c.is_ascii_alphanumeric() || ".-_:[]".contains(c);
+        let names = names.iter().filter(|name| (1..=253).contains(&name.len()) && name.chars().all(is_name));
+        let mask =
+            |name: &String| hidden.iter().fold(name.clone(), |name, masker| masker.mask(&name).into_owned());
+        let mut shown: Vec<String> = names.map(mask).take(Self::MOST + 1).collect();
+        if shown.len() > Self::MOST {
+            shown[Self::MOST] = "others".into();
+        }
+        shown
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.refused.is_empty() && self.others.is_empty()
+    }
+
+    /// What the model reads: programs show only a number, or blame the server. The first line can be
+    /// left to whoever asks a person about it.
+    pub fn told(&self, with_refused: bool, has_failed: bool) -> Vec<String> {
+        let refused = (with_refused && !self.refused.is_empty()).then(|| {
+            format!("The sandbox, not the server, kept it from reaching {}.", self.refused.join(", "))
+        });
+        let others = self.others.iter().filter(|_| has_failed).cloned();
+        refused.into_iter().chain(others).collect()
     }
 }
 
@@ -334,8 +352,8 @@ impl Running {
     }
 
     /// Known when the shell has ended.
-    pub fn refused(&self) -> Refused {
-        lock(&self.facts).refused.clone()
+    pub fn missed(&self) -> Missed {
+        lock(&self.facts).missed.clone()
     }
 
     /// How long nothing has come, and the unfinished line at the end.
@@ -515,14 +533,14 @@ impl Driver {
         };
         self.last_words(&mut output, &mut open).await;
         self.settle();
-        self.note_refused();
+        self.note_missed();
         if !stop.is_cancelled() && (open || self.left_something().await) {
             self.running.phase.send_replace(Phase::LeftRunning(code));
             let Some(output) = self.follow_the_rest(output, open).await else { return };
             drop(output);
             self.settle();
         }
-        self.note_refused();
+        self.note_missed();
         // Before anyone hears of the end: whoever does may ask for the port or the lock.
         drop((self.command.take(), self.place.take()));
         let told = {
@@ -535,11 +553,11 @@ impl Driver {
         }
     }
 
-    fn note_refused(&self) {
-        let names = self.command.as_ref().map(|command| command.refused_hosts()).unwrap_or_default();
+    fn note_missed(&self) {
+        let Some(command) = &self.command else { return };
         let hidden = self.hidden.iter().chain([&self.way_out.hidden]);
         let hidden: Vec<Masker> = hidden.map(|hidden| hidden.masker().clone()).collect();
-        lock(&self.running.facts).refused = Refused::new(names, &hidden);
+        lock(&self.running.facts).missed = Missed::new(&**command, &hidden);
     }
 
     fn is_alive(&mut self) -> bool {
@@ -801,9 +819,10 @@ impl Driver {
                 format!("ended with exit code {code} after {} s", self.running.started.elapsed().as_secs())
             }
         };
-        let refused = facts.refused.told().map(|told| format!(" {told}")).unwrap_or_default();
+        let missed: String =
+            facts.missed.told(true, code != 0).iter().map(|told| format!(" {told}")).collect();
         format!(
-            "{} ({}) {why}.{refused} Its last lines:\n{}",
+            "{} ({}) {why}.{missed} Its last lines:\n{}",
             self.running.id,
             short(&self.running.command),
             last_lines(&facts.fresh, "")

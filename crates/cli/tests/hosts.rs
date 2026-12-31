@@ -81,6 +81,8 @@ async fn the_hosts_of_the_settings_count_at_once() {
     let got = results(&stage);
     let refused: Vec<bool> = got.iter().map(|text| text.contains(REFUSED)).collect();
     assert_eq!(refused, [true, false, true], "{got:#?}");
+    assert!(got[1].contains("fonts.test: could not be found."), "{}", got[1]);
+    assert!(got[2].contains("deniedDomains") || got[2].contains("settings"), "{}", got[2]);
     assert_eq!(stage.read("runs").lines().count(), 3);
 }
 
