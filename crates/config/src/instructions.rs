@@ -462,6 +462,8 @@ struct Reader {
     root: PathBuf,
     main: PathBuf,
     home: Option<PathBuf>,
+    /// Folders whose files are the person's, also when we work there.
+    persons: Vec<PathBuf>,
     claude: bool,
     levels: Levels,
     file_bytes: u64,
@@ -534,6 +536,7 @@ impl Reader {
             root: project.root.clone(),
             main: project.main.clone(),
             home: config.paths().home.clone(),
+            persons: if config.view().is_none() { config.paths().persons() } else { Vec::new() },
             claude: settings.claude_files != Some(false),
             levels: config.levels(),
             file_bytes: limits.max_file_bytes.unwrap_or(FILE_BYTES),
@@ -564,10 +567,11 @@ impl Reader {
         for folder in config.paths().company.clone() {
             self.names(&folder, NAMES, Level::Company, refuses);
         }
-        let own = config.paths().config.clone();
+        // A home folder can lie in the checkout of a pull request, whose author has no say here.
+        let own = self.seen(&config.paths().config);
         self.names(&own, NAMES, Level::User, refuses);
         self.rules_in(&own.join("rules"), &self.root.clone(), Level::User, refuses);
-        if let Some(home) = self.home.clone().filter(|_| self.claude) {
+        if let Some(home) = self.home.as_ref().filter(|_| self.claude).map(|home| self.seen(home)) {
             self.names(&home.join(".claude"), NAMES, Level::User, refuses);
             self.rules_in(&home.join(".claude/rules"), &self.root.clone(), Level::User, refuses);
         }
@@ -605,15 +609,18 @@ impl Reader {
         if !self.folders.insert(folder.into()) {
             return;
         }
-        // Work in the home folder: its `.claude` is the person's own and was read already.
-        self.names(folder, NAMES, Level::Project, refuses);
-        self.names(&folder.join(".blinkcode"), NAMES, Level::Project, refuses);
-        self.rules_in(&folder.join(".blinkcode/rules"), folder, Level::Project, refuses);
+        // Work in the home folder: what lies there is the person's own, and its `.claude` was read already.
+        let is_persons = self.persons.iter().any(|own| own == folder);
+        let level_of = |usual| if is_persons { Level::User } else { usual };
+        let level = level_of(Level::Project);
+        self.names(folder, NAMES, level, refuses);
+        self.names(&folder.join(".blinkcode"), NAMES, level, refuses);
+        self.rules_in(&folder.join(".blinkcode/rules"), folder, level, refuses);
         if self.claude {
-            self.names(&folder.join(".claude"), NAMES, Level::Project, refuses);
-            self.rules_in(&folder.join(".claude/rules"), folder, Level::Project, refuses);
+            self.names(&folder.join(".claude"), NAMES, level, refuses);
+            self.rules_in(&folder.join(".claude/rules"), folder, level, refuses);
         }
-        self.names(folder, LOCAL_NAMES, Level::ProjectLocal, refuses);
+        self.names(folder, LOCAL_NAMES, level_of(Level::ProjectLocal), refuses);
         // Git ignores the person's own files, so a new worktree lacks them. The main folder's count
         // there, one by one, as long as the worktree has none.
         if self.main != self.root

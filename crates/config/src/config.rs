@@ -25,7 +25,7 @@ use crate::{
     pull_request::View,
     secrets::has_secret,
     shape::{Field, SCHEMA_ADDRESS, Shape, Shaped, Who},
-    start::{Checker, Item, approve_files, keep_contents},
+    start::{Checker, Item, Met, approve_files, keep_contents},
     trust::{self, Folder, Trust},
 };
 
@@ -55,6 +55,8 @@ pub struct Options {
     pub pull_request: Option<PullRequest>,
     pub(crate) session: Folder,
     pub(crate) session_edits: Vec<Edit>,
+    /// What the person's own scripts held when this session met them.
+    pub(crate) met: Met,
 }
 
 impl Options {
@@ -76,6 +78,7 @@ impl Options {
             pull_request: None,
             session: Folder::default(),
             session_edits: Vec::new(),
+            met: Met::default(),
         }
     }
 }
@@ -715,6 +718,7 @@ struct Loader<'a> {
     stamps: Vec<(PathBuf, Option<Stamp>)>,
     managed: Vec<Option<String>>,
     view: Option<Arc<View>>,
+    persons: Vec<PathBuf>,
 }
 
 impl<'a> Loader<'a> {
@@ -735,6 +739,7 @@ impl<'a> Loader<'a> {
         let stamps = vec![(options.paths.trust(), Stamp::of(&options.paths.trust()))];
         let trust = Trust::load(&options.paths, &project, &options.session, &mut problems);
         Self {
+            persons: options.paths.persons(),
             options,
             previous,
             trust,
@@ -847,6 +852,16 @@ impl<'a> Loader<'a> {
         Ok(address)
     }
 
+    /// The level of the files in a folder of the project.
+    ///
+    /// Whoever works in the home folder has their own files where a project has its files. They stay the
+    /// person's: what lies there counts in every project, or could.
+    fn level_in(&self, folder: &Path, usual: Level) -> Level {
+        // The build of a pull request can have its checkout as the home folder.
+        let is_persons = self.view.is_none() && self.persons.iter().any(|own| own == folder);
+        if is_persons { Level::User } else { usual }
+    }
+
     /// Reads the person's own files. Says whether other tools' files are wanted.
     fn person(&mut self, user: &Path) -> bool {
         let before = self.sources.len();
@@ -864,27 +879,31 @@ impl<'a> Loader<'a> {
     fn project(&mut self, claude: bool) {
         let mut folders = self.project.folders();
         for folder in &folders {
-            self.mcp_json(&folder.join(".mcp.json"));
+            let level = self.level_in(folder, Level::Project);
+            self.mcp_json(level, &folder.join(".mcp.json"));
             if claude {
-                self.file(Level::Project, &folder.join(".claude/settings.json"), true);
+                self.file(level, &folder.join(".claude/settings.json"), true);
             }
-            self.file(Level::Project, &folder.join(".blinkcode/settings.json"), false);
+            self.file(level, &folder.join(".blinkcode/settings.json"), false);
         }
         // A pull request doesn't bring anybody's own settings.
         if self.project.main != self.project.root && self.view.is_none() {
             folders.insert(0, self.project.main.clone());
         }
         for folder in &folders {
+            let level = self.level_in(folder, Level::ProjectLocal);
             if claude {
-                self.file(Level::ProjectLocal, &folder.join(".claude/settings.local.json"), true);
+                self.file(level, &folder.join(".claude/settings.local.json"), true);
             }
-            self.file(Level::ProjectLocal, &folder.join(".blinkcode/settings.local.json"), false);
+            self.file(level, &folder.join(".blinkcode/settings.local.json"), false);
         }
     }
 
     fn file(&mut self, level: Level, file: &Path, foreign: bool) {
-        // Started in the home folder, its `.claude` is the person's and not a project's.
-        if self.sources.iter().any(|source| source.file == file) {
+        // Started in the home folder, or where a link of the person leads, it was read as theirs already.
+        let real = files::canonical(file).ok();
+        let is_same = |known: &Path| known == file || real.is_some() && files::canonical(known).ok() == real;
+        if self.sources.iter().any(|source| is_same(&source.file)) {
             return;
         }
         self.stamps.push((file.into(), Stamp::of(file)));
@@ -907,7 +926,8 @@ impl<'a> Loader<'a> {
 
     fn text(&self, level: Level, file: &Path) -> Result<String, Unread> {
         if !level.is_project() {
-            return read_text(file);
+            // Nor does a home folder inside the checkout give the author of a pull request a say.
+            return read_text(&if self.view.is_some() { self.seen(file) } else { file.to_owned() });
         }
         let file = self.seen(file);
         let text = read_text(&file)?;
@@ -920,15 +940,15 @@ impl<'a> Loader<'a> {
     }
 
     /// `.mcp.json` holds what `mcpServers` holds in the settings.
-    fn mcp_json(&mut self, file: &Path) {
+    fn mcp_json(&mut self, level: Level, file: &Path) {
         // Nothing in it only protects.
-        if !self.options.levels.has(Level::Project) {
+        if !self.options.levels.has(level) {
             return;
         }
         self.stamps.push((file.into(), Stamp::of(file)));
-        match self.text(Level::Project, file) {
+        match self.text(level, file) {
             Ok(text) => self.document(
-                Level::Project,
+                level,
                 file,
                 text,
                 |mut root| {
@@ -942,7 +962,7 @@ impl<'a> Loader<'a> {
             Err(Unread::Missing) => {}
             Err(Unread::Unusable(why)) => {
                 self.report(
-                    Level::Project,
+                    level,
                     file,
                     0,
                     format!("The MCP servers can't be read: {why}."),
@@ -1064,6 +1084,8 @@ impl<'a> Loader<'a> {
     /// are. True when something was taken out.
     fn hold_changed(&mut self, merged: &mut Node, settings: &Settings) -> bool {
         let checker = Checker {
+            paths: &self.options.paths,
+            met: &self.options.met,
             project: &self.project,
             trust: &self.trust,
             data: &self.options.paths.data,
