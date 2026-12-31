@@ -14,13 +14,17 @@ use serde_json::{Value, json};
 
 use crate::{ToolOptions, place::Place, shell::Shells};
 
+/// Some models count the ids of their calls from the start in every conversation, so two agents have
+/// the same one at the same time.
+pub(crate) type CallOfAgent = (Option<String>, String);
+
 /// What the tools of one session share.
 pub struct Shared {
     pub(crate) options: ToolOptions,
     /// Where the shell of each agent is. Absent while it is in the project folder.
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
     /// Where the paths of each call led when it asked for permission.
-    pub(crate) asked: Mutex<HashMap<String, Vec<Place>>>,
+    pub(crate) asked: Mutex<HashMap<CallOfAgent, Vec<Place>>>,
     pub(crate) shells: Arc<Shells>,
 }
 
