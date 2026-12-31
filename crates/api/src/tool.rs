@@ -82,7 +82,7 @@ pub struct ToolOutput {
     /// What the shell noted before each command of the line, and twice at its end: `$?`, and then how each part of
     /// the last pipe ended. Empty when nobody asked for it, or the shell can't tell.
     pub steps: Vec<Vec<i32>>,
-    /// The command goes on after this call.
+    /// The command goes on after this call, or something that it started.
     pub goes_on: Option<GoesOn>,
 }
 

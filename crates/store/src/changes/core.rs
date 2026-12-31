@@ -26,7 +26,7 @@ use rusqlite::params;
 use super::{
     BaselineState, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, Conflict, ContentId, FileState,
     OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
-    belongs::{self, Root},
+    belongs::{self, History, IsOpen, Root},
     db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
     hand,
     place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
@@ -52,6 +52,7 @@ pub(crate) struct Core {
     person: Person,
     /// Histories of other folders in which this session has changes too.
     elsewhere: Vec<PathBuf>,
+    is_open: IsOpen,
     dir: PathBuf,
     pub session: SessionWriter,
     pub limits: ChangeLimits,
@@ -131,7 +132,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Core {
     pub fn open(
-        (db, elsewhere): (Db, Vec<PathBuf>),
+        History { db, elsewhere, is_open }: History,
         session: SessionWriter,
         roots: Vec<PathBuf>,
         limits: ChangeLimits,
@@ -148,6 +149,7 @@ impl Core {
             ready: AtomicBool::new(db.fact("ready")? == 1),
             dir,
             elsewhere,
+            is_open,
             person: Person::default(),
             session,
             limits,
@@ -1739,17 +1741,24 @@ impl Core {
         Ok(())
     }
 
-    /// The commands of a program that is gone. Its session is ours now, so none can run.
+    /// The commands of programs that are gone: of this session, which is ours now, and of others that nobody has
+    /// open. What has changed until now may be their work. What changes later isn't, also when one of them was
+    /// left running, or everything that ever happens in this folder would be.
     pub fn end_old_watches(&self) -> Result<()> {
-        let session = self.session.id().to_string();
-        let left: i64 = locked(&self.db).db.query_row(
-            "SELECT COUNT(*) FROM watches WHERE session = ?1",
-            [&session],
-            |row| row.get(0),
-        )?;
-        if left > 0 {
-            self.look(None, None)?;
-            locked(&self.db).db.execute("DELETE FROM watches WHERE session = ?1", [&session])?;
+        let ours = self.session.id().as_str();
+        let mut old: Vec<String> = {
+            let db = locked(&self.db);
+            let mut query = db.db.prepare("SELECT DISTINCT session FROM watches")?;
+            query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        old.retain(|session| session == ours || !(self.is_open)(session));
+        if old.is_empty() {
+            return Ok(());
+        }
+        self.look(None, None)?;
+        let db = locked(&self.db);
+        for session in &old {
+            db.db.execute("DELETE FROM watches WHERE session = ?1", [session])?;
         }
         Ok(())
     }
@@ -2030,7 +2039,7 @@ mod tests {
 
     fn journal(store: &Store, session: &SessionWriter, root: &Path) -> Arc<Core> {
         let db = Db::open(&store.data().join("changes/p")).unwrap();
-        Core::open((db, Vec::new()), session.clone(), vec![root.into()], ChangeLimits::default()).unwrap()
+        Core::open(History::alone(db), session.clone(), vec![root.into()], ChangeLimits::default()).unwrap()
     }
 
     fn start(dir: &Path) -> (Store, SessionWriter, PathBuf) {
@@ -2167,7 +2176,7 @@ mod tests {
         fs::write(root.join("a"), "old").unwrap();
         let limits = ChangeLimits { disk: 10, ..ChangeLimits::default() };
         let core = Core::open(
-            (Db::open(&store.data().join("changes/p")).unwrap(), Vec::new()),
+            History::alone(Db::open(&store.data().join("changes/p")).unwrap()),
             session,
             vec![root.clone()],
             limits,
@@ -2193,7 +2202,7 @@ mod tests {
             let (store, session, root) = start(dir.path());
             let limits = ChangeLimits { lasts, ..ChangeLimits::default() };
             let core = Core::open(
-                (Db::open(&store.data().join("changes/p")).unwrap(), Vec::new()),
+                History::alone(Db::open(&store.data().join("changes/p")).unwrap()),
                 session,
                 vec![root.clone()],
                 limits,

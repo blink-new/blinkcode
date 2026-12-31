@@ -12,6 +12,7 @@ mod repository;
 mod text;
 mod walk;
 
+#[cfg(test)]
 pub(crate) use db::Db;
 
 use std::{
@@ -134,7 +135,7 @@ impl FileJournal for ChangeJournal {
 
 impl ChangeJournal {
     pub(crate) fn open(
-        history: (Db, Vec<PathBuf>),
+        history: belongs::History,
         session: SessionWriter,
         roots: Vec<PathBuf>,
         limits: ChangeLimits,

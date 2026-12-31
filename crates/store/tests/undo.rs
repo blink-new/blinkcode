@@ -889,6 +889,53 @@ fn a_command_that_outlives_the_program_stays_in_the_record() {
     let journal = place.store.journal(&session, vec![root], ChangeLimits::default()).unwrap();
     journal.prepare().unwrap();
     assert_eq!(journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts.len(), 1);
+    // From here on nobody watches it any more, and what comes is nobody's here.
+    let later = add(&session, user("go on"));
+    fs::write(place.project.join("mine.txt"), "x").unwrap();
+    assert_eq!(journal.plan_rewind(later, RewindScope::Files).unwrap().files, []);
+    assert_eq!(watches(&place), 0);
+}
+
+fn watches(place: &Place) -> i64 {
+    let changes = fs::read_dir(place.store.data().join("changes")).unwrap().next().unwrap().unwrap();
+    let db = rusqlite::Connection::open(changes.path().join("undo-v1.sqlite")).unwrap();
+    db.query_row("SELECT COUNT(*) FROM watches", [], |row| row.get(0)).unwrap()
+}
+
+/// Nobody ever opens that session again, but others of the same folder. The first of them ends its watch, so
+/// what the person does for weeks isn't written down as the work of a command that is long gone. One that is
+/// open in another window keeps its own.
+#[test]
+fn another_session_ends_the_watch_of_one_that_is_gone() {
+    for is_open in [false, true] {
+        let work = Work::with(ChangeLimits::default(), |_| {});
+        let prompt = work.prompt();
+        work.journal.prepare().unwrap();
+        let mut watch = work.journal.watch_command("slow", "make", LONG).unwrap();
+        watch.goes_on(false, LONG).unwrap().unwrap();
+        work.put("late.txt", "x");
+        let Work { place, session, journal, root } = work;
+        let id = session.id().clone();
+        // A program that is gone holds nothing any more.
+        let held = is_open.then_some((watch, journal, session));
+
+        let next = place.start();
+        let other = place.store.journal(&next, vec![root.clone()], ChangeLimits::default()).unwrap();
+        other.prepare().unwrap();
+        assert_eq!(watches(&place), i64::from(is_open));
+        fs::write(root.join("mine.txt"), "x").unwrap();
+        other.prepare().unwrap();
+        drop(other);
+        drop(held);
+
+        let session = place.store.resume(&id).unwrap();
+        let journal = place.store.journal(&session, vec![root], ChangeLimits::default()).unwrap();
+        journal.prepare().unwrap();
+        let asked = journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts;
+        let names: Vec<_> = asked.iter().map(|one| one.path.file_name().unwrap()).collect();
+        assert_eq!(names, if is_open { vec!["late.txt", "mine.txt"] } else { vec!["late.txt"] });
+        assert_eq!(watches(&place), 0);
+    }
 }
 
 /// Git goes on with a file that it knows, also when an ignore file names it later. A person knows it too.

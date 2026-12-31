@@ -37,6 +37,12 @@ impl Lock {
         }
     }
 
+    /// Whether somebody has it now. It is not taken, not even for a moment that another one could meet.
+    pub fn is_held(path: &Path) -> bool {
+        fsio::open_ours(path, fsio::private_file().read(true))
+            .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+    }
+
     /// Take the lock, or say who has it.
     pub fn take(path: &Path) -> Result<Self> {
         let mut file = fsio::open_ours(path, fsio::private_file().read(true).write(true).create(true))

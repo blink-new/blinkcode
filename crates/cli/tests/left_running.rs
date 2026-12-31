@@ -251,6 +251,26 @@ async fn after_a_kill_both_hear_what_is_gone() {
     assert_eq!(sent.matches("they ended with it: shell_1").count(), 1, "{sent}");
 }
 
+/// It writes a file after the program is gone. The next session of that kind asks about it, and what the person
+/// writes later is nobody's.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_asks_about_what_was_written_after_the_program() {
+    let stage = Stage::new([]).await;
+    let work = "(until [ -e go ]; do sleep 0.02; done; echo late > late.txt) & echo up";
+    let (result, _) = play(&stage, &[("Bash", json!({"command": work}))]).await;
+    let id = result["session_id"].as_str().unwrap();
+    stage.write("go", "");
+    let late = stage.project.path().join("late.txt");
+    until("the command to write", || late.exists()).await;
+
+    let terminal = open(&stage, &["--resume", id], &[]);
+    terminal.wait_for("Ask a follow-up").unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Leave everything as it is").unwrap();
+    let is_kept = |name: &str| screen.lines().any(|row| row.contains("Keep") && row.contains(name));
+    assert!(is_kept("late.txt") && screen.contains("maybe by you"), "{screen}");
+}
+
 /// What a run left running on purpose isn't called gone. But nobody watches it any more.
 #[tokio::test]
 async fn what_was_left_running_is_not_called_gone() {
