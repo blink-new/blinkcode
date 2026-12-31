@@ -428,7 +428,7 @@ impl PermissionEngine {
         });
         move |path| {
             let spot = || Spot::from_both(path.to_path_buf(), path.to_path_buf());
-            let is_shut = has_private && engine.places.is_private(path)
+            let is_shut = has_private && engine.places.is_private_to_read(path)
                 || shows_text && path.file_name().is_some_and(|name| paths::is_secret(Path::new(name)));
             refuses && engine.refusal(&spot(), false).is_some()
                 || is_shut && engine.view(None).file_rule(Behavior::Allow, &spot(), false, true).is_none()
@@ -814,7 +814,10 @@ impl<'e> View<'e> {
             return None;
         }
         self.any_spot(file, |spot| {
-            let inside = spot.both().any(|path| self.engine.places.is_private(path));
+            let places = &self.engine.places;
+            let is_private =
+                |path| if file.writes { places.is_private(path) } else { places.is_private_to_read(path) };
+            let inside = spot.both().any(is_private);
             (inside && self.file_rule(Behavior::Allow, spot, file.writes, true).is_none()).then_some(())
         })?;
         let is_shut = |spot: &Spot| spot.both().any(|path| self.engine.places.is_shut(path)).then_some(());
@@ -822,7 +825,8 @@ impl<'e> View<'e> {
             format!("it uses {}, which your settings keep from being read (`sandbox.unreadable`)", file.shown)
         } else {
             format!(
-                "it uses {}, where keys and logins are kept, and no rule of yours names that file",
+                "it uses {}, where keys and logins are kept. No rule of yours names that file, and \
+                 `sandbox.readable` doesn't open it",
                 file.shown
             )
         };

@@ -27,6 +27,8 @@ pub struct Places {
     pub(crate) private: Vec<PathBuf>,
     /// Folders inside those that hold no keys.
     open: Vec<PathBuf>,
+    /// What the person may have read although it lies there (`sandbox.readable`). Never written to.
+    legible: Vec<PathBuf>,
     /// What the settings keep commands from changing (`sandbox.readOnly`) and from reading
     /// (`sandbox.unreadable`): the names there, and where they lead.
     pub(crate) kept: Vec<PathBuf>,
@@ -147,6 +149,15 @@ impl Places {
         self
     }
 
+    /// A place where keys are kept, or a file in one, that the person opened for reading.
+    #[must_use]
+    pub fn with_legible(mut self, place: impl Into<PathBuf>) -> Self {
+        let real = self.lead_safely(place.into());
+        self.readable.extend(real.clone());
+        self.legible.extend(real);
+        self
+    }
+
     /// A folder of our own settings or data, where writing is always a question.
     #[must_use]
     pub fn with_own(mut self, folder: impl Into<PathBuf>) -> Self {
@@ -200,10 +211,12 @@ impl Places {
 
     /// Whether keys and logins are kept there.
     pub(crate) fn is_private(&self, path: &Path) -> bool {
-        let deepest = |places: &[PathBuf]| {
-            places.iter().filter(|place| path.starts_with(place)).map(|place| place.as_os_str().len()).max()
-        };
-        deepest(&self.private) > deepest(&self.open)
+        deepest(path, &self.private) > deepest(path, &self.open)
+    }
+
+    /// The same for somebody who only wants to read.
+    pub(crate) fn is_private_to_read(&self, path: &Path) -> bool {
+        self.is_private(path) && deepest(path, &self.private) > deepest(path, &self.legible)
     }
 
     /// All folders for temporary files, resolved.
@@ -306,6 +319,11 @@ impl Places {
 fn writable(config: &Config) -> impl Iterator<Item = PathBuf> {
     let folders = config.settings().sandbox.writable.iter();
     folders.map(|text| config.paths().resolve(&config.project().root, text))
+}
+
+/// How exactly the closest of these places names a path.
+fn deepest(path: &Path, places: &[PathBuf]) -> Option<usize> {
+    places.iter().filter(|place| path.starts_with(place)).map(|place| place.as_os_str().len()).max()
 }
 
 /// Where a file is: as it was written, and where that leads.
