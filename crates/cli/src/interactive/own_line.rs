@@ -73,6 +73,14 @@ impl Facts {
         }
     }
 
+    pub fn turns(&self) -> u64 {
+        self.turns
+    }
+
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
     /// Take in what happened. True when the command should hear of it.
     pub fn event(&mut self, event: &Event) -> bool {
         match &event.body {
