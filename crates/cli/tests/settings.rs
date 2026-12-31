@@ -515,7 +515,7 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     let vouches =
         json!({"providers": {"blink": {"keepsNothing": true}}, "policy": {"zeroDataRetentionOnly": true}});
     office.put("company/managed.json", vouches.to_string());
-    for address in ["https://blink.example.com", &office.stage.model.url()] {
+    for address in ["https://blink.example.com", office.stage.model.url()] {
         let elsewhere = [("BLINK_APIS_URL", Path::new(address))];
         let ended = office.run_with(&["-p", "hi", "--model", "a/model"], &elsewhere).await;
         assert_eq!(ended.code, Some(2), "{}", ended.stderr);
