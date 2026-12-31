@@ -163,6 +163,36 @@ async fn a_released_program_takes_the_companys_folder_from_nobody() {
     assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""), "the folder was read");
 }
 
+/// MODEL-041: a server says nothing for ten seconds in the middle of its answer. The limit is 1% of
+/// a core.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn waiting_for_a_silent_server_takes_no_processor() {
+    let stage = Stage::new([Reply::text("one two three").hangs_after(1)]).await;
+    let mut child = stage.command(&["-p", "go"]).spawn().unwrap();
+    while stage.asked().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // What the start itself took is not what is measured.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let stat = format!("/proc/{}/stat", child.id().unwrap());
+    let used = || {
+        let stat = std::fs::read_to_string(&stat).unwrap();
+        // Behind the name of the program, which can hold anything: user and system time are fields
+        // 14 and 15 of all, in hundredths of a second.
+        let rest = stat.rsplit_once(") ").unwrap().1;
+        rest.split(' ').skip(11).take(2).map(|field| field.parse::<u64>().unwrap()).sum::<u64>()
+    };
+    let before = used();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let hundredths = used() - before;
+    println!("silent server: {hundredths} hundredths of a second in ten seconds");
+    assert!(child.try_wait().unwrap().is_none(), "it still waits");
+    child.kill().await.unwrap();
+    assert!(hundredths <= 10, "{hundredths}");
+}
+
 /// F-0480: a gigabyte from a command. The program stays under its limit for an idle session, and
 /// the model gets the start, the end and the place of the whole.
 #[cfg(target_os = "linux")]

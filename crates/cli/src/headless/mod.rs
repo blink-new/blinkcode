@@ -654,7 +654,8 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
         "num_turns": spent.calls,
         "duration_ms": took.as_millis() as u64,
         "duration_api_ms": spent.model_time.as_millis() as u64,
-        "total_cost_usd": spent.usd,
+        // Zero would say that it was free.
+        "total_cost_usd": Some(spent.usd).filter(|usd| *usd > 0.0 || !spent.incomplete),
         "cost_is_complete": !spent.incomplete,
         "usage": usage(&spent.usage),
         "modelUsage": models,
