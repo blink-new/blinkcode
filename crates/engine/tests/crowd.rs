@@ -79,21 +79,26 @@ async fn an_agent_that_goes_in_circles_is_told_and_ends_at_a_limit() {
 
 /// AGENT-036
 #[tokio::test]
-async fn an_agent_whose_summaries_fail_ends_and_says_so() {
+async fn an_agent_whose_summaries_fail_goes_on_without_paying_for_more() {
     let too_long = || refuse(ModelError::ContextTooLong { message: "prompt is too long".into() });
-    let mut stage = stage([tasks(&["read all".into()]), say("It did not work.")])
+    let mut stage = stage([tasks(&["read all".into()]), say("It is done.")])
         .summarises((0..50).map(|_| too_long()))
         .with(FakeTool::new("Write", |_, _| Ok(ToolOutput::text("ok"))));
     stage.info.context_window = 20_000;
     let long = json!({"text": "word ".repeat(2_500)}).to_string();
-    when(&stage, "read all", (0..60).map(|_| call(&[("w", "Write", &long)]).counts(0)));
+    let steps = (0..60).map(|_| call(&[("w", "Write", &long)]).counts(0));
+    when(&stage, "read all", steps.chain([say("All is written.").counts(0)]));
     let events = stage.play("go").await;
     assert_eq!(outcome(&events), TurnOutcome::Done, "the main agent goes on");
     let main = requests_with(&stage, "go");
     let report = &results(main.last().unwrap())[0];
-    assert!(report.is_error && text_of(report).contains("failed"), "{report:?}");
+    assert!(!report.is_error && text_of(report).contains("All is written."), "{report:?}");
+    let last = requests_with(&stage, "read all").pop().unwrap();
+    let record = last.messages[0].plain_text();
+    assert!(record.contains("read all") && record.contains("- Write"), "its task and its steps: {record}");
     let tried = stage.model.summary_requests.lock().unwrap().len();
-    assert!((1..=9).contains(&tried), "{tried} tries");
+    // Three of them, and each is asked for once more when it is a call and no summary.
+    assert!((1..=6).contains(&tried), "{tried} tries");
 }
 
 /// Asks the person, as the real tool does.
@@ -385,4 +390,34 @@ async fn every_agent_has_a_list_of_its_own() {
     assert_eq!(owners, [None, Some("a1")]);
     let reminded = stage.requests().last().unwrap().messages.last().unwrap().plain_text();
     assert!(reminded.contains("write the docs") && !reminded.contains("count the files"), "{reminded}");
+}
+
+/// Words for an agent that has not begun yet are a part of its first request. The order is forced
+/// here: the second agent has no place until the first one is let go.
+#[tokio::test]
+async fn words_that_come_before_the_first_request_go_along_with_it() {
+    let gate = Arc::new(Notify::new());
+    let mut stage = stage([tasks(&["apples".into(), "pears".into()]), say("ok")])
+        .with(FakeTool::echo("Read").reads().waits_for(&gate));
+    stage.agents.limits = CrewLimits { parallel: 1, ..CrewLimits::default() };
+    for part in ["apples", "pears"] {
+        when(&stage, part, [call(&[("r", "Read", "{}")]), say("seen")]);
+    }
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let begun = wait_for(&session, "the first at work", runs("Read")).await.agent_id.unwrap();
+    let waiting = if begun == "a1" { "a2" } else { "a1" };
+    session.send(Command::AgentMessage { agent_id: waiting.into(), text: "only the red ones".into() }).await;
+    gate.notify_one();
+    wait_for(&session, "the second at work", runs("Read")).await;
+    gate.notify_one();
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    let told: Vec<String> = stage
+        .requests()
+        .iter()
+        .filter(|request| format!("{:?}", request.messages).contains("only the red ones"))
+        .map(|request| request.messages.last().unwrap().plain_text())
+        .collect();
+    assert_eq!(told.len(), 2, "its first request and the one after its call");
+    assert!(told[0].contains("only the red ones"), "{told:?}");
 }

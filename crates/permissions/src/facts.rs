@@ -48,6 +48,8 @@ pub(crate) struct Unknown {
     pub splits: bool,
     /// Whatever it is, it is a number.
     pub number: bool,
+    /// `$!`: the program that this line has put in the background, or nothing when there is none.
+    pub child: bool,
     /// It comes from the person's environment, not from this line.
     pub inherited: bool,
     /// The commands that print it.
@@ -243,6 +245,8 @@ enum Value {
     /// One of these.
     Is(Vec<Word>),
     Number,
+    /// The program in the background, by its number.
+    Child,
     Unknown(Option<Source>),
 }
 
@@ -777,7 +781,7 @@ impl Walk<'_> {
         let is_known = match value {
             Value::Number => true,
             Value::Is(words) => words.iter().all(is_number),
-            Value::Unknown(_) => false,
+            Value::Child | Value::Unknown(_) => false,
         };
         if is_calculated(name) && !is_known {
             return refuse(format!(
@@ -922,6 +926,7 @@ impl Walk<'_> {
             None => Part::Unknown(Unknown { inherited: true, ..unknown }),
             Some(Value::Unknown(from)) => Part::Unknown(Unknown { from, ..unknown }),
             Some(Value::Number) => Part::Unknown(Unknown { number: true, splits: false, ..unknown }),
+            Some(Value::Child) => Part::Unknown(Unknown { child: true, ..unknown }),
             Some(Value::Is(words)) => {
                 let words = words.into_iter().map(|word| {
                     let as_it_is = quoted
@@ -963,6 +968,7 @@ impl Walk<'_> {
             },
             "HOME" => self.places.home.as_ref().and_then(|home| text(home.to_string_lossy().into_owned())),
             "OLDPWD" | "_" => Some(Value::Unknown(None)),
+            "!" => Some(Value::Child),
             _ if name.chars().all(|c| c.is_ascii_digit()) => {
                 let given = self.given.as_ref()?;
                 let index: usize = name.parse().ok()?;
@@ -1056,7 +1062,7 @@ impl Walk<'_> {
 
     fn sum(&mut self, parts: &[Sum], cwds: &Cwds) -> Read<()> {
         let known = |value: Option<Value>| match value {
-            None | Some(Value::Number) => true,
+            None | Some(Value::Number | Value::Child) => true,
             Some(Value::Is(words)) => words.iter().all(is_number),
             Some(Value::Unknown(_)) => false,
         };
@@ -1296,7 +1302,9 @@ impl Walk<'_> {
                     (Some(Some(text)), Some(folders))
                         if !text.starts_with(['-', '+']) && !text.is_empty() =>
                     {
-                        Cwds(Some(folders.iter().flat_map(|folder| paths::cd(folder, text)).collect()))
+                        let led: Option<Vec<_>> =
+                            folders.iter().map(|folder| paths::cd(folder, text)).collect();
+                        Cwds(led.map(|led| led.concat()))
                     }
                     _ => Cwds(None),
                 };
@@ -1508,6 +1516,7 @@ fn value_of(values: &[Word]) -> Value {
         return match values {
             [word] => match word.parts.as_slice() {
                 [Part::Unknown(unknown)] if unknown.number => Value::Number,
+                [Part::Unknown(unknown)] if unknown.child => Value::Child,
                 [Part::Unknown(unknown)] => Value::Unknown(unknown.from),
                 _ => Value::Unknown(None),
             },

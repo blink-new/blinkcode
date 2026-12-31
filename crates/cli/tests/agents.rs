@@ -3,9 +3,13 @@
 
 mod support;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Key, Reply};
 use serde_json::{Value, json};
 use support::*;
 use tokio::sync::Barrier;
@@ -67,6 +71,20 @@ async fn agents_work_side_by_side_and_bring_back_results() {
     let sent = stage.asked().last().unwrap().to_string();
     assert!(sent.contains("Three apples.") && sent.contains("Two pears."), "{sent}");
     assert!(!sent.contains("a detail nobody asked about"));
+    // One address for the whole session, so the provider finds what the agents share in its cache.
+    let addresses = |stage: &Stage| -> std::collections::BTreeSet<String> {
+        stage.asked().iter().map(|request| request["session_id"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(addresses(&stage).len(), 1, "{:?}", addresses(&stage));
+
+    // The benchmark can switch that off to see what it is worth.
+    let stage = Stage::new([start(&[task("c1", json!({"prompt": "Look."}))])]).await;
+    stage.model.push(Reply::text("Seen."));
+    stage.model.push(Reply::text("Done."));
+    let mut command = stage.command(&["-p", "go"]);
+    command.env("BLINKCODE_MEASURE", "own-addresses");
+    assert_eq!(stage.end(command, None).await.code, Some(0));
+    assert_eq!(addresses(&stage).len(), 2, "{:?}", addresses(&stage));
 }
 
 /// F-0228: an agent in the background holds up neither the person nor its own result.
@@ -189,7 +207,7 @@ async fn one_agent_is_told_something_and_another_is_stopped() {
         .unwrap();
     let mut talk = Talk::with(&mut child);
     talk.say(&said("go")).await;
-    let mut ids = std::collections::BTreeMap::new();
+    let mut ids = BTreeMap::new();
     for _ in 0..3 {
         let event = talk.until("agent_started").await;
         ids.insert(event["task"].as_str().unwrap().to_owned(), event["id"].as_str().unwrap().to_owned());
@@ -217,6 +235,56 @@ async fn one_agent_is_told_something_and_another_is_stopped() {
     assert!(results.contains("was stopped by the person") && !results.contains("Never said."));
     talk.finish().await;
     assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// Many models count their calls from the start in every conversation, so agents side by side have the
+/// same ids. A stop ends the command of the agent it names, and the other's goes on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_ends_only_the_command_of_the_agent_it_names() {
+    let stage = Stage::new([]).await;
+    stage.model.push(start(&[task("0", json!({"prompt": "Dig."})), task("1", json!({"prompt": "Plant."}))]));
+    for (prompt, word) in [("Dig.", "dug"), ("Plant.", "planted")] {
+        let waits = format!("echo x > {word}; until [ -e go ]; do sleep 0.05; done; echo {word} at last");
+        stage.model.answer_to(prompt, Reply::tool_calls(&[("0", "Bash", json!({"command": waits}))]));
+    }
+    stage.model.answer_to("dug at last", Reply::text("The hole is there."));
+    stage.model.answer_to("Interrupted by the user", Reply::text("I was stopped."));
+    stage.model.push(Reply::text("Done."));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage
+        .command(&args)
+        .args(["--permission-mode", "bypass"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    let mut ids = BTreeMap::new();
+    for _ in 0..2 {
+        let event = talk.until("agent_started").await;
+        ids.insert(event["task"].as_str().unwrap().to_owned(), event["id"].as_str().unwrap().to_owned());
+    }
+    let both_run = async {
+        while !["dug", "planted"].iter().all(|word| stage.project.path().join(word).exists()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(HANGS, both_run).await.expect("both commands run");
+    talk.say(&json!({"type": "stop", "id": "0", "agent_id": ids["Plant."]}).to_string()).await;
+    // It goes on without its command, while the other one still waits for its own.
+    let first = talk.until("agent_finished").await;
+    assert_eq!(first["id"].as_str(), Some(ids["Plant."].as_str()));
+    stage.write("go", "");
+    talk.until("result").await;
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+    let asked = stage.asked();
+    let last: Vec<String> = asked.iter().map(last_text).collect();
+    let has = |words: &str| last.iter().any(|text| text.contains(words));
+    assert!(has("dug at last") && has("Interrupted by the user") && !has("planted at last"), "{last:?}");
+    let reports = asked.last().unwrap().to_string();
+    assert!(reports.contains("The hole is there.") && reports.contains("I was stopped."), "{reports}");
 }
 
 /// F-0056, F-0216, F-0218: one meter and one limit for all.
@@ -333,4 +401,301 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     let ended = stage.run(&["-p", "count", "--settings", &settings]).await;
     assert_eq!((ended.stdout.as_str(), cheap()), ("Two of three.\n", 10), "{}", ended.stderr);
     assert!(stage.asked().last().unwrap()["messages"].to_string().contains("nobody is here to give it"));
+}
+
+/// AGENT-039: an agent can say what it likes. What it changed, and what it could not, is told by us.
+#[tokio::test]
+async fn what_an_agent_changed_is_told_by_us() {
+    // In `/tmp` an agent may write.
+    let stage = Stage::apart().await;
+    let write = |name: &str| json!({"file_path": name, "content": "x\n"});
+    let outside = stage.home.path().join("outside.ts");
+    stage.model.push(start(&[task("c1", json!({"prompt": "Make both files."}))]));
+    let calls = [("w1", "Write", write("src/a.ts")), ("w2", "Write", write(outside.to_str().unwrap()))];
+    stage.model.push(Reply::tool_calls(&calls));
+    stage.model.push(Reply::text("I made src/a.ts and outside.ts."));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--permission-mode", "acceptEdits"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(stage.project.path().join("src/a.ts").exists() && !outside.exists());
+    let report = last_text(&stage.asked().pop().unwrap());
+    let a = std::path::Path::new("src").join("a.ts");
+    let facts = format!("It changed 1 file: {}. It tried to change 1 file and could not: ", a.display());
+    assert!(report.contains(&facts) && report.contains("outside.ts.\n\n<agent-report"), "{report}");
+}
+
+/// AGENT-098, AGENT-100: twenty agents work when the program is killed. The next one shows none of them as
+/// running, the model hears which were cut off, and one call goes on with an agent that has the same
+/// rights as before and remembers its work.
+#[tokio::test]
+async fn agents_of_a_killed_program_can_be_gone_on_with() {
+    let stage = Stage::new([]).await;
+    let file = stage.write("plums.txt", "seven plums");
+    // More than will ever wait there, so it never opens.
+    let never = Arc::new(Barrier::new(100));
+    let tasks: Vec<_> = (0..20)
+        .map(|n| {
+            let kind = if n == 1 { "explore" } else { "general" };
+            let more = json!({"prompt": format!("Count basket {n}."), "description": format!("basket {n}"), "subagent_type": kind});
+            task(&format!("c{n}"), more)
+        })
+        .collect();
+    stage.model.push(start(&tasks));
+    stage.model.answer_to("Count basket 0.", Reply::text("Three."));
+    let read = Reply::tool_calls(&[("r1", "Read", json!({"file_path": file}))]);
+    stage.model.answer_to("Count basket 1.", read);
+    stage.model.answer_to("seven plums", Reply::text("never").waits_at(&never));
+    for n in 2..20 {
+        stage.model.answer_to(&format!("Count basket {n}."), Reply::text("never").waits_at(&never));
+    }
+    // All have a place, because nobody can say who comes first.
+    let args = [&STREAM[..], &["--settings", r#"{"agents": {"parallel": 20}}"#]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    let id = talk.until("session_started").await["session_id"].as_str().unwrap().to_owned();
+    // They get their names in the order in which they happen to begin.
+    let mut names = BTreeMap::new();
+    for _ in 0..20 {
+        let begun = talk.until("agent_started").await;
+        names.insert(begun["name"].as_str().unwrap().to_owned(), begun["id"].as_str().unwrap().to_owned());
+    }
+    let done = talk.until("agent_finished").await["id"].clone();
+    assert_eq!(done, names["basket 0"].as_str());
+    // The main one, twenty agents, and basket 1 after it has read.
+    stage.until_asked(1 + 20 + 1).await;
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
+
+    let before = stage.asked().len();
+    let more = json!({"description": "plums", "prompt": "How many was it?", "resume": names["basket 1"]});
+    stage.model.push(Reply::tool_calls(&[("again", "Task", more)]));
+    stage.model.answer_to("How many was it?", Reply::text("Seven plums."));
+    stage.model.push(Reply::text("Seven."));
+    let ended = stage.run(&["-p", "go on", "--output-format", "stream-json", "--resume", &id]).await;
+    let lines = ended.lines();
+    let cut_off = lines.iter().filter(|line| {
+        line["type"] == "agent_finished" && line["summary"] == "It was cut off when the program ended."
+    });
+    let cut_off: BTreeSet<&str> = cut_off.map(|line| line["id"].as_str().unwrap()).collect();
+    let others: BTreeSet<&str> = names.values().map(String::as_str).filter(|id| *id != done).collect();
+    assert_eq!(cut_off, others, "{}", ended.stderr);
+    assert_eq!(ended.result()["result"], "Seven.");
+
+    let asked = &stage.asked()[before..];
+    let told = last_text(&asked[0]);
+    let named = |basket: usize| {
+        let title = format!("basket {basket}");
+        told.contains(&format!("{} ({title})", names[&title]))
+    };
+    assert!(!named(0) && (1..20).all(named) && told.contains("were cut off."), "{told}");
+    let again = &asked[1];
+    let remembers = again["messages"].to_string();
+    assert!(remembers.contains("Count basket 1.") && remembers.contains("seven plums"), "{remembers}");
+    assert!(remembers.contains("How many was it?"), "{remembers}");
+    assert!(tools(again).contains(&"Read") && !tools(again).contains(&"Write"), "{:?}", tools(again));
+}
+
+/// AGENT-081: agents end with the session, and the person reads it on the way out. After a resume
+/// the model knows which, and can go on with them.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_at_work_end_with_the_session_and_the_person_hears_it() {
+    let stage = Stage::new([]).await;
+    let never = Arc::new(Barrier::new(100));
+    let tasks: Vec<_> = (0..3)
+        .map(|n| {
+            let prompt = format!("Count basket {n}.");
+            stage.model.answer_to(&prompt, Reply::text("never").waits_at(&never));
+            let more =
+                json!({"prompt": prompt, "description": format!("basket {n}"), "run_in_background": true});
+            task(&format!("c{n}"), more)
+        })
+        .collect();
+    stage.model.push(start(&tasks));
+    stage.model.push(Reply::text("They count."));
+    let mut terminal = person::open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    person::say(&terminal, "count them");
+    terminal.wait_for("They count.").unwrap();
+    stage.until_asked(5).await;
+    // While a turn runs, the same keys stop it.
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+    let screen = terminal.screen();
+    assert!(screen.contains("3 agents were still at work and have been stopped."), "{screen}");
+    let id = screen.split("--resume ").nth(1).unwrap().split_whitespace().next().unwrap().to_owned();
+
+    stage.model.push(Reply::text("Yes."));
+    let ended = stage.run(&["-p", "and now?", "--resume", &id]).await;
+    assert_eq!(ended.stdout, "Yes.\n", "{}", ended.stderr);
+    let told = last_text(&stage.asked().pop().unwrap());
+    assert!(
+        (0..3).all(|n| told.contains(&format!("(basket {n})"))) && told.contains("were cut off"),
+        "{told}"
+    );
+    stage.model.push(Reply::text("Yes."));
+    stage.run(&["-p", "and now?", "--resume", &id]).await;
+    let told = last_text(&stage.asked().pop().unwrap());
+    assert!(!told.contains("were cut off"), "said once: {told}");
+}
+
+/// One that goes on after a kill gets the rights that hold now: the tools its kind has today, the
+/// mode and the rules of this run. When its kind is gone, nobody knows what it may do, and it stays
+/// where it is.
+#[tokio::test]
+async fn an_agent_that_goes_on_has_the_rights_of_today() {
+    let stage = Stage::new([]).await;
+    let file = stage.write("plums.txt", "seven plums");
+    let kind = |tools: &[&str]| {
+        json!({"maker": {"description": "Makes files.", "prompt": "You make files.", "tools": tools}})
+            .to_string()
+    };
+    let never = Arc::new(Barrier::new(100));
+    let more = json!({"prompt": "Write down the plums.", "subagent_type": "maker"});
+    stage.model.push(start(&[task("c1", more)]));
+    let read = Reply::tool_calls(&[("r1", "Read", json!({"file_path": file}))]);
+    stage.model.answer_to("Write down the plums.", read);
+    stage.model.answer_to("seven plums", Reply::text("never").waits_at(&never));
+    let all = kind(&["Read", "Write", "Bash"]);
+    let args = [&STREAM[..], &["--permission-mode", "bypass", "--agents", &all]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    let id = talk.until("session_started").await["session_id"].as_str().unwrap().to_owned();
+    stage.until_asked(3).await;
+    assert!(tools(&stage.asked()[2]).contains(&"Bash"), "it had it before");
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
+
+    let again = || {
+        Reply::tool_calls(&[(
+            "again",
+            "Task",
+            json!({"description": "x", "prompt": "Go on.", "resume": "a1"}),
+        )])
+    };
+    let write = json!({"file_path": "notes.txt", "content": "seven"});
+    stage.model.push(again());
+    stage.model.answer_to("Go on.", Reply::tool_calls(&[("w", "Write", write)]));
+    stage.model.answer_to("Not allowed", Reply::text("I may not."));
+    stage.model.push(Reply::text("Done."));
+    let less = kind(&["Read", "Write"]);
+    let before = stage.asked().len();
+    let resume = ["-p", "go on", "--resume", &id, "--permission-mode", "default"];
+    let ended = stage.run(&[&resume[..], &["--agents", &less]].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(!stage.project.path().join("notes.txt").exists());
+    let asked = &stage.asked()[before..];
+    let now = asked.iter().find(|request| last_text(request).contains("Go on.")).unwrap();
+    assert!(now["messages"].to_string().contains("seven plums"), "{now}");
+    assert!(tools(now).contains(&"Write") && !tools(now).contains(&"Bash"), "{:?}", tools(now));
+
+    stage.model.push(again());
+    stage.model.push(Reply::text("Done."));
+    stage.run(&resume).await;
+    let refused = last_text(&stage.asked().pop().unwrap());
+    assert!(refused.contains("Agent a1 was of the kind maker, which is gone."), "{refused}");
+}
+
+/// AGENT-134: the folder in which an agent works is deleted by another one. Its next command doesn't
+/// run somewhere else.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_whose_folder_is_gone_runs_nowhere_else() {
+    let stage = Stage::new([]).await;
+    std::fs::create_dir(stage.project.path().join("sub")).unwrap();
+    let bash = |id: &str, command: &str| Reply::tool_calls(&[(id, "Bash", json!({"command": command}))]);
+    stage.model.push(start(&[task("c1", json!({"prompt": "Work below."}))]));
+    stage.model.push(bash("b1", "cd sub"));
+    // Here another one deletes it.
+    let deletes = json!({"description": "x", "prompt": "Delete it.", "run_in_background": false});
+    stage.model.push(Reply::tool_calls(&[("c2", "Task", deletes)]));
+    stage.model.push(bash("b2", "rmdir sub"));
+    stage.model.push(Reply::text("Deleted."));
+    stage.model.push(bash("b3", "touch here"));
+    stage.model.push(Reply::text("It is gone."));
+    stage.model.push(Reply::text("Done."));
+    let settings = r#"{"agents": {"depth": 2}}"#;
+    let ended = stage.run(&["-p", "go", "--permission-mode", "bypass", "--settings", settings]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let got = last_text(&stage.asked()[6]);
+    assert!(got.contains("is gone") && got.contains("Nothing was run."), "{got}");
+    assert!(!stage.project.path().join("here").exists());
+}
+
+/// AGENT-037: one result that is larger than all the agent can read. It gets a part, hears how much
+/// is missing and where it is, and the next request fits.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_result_larger_than_the_window_of_an_agent_is_cut() {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 32_000)]);
+    let log: String = (0..200_000).map(|n| format!("{n:06} one more line of it\n")).collect();
+    stage.write("big.log", &log);
+    stage.model.push(start(&[task("c1", json!({"prompt": "Read the log."}))]));
+    let cat = json!({"command": "cat big.log"});
+    stage.model.push(Reply::tool_calls(&[("b1", "Bash", cat)]));
+    stage.model.push(Reply::text("Long."));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let next = stage.asked()[2].clone();
+    let got = last_text(&next);
+    assert!(blinkcode_models::estimate_tokens(&next.to_string()) < 32_000 - 8_000, "{} bytes", got.len());
+    assert!(got.contains("MB left out."), "it says how much is missing");
+    let place = got.split("The whole output is in ").nth(1).unwrap().split_whitespace().next().unwrap();
+    assert_eq!(std::fs::metadata(place).unwrap().len(), log.len() as u64, "the whole is there: {place}");
+}
+
+/// Some models count the ids of their calls from the start in every conversation. Three agents that
+/// read and write at the same time with the same ids get what each of them asked for.
+#[tokio::test]
+async fn agents_whose_calls_have_the_same_ids_keep_apart() {
+    let stage = Stage::new([]).await;
+    let together = Arc::new(Barrier::new(3));
+    let tasks: Vec<_> = (0..3)
+        .map(|n| {
+            let from = stage.write(&format!("in{n}.txt"), &format!("plum{n}"));
+            let read = Reply::tool_calls(&[("r", "Read", json!({"file_path": from}))]);
+            let write = json!({"file_path": format!("out{n}.txt"), "content": format!("made {n}")});
+            stage.model.answer_to(&format!("Fill basket {n}."), read.waits_at(&together));
+            let write = Reply::tool_calls(&[("w", "Write", write)]).waits_at(&together);
+            stage.model.answer_to(&format!("plum{n}"), write);
+            task(&format!("c{n}"), json!({"prompt": format!("Fill basket {n}.")}))
+        })
+        .collect();
+    stage.model.push(start(&tasks));
+    stage.model.answer_to("Created out", Reply::text("It is full."));
+    stage.model.answer_to("is done", Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--permission-mode", "acceptEdits"]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    for n in 0..3 {
+        assert_eq!(stage.read(&format!("out{n}.txt")), format!("made {n}"));
+    }
+    assert_eq!(stage.asked().len(), 1 + 3 * 3 + 1, "nobody had to ask twice");
+}
+
+/// AGENT-157: where a shell is belongs to one agent.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_that_changes_its_folder_moves_nobody_else() {
+    let stage = Stage::new([]).await;
+    std::fs::create_dir(stage.project.path().join("sub")).unwrap();
+    let bash = |id: &str, command: &str| Reply::tool_calls(&[(id, "Bash", json!({"command": command}))]);
+    let here = stage.project.path().canonicalize().unwrap().display().to_string();
+    stage.model.push(start(&[task("c1", json!({"prompt": "Go below."}))]));
+    stage.model.push(bash("b1", "cd sub"));
+    stage.model.push(bash("b2", "pwd"));
+    stage.model.push(Reply::text("I am below."));
+    stage.model.push(bash("b3", "pwd"));
+    stage.model.push(start(&[task("c2", json!({"prompt": "Where are you?"}))]));
+    stage.model.push(bash("b4", "pwd"));
+    stage.model.push(Reply::text("At the top."));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    let at = |request: usize| last_text(&asked[request]).trim().to_owned();
+    assert_eq!((at(3), at(5), at(7)), (format!("{here}/sub"), here.clone(), here));
 }

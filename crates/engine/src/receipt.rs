@@ -1,7 +1,11 @@
 //! What a finished turn can prove. It is made from what really ran, never from the model's
 //! words, and one claim without proof is asked about once.
 
-use std::sync::Mutex;
+use std::{
+    collections::HashSet,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Mutex,
+};
 
 use blinkcode_protocol::{
     Cost, Receipt, Usage,
@@ -16,6 +20,8 @@ use crate::{
 
 /// More of them than this is no summary.
 const MOST_CHECKS: usize = 8;
+/// What a judge reads of the output of a check, in bytes. The result stands at its end.
+const END_OF_OUTPUT: usize = 2_000;
 
 /// The commands and changes of a session, whichever agent made them.
 #[derive(Default)]
@@ -28,8 +34,14 @@ struct State {
     now: u64,
     last_change: u64,
     checks: Vec<Checked>,
+    /// How many ran in the whole session, whatever became of them.
+    checks_so_far: u64,
     /// The last check that a change made worthless, and when it began.
     outdated: Option<(String, u64)>,
+    /// How files and checks stood whenever somebody looked, each as one number.
+    stood: HashSet<u64>,
+    /// At the last look they stood as never before.
+    got_on: bool,
 }
 
 struct Checked {
@@ -38,6 +50,8 @@ struct Checked {
     found: Vec<Found>,
     /// `Some(None)` when it ran no test at all.
     summary: Option<Option<String>>,
+    /// The end of what it printed.
+    said: String,
     began: u64,
 }
 
@@ -53,8 +67,14 @@ impl Checked {
 pub(crate) struct Standing {
     pub passed: Vec<String>,
     pub failed: Vec<String>,
-    /// Grows with every check and every change.
-    pub noted: u64,
+    /// Files and checks stand as they never did before in this session.
+    pub got_on: bool,
+}
+
+impl Standing {
+    pub fn is_empty(&self) -> bool {
+        self.passed.is_empty() && self.failed.is_empty()
+    }
 }
 
 /// Where a turn began.
@@ -111,23 +131,72 @@ impl Evidence {
         }
         // A check may leave files behind, such as reports. It still saw the work as it is.
         let mut state = lock(&self.0);
+        state.checks_so_far += 1;
         if began <= state.last_change {
             return;
         }
         state.checks.retain(|check| check.command != command);
         let summary = found.iter().any(|found| found.kind == Kind::Tests).then(|| summary(output)).flatten();
-        state.checks.push(Checked { command: command.into(), exit_code, found, summary, began });
+        state.checks.push(Checked {
+            command: command.into(),
+            exit_code,
+            found,
+            summary,
+            said: end_of(output),
+            began,
+        });
+    }
+
+    /// What ran after the last change and what it said, for somebody who judges the work.
+    pub fn in_words(&self) -> String {
+        let state = lock(&self.0);
+        let checks = state.checks.iter().filter(|check| check.is_proof());
+        let words =
+            checks.map(|check| format!("$ {}\n{}\nexit code {}", check.command, check.said, check.exit_code));
+        words.collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// Whether a test or a build passed after the last change, and none failed.
+    pub fn is_shown_good(&self) -> bool {
+        let state = lock(&self.0);
+        let shows = |check: &&Checked| {
+            check.is_proof() && check.found.iter().any(|found| found.shown && found.kind != Kind::Lint)
+        };
+        state.checks.iter().any(|check| shows(&check))
+            && state.checks.iter().filter(|check| check.is_proof()).all(|check| check.exit_code == 0)
+    }
+
+    pub fn checks_so_far(&self) -> u64 {
+        lock(&self.0).checks_so_far
     }
 
     /// What the checks say about the work as it is now.
     pub fn standing(&self) -> Standing {
+        self.standing_since(0)
+    }
+
+    /// The same, by checks that began after this moment.
+    pub fn standing_since(&self, began: u64) -> Standing {
         let state = lock(&self.0);
         let of = |passed: bool| {
-            let checks =
-                state.checks.iter().filter(|check| check.is_proof() && (check.exit_code == 0) == passed);
+            let checks = state.checks.iter().filter(|check| check.began > began);
+            let checks = checks.filter(|check| check.is_proof() && (check.exit_code == 0) == passed);
             checks.map(|check| short(&check.command)).collect()
         };
-        Standing { passed: of(true), failed: of(false), noted: state.now }
+        Standing { passed: of(true), failed: of(false), got_on: state.got_on }
+    }
+
+    /// Remembers how the work stands. `files` is a number for what they hold; without it every change counts as a
+    /// new one. A check that says the same again, or a change that is taken back, is nothing new.
+    pub fn look(&self, files: Option<u64>) {
+        let mut state = lock(&self.0);
+        let checks = state.checks.iter();
+        let mut checks: Vec<_> =
+            checks.map(|check| (&check.command, check.exit_code, &check.summary)).collect();
+        checks.sort();
+        let mut hasher = DefaultHasher::new();
+        (files.unwrap_or(state.last_change), checks).hash(&mut hasher);
+        state.got_on = state.stood.insert(hasher.finish());
     }
 
     /// What to tell a model whose last words claim something that nothing showed.
@@ -183,7 +252,7 @@ impl Evidence {
             .collect();
         checks.drain(..checks.len().saturating_sub(MOST_CHECKS));
         let (usage, cost) = reading.since(&from.reading);
-        Receipt { checks, unproved, review, files, usage, cost }
+        Receipt { checks, unproved, review, not_reviewed: None, files, usage, cost }
     }
 }
 
@@ -216,7 +285,14 @@ impl State {
     }
 }
 
-fn short(command: &str) -> String {
+fn end_of(output: &str) -> String {
+    let output = output.trim();
+    let from = output.len().saturating_sub(END_OF_OUTPUT);
+    let from = (from..=output.len()).find(|at| output.is_char_boundary(*at)).unwrap_or(0);
+    output[from..].to_owned()
+}
+
+pub(crate) fn short(command: &str) -> String {
     let line = command.trim().replace('\n', "; ");
     if line.chars().count() > 80 { line.chars().take(77).chain("...".chars()).collect() } else { line }
 }

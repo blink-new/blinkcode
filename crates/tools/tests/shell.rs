@@ -8,6 +8,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use blinkcode_protocol::Access;
+use blinkcode_tools::Background;
 use serde_json::json;
 use support::Bench;
 
@@ -332,6 +333,78 @@ async fn the_end_of_the_session_ends_its_commands_unless_told_otherwise() {
     }
 }
 
+/// Whether something writes a good deal more into it. Only a file that stays as it is takes the whole time.
+async fn grows(file: &std::path::Path) -> bool {
+    let size = || file.metadata().map_or(0, |about| about.len());
+    let enough = size() + 40;
+    for _ in 0..200 {
+        if size() > enough {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// The end of a run lets go of what a command left behind. What the model sent to the background goes on only when
+/// that is wanted, and a command in a terminal never does, because its terminal goes.
+#[tokio::test]
+async fn the_end_of_a_run_lets_go_of_what_stays() {
+    for wanted in [true, false] {
+        let background = Background::default();
+        let bench = Bench::with(|options| options.background = background.clone());
+        let beat = |name: &str| format!("while true; do echo {name}; echo x >> {name}; sleep 0.1; done");
+        let sent =
+            |name: &str, tty: bool| json!({"command": beat(name), "run_in_background": true, "tty": tty});
+        bench.ok("Bash", json!({"command": format!("({}) & echo up", beat("left"))})).await;
+        bench.ok("Bash", sent("sent", false)).await;
+        bench.ok("Bash", sent("terminal", true)).await;
+        let left = background.leave(wanted, false).await;
+        let names: Vec<&str> = left.iter().map(|left| left.id.as_str()).collect();
+        assert_eq!(names, if wanted { vec!["shell_1", "shell_2"] } else { vec!["shell_1"] });
+        let bench = support::without_tools(bench);
+        let size = |name: &str| bench.root().join(name).metadata().map_or(0, |about| about.len());
+        let ended: &[&str] = if wanted { &["terminal"] } else { &["sent", "terminal"] };
+        for name in ["left", "sent"].iter().filter(|name| !ended.contains(name)) {
+            assert!(grows(&bench.root().join(name)).await, "{name} goes on");
+        }
+        // By now the others had time to end, and here they would have had time to go on.
+        let before: Vec<u64> = ended.iter().map(|name| size(name)).collect();
+        assert!(grows(&bench.root().join("left")).await);
+        let after: Vec<u64> = ended.iter().map(|name| size(name)).collect();
+        for left in &left {
+            let group = format!("-{}", left.group.unwrap());
+            std::process::Command::new("kill").args(["--", &group]).status().unwrap();
+        }
+        assert_eq!(after, before, "{ended:?} ended");
+    }
+}
+
+/// Commands may write to the folder of the outputs. A link in the place of a file there must not make us write
+/// somewhere they may not, when we hand on what one of them still prints.
+#[tokio::test]
+async fn a_link_leads_nothing_out_when_the_run_ends() {
+    let background = Background::default();
+    let mut bench = Bench::with(|options| options.background = background.clone());
+    bench.confinement = bench.confined();
+    let private = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let target = private.path().join("profile");
+    std::fs::write(&target, "mine\n").unwrap();
+    let file = bench.outputs().join("shell_1.txt");
+    let beat = "(while true; do echo beat; sleep 0.1; done) & echo up";
+    bench.ok("Bash", json!({"command": beat})).await;
+    let swap = format!("mv {0} {0}.old && ln -s {1} {0}; echo x >> {0}", file.display(), target.display());
+    bench.call("Bash", json!({"command": swap})).await.ok();
+    assert!(file.symlink_metadata().unwrap().is_symlink(), "a command can put it there");
+    let left = background.leave(false, false).await;
+    let old = bench.outputs().join("shell_1.txt.old");
+    let goes_on = grows(&old).await;
+    let group = format!("-{}", left[0].group.unwrap());
+    std::process::Command::new("kill").args(["--", &group]).status().unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
+    assert!(goes_on, "it goes on into the file that was ours");
+}
+
 /// In the sandbox such a command writes to `/tmp`, which it may, into a file that is ours.
 #[tokio::test]
 async fn a_confined_command_that_stays_has_its_own_log() {
@@ -374,6 +447,7 @@ async fn the_next_command_can_read_a_long_output() {
         readable: vec![],
         unix_sockets: vec![],
         network: false,
+        only_hosts: None,
     };
     let text = bench.ok("Bash", json!({"command": "seq -f %.0f 1 20000"})).await;
     let file = text.split("The whole output is in ").nth(1).unwrap().split(" …]").next().unwrap();
@@ -439,7 +513,7 @@ async fn the_end_is_never_lost_between_looking_and_waking() {
         let id = format!("shell_{n}");
         let said = bench.ok("BashOutput", json!({"shell_id": id, "timeout": 1})).await;
         let told = said.contains("[ended");
-        let limit = Instant::now() + Duration::from_secs(10);
+        let limit = Instant::now() + blinkcode_testkit::HANGS;
         let note = loop {
             let events = bench.host.events.lock().unwrap().clone();
             if let Some((_, note, _)) = events.into_iter().find(|(event, _, ended)| *event == id && *ended) {

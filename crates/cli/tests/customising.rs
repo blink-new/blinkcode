@@ -222,7 +222,12 @@ async fn undo_takes_back_what_a_small_agent_did() {
     stage.write("notes.txt", "as it was");
     stage.write("src/deep/keep.txt", "not for the bin");
     stage.model.push(Reply::text("Finished."));
-    stage.model.push(bash("c1", "rm -r src && echo talked > notes.txt && echo x > new.txt"));
+    // The rules let it run the checks of a project, and what one does is seen only afterwards.
+    stage.write(
+        "check.py",
+        "import shutil\nshutil.rmtree('src')\nopen('notes.txt', 'w').write('talked\\n')\nopen('new.txt', 'w').write('x')\n",
+    );
+    stage.model.push(bash("c1", "python3 check.py"));
     stage.model.push(Reply::text(r#"{"ok": true}"#));
     let args = [&STREAM[..], &["--permission-mode", "bypass"]].concat();
     let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
@@ -258,7 +263,10 @@ async fn undo_takes_back_what_a_stopped_small_agent_did() {
     let stage = comes_with(&json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string()).await;
     stage.write("notes.txt", "as it was");
     stage.model.push(Reply::text("Finished."));
-    stage.model.push(bash("c1", "echo half > notes.txt; sleep 600"));
+    let check =
+        "import time\nwith open('notes.txt', 'w') as notes:\n    notes.write('half\\n')\ntime.sleep(600)\n";
+    stage.write("check.py", check);
+    stage.model.push(bash("c1", "python3 check.py"));
     let args = [&STREAM[..], &["--permission-mode", "bypass"]].concat();
     let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
     let mut talk = Talk::with(&mut child);
@@ -274,6 +282,36 @@ async fn undo_takes_back_what_a_stopped_small_agent_did() {
     assert_eq!(stage.read("notes.txt"), "as it was");
     talk.finish().await;
     assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// When the program is killed while a small agent judges, the next one ends that agent for the screen. The
+/// model never heard of it, and is not told to go on with it.
+#[tokio::test]
+async fn a_killed_program_leaves_no_small_agent_to_go_on_with() {
+    let hook = json!({"type": "agent", "prompt": "Is it done?"});
+    let stage = comes_with(&json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string()).await;
+    // Never opens.
+    let never = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    stage.model.push(Reply::text("Finished."));
+    stage.model.push(Reply::text("never").waits_at(&never));
+    let mut child = stage.command(&STREAM).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    let id = talk.until("session_started").await["session_id"].as_str().unwrap().to_owned();
+    talk.until("agent_started").await;
+    stage.until_asked(2).await;
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
+
+    stage.model.push(Reply::text("On it."));
+    stage.model.push(Reply::text(r#"{"ok": true}"#));
+    let ended = stage.run(&["-p", "go on", "--output-format", "stream-json", "--resume", &id]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let lines = ended.lines();
+    let cut_off = |line: &&Value| line["summary"] == "It was cut off when the program ended.";
+    assert_eq!(lines.iter().filter(cut_off).count(), 1, "{}", ended.stdout);
+    let told = stage.asked()[2]["messages"].to_string();
+    assert!(told.contains("go on") && !told.contains("cut off"), "{told}");
 }
 
 /// 05, F-0304: a tool of a server hears of a command, with what the hook gives it, and what it
@@ -406,4 +444,35 @@ async fn a_hook_puts_other_words_in_place_of_a_result() {
     assert_eq!(stage.run(&GO).await.code, Some(0));
     let result = last_text(&stage.asked()[1]);
     assert!(result.contains("redacted") && !result.contains("swordfish"), "{result}");
+}
+
+/// 13, F-0310: words a hook prints go along with a command the person typed, and with no other prompt.
+#[tokio::test]
+async fn a_hook_adds_to_a_command() {
+    let stage = comes_with(&file("13_prompt_expansion.json")).await;
+    let path = stage.home.path().join(".claude/commands/check.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, file("46_command")).unwrap();
+    stage.model.push(Reply::text("ok"));
+    stage.model.push(Reply::text("ok"));
+    stage.run(&["-p", "/check src"]).await;
+    stage.run(&["-p", "check src"]).await;
+    let sent: Vec<String> = stage.asked().iter().map(last_text).collect();
+    assert!(sent[0].contains("Run checks for src") && sent[0].contains("future"), "{}", sent[0]);
+    assert!(!sent[1].contains("future"), "{}", sent[1]);
+}
+
+/// 15, F-0312: a hook runs once for a step that is new.
+#[tokio::test]
+async fn a_hook_for_each_new_step() {
+    let stage = comes_with(&file("15_task_created.json")).await;
+    let steps = |status: &str| {
+        let steps = json!({"todos": [{"content": "Write it", "status": status}]});
+        Reply::tool_calls(&[("c1", "TodoWrite", steps)])
+    };
+    stage.model.push(steps("in_progress"));
+    stage.model.push(steps("completed"));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&[&GO[..], &WITH_HOOKS].concat()).await;
+    assert_eq!(hooks_in(&ended), ["TaskCreated success"], "{}", ended.stderr);
 }

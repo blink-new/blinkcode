@@ -7,7 +7,7 @@
 mod support;
 
 use blinkcode_api::CommandRunner;
-use support::{Ground, has};
+use support::{Ground, LONG, finish_within, has};
 
 const GIT: &str = "git init -q -b main . && git config user.name Ada && git config user.email ada@example.com \
                    && echo one > file && git add file && git commit -q -m first";
@@ -53,18 +53,50 @@ async fn git_in_a_worktree() {
     }
 }
 
-#[tokio::test]
-async fn cargo_builds_and_tests() {
-    if !has("cargo", &["--version"]) {
-        return;
-    }
-    // The toolchain lives in the home folder this test takes away.
+/// The toolchain lives in the home folder this test takes away.
+fn with_cargo() -> Ground {
     let home = std::env::home_dir().unwrap();
     let mut ground = Ground::new();
     for (name, folder) in [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")] {
         let place = std::env::var(name).unwrap_or_else(|_| home.join(folder).to_str().unwrap().into());
         ground.env.push((name.into(), place));
     }
+    ground
+}
+
+/// They would wait for 8 to 12 seconds. What they say stays, so that everybody knows what was
+/// missing, and nothing is written that would be different with a network.
+#[tokio::test]
+async fn tools_without_a_network_give_up_at_once_and_say_why() {
+    let ground = with_cargo();
+    ground.write(
+        "Cargo.toml",
+        "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n\
+         [dependencies]\nno-such-crate-of-ours = \"1\"\n",
+    );
+    ground.write("src/lib.rs", "");
+    for (tool, version, command, says) in [
+        ("cargo", &["--version"][..], "cargo build", "index.crates.io"),
+        ("python3", &["-m", "pip", "--version"], "python3 -m pip install --target t six", "onnection broken"),
+    ] {
+        if !has(tool, version) {
+            continue;
+        }
+        let start = std::time::Instant::now();
+        let done = ground.inside(command).await;
+        let time = start.elapsed();
+        assert!(done.code != 0 && done.err.contains(says), "{done:?}");
+        assert!(time < std::time::Duration::from_secs(6), "{command} took {time:?}");
+    }
+    assert!(!ground.project.join("Cargo.lock").exists());
+}
+
+#[tokio::test]
+async fn cargo_builds_and_tests() {
+    if !has("cargo", &["--version"]) {
+        return;
+    }
+    let ground = with_cargo();
     ground.write(
         "Cargo.toml",
         "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
@@ -73,6 +105,35 @@ async fn cargo_builds_and_tests() {
     let done = ground.inside("cargo build --offline && cargo test --offline").await;
     assert!(!done.err.contains("warning"), "{}", done.err);
     assert!(done.ok().contains("1 passed"));
+}
+
+/// It has a folder of its own, where the settings of the person count.
+#[tokio::test]
+async fn gradle_builds_and_leaves_no_daemon() {
+    if !has("gradle", &["--version"]) {
+        return;
+    }
+    let ground = Ground::new();
+    ground.write("settings.gradle", "rootProject.name = 'small'\n");
+    ground.write("build.gradle", "task small { doLast { file('built').text = 'yes' } }\n");
+    let theirs = ground.home.join("gradle");
+    std::fs::create_dir_all(theirs.join("init.d")).unwrap();
+    std::fs::write(theirs.join("init.d/mirror.gradle"), "println 'their settings'\n").unwrap();
+    // Java asks the system for the home folder, and not `HOME`.
+    // SAFETY: nothing else runs in this process yet.
+    unsafe { std::env::set_var("GRADLE_USER_HOME", &theirs) };
+    ground.inside("true").await.ok();
+    // Fetched since the session began.
+    let version = "gradle/wrapper/dists/gradle-8-bin/abc";
+    support::write(&ground.home.join(version).join("gradle-8-bin.zip.ok"), "");
+    let fetched = format!("ls $GRADLE_USER_HOME/{}", version.trim_start_matches("gradle/"));
+    let gradle = format!("{fetched} && gradle -q small && cat built && gradle --status");
+    // It starts Java three times, and unpacks itself into a new folder.
+    let done = finish_within(4 * LONG, ground.start(&gradle, ground.sandbox()).await).await.ok();
+    assert!(done.contains("gradle-8-bin.zip.ok"), "{done}");
+    assert!(done.contains("their settings") && done.contains("yes"), "{done}");
+    assert!(done.contains("No Gradle daemons are running"), "{done}");
+    assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 2);
 }
 
 /// A server on localhost and a client that talks to it, as most tests of web programs do.

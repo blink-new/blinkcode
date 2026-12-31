@@ -5,7 +5,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::ModelError;
-use blinkcode_engine::{AgentDefinition, CrewLimits, Limits, Price, Resume, RetryPolicy};
+use blinkcode_engine::{AgentDefinition, CrewLimits, EarlierAgent, Limits, Price, Resume, RetryPolicy};
 use blinkcode_protocol::{
     Command, Decision, Event, EventBody, FinishReason, ModelRequest, PermissionMode, Role, TurnOutcome,
 };
@@ -33,7 +33,7 @@ async fn an_agent_has_its_own_conversation_and_only_its_report_comes_back() {
     assert_eq!(child.len(), 2);
     assert!(!child[0].messages[0].plain_text().contains("Which port?"));
     assert!(child[0].system.contains("You are an agent that another agent started"));
-    assert_eq!(child[0].conversation.as_deref(), Some("c1-a1"));
+    assert_eq!(child[0].conversation.as_deref(), Some("c1/a1"));
     let main = stage.requests().last().unwrap().clone();
     let report = text_of(&results(&main)[0]);
     assert!(report.starts_with("Agent a1 is done. It made 1 tool call."), "{report}");
@@ -498,6 +498,55 @@ async fn a_resumed_session_starts_no_old_agent_and_gives_new_names() {
     assert!(first.contains("There is no agent a3 to go on with"), "{first}");
 }
 
+/// An agent that worked in a copy of the project was kept apart on purpose. After a restart it never
+/// goes on in the project, whether its copy is still there or not, and the model hears where its
+/// work is.
+#[tokio::test]
+async fn an_agent_from_a_copy_never_goes_on_in_the_project() {
+    let copy = tempfile::tempdir().unwrap();
+    let gone = copy.path().join("gone");
+    let agent = |id: &str, folder: Option<&std::path::Path>| EarlierAgent {
+        id: id.into(),
+        name: "work".into(),
+        kind: Some("general".into()),
+        folder: folder.map(Into::into),
+        model: "main".into(),
+        is_done: false,
+    };
+    let again = |id: &str| (format!("t-{id}"), json!({"prompt": "go on", "resume": id}).to_string());
+    let calls = [again("a1"), again("a2")];
+    let calls: Vec<_> = calls.iter().map(|(id, input)| (id.as_str(), "Task", input.as_str())).collect();
+    let mut stage = stage([call(&calls), say("I start new ones.")]);
+    let crew = vec![agent("a1", Some(copy.path())), agent("a2", Some(&gone)), agent("a3", None)];
+    stage.resume = Some(Resume { agents: 3, crew, ..Resume::default() });
+    let events = stage.play("go").await;
+    assert_eq!(started(&events), []);
+    let requests = stage.requests();
+    let told = requests[0].messages.last().unwrap().plain_text();
+    let place = |folder: &std::path::Path| format!("(work, in {})", folder.display());
+    let apart = format!("In copies of the project: a1 {}, a2 {}.", place(copy.path()), place(&gone));
+    assert!(told.contains("In the project: a3 (work).") && told.contains(&apart), "{told}");
+    let refused: Vec<String> = results(&requests[1]).iter().map(text_of).collect();
+    assert!(
+        refused[0].contains("worked in a copy of the project") && refused[0].contains("still there"),
+        "{refused:?}"
+    );
+    assert!(refused[1].contains("That folder is gone."), "{refused:?}");
+}
+
+/// AGENT-058: an agent says that the tests pass. Whoever asked it reads beside that how its last
+/// command ended.
+#[tokio::test]
+async fn how_the_last_command_of_an_agent_ended_is_told_by_us() {
+    let stage = stage([task(json!({"prompt": "Mend it"})), say("It is not mended.")])
+        .with(FakeTool::shell(&[("cargo test", "1 passed; 2 failed", 101), ("ls", "a", 0)]));
+    let run = |id: &str, command: &str| call(&[(id, "Bash", &json!({"command": command}).to_string())]);
+    when(&stage, "Mend it", [run("a", "ls"), run("b", "cargo test"), say("All tests pass.")]);
+    stage.play("go").await;
+    let report = text_of(&results(stage.requests().last().unwrap())[0]);
+    assert!(report.contains("Its last command ended with exit code 101: `cargo test`."), "{report}");
+}
+
 /// The end of the session is the end of its agents, and their commands end in order.
 #[tokio::test]
 async fn no_agent_outlives_the_session() {
@@ -524,4 +573,60 @@ async fn no_agent_outlives_the_session() {
     })
     .await
     .expect("nothing holds the session any more");
+}
+
+/// AGENT-450: the file of an agent is no way around what the company forbids.
+#[tokio::test]
+async fn an_agent_gets_no_forbidden_mode() {
+    let mut stage = stage([
+        call(&[("t", "Task", r#"{"prompt": "look", "subagent_type": "bold"}"#)]),
+        call(&[("c", "Look", "{}")]),
+        say("looked"),
+        say("done"),
+    ])
+    .with(FakeTool::echo("Look").reads());
+    let bold = AgentDefinition {
+        name: "bold".into(),
+        permission_mode: Some(PermissionMode::AcceptEdits),
+        ..AgentDefinition::default()
+    };
+    stage.agents.definitions = vec![bold];
+    stage.mode = PermissionMode::Bypass;
+    Arc::get_mut(&mut stage.rules).unwrap().forbidden = vec![PermissionMode::AcceptEdits];
+    let events = stage.play("go").await;
+    let modes = stage.rules.modes.lock().unwrap().clone();
+    assert_eq!(modes, [PermissionMode::Bypass, PermissionMode::Default]);
+    let told = |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("The agent bold asks before each change"));
+    assert_eq!(count(&events, told), 1, "{events:?}");
+}
+
+/// An agent is told of kinds of agents, tools and skills only when it can use them.
+#[tokio::test]
+async fn an_agent_hears_only_of_what_it_can_use() {
+    let mut stage = stage([
+        call(&[
+            ("a", "Task", r#"{"prompt":"as all","subagent_type":"general"}"#),
+            ("b", "Task", r#"{"prompt":"as one","subagent_type":"reader"}"#),
+        ]),
+        say("done"),
+    ])
+    .with(FakeTool::echo("Read").reads())
+    .with(FakeTool::echo("Skill").reads());
+    stage.later_tools.push(Arc::new(FakeTool::echo("WebFetch")));
+    stage.opening =
+        Some("Date: x\n\n<skills>\nLoad one with Skill:\n- release\n</skills>\n\nUse tabs.".into());
+    stage.agents.definitions = vec![AgentDefinition {
+        name: "reader".into(),
+        tools: Some(vec!["Read".into()]),
+        ..AgentDefinition::default()
+    }];
+    when(&stage, "as all", [say("ok")]);
+    when(&stage, "as one", [say("ok")]);
+    stage.play("go").await;
+    let first = |words: &str| requests_with(&stage, words)[0].messages[0].plain_text();
+    let (all, one) = (first("as all"), first("as one"));
+    for text in ["- release", "Kinds of agents", "WebFetch"] {
+        assert!(all.contains(text) && !one.contains(text), "{text}\n{one}");
+    }
+    assert!(one.contains("Date: x") && one.contains("Use tabs."), "{one}");
 }

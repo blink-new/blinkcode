@@ -91,17 +91,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "apple-native-keyring-store"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02e465454e78fda6f7cd9dab7eb47518ca28c59b1bc392ca865af61452741dd3"
-dependencies = [
- "keyring-core",
- "log",
- "security-framework",
-]
-
-[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -274,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -319,10 +308,9 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-account"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
- "apple-native-keyring-store",
  "base64 0.23.1",
  "blinkcode-config",
  "blinkcode-net",
@@ -344,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-api"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "blinkcode-protocol",
@@ -358,10 +346,12 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-config"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "blinkcode-protocol",
  "globset",
+ "indexmap",
+ "jiff",
  "nix 0.30.1",
  "plist",
  "serde",
@@ -375,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-engine"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "blinkcode-api",
@@ -383,6 +373,7 @@ dependencies = [
  "blinkcode-net",
  "blinkcode-protocol",
  "blinkcode-sandbox",
+ "blinkcode-swarm",
  "blinkcode-testkit",
  "blinkcode-tools",
  "futures-core",
@@ -399,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-judge"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -419,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-lsp"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "blinkcode-api",
  "serde_json",
@@ -430,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-mcp"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -438,6 +429,7 @@ dependencies = [
  "blinkcode-config",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-testkit",
  "http",
  "process-wrap",
  "rmcp",
@@ -455,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-models"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "blinkcode-api",
@@ -475,9 +467,12 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-net"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "blinkcode-testkit",
+ "bytes",
+ "h2",
+ "http",
  "openssl-probe",
  "rcgen",
  "reqwest",
@@ -492,13 +487,17 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-permissions"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "blinkcode-config",
  "blinkcode-protocol",
+ "ignore",
  "memchr",
  "proptest",
+ "rustix",
+ "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.27",
  "unicode-normalization",
@@ -506,32 +505,38 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-protocol"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
+ "aho-corasick",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "blinkcode-sandbox"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "blinkcode-api",
  "blinkcode-config",
+ "blinkcode-net",
  "blinkcode-protocol",
  "libc",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "blinkcode-store"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "blake3",
  "blinkcode-api",
+ "blinkcode-config",
  "blinkcode-protocol",
+ "blinkcode-testkit",
  "file-id",
  "getrandom 0.4.4",
  "ignore",
@@ -548,17 +553,24 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-swarm"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
+ "async-trait",
+ "blinkcode-api",
  "blinkcode-config",
  "blinkcode-protocol",
  "regex",
+ "rustix",
+ "serde",
+ "serde_json",
  "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
 name = "blinkcode-testkit"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "portable-pty",
@@ -569,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-tools"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -579,6 +591,7 @@ dependencies = [
  "blinkcode-net",
  "blinkcode-protocol",
  "blinkcode-sandbox",
+ "blinkcode-testkit",
  "encoding_rs",
  "globset",
  "grep-matcher",
@@ -601,11 +614,12 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-tui"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "blinkcode-protocol",
  "blinkcode-testkit",
+ "image",
  "insta",
  "libc",
  "pulldown-cmark",
@@ -614,12 +628,13 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
+ "vt100",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "blinkcode-update"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "blinkcode-net",
  "blinkcode-testkit",
@@ -5176,10 +5191,11 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "proc-macro2",
+ "tempfile",
 ]
 
 [[package]]

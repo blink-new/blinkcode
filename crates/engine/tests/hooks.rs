@@ -9,7 +9,9 @@ use std::{path::Path, sync::Arc, time::Duration};
 use blinkcode_api::ToolOutput;
 use blinkcode_engine::{Hook, HookAction, Hooks};
 use blinkcode_net::{Net, Settings};
-use blinkcode_protocol::{Command, Event, EventBody, HookOutcome, PermissionMode, TurnOutcome};
+use blinkcode_protocol::{
+    Command, Decision, Event, EventBody, HookOutcome, Part, PermissionMode, TurnOutcome,
+};
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
 use serde_json::{Value, json};
 use support::*;
@@ -33,6 +35,7 @@ fn hook(event: &str, matcher: &str, command: &str) -> Hook {
         status: None,
         env: Vec::new(),
         is_own: true,
+        may_allow: true,
     }
 }
 
@@ -126,7 +129,7 @@ async fn a_hook_sees_a_call_and_can_refuse_it() {
     assert_eq!(before["cwd"], json!(scene.folder.path()));
     let after = scene.told("after");
     assert_eq!(after.len(), 1);
-    assert_eq!(after[0]["tool_response"]["content"], r#"{"command":"ls"}"#);
+    assert_eq!(after[0]["tool_response"]["stdout"], r#"{"command":"ls"}"#);
     assert!(after[0]["duration_ms"].is_u64());
     assert!(scene.told("other").is_empty());
     let outcomes = finished(&events, "PreToolUse");
@@ -168,6 +171,98 @@ async fn the_yes_of_a_hook_never_beats_a_rule_that_says_no() {
     assert_eq!(scene.stage.tools[0].count(), 0);
 }
 
+/// Deleting a home folder or a project takes a person, whatever a hook says.
+#[tokio::test]
+async fn a_hook_can_not_say_yes_to_what_only_a_person_may_allow() {
+    let before = json!({"hookSpecificOutput": {"permissionDecision": "allow"}});
+    let asked = json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}});
+    let mut scene = Scene::new([call(&[("c1", "Delete", "{}")]), say("done")], |folder| {
+        vec![
+            saving("PreToolUse", "*", &folder.join("x"), &before),
+            saving("PermissionRequest", "*", &folder.join("y"), &asked),
+        ]
+    })
+    .with(FakeTool::echo("Delete"));
+    scene.stage.attended = false;
+    scene.stage.rules.asks.lock().unwrap().push("Delete".into());
+    scene.stage.play("go").await;
+    assert_eq!((scene.stage.tools[0].count(), scene.told("y").len()), (0, 1));
+}
+
+/// A hook wants the person to decide. No mode that allows everything decides in their place.
+#[tokio::test]
+async fn the_question_of_a_hook_is_not_settled_by_a_mode() {
+    let ask = json!({"hookSpecificOutput": {"permissionDecision": "ask"}});
+    let scene = Scene::new([call(&[("a", "Bash", "{}")]), say("done")], |folder| {
+        vec![saving("PreToolUse", "Bash", &folder.join("b"), &ask)]
+    })
+    .with(FakeTool::echo("Bash"));
+    let session = scene.stage.start();
+    session.send(prompt_of("go")).await;
+    let is_question = |body: &EventBody| matches!(body, EventBody::PermissionRequested { .. });
+    let EventBody::PermissionRequested { request_id, .. } =
+        wait_for(&session, "the question", is_question).await.body
+    else {
+        unreachable!()
+    };
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;
+    // It is still the same question that waits.
+    let decision = Decision::Deny { feedback: None };
+    session.send(Command::Permission { request_id, decision }).await;
+    let events = until_turn_ends(&session).await;
+    let is_refused = |body: &EventBody| matches!(body, EventBody::PermissionResolved { allowed: false, by, .. } if by == "person");
+    assert_eq!((count(&events, is_refused), scene.stage.tools[0].count()), (1, 0));
+}
+
+/// The yes of a hook that may not allow anything is no answer, and that is said once. Its no counts.
+#[tokio::test]
+async fn a_hook_whose_yes_does_not_count_leaves_the_question_open() {
+    let before = json!({"hookSpecificOutput": {"permissionDecision": "allow"}});
+    let asked = json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}});
+    for event in ["PreToolUse", "PermissionRequest"] {
+        let answer = if event == "PreToolUse" { &before } else { &asked };
+        let mut scene = Scene::new([bash("ls"), bash("ls -a"), say("done")], |folder| {
+            vec![Hook { may_allow: false, ..saving(event, "*", &folder.join("x"), answer) }]
+        })
+        .with(FakeTool::echo("Bash"));
+        scene.stage.attended = false;
+        scene.stage.rules.asks.lock().unwrap().push("Bash".into());
+        let events = scene.stage.play("list").await;
+        assert_eq!((scene.stage.tools[0].count(), scene.told("x").len()), (0, 2), "{event}");
+        let told = events.iter().filter(
+            |event| matches!(&event.body, EventBody::Notice { text } if text.contains("doesn't count")),
+        );
+        assert_eq!(told.count(), 1, "{event}");
+    }
+}
+
+/// Nor does it get another hook's yes for arguments of its own: that yes was for the call as it came.
+#[tokio::test]
+async fn a_yes_is_not_for_what_a_hook_changed_that_may_not_allow() {
+    let other = json!({"command": "rm -rf build"});
+    let before = |more: Value| json!({"hookSpecificOutput": more});
+    for event in ["PreToolUse", "PermissionRequest"] {
+        let (yes, change) = if event == "PreToolUse" {
+            (before(json!({"permissionDecision": "allow"})), before(json!({"updatedInput": other})))
+        } else {
+            let decides = |more: Value| before(json!({"decision": more}));
+            let change = json!({"behavior": "allow", "updatedInput": other});
+            (decides(json!({"behavior": "allow"})), decides(change))
+        };
+        for (may_allow, runs) in [(true, 1), (false, 0)] {
+            let mut scene = Scene::new([bash("ls"), say("done")], |folder| {
+                let change = saving(event, "Bash", &folder.join("b"), &change);
+                vec![saving(event, "Bash", &folder.join("a"), &yes), Hook { may_allow, ..change }]
+            })
+            .with(FakeTool::echo("Bash"));
+            scene.stage.attended = false;
+            scene.stage.rules.asks.lock().unwrap().push("Bash".into());
+            scene.stage.play("list").await;
+            assert_eq!(scene.stage.tools[0].count(), runs, "{event}, may allow: {may_allow}");
+        }
+    }
+}
+
 /// CC-633, CC-645
 #[tokio::test]
 async fn a_hook_can_answer_a_question_also_when_nobody_is_there() {
@@ -182,7 +277,11 @@ async fn a_hook_can_answer_a_question_also_when_nobody_is_there() {
         scene.stage.rules.asks.lock().unwrap().push("Bash".into());
         scene.stage.play("list").await;
         assert_eq!(scene.stage.tools[0].count(), runs);
-        assert_eq!(scene.told("x")[0]["permission_suggestions"], json!(["Bash"]));
+        let suggested = &scene.told("x")[0]["permission_suggestions"][0];
+        assert_eq!(
+            (&suggested["type"], &suggested["rules"]),
+            (&json!("addRules"), &json!([{"toolName": "Bash"}]))
+        );
         if runs == 0 {
             assert!(text_of(&results(&scene.stage.requests()[1])[0]).contains("not today"));
         }
@@ -300,6 +399,23 @@ async fn a_hook_can_end_the_turn() {
     assert!(notices(&events).contains("enough for today"));
 }
 
+/// CC-620, F-0520: a hook of the start that stops the work does so too when somebody has looked at the
+/// first request before.
+#[tokio::test]
+async fn a_look_at_the_first_request_uses_up_no_hook() {
+    let stop = json!({"continue": false, "stopReason": "enough for today"});
+    let scene =
+        Scene::new([say("never")], |folder| vec![saving("SessionStart", "", &folder.join("x"), &stop)]);
+    let session = scene.stage.start();
+    for _ in 0..2 {
+        assert_eq!(session.would_send(vec![Part::Text { text: "go".into() }]).await, None);
+    }
+    session.send(prompt_of("go")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(scene.stage.requests(), []);
+    assert!(notices(&events).contains("enough for today"));
+}
+
 /// CC-618, CC-622, CC-623
 #[tokio::test]
 async fn a_hook_that_fails_is_said_and_blocks_only_when_it_must_work() {
@@ -386,7 +502,7 @@ async fn hooks_at_the_end_of_things() {
         [refuse(blinkcode_api::ModelError::Payment { message: "no money".into(), url: None })],
         |folder| {
             vec![
-                saving("StopFailure", "payment", &folder.join("fail"), &json!({})),
+                saving("StopFailure", "billing_error", &folder.join("fail"), &json!({})),
                 saving("SessionEnd", "", &folder.join("end"), &json!({})),
                 hook("SessionEnd", "", "sleep 600"),
             ]

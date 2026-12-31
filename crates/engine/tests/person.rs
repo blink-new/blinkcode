@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::ModelError;
+use blinkcode_api::{Confinement, ModelError, ToolOutput};
 use blinkcode_protocol::{
     Command, Decision, ErrorKind, Event, EventBody, FinishReason, ModelEvent, PermissionMode, Role,
     RuleScope, TurnOutcome,
@@ -48,6 +48,54 @@ async fn a_call_waits_for_the_answer_and_shows_what_will_run() {
     answer(&session, request_id(&question), Decision::Allow).await;
     assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
     assert_eq!(stage.tools[0].count(), 1);
+}
+
+/// While a question is open, a link can come to lead elsewhere. The yes was for the place it
+/// was asked about, so the new one is a new question.
+#[tokio::test]
+async fn a_yes_is_for_what_was_asked_about() {
+    let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+        .with(FakeTool::new("Bash", |_, context| {
+            let Confinement::Sandbox { writable, .. } = &context.confinement else { panic!() };
+            Ok(ToolOutput::text(writable[0].display().to_string()))
+        }))
+        .asks_about("Bash");
+    let opens = |place: &str| *stage.rules.opens.lock().unwrap() = Some(place.into());
+    opens("/project/a");
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let first = wait_for(&session, "the question", is_question).await;
+    opens("/home/me/.ssh");
+    answer(&session, request_id(&first), Decision::Allow).await;
+    let second = wait_for(&session, "a new question", is_question).await;
+    assert_eq!(stage.tools[0].count(), 0);
+    answer(&session, request_id(&second), Decision::Allow).await;
+    assert_eq!(count(&until_turn_ends(&session).await, is_question), 0, "nothing changed since the second");
+    assert_eq!(text_of(&results(&stage.requests()[1])[0]), "/home/me/.ssh");
+}
+
+/// The journal hears of a yes for the time of the call, however the call ends, and of no other call.
+#[tokio::test]
+async fn a_yes_opens_places_for_one_call() {
+    let writes = |id: &str| call(&[(id, "Write", "{}")]);
+    let stage = Stage::new([writes("call_0"), writes("call_0"), call(&[("r", "Read", "{}")]), say("done")])
+        .with(
+            FakeTool::new("Write", |_, _| Err(blinkcode_api::ToolError::Failed("the disk is full".into())))
+                .writes(),
+        )
+        .with(FakeTool::echo("Read").reads())
+        .asks_about("Write");
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    for decision in [Decision::Allow, Decision::Deny { feedback: None }] {
+        assert_eq!(stage.files.allowed.lock().unwrap().len() % 2, 0, "nothing is open while a question is");
+        let question = wait_for(&session, "the question", is_question).await;
+        answer(&session, request_id(&question), decision).await;
+    }
+    until_turn_ends(&session).await;
+    let opened =
+        |places: &[&str]| (None, "call_0".to_owned(), places.iter().map(Into::into).collect::<Vec<_>>());
+    assert_eq!(*stage.files.allowed.lock().unwrap(), [opened(&["/p/a"]), opened(&[])]);
 }
 
 #[tokio::test]
@@ -123,15 +171,41 @@ async fn always_answers_the_other_open_questions_too() {
 
 #[tokio::test]
 async fn a_new_mode_settles_an_open_question() {
-    let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+    let mut stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
         .with(FakeTool::echo("Bash"))
         .asks_about("Bash");
+    // Only a session that began without limits can go back to that.
+    stage.mode = PermissionMode::Bypass;
     let session = stage.start();
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
     session.send(prompt_of("go")).await;
     wait_for(&session, "the question", is_question).await;
     session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;
     assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
     assert_eq!(stage.tools[0].count(), 1);
+}
+
+/// The person goes through the modes while a question is open. That one of them would have allowed the
+/// call is no yes for the mode they stop at.
+#[tokio::test]
+async fn a_mode_passed_on_the_way_is_no_yes() {
+    let mut stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+        .with(FakeTool::echo("Bash"))
+        .asks_about("Bash");
+    // Only a session that was started without limits can go back to that.
+    stage.mode = PermissionMode::Bypass;
+    let session = stage.start();
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
+    session.send(prompt_of("go")).await;
+    wait_for(&session, "the question", is_question).await;
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
+    let again = wait_for(&session, "the question once more", is_question).await;
+    assert_eq!(stage.tools[0].count(), 0);
+    let EventBody::PermissionRequested { request_id, .. } = again.body else { unreachable!() };
+    answer(&session, request_id, Decision::Deny { feedback: None }).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    assert_eq!(stage.tools[0].count(), 0);
 }
 
 /// MODEL-312
@@ -339,6 +413,23 @@ async fn a_failing_call_is_sent_again_and_only_the_last_answer_counts() {
     assert!(requests.windows(2).all(|pair| pair[0] == pair[1]));
 }
 
+/// MODEL-057: the network is away for longer than all attempts would last. The person is told,
+/// and the work goes on by itself.
+#[tokio::test]
+async fn work_goes_on_when_the_network_is_back() {
+    let offline =
+        || refuse(blinkcode_api::ModelError::Offline { message: "This computer has no network.".into() });
+    let stage = Stage::new((0..12).map(|_| offline()).chain([say("Back again.")]));
+    let events = stage.play("go").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert_eq!(messages(&events).last().unwrap().plain_text(), "Back again.");
+    let told = count(
+        &events,
+        |body| matches!(body, EventBody::Retrying { reason, .. } if reason == "This computer has no network."),
+    );
+    assert_eq!(told, 12, "four times as often as a call is tried here");
+}
+
 /// MODEL-245, MODEL-248, MODEL-021
 #[tokio::test]
 async fn when_retries_end_the_words_are_kept_and_can_be_sent_again() {
@@ -366,7 +457,7 @@ async fn an_error_that_can_not_get_better_is_not_repeated() {
     let errors = [
         ModelError::SignIn { message: "sign in".into() },
         ModelError::Payment { message: "no money".into(), url: None },
-        ModelError::Refused { message: "no".into() },
+        ModelError::Refused { message: "no".into(), about_content: false },
         ModelError::BadRequest { message: "bad".into() },
     ];
     for error in errors {

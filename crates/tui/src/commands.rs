@@ -2,13 +2,15 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::theme;
+use crate::{changes::Since, shortcuts, theme, transcript::View};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomCommand {
     /// Without the slash.
     pub name: String,
+    /// What may follow, such as `[file]`. Empty when nothing does.
+    pub argument: String,
     pub description: String,
 }
 
@@ -34,10 +36,20 @@ const fn builtin(
 pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
     builtin("undo", &["rewind", "checkpoint"], "", "Take back the last turn, files and conversation"),
+    builtin(
+        "diff",
+        &["changes", "review"],
+        "since",
+        "What changed: since the last commit, on the branch, in a turn",
+    ),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
+    builtin("steps", &["todos", "todo"], "", "The steps of the work above the prompt, or away"),
+    builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
+    builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
+    builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
     builtin("model", &["models"], "name", "Go on with another model"),
     builtin(
         "effort",
@@ -51,8 +63,21 @@ pub const BUILTINS: &[Builtin] = &[
         "mode",
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
-    builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
+    builtin("trust", &["hooks"], "", "What this project would run by itself, and whether it may"),
+    builtin(
+        "mcp",
+        &["servers"],
+        "server",
+        "The servers that bring more tools: their state, on and off, sign in",
+    ),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
+    builtin(
+        "statusline",
+        &["status-line"],
+        "part, or words",
+        "Build the line under the prompt, or have one written",
+    ),
+    builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
     builtin("plan", &[], "", "The plan of the agent, as you approved it"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
@@ -62,18 +87,47 @@ pub const BUILTINS: &[Builtin] = &[
 ];
 
 /// A choice that may follow a command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Choice {
     pub value: String,
     /// What the person reads, when that isn't the value itself.
     pub label: Option<String>,
     pub detail: String,
+    /// A model that can't be shown pictures. False also when nobody says.
+    pub is_blind: bool,
 }
+
+/// The ready parts of the line under the prompt.
+pub const LINE_PARTS: &[(&str, &str)] = &[
+    ("folder", "The folder, short"),
+    ("branch", "The Git branch"),
+    ("model", "The model"),
+    ("effort", "How long it thinks"),
+    ("mode", "What it may do without asking"),
+    ("context", "How full the conversation is"),
+    ("left", "How much of it is left"),
+    ("cost", "What this session has cost"),
+    ("tokens", "Tokens read and written"),
+    ("time", "How long it has worked"),
+    ("turns", "How many turns there were"),
+    ("session", "The id that `--resume` takes"),
+];
 
 /// What may follow, where that is known here. Models come from outside.
 pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     match find(name).map(|builtin| builtin.name) {
         Some("theme") => theme::THEMES,
+        Some("view") => &[
+            ("normal", "Each call is a row, with changes and failures open"),
+            ("verbose", "The whole output of every call, and what the model thought"),
+            ("focus", "Only prompts and what came of them"),
+        ],
+        Some("statusline") => LINE_PARTS,
+        Some("diff") => &[
+            ("commit", "Since the last commit, with new files"),
+            ("branch", "Since the branch began, with what isn't committed"),
+            ("turn", "In the last turn that changed files. A number names another one"),
+        ],
         Some("effort") => &[
             ("off", "Answers at once"),
             ("minimal", "A moment"),
@@ -100,8 +154,17 @@ pub enum Asked {
     Help,
     Status,
     Usage,
+    Login,
+    Logout,
     Trust,
     Theme(String),
+    Changes(Since),
+    /// Look at this server.
+    Server(String),
+    /// Show this part in the line under the prompt, or take it away; or have a line like this written.
+    Line(String),
+    /// The next key is for this action.
+    Keys(&'static str),
     /// Leave this session for that one, or for a new one.
     Switch(Option<String>),
     Copy,
@@ -109,11 +172,18 @@ pub enum Asked {
     Redo,
     Plan,
     Agents,
+    Steps,
+    View(View),
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
     /// Not a command of ours.
     Unknown,
+}
+
+/// One of ours by its real name. Our other names give way to a command the person made.
+pub fn is_builtin(name: &str) -> bool {
+    BUILTINS.iter().any(|builtin| builtin.name == name)
 }
 
 pub fn find(name: &str) -> Option<&'static Builtin> {
@@ -129,14 +199,32 @@ pub fn read(line: &str) -> Asked {
     match builtin.name {
         "help" => Asked::Help,
         "usage" => Asked::Usage,
+        "login" => Asked::Login,
+        "logout" => Asked::Logout,
         "plan" => Asked::Plan,
         "status" => Asked::Status,
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
+        "statusline" => Asked::Line(rest.to_owned()),
         "agents" => Asked::Agents,
+        "steps" => Asked::Steps,
+        // Its other names are the views themselves.
+        "view" => {
+            View::named(if rest.is_empty() { name } else { rest }).map_or_else(|| wrong(builtin), Asked::View)
+        }
         "trust" => Asked::Trust,
-        "theme" if theme::Wish::named(rest).is_some() && !rest.is_empty() => Asked::Theme(rest.to_owned()),
+        "mcp" => Asked::Server(rest.to_owned()),
+        "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
+            Some((name, ..)) => Asked::Keys(name),
+            None => Asked::Wrong("A key for what? /keys and a space lists it".into()),
+        },
+        "diff" => Since::read(rest).map_or_else(
+            || Asked::Wrong("Changed since when? /diff commit, branch, turn, or turn 3".into()),
+            Asked::Changes,
+        ),
+        // Whether there is one of this name only the files can say.
+        "theme" if !rest.is_empty() => Asked::Theme(rest.to_owned()),
         "theme" => {
             let names: Vec<_> = theme::THEMES.iter().map(|(name, _)| *name).collect();
             Asked::Wrong(format!("Which theme? {}", names.join(", ")))

@@ -4,11 +4,11 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, atomic::Ordering},
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use blinkcode_api::ModelError;
-use blinkcode_models::estimate_tokens;
+use blinkcode_models::{estimate_message, estimate_tokens};
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
     ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
@@ -19,42 +19,60 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Limits, ModelInfo, Resume,
+    Limits, ModelInfo, Resume, Unrecorded,
     answer::{Answer, Draft},
+    asides::Told,
+    change::is_small,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN},
     filling::estimate_spec,
-    history::History,
-    hooks::{Moment, Said},
+    fit::{fit_message, fit_specs},
+    history::{History, Withheld},
+    hooks::{Moment, Said, given, moments::Expansion},
     host::{AgentHost, Input, Wanted},
     listen::{Call, Heard},
     lock,
     loop_guard::LoopGuard,
     receipt::Mark,
-    record::{server_of, words_in},
+    record::{rules_carried_in, server_of, words_in},
     retry::{Failures, Next, random, wait},
-    review::{self, REVIEW},
+    review::{self, NoReview, REVIEW, ReviewWhen},
     unseen,
 };
 
 /// How often an answer without a word or a call is asked for again.
-const EMPTY_AGAIN: u32 = 2;
+const EMPTY_AGAIN: u32 = 4;
+const THOUGHT_AGAIN: u32 = 2;
 /// How often an answer that ran into the output limit is continued.
 const CONTINUE_AGAIN: u32 = 5;
 /// How often the model is told that it wrote a call as text.
 const TEXT_CALL_AGAIN: u32 = 2;
+/// The strictest provider takes a hundred pictures in 32 MB of request. Text needs room too.
+const PICTURES: usize = 80;
+const PICTURE_BYTES: usize = 24 << 20;
+/// For whoever writes a call where none was offered.
+pub(crate) const NO_TOOLS: &str =
+    "There are no tools here, so nothing was run. Answer in words, from what you know.";
+/// An agent that ends in the middle of its work leaves nothing to whoever started it.
+const LAST_STEP: &str = "This is your last step. Make no call any more: give your whole answer now, in the form you \
+                         were asked for, with what you know.";
 /// Answers in a row in which no call could be read.
 const UNREADABLE_AGAIN: u32 = 10;
-/// How often a provider may say that a request is too long before that is the answer.
-const OVERFLOWS: u32 = 2;
+/// How often a provider may say that a request is too long before that is the answer. Each time
+/// the window is taken for a quarter smaller, so this reaches a third of what it was said to be.
+const OVERFLOWS: u32 = 4;
 const PLAN_MODE: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, call ExitPlanMode with a plan the person can judge: the steps in order, the files of each, what could go wrong, and how you will check the result. A question that needs no change is simply answered.";
 /// Where no tool shows a plan.
 const PLAN_MODE_AS_ANSWER: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, end with the whole plan as your answer: the steps in order, the files of each, what could go wrong, and how you will check the result. The person switches the mode when it is to be carried out. A question that needs no change is simply answered.";
 const PLAN_MODE_OF_AGENT: &str = "Plan mode is on: look and think, and change nothing.";
 /// How often in a row hooks may keep a turn from ending.
 const HOLD_AGAIN: u32 = 8;
+/// How long showing a request waits for facts and hooks of the start.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// Room for counting errors between our guess and the provider's count.
-pub(crate) const MARGIN: u64 = 2_000;
+pub(crate) fn margin(window: u64) -> u64 {
+    (window / 16).min(2_000)
+}
 
 pub(crate) struct Agent {
     pub host: Arc<AgentHost>,
@@ -62,6 +80,8 @@ pub(crate) struct Agent {
     pub system: String,
     /// Facts that change from session to session, put in front of the first prompt.
     pub opening: Option<String>,
+    /// The conversation doesn't hold it yet.
+    pub opening_due: bool,
     /// What still has to be found out for it.
     pub opening_rest: Option<JoinHandle<Option<String>>>,
     pub conversation: Option<String>,
@@ -77,14 +97,19 @@ pub(crate) struct Agent {
     pub room: Room,
     /// Everything the person wrote, for when the messages are replaced by a summary.
     pub words: Vec<String>,
+    /// What they ruled in messages that a record had no room for.
+    pub rules: Vec<String>,
     /// The hooks at the start of the session. The first turn waits for what they say.
     pub start_hooks: Option<JoinHandle<Said>>,
     guard: LoopGuard,
     answered_by: Option<String>,
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
+    /// The end of the last turn, until it is told.
+    end: Option<EventBody>,
     /// Told to the model with the next message.
     pub notes: Vec<String>,
+    pub told: Told,
     /// Whether the model was told that plan mode is on.
     pub is_planning: bool,
     /// Whether a turn has run since the program started.
@@ -92,6 +117,8 @@ pub(crate) struct Agent {
     /// Where this turn began, and what a reviewer said about it at which moment.
     began: Option<Mark>,
     review: Option<(Review, u64)>,
+    /// Or why nobody was asked.
+    not_reviewed: Option<String>,
 }
 
 /// Why a turn ends before the model is done.
@@ -137,11 +164,13 @@ impl Agent {
             history: History::default(),
             system,
             opening,
+            opening_due: true,
             opening_rest: None,
             conversation: None,
             compaction: Compaction::default(),
             room: Room::default(),
             words: Vec::new(),
+            rules: Vec::new(),
             start_hooks: None,
             limits,
             using,
@@ -152,11 +181,14 @@ impl Agent {
             guard: LoopGuard::default(),
             answered_by: None,
             last_error: None,
+            end: None,
             notes: Vec::new(),
+            told: Told::default(),
             is_planning: false,
             has_begun: false,
             began: None,
             review: None,
+            not_reviewed: None,
         }
     }
 
@@ -171,7 +203,7 @@ impl Agent {
 
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
-        let specs = self.host.tools.specs();
+        let specs = fit_specs(self.host.tools.specs(), self.info().context_window);
         if self.fixed_tokens > 0 && self.specs == specs {
             return;
         }
@@ -187,9 +219,11 @@ impl Agent {
 
     /// Takes over an earlier conversation.
     pub fn resume(&mut self, messages: Vec<Message>, turn: u64) {
+        self.opening_due = messages.is_empty();
         for message in messages {
             if message.role == Role::User {
                 self.words.extend(words_in(&message));
+                self.rules.extend(rules_carried_in(&message));
             }
             self.history.push(message, None);
         }
@@ -198,34 +232,35 @@ impl Agent {
 
     /// Makes the conversation smaller between two turns, because the person asked for it.
     pub async fn compact(&mut self, cancel: CancellationToken) -> TurnOutcome {
-        let inbox = self.host.take_inbox(&cancel).unwrap_or_default();
+        let wishes = self.host.take_wishes();
         self.take_over_tools();
-        for wishes in self.add_inputs(inbox) {
-            if self.history.is_only_the_person() {
-                self.host.emit(EventBody::Notice { text: "There is nothing to summarise yet.".into() });
-                continue;
-            }
-            match self.shrink(Why::Asked(wishes), &cancel).await {
-                Ok(()) => {}
-                Err(Stop::Interrupted) => return TurnOutcome::Interrupted,
-                Err(Stop::Budget(text) | Stop::Hook(text)) => self.host.emit(EventBody::Notice { text }),
-                Err(Stop::Failed { kind, message, url }) => {
-                    self.host.emit(EventBody::Error { kind, message, url });
-                }
+        if self.history.is_only_the_person() {
+            self.keep_for_later(wishes);
+            return TurnOutcome::Done;
+        }
+        match self.shrink(Why::asked(wishes), &cancel).await {
+            Ok(()) => {}
+            Err(Stop::Interrupted) => return TurnOutcome::Interrupted,
+            Err(Stop::Budget(text) | Stop::Hook(text)) => self.host.emit(EventBody::Notice { text }),
+            Err(Stop::Failed { kind, message, url }) => {
+                self.host.emit(EventBody::Error { kind, message, url });
             }
         }
         TurnOutcome::Done
     }
 
     /// Works on what is in the inbox until the model is done. With an empty inbox it goes on
-    /// where it stopped.
+    /// where it stopped. Its end is told with [`Self::say_end`].
     pub async fn turn(&mut self, cancel: CancellationToken) -> TurnOutcome {
         let started = Instant::now();
         self.turn += 1;
+        if self.host.id.is_none() {
+            *lock(&self.host.shared.prompt_id) = Some(given::new_id());
+        }
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
-        (self.began, self.review) = (Some(mark), None);
+        (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -234,7 +269,11 @@ impl Agent {
             }
             Err(Stop::Interrupted) => {
                 if self.host.id.is_none() {
-                    self.host.hooks_aside("Interrupt", "user".into(), json!({"source": "user"}));
+                    self.host.hooks_aside(
+                        "Interrupt",
+                        "user".into(),
+                        json!({"source": "user", "reason": "stop"}),
+                    );
                 }
                 self.notes.push("The person interrupted your last answer or the calls in it.".into());
                 TurnOutcome::Interrupted
@@ -245,9 +284,10 @@ impl Agent {
             }
             Err(Stop::Failed { kind, message, url }) => {
                 let message = self.host.shared.masker.mask(&message).into_owned();
-                let name = json!(kind).as_str().unwrap_or_default().to_owned();
-                let fields = json!({"error": name, "error_details": message});
-                self.host.hooks_aside("StopFailure", name, fields);
+                let name = given::error_name(kind);
+                let fields =
+                    json!({"error": name, "error_details": message, "last_assistant_message": message});
+                self.host.hooks_aside("StopFailure", name.into(), fields);
                 self.last_error = Some(message.clone());
                 self.host.emit(EventBody::Error { kind, message, url });
                 TurnOutcome::Failed
@@ -257,12 +297,20 @@ impl Agent {
             self.give_receipt(mark).await;
         }
         self.host.is_ending.store(true, Ordering::Relaxed);
-        self.host.emit(EventBody::TurnFinished {
+        self.end = Some(EventBody::TurnFinished {
             turn: self.turn,
             outcome,
             duration_ms: started.elapsed().as_millis() as u64,
         });
         outcome
+    }
+
+    /// Tells everybody that the turn is over. Whoever reads it may send the next prompt at once,
+    /// so it is said by the one who takes prompts, and not before they can.
+    pub fn say_end(&mut self) {
+        if let Some(end) = self.end.take() {
+            self.host.emit(end);
+        }
     }
 
     /// Says what this turn proved, changed and cost. A turn that asked no model has none.
@@ -282,7 +330,8 @@ impl Agent {
             }
             review
         });
-        let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
+        let mut receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
+        receipt.not_reviewed.clone_from(&self.not_reviewed);
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
 
@@ -291,7 +340,7 @@ impl Agent {
         self.get_ready(cancel).await?;
         self.host.hear_of_hooks().await;
         self.notes.extend(self.host.tools.update());
-        if self.host.id.is_none() && self.history.is_empty() {
+        if self.host.id.is_none() && self.opening_due {
             self.tell_setup().await;
         }
         loop {
@@ -311,8 +360,9 @@ impl Agent {
             if tries.calls == 0 && came > 0 && inbox.is_empty() {
                 return Ok(TurnOutcome::Done);
             }
-            for wishes in self.add_inputs(inbox) {
-                self.shrink(Why::Asked(wishes), cancel).await?;
+            let wishes = self.add_inputs(inbox);
+            if !wishes.is_empty() {
+                self.shrink(Why::asked(wishes), cancel).await?;
             }
             self.make_room(cancel).await?;
             if self.limits.turns.is_some_and(|most| tries.calls >= most) {
@@ -336,10 +386,19 @@ impl Agent {
     }
 
     /// Starts the hooks of a new, resumed or compacted conversation.
-    pub fn session_start(host: &Arc<AgentHost>, source: &'static str) -> JoinHandle<Said> {
+    /// `setup` says that those which prepare a project run first, and why.
+    pub fn session_start(
+        host: &Arc<AgentHost>,
+        source: &'static str,
+        setup: Option<&'static str>,
+    ) -> JoinHandle<Said> {
         let host = Arc::clone(host);
         // The session waits for them at its end, also when no prompt comes any more.
         host.shared.hooks.aside.clone().spawn(async move {
+            if let Some(trigger) = setup {
+                let moment = Moment::new("Setup", trigger, json!({"trigger": trigger}));
+                host.hooks(moment, &CancellationToken::new()).await;
+            }
             let moment = Moment::new("SessionStart", source, json!({"source": source}));
             host.hooks(moment, &CancellationToken::new()).await
         })
@@ -423,7 +482,12 @@ impl Agent {
                 continue;
             };
             let text = Message { role: Role::User, parts: parts.clone() }.plain_text();
-            let moment = Moment::new("UserPromptSubmit", "", json!({"prompt": text}));
+            let mut fields = json!({"prompt": text});
+            let attachments = given::attachments(&parts);
+            if !attachments.is_empty() {
+                fields["attachments"] = json!(attachments);
+            }
+            let moment = Moment::new("UserPromptSubmit", "", fields);
             let said = self.host.hooks(moment, cancel).await;
             if cancel.is_cancelled() {
                 // Nothing was sent, so all of it goes back, in the order it came.
@@ -432,9 +496,7 @@ impl Agent {
                 return Err(Stop::Interrupted);
             }
             if let Some(reason) = said.block.or(said.stop) {
-                self.host.emit(EventBody::PromptsReturned { prompts: vec![parts] });
-                self.host
-                    .emit(EventBody::Notice { text: format!("A hook did not let this through: {reason}") });
+                self.host.refuse_prompt(parts, &reason);
                 continue;
             }
             allowed.push(Input::Prompt(parts));
@@ -464,8 +526,26 @@ impl Agent {
         if change.is_empty() {
             return Ok(false);
         }
+        if options.when == ReviewWhen::Large && is_small(&change) && shared.evidence.is_shown_good() {
+            self.not_reviewed = Some("small, and its tests passed".into());
+            return Ok(false);
+        }
+        if options.by_itself {
+            self.not_reviewed = Some("The agent looked at its own change again".into());
+            self.notes.push(review::look_again(&change, &shared.evidence.in_words()));
+            return Ok(true);
+        }
         let task = self.words.last().cloned().unwrap_or_default();
-        let reviewed = self.host.review(&task, &change, options).await;
+        let reviewed = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Stop::Interrupted),
+            reviewed = self.host.review(&task, &change, options) => reviewed,
+            // The answer is there already. Whoever goes on doesn't wait for a second opinion.
+            () = self.host.until_prompt() => {
+                self.not_reviewed = Some("you went on before it was done".into());
+                return Ok(false);
+            }
+        };
         if cancel.is_cancelled() {
             return Err(Stop::Interrupted);
         }
@@ -476,7 +556,11 @@ impl Agent {
                 self.notes.extend(reviewed.note);
                 Ok(has_more)
             }
-            Err(why) => {
+            Err(NoReview::OutOfSteps) => {
+                self.not_reviewed = Some(review::nothing_found());
+                Ok(false)
+            }
+            Err(NoReview::Failed(why)) => {
                 let text =
                     format!("The review did not come to an end, so nobody else looked at this change. {why}");
                 self.host.emit(EventBody::Notice { text });
@@ -502,7 +586,19 @@ impl Agent {
                 && let Some((name, arguments)) = skill_call(text)
                 && let Some(skill) = self.host.shared.skill(name, arguments, true).await
             {
-                let skill = skill.map_err(cant_be_done)?;
+                let mut skill = skill.map_err(cant_be_done)?;
+                let command = (name, arguments, skill.source.as_str());
+                let more = match self.host.may_expand(command, text, cancel).await {
+                    _ if cancel.is_cancelled() => return Err(Stop::Interrupted),
+                    Expansion::Refused(reason) => {
+                        self.host.refuse_prompt(std::mem::take(parts), &reason);
+                        continue;
+                    }
+                    Expansion::With(more) => more,
+                };
+                for text in more {
+                    skill.text.push_str(&format!("\n\n{}", from_hook(text)));
+                }
                 if let Some(kind) = skill.fork {
                     let order =
                         self.host.order_for(name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
@@ -582,6 +678,7 @@ impl Agent {
         let id = self.host.id.clone();
         let news = tokio::task::spawn_blocking(move || around.changed(id.as_deref())).await;
         self.notes.extend(news.ok().flatten());
+        self.host.hear_news();
     }
 
     /// The session went back to an earlier state. The files may have too.
@@ -589,6 +686,7 @@ impl Agent {
         self.history = History::default();
         self.room = Room::default();
         self.words.clear();
+        self.rules.clear();
         self.notes.clear();
         self.guard = LoopGuard::default();
         *lock(&self.host.todos) = now.todos;
@@ -607,19 +705,28 @@ impl Agent {
         if !self.host.shared.hooks.has(event) {
             return Ok(false);
         }
-        let fields = json!({
+        let (tasks, plans) = self.host.still_to_come();
+        let mut fields = json!({
             "stop_hook_active": tries.held > 0,
             "last_assistant_message": self.history.last_answer(),
-            "background_tasks": lock(&self.host.background).keys().collect::<Vec<_>>(),
+            "background_tasks": tasks,
+            "session_crons": plans,
         });
-        let said = self.host.hooks(Moment::new(event, "", fields), cancel).await;
+        if self.host.id.is_some() {
+            // All agents write into the file of the session.
+            fields["agent_transcript_path"] = json!(null);
+        }
+        let kind = self.host.kind.clone().unwrap_or_default();
+        let said = self.host.hooks(Moment::new(event, &kind, fields), cancel).await;
         if cancel.is_cancelled() {
             return Err(Stop::Interrupted);
         }
         if let Some(text) = said.stop {
             return Err(Stop::Hook(text));
         }
-        let Some(reason) = said.block else { return Ok(false) };
+        let more = (!said.context.is_empty()).then(|| said.context.join("\n"));
+        let is_done = said.block.is_none();
+        let Some(reason) = said.block.or(more.clone()) else { return Ok(false) };
         tries.held += 1;
         if tries.held > HOLD_AGAIN {
             let text = format!(
@@ -628,7 +735,10 @@ impl Agent {
             self.host.emit(EventBody::Notice { text });
             return Ok(false);
         }
-        self.notes.push(format!("A hook of the person says that you are not done: {reason}"));
+        if !is_done {
+            self.notes.push(format!("A hook of the person says that you are not done: {reason}"));
+        }
+        self.notes.extend(more.map(from_hook));
         Ok(true)
     }
 
@@ -636,24 +746,12 @@ impl Agent {
     /// conversation smaller, each with its wishes.
     fn add_inputs(&mut self, inputs: Vec<Input>) -> Vec<Option<String>> {
         let mut compact = Vec::new();
-        let mut parts: Vec<Part> = Vec::new();
-        if self.history.is_empty()
-            && let Some(opening) = &self.opening
-        {
-            parts.push(Part::Text { text: opening.clone() });
-        }
-        let notes = std::mem::take(&mut self.notes);
-        parts.extend(notes.iter().map(|note| Part::Text { text: from_program(note) }));
+        let mut parts = self.before_the_words();
+        let still_due = self.opening_due && parts.is_empty();
+        self.notes.clear();
         for input in inputs {
             match input {
-                Input::Prompt(prompt) => {
-                    let texts = prompt.iter().filter_map(|part| match part {
-                        Part::Text { text } => Some(text.clone()),
-                        _ => None,
-                    });
-                    self.words.extend(texts);
-                    parts.extend(prompt);
-                }
+                Input::Prompt(prompt) => parts.extend(prompt),
                 Input::Compact(wishes) => compact.push(wishes),
                 Input::Look => {}
                 Input::Own(text) => parts.push(Part::Text { text }),
@@ -663,9 +761,70 @@ impl Agent {
             }
         }
         if !parts.is_empty() {
-            self.add(Message { role: Role::User, parts });
+            let mut message = Message { role: Role::User, parts };
+            self.fit_prompt(&mut message);
+            self.opening_due = still_due;
+            self.words.extend(message.words_of_person().map(str::to_owned));
+            self.add(message);
         }
         compact
+    }
+
+    /// What the program puts in front of what arrived.
+    fn before_the_words(&self) -> Vec<Part> {
+        let opening = self.opening.iter().filter(|_| self.opening_due).cloned();
+        let notes = self.notes.iter().map(|note| from_program(note));
+        opening.chain(notes).map(|text| Part::Text { text }).collect()
+    }
+
+    /// The request that this prompt would send now. Nothing is sent, and nothing changes.
+    pub async fn would_send(&mut self, prompt: Vec<Part>) -> Option<ModelRequest> {
+        let enough = CancellationToken::new();
+        // The session takes no orders meanwhile, and a hook can take minutes. What it says then
+        // still waits for the first turn.
+        let clock = enough.clone();
+        let clock = tokio::spawn(async move {
+            tokio::time::sleep(PATIENCE).await;
+            clock.cancel();
+        });
+        let is_ready = self.get_ready(&enough).await;
+        clock.abort();
+        // A hook of the start that wants to stop the work stops the first turn, and not only this look.
+        if let Err(Stop::Hook(text)) = &is_ready {
+            let said = Said { stop: Some(text.clone()), ..Said::default() };
+            self.start_hooks = Some(tokio::spawn(async move { said }));
+        }
+        let is_ready = is_ready.is_ok();
+        if !is_ready {
+            return None;
+        }
+        self.take_over_tools();
+        let parts = self.before_the_words().into_iter().chain(prompt).collect();
+        let mut message = Message { role: Role::User, parts };
+        let begins_with_ours = self.opening_due && self.opening.is_some();
+        // Nothing is saved for it either, so a text that is cut names no file.
+        fit_message(&mut message, begins_with_ours.into(), self.room_for_unread(), &Unrecorded::default());
+        let info = self.info();
+        let input = self.context_tokens() + estimate_message(&message);
+        let mut request = self.request(&info, input);
+        request.messages.push(Arc::new(message));
+        Some(request)
+    }
+
+    /// A text or a picture can be larger than the window. The model gets the start and the end,
+    /// and can open the file with all of it.
+    fn fit_prompt(&self, message: &mut Message) {
+        let begins_with_ours = self.opening_due && self.opening.is_some();
+        let log = &*self.host.shared.parts.log;
+        let lost = fit_message(message, usize::from(begins_with_ours), self.room_for_unread(), log);
+        if lost > 0 && self.host.id.is_none() {
+            let text = format!(
+                "What you sent is larger than {} can read at once, so it gets the start and the end. Long texts are \
+                 kept whole in a file it can open.",
+                self.using.model
+            );
+            self.host.emit(EventBody::Notice { text });
+        }
     }
 
     pub fn add(&mut self, message: Message) {
@@ -678,6 +837,7 @@ impl Agent {
         let wanted = lock(&self.host.wanted).clone();
         if wanted.model != self.using.model {
             self.host.emit(EventBody::ModelChanged { model: wanted.model.clone() });
+            self.room.other_model();
         }
         if let Some(effort) = wanted.effort.filter(|effort| Some(*effort) != self.using.effort) {
             self.host.emit(EventBody::EffortChanged { effort });
@@ -691,10 +851,16 @@ impl Agent {
         let shared = Arc::clone(&self.host.shared);
         let mut failures = Failures::default();
         let mut overflows = 0;
+        let mut withheld: Option<Withheld> = None;
         loop {
             // Also between two tries, because changing the model is what a person does when a
             // provider is down.
+            let before = self.using.model.clone();
             self.take_over_settings();
+            if self.using.model != before {
+                // The new one may read less at once than the old one did.
+                self.make_room(cancel).await?;
+            }
             let info = self.info();
             if let Some(error) = shared.outbox.storage_error() {
                 let message =
@@ -702,6 +868,11 @@ impl Agent {
                 return Err(Stop::Failed { kind: ErrorKind::Storage, message, url: None });
             }
             self.wait_for_quiet(cancel).await?;
+            if self.history.limit_pictures(PICTURES, PICTURE_BYTES) > 0 {
+                let text =
+                    "There are more pictures here than a provider reads, so the older ones were left out.";
+                self.host.emit(EventBody::Notice { text: text.into() });
+            }
             let input = self.context_tokens();
             let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
             let reservation = tokio::select! {
@@ -710,25 +881,38 @@ impl Agent {
                 reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
             };
             let request = self.request(&info, input);
+            let asked_for = input + request.max_output_tokens.map_or(0, u64::from);
             *lock(&self.host.last_request) = Some(request.clone());
             let call = Call { host: &self.host, info: &info, input, live: true };
             match call.make(request, reservation, cancel).await {
                 Heard::Finished { draft, reason, usage, model } => {
                     self.say_who_answered(model);
+                    self.see_where_the_window_ends(reason, usage);
+                    self.room.read_by = Some(self.using.clone());
+                    if let Some(withheld) = withheld {
+                        self.say_what_was_withheld(withheld);
+                    }
                     let answer = draft.finish(reason);
                     self.add_answer(&answer, usage);
                     return Ok(answer);
                 }
                 Heard::Interrupted(draft) => {
+                    withheld.into_iter().for_each(|withheld| self.history.give_back(withheld));
                     self.keep_partial(draft);
                     return Err(Stop::Interrupted);
                 }
-                Heard::Failed { error: ModelError::ContextTooLong { .. }, .. }
-                    if overflows < OVERFLOWS
-                        && self.compaction.auto
-                        && !self.history.is_only_the_person() =>
+                // What a tool read can be refused for ever, and with it every request from now on.
+                Heard::Failed { error: ModelError::Refused { about_content: true, .. }, .. }
+                    if withheld.is_none() && self.withhold_last(&mut withheld) => {}
+                Heard::Failed { error: error @ ModelError::ContextTooLong { .. }, .. }
+                    if overflows < OVERFLOWS && self.compaction.auto =>
                 {
                     overflows += 1;
+                    let is_smaller = self.learn_from_refusal(&info, asked_for, overflows > 1);
+                    if self.history.is_only_the_person() && !is_smaller {
+                        // There is nothing to shorten, and the same would be refused again.
+                        return Err(failed(error, None));
+                    }
                     self.shrink(Why::Refused, cancel).await?;
                 }
                 Heard::Failed { error: ModelError::BadRequest { message }, .. }
@@ -742,18 +926,21 @@ impl Agent {
                     self.ask_for_quiet(&error);
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
                         Next::Wait(delay) => {
+                            // Listening before the event: whoever reads it may answer at once.
+                            let asked = shared.retry_now.notified();
                             self.host.emit(EventBody::Retrying {
-                                attempt: failures.count,
-                                max_attempts: shared.retry.attempts,
+                                attempt: failures.count.max(1),
+                                max_attempts: failures.most(&shared.retry),
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
                                 status: error.status(),
                             });
-                            if !wait(delay, &shared.retry_now, cancel).await {
+                            if !wait(delay, asked, cancel).await {
                                 return Err(Stop::Interrupted);
                             }
                         }
                         Next::GiveUp(more) => {
+                            withheld.into_iter().for_each(|withheld| self.history.give_back(withheld));
                             if let Some(draft) = draft {
                                 self.keep_partial(draft);
                             }
@@ -763,6 +950,24 @@ impl Agent {
                 }
             }
         }
+    }
+
+    fn withhold_last(&mut self, withheld: &mut Option<Withheld>) -> bool {
+        *withheld = self.history.withhold_last();
+        withheld.is_some()
+    }
+
+    /// The provider answered without them, so it was them that it refused.
+    fn say_what_was_withheld(&self, withheld: Withheld) {
+        let tools = self.history.tools_of(&withheld).join(" and ");
+        if let Some(message) = withheld.number {
+            self.host.emit(EventBody::Withheld { message });
+        }
+        let text = format!(
+            "The provider refused to read what {tools} had returned last. The work goes on without it, and the model \
+             knows."
+        );
+        self.host.emit(EventBody::Notice { text });
     }
 
     fn history_was_sent(&self) -> bool {
@@ -787,7 +992,11 @@ impl Agent {
             return Ok(());
         };
         let spread = shared.retry.first_wait.mul_f64(random() * 3.0);
-        if wait(left + spread, &shared.retry_now, cancel).await { Ok(()) } else { Err(Stop::Interrupted) }
+        if wait(left + spread, shared.retry_now.notified(), cancel).await {
+            Ok(())
+        } else {
+            Err(Stop::Interrupted)
+        }
     }
 
     pub fn info(&self) -> ModelInfo {
@@ -799,19 +1008,25 @@ impl Agent {
     }
 
     pub fn request(&self, info: &ModelInfo, input: u64) -> ModelRequest {
+        self.request_to(&self.using, info, input)
+    }
+
+    /// The same conversation for a model of its own.
+    pub fn request_to(&self, using: &Wanted, info: &ModelInfo, input: u64) -> ModelRequest {
         let mut extras = self.of_servers.clone();
         for (part, tokens) in self.history.extras() {
             *extras.entry(part.clone()).or_default() += tokens;
         }
         *lock(&self.host.extras) = extras;
-        let left = info.context_window.saturating_sub(input + MARGIN).clamp(1_000, u32::MAX.into()) as u32;
+        let left = info.context_window.saturating_sub(input + margin(info.context_window));
+        let left = left.clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
-            model: self.using.model.clone(),
+            model: using.model.clone(),
             conversation: self.conversation.clone(),
             system: self.system.clone(),
             messages: self.history.messages(),
             tools: self.specs.clone(),
-            effort: self.using.effort,
+            effort: using.effort,
             temperature: None,
             max_output_tokens: info.max_output_tokens.map(|most| most.min(left)),
             output_schema: None,
@@ -870,7 +1085,7 @@ impl Agent {
             }),
             FinishReason::Length if answer.has_text() => self.go_on_after_limit(&answer, tries),
             _ if !answer.cut_calls.is_empty() => self.go_on_after_limit(&answer, tries),
-            _ if !answer.has_text() => self.ask_again_after_nothing(&answer, tries),
+            _ if !answer.has_text() => self.ask_again_after_nothing(&answer, tries, cancel).await,
             _ => self.check_last_words(&answer.message.plain_text(), tries),
         }
     }
@@ -878,9 +1093,16 @@ impl Agent {
     async fn run_calls(&mut self, answer: &Answer, tries: &mut Tries, cancel: &CancellationToken) -> Step {
         let calls = answer.message.tool_calls().cloned().collect();
         let host = Arc::clone(&self.host);
+        let began = host.shared.evidence.now();
         let done = host.run_calls(calls, &mut self.guard, cancel).await;
+        let asides = self.asides(began);
+        self.notes.extend(asides);
+        if self.host.id.is_some() && self.limits.turns.is_some_and(|most| tries.calls + 1 == most) {
+            self.notes.push(LAST_STEP.into());
+        }
         // A plan that was approved is told of in its own result.
         self.hear_of_plan_mode();
+        self.notes.extend(done.notes);
         self.add_results(done.results);
         if cancel.is_cancelled() {
             return Step::Stop(Stop::Interrupted);
@@ -911,7 +1133,10 @@ impl Agent {
             last.content.extend(notes.iter().map(|note| ToolContent::Text { text: from_program(note) }));
         }
         let parts = results.into_iter().map(Part::ToolResult).collect();
-        self.add(Message { role: Role::Tool, parts });
+        let mut message = Message { role: Role::Tool, parts };
+        // Each has a size of its own that fits; all of them together may not.
+        fit_message(&mut message, 0, self.room_for_unread(), &*self.host.shared.parts.log);
+        self.add(message);
     }
 
     fn go_on_after_limit(&mut self, answer: &Answer, tries: &mut Tries) -> Step {
@@ -932,14 +1157,23 @@ impl Agent {
         Step::Again
     }
 
-    fn ask_again_after_nothing(&mut self, answer: &Answer, tries: &mut Tries) -> Step {
+    async fn ask_again_after_nothing(
+        &mut self,
+        answer: &Answer,
+        tries: &mut Tries,
+        cancel: &CancellationToken,
+    ) -> Step {
         tries.empty += 1;
         let limit = answer.finish == FinishReason::Length;
-        if tries.empty > EMPTY_AGAIN {
+        // Thinking that used up its room is no overload: waiting doesn't help it, and each time it is
+        // paid for in full.
+        let thought = limit || answer.has_reasoning();
+        let most = if thought { THOUGHT_AGAIN } else { EMPTY_AGAIN };
+        if tries.empty > most {
             let message = if limit {
                 "The model used its whole output limit for thinking and never answered. Try a lower effort."
             } else {
-                "The model gave no answer, three times in a row."
+                "The model gave no answer, again and again."
             };
             return Step::Stop(Stop::Failed {
                 kind: ErrorKind::EmptyAnswer,
@@ -947,31 +1181,54 @@ impl Agent {
                 url: None,
             });
         }
+        let delay = if thought { Duration::ZERO } else { self.host.shared.retry.after_nothing(tries.empty) };
+        let shared = Arc::clone(&self.host.shared);
+        let asked = shared.retry_now.notified();
         self.host.emit(EventBody::Retrying {
             attempt: tries.empty,
-            max_attempts: EMPTY_AGAIN,
-            delay_ms: 0,
+            max_attempts: most,
+            delay_ms: delay.as_millis() as u64,
             reason: "The model gave no answer.".into(),
             status: None,
         });
-        if limit || answer.has_reasoning() {
+        if thought {
             self.notes.push(
                 "You thought, but gave no answer and made no call. Think less, then act or answer.".into(),
             );
         } else if tries.empty == EMPTY_AGAIN {
             self.notes.push("Your last answer was empty. Go on with the task, or say what you found.".into());
         }
+        if !wait(delay, asked, cancel).await {
+            return Step::Stop(Stop::Interrupted);
+        }
         Step::Again
     }
 
     /// The model stopped calling. That is the end, unless its own words say otherwise.
     fn check_last_words(&mut self, text: &str, tries: &mut Tries) -> Step {
-        if tries.text_calls < TEXT_CALL_AGAIN && !self.specs.is_empty() && writes_a_call(text) {
-            tries.text_calls += 1;
-            self.notes.push(
-                "You wrote a tool call as text, so nothing was run. Make the call through the tool interface.".into(),
-            );
-            return Step::Again;
+        // What a tool had read is a quote, and no try to call something.
+        let is_quote = lines_with_calls(text).all(|line| self.history.is_in_results(line));
+        if !is_quote {
+            let has_tools = !self.specs.is_empty();
+            if tries.text_calls < TEXT_CALL_AGAIN {
+                tries.text_calls += 1;
+                self.notes.push(
+                    if has_tools {
+                        "You wrote a tool call as text, so nothing was run. Make the call through the tool interface."
+                    } else {
+                        NO_TOOLS
+                    }
+                    .into(),
+                );
+                return Step::Again;
+            }
+            if !has_tools {
+                return Step::Stop(Stop::Failed {
+                    kind: ErrorKind::EmptyAnswer,
+                    message: "The model wrote tool calls where it has no tools, and gave no answer.".into(),
+                    url: None,
+                });
+            }
         }
         if !tries.pushed
             && let Some(note) = unfinished(text, &lock(&self.host.todos))
@@ -1005,7 +1262,7 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
         ModelError::ContextTooLong { .. } => (ErrorKind::ContextTooLong, None),
         ModelError::Refused { .. } => (ErrorKind::Refused, None),
         ModelError::BadRequest { .. } => (ErrorKind::BadRequest, None),
-        ModelError::Unavailable { .. } => (ErrorKind::Unavailable, None),
+        ModelError::Unavailable { .. } | ModelError::Offline { .. } => (ErrorKind::Unavailable, None),
     };
     Stop::Failed { kind, message, url }
 }
@@ -1034,7 +1291,11 @@ pub(crate) fn from_program(note: &str) -> String {
 }
 
 /// Whether the text holds a tool call in a maker's own marks. Marks in code are examples.
-fn writes_a_call(text: &str) -> bool {
+pub(crate) fn writes_a_call(text: &str) -> bool {
+    lines_with_calls(text).next().is_some()
+}
+
+fn lines_with_calls(text: &str) -> impl Iterator<Item = &str> {
     const MARKS: [&str; 7] = [
         "<tool_call>",
         "<invoke name=",
@@ -1045,11 +1306,11 @@ fn writes_a_call(text: &str) -> bool {
         "<｜DSML｜",
     ];
     let mut in_block = false;
-    text.lines().any(|line| {
-        if line.trim_start().starts_with("```") {
+    text.lines().map(str::trim).filter(move |line| {
+        if line.starts_with("```") {
             in_block = !in_block;
         }
-        !in_block && MARKS.iter().any(|mark| line.trim_start().starts_with(mark))
+        !in_block && MARKS.iter().any(|mark| line.starts_with(mark))
     })
 }
 

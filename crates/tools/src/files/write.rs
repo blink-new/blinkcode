@@ -1,6 +1,6 @@
 //! `Write`: a whole file.
 
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use blinkcode_api::{FileChange, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{Access, ToolSpec};
@@ -12,6 +12,7 @@ use super::{
     errors::{self, Changed},
     open::{self, Encoding, Kind},
 };
+use crate::place::Place;
 use crate::{
     args::parse,
     tool::{Form, Shared, shown, spec},
@@ -63,7 +64,7 @@ impl Tool for Write {
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let path = input["file_path"].as_str().unwrap_or_default();
-        Ok(Access::Write { paths: vec![self.shared.ask_for(path, context)?] })
+        Ok(Access::Write { paths: self.shared.ask_for(path, context)? })
     }
 
     fn title(&self, input: &Value) -> String {
@@ -83,7 +84,7 @@ impl Tool for Write {
 /// The second part is absent when nothing had to change.
 pub fn write(
     shared: &Shared,
-    path: &Path,
+    path: &Place,
     content: &str,
     context: &ToolContext,
 ) -> Result<(ToolOutput, Option<Changed>), ToolError> {
@@ -117,7 +118,7 @@ pub fn write(
     let bytes = open::encode(&content, encoding);
     context
         .files
-        .apply(&context.call_id, vec![FileChange { path: path.to_owned(), content: Some(bytes) }])?;
+        .apply(&context.call_id, vec![FileChange { path: path.real().to_owned(), content: Some(bytes) }])?;
     let diff = Diff::of(&name, &old, &content);
     let text = if is_new {
         format!("Created {name}, {} lines.", content.lines().count())
@@ -128,7 +129,7 @@ pub fn write(
     Ok((
         output,
         Some(Changed {
-            path: path.to_owned(),
+            path: path.to_path_buf(),
             before: (!is_new).then_some(old),
             after: content,
             is_moved: false,

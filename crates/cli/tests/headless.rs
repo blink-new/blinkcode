@@ -180,7 +180,14 @@ async fn each_failure_has_its_exit_code() {
             "error_during_execution",
         ),
         (vec![error(400, "invalid_request_error", "Bad")], vec![], 1, "failed", "error_during_execution"),
-        ((0..3).map(|_| Reply::text("")).collect(), vec![], 7, "unavailable", "error_during_execution"),
+        // Nobody waits for a day. Everything shorter is waited for, for ten minutes.
+        (
+            vec![error(503, "SERVER_BUSY", "Busy").with_header("retry-after", "86400")],
+            vec![],
+            7,
+            "unavailable",
+            "error_during_execution",
+        ),
     ];
     for (replies, extra, code, reason, subtype) in cases {
         let stage = Stage::new(replies).await;
@@ -225,7 +232,8 @@ async fn a_busy_provider_is_asked_again() {
     let stage = Stage::new([busy, Reply::text("Here.")]).await;
     let ended = stage.run(&["-p", "go"]).await;
     assert_eq!(ended.stdout, "Here.\n");
-    assert!(ended.stderr.contains("(1 of 10)"), "{}", ended.stderr);
+    // How many there will be depends on the time, and is ten at least.
+    assert!(ended.stderr.contains("(1 of 1"), "{}", ended.stderr);
 }
 
 /// CC-110, CC-117, MODEL-312
@@ -412,7 +420,7 @@ async fn signals_end_a_run_with_one_result() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), asked).await.unwrap();
+        tokio::time::timeout(HANGS, asked).await.unwrap();
         std::process::Command::new("kill").args([&format!("-{signal}"), &id]).status().unwrap();
         let ended = ended(child).await;
         assert_eq!((ended.code, ended.result()["reason"].as_str()), (Some(code), Some(reason)));

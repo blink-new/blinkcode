@@ -625,18 +625,32 @@ async fn silence_ends_with_an_error_that_names_it() {
     assert!(started.elapsed() < NO_HANG);
 }
 
-/// MODEL-011, MODEL-035, MODEL-037
+/// MODEL-011, MODEL-035, MODEL-037, MODEL-038: a server that hands a call over whole says nothing
+/// but comments for longer than a stream may be silent, and then everything at once.
 #[tokio::test]
 async fn comments_count_as_life() {
-    let mut bytes = ": still working\n\n".repeat(8);
-    bytes.push_str("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
-    let reply = Reply::recorded(bytes).split_every(17).with_pause(Duration::from_secs(1));
+    let call = |function: Value| {
+        let delta = json!({"tool_calls": [{"index": 0, "id": "c1", "function": function}]});
+        format!("data: {}\n\n", json!({"choices": [{"index": 0, "delta": delta}]}))
+    };
+    let whole = json!({"path": "a.rs", "text": "x".repeat(80_000)}).to_string();
+    let end = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]});
+    let mut pieces = vec![call(json!({"name": "Read"}))];
+    pieces.extend(vec![": still working\n\n".to_owned(); 11]);
+    pieces.push(format!("{}data: {end}\n\ndata: [DONE]\n\n", call(json!({"arguments": whole}))));
+    let reply = Reply::raw_pieces(pieces).with_pause(Duration::from_secs(1));
     let server = FakeModel::start([reply]).await.unwrap();
     let mut endpoint = preset("blink", server.url());
     // Ten times what the server takes between two pieces, so that a busy machine is no failure.
     endpoint.idle_seconds = 10;
     let started = Instant::now();
-    assert_eq!(ask(&client(endpoint), hello("m")).await.into_message().plain_text(), "late");
+    let request = ModelRequest { effort: None, ..hello("m") };
+    let (events, error) = collect(&client(endpoint), request).await;
+    assert_eq!(error, None);
+    assert!(!events.iter().any(|event| matches!(event, ModelEvent::Notice { .. })), "nobody is alarmed");
+    let mut answer = Answer::default();
+    events.iter().for_each(|event| answer.push(event));
+    assert_eq!(answer.into_message().tool_calls().next().unwrap().arguments, whole);
     assert!(started.elapsed() > Duration::from_secs(10), "longer than the limit, and still alive");
 }
 
@@ -686,7 +700,7 @@ async fn dropping_the_stream_hangs_up() {
     });
     let stream = client(preset("blink", &url)).stream(hello("m")).await.unwrap();
     drop(stream);
-    tokio::time::timeout(Duration::from_secs(5), server).await.expect("still connected").unwrap();
+    tokio::time::timeout(blinkcode_testkit::HANGS, server).await.expect("still connected").unwrap();
 }
 
 /// MODEL-298, MODEL-299, MODEL-300
@@ -721,6 +735,22 @@ async fn a_new_sign_in_counts_for_every_clone_and_the_old_key_is_gone() {
     assert_eq!(sent(0), format!("Bearer {KEY}"));
     assert_eq!([sent(1), sent(2)], ["Bearer blnk_ak_ANOTHERANOTHERANOTHERANOTHER"; 2]);
     assert!(!format!("{:?}", main.endpoint()).contains(KEY) && main.endpoint().key == Key::None);
+}
+
+/// MODEL-293: nobody pays after signing out, also not for an agent that still runs.
+#[tokio::test]
+async fn after_signing_out_nothing_is_sent_by_any_clone() {
+    let server = FakeModel::start([Reply::text("a")]).await.unwrap();
+    let main = client(preset("blink", server.url()));
+    let agent = main.clone();
+    main.sign_out();
+    for client in [&main, &agent] {
+        let error = fail(client, hello("m")).await;
+        assert!(matches!(error, ModelError::SignIn { .. }), "{error}");
+    }
+    assert!(server.requests().is_empty() && main.signed_in_key().is_none());
+    agent.sign_in(Secret::new("blnk_ak_ANOTHERANOTHERANOTHERANOTHER"), None);
+    ask(&main, hello("m")).await;
 }
 
 /// A request to its last byte: whoever closes before that cuts off their own answer.
@@ -842,6 +872,8 @@ async fn settings_fit_the_model_they_go_to() {
         (kimi.get("temperature"), kimi.get("thinking"), &kimi["reasoning_effort"]),
         (None, None, &json!("max"))
     );
+    // Its maker asks for the same value during a whole session, for a better use of its cache.
+    assert_eq!((&kimi["prompt_cache_key"], kimi.get("session_id")), (&json!("talk-1"), None));
     assert!(noticed, "the person set a temperature that is not used");
     let (glm, _) = body("zai", "glm-5.4", |request| request.effort = Some(Effort::Medium)).await;
     assert_eq!(glm["thinking"], json!({"type": "enabled", "clear_thinking": false}));

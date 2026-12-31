@@ -3,16 +3,18 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo};
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
+use blinkcode_protocol::ErrorKind;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, Trusted};
+use blinkcode_tui::{Choice, Help, Host, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
 use ignore::WalkBuilder;
 
-use super::{look, trust::Waiting};
-use crate::models;
+use super::{changes, look, paying::Paying, trust::Waiting};
+use crate::{models, presence};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -20,11 +22,12 @@ const PIECE: usize = 2_000;
 pub struct Folder {
     path: PathBuf,
     waiting: Waiting,
+    paying: Paying,
 }
 
 impl Folder {
-    pub fn new(path: PathBuf, waiting: Waiting) -> Self {
-        Self { path, waiting }
+    pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
+        Self { path, waiting, paying }
     }
 
     /// `~/code/orders`
@@ -56,6 +59,10 @@ pub fn branch(path: &Path) -> Option<String> {
 }
 
 impl Host for Folder {
+    fn in_front(&self, is_front: bool) {
+        presence::TERMINAL.set(is_front);
+    }
+
     /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut piece = Vec::new();
@@ -102,12 +109,75 @@ impl Host for Folder {
         find().unwrap_or_default()
     }
 
+    fn changes(&self, since: &Since) -> Result<String, String> {
+        changes::of(&self.path, since)
+    }
+
+    fn shortcuts(&self) -> String {
+        look::shortcuts().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default()
+    }
+
+    fn save_shortcuts(&self, text: &str) -> Result<(), String> {
+        let file = look::shortcuts().ok_or("your home folder isn't known")?;
+        look::replace(&file, text).map_err(|error| error.to_string())
+    }
+
+    fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
+        self.waiting.server(name, order)
+    }
+
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
     }
 
+    fn save_line(&self, parts: &[String]) -> Result<(), String> {
+        look::save_line(&self.path, parts)?;
+        self.waiting.saved();
+        Ok(())
+    }
+
+    fn write_line(&self, wish: &str) -> Result<String, String> {
+        look::line_prompt(&self.path, wish)
+    }
+
+    fn themes(&self) -> Vec<ThemeFile> {
+        look::load(&self.path).map(|config| look::themes(&config)).unwrap_or_default()
+    }
+
     fn save(&self, key: &str, value: &str) -> Result<(), String> {
         look::save(&self.path, key, value)
+    }
+
+    fn sign_in(&self) -> Result<Option<SignedIn>, String> {
+        self.paying.sign_in()
+    }
+
+    fn accept_payer(&self) {
+        self.paying.accept();
+    }
+
+    fn sign_out(&self) -> Result<String, String> {
+        self.paying.sign_out()
+    }
+
+    fn help(&self, kind: ErrorKind, page: Option<String>) -> Option<Help> {
+        self.paying.help(kind, page)
+    }
+
+    fn await_money(&self) -> Option<Result<(), String>> {
+        self.paying.money()
+    }
+
+    fn stop_waiting(&self) {
+        self.paying.stop_waiting();
+    }
+
+    fn look_again(&self) -> Option<Help> {
+        self.paying.look_again()
+    }
+
+    fn other_model(&self, is_local: bool) -> Result<bool, String> {
+        self.paying.other_model(is_local)
     }
 
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
@@ -115,14 +185,41 @@ impl Host for Folder {
     }
 
     /// The models of the Blink gateway as this program knows them, without asking anybody.
-    fn models(&self) -> Vec<Choice> {
+    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
-        let mut models = Catalog::new(&Endpoint::blink().id, cache).list();
-        // The newest are what people look for.
-        models.sort_by_key(|model| std::cmp::Reverse(model.released));
-        models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
+        let read = || Catalog::new(&Endpoint::blink().id, cache.clone());
+        let mut catalog = read();
+        if catalog.age().is_none() {
+            // In the first session of all, the session fetches them while the person looks around.
+            show(choices(&catalog), true);
+            for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
+                std::thread::sleep(LOOK_AGAIN);
+                catalog = read();
+                if catalog.age().is_some() {
+                    break;
+                }
+            }
+        }
+        show(choices(&catalog), false);
     }
 }
+
+fn choices(catalog: &Catalog) -> Vec<Choice> {
+    let mut models = catalog.list();
+    // The newest are what people look for.
+    models.sort_by_key(|model| std::cmp::Reverse(model.released));
+    let short = short_names().map(|(short, full)| {
+        let Choice { detail, .. } = choice(&catalog.get(full));
+        let detail = format!("{full}   {detail}");
+        Choice { value: short.to_owned(), label: None, detail, is_blind: false }
+    });
+    short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
+}
+
+/// How long the first list of models may take, and how often to look for it. After that, those that
+/// the program knows by itself are all there are.
+const FIRST_MODELS: Duration = Duration::from_secs(5);
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
@@ -133,7 +230,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
         None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
         None => {}
     }
-    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail }
+    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }
 }
 
 fn ago(ms: u64) -> String {
@@ -155,7 +252,12 @@ fn choice(model: &ModelInfo) -> Choice {
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }
-    Choice { value: model.id.clone(), label: None, detail: detail.join("   ") }
+    Choice {
+        value: model.id.clone(),
+        label: None,
+        detail: detail.join("   "),
+        is_blind: model.images == Some(false),
+    }
 }
 
 #[cfg(test)]

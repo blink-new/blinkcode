@@ -15,6 +15,7 @@ use crate::{
     Places,
     facts::{CommandFacts, Cwds, Listing, Part, Source, Unknown, Word, facts, is_name},
     glob::{Pattern, Token},
+    ignored,
     paths::{self, Device, Spot},
     project, scripts,
     syntax::{RedirectKind, parse},
@@ -71,6 +72,12 @@ pub(crate) struct FileUse {
     pub partly: bool,
     /// It searches hidden files too, for something that stands in files with keys.
     pub finds_keys: bool,
+    /// Its name is known, and nobody but the command can follow it: `/proc/self/cwd/x`.
+    pub veiled: bool,
+    /// A folder that a tool fills again when it is deleted.
+    pub is_renewed: bool,
+    /// Names are all that comes out, and no other command gets them.
+    pub only_names: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +110,12 @@ pub(crate) struct Judged {
     /// except one that names what `xargs` or `find` starts.
     pub hidden: Option<String>,
     pub destroys: Option<String>,
+    /// All it deletes are folders that a tool fills again.
+    renews: bool,
+    /// It runs once, after what stands before it and before what stands behind it.
+    pub is_in_turn: bool,
+    /// It can need the network, and what it starts is there already.
+    is_there: bool,
     /// Always a question, in every mode.
     pub always: Option<String>,
     /// Never done.
@@ -317,8 +330,10 @@ fn take(
     let keep = |given: &mut Given, what: What, value: Option<Word>| {
         if let Some(value) = &value {
             match what {
-                What::Read => given.reads.push(value.clone()),
-                What::Write => given.writes.push(value.clone()),
+                What::Read | What::From => given.reads.push(value.clone()),
+                What::Write | What::To => given.writes.push(value.clone()),
+                What::Data if value.start().starts_with('@') => given.reads.push(value.after(1)),
+                What::Form => given.reads.extend(files_of_a_form(value)),
                 What::Folder => given.folder = Some(value.clone()),
                 // Systems differ in which options take a number, so a path is never passed over.
                 What::Number if value.shown().contains(['/', '~']) => given.reads.push(value.clone()),
@@ -348,6 +363,75 @@ fn take(
             keep(given, what, second);
         }
     }
+}
+
+/// The names of files that a program can find inside a word: behind `@` or `<`, as in `-d @x`,
+/// `-F f=@x` and `f@x`, in a list, as in `source=x,target=/y`, before the place where it is shown,
+/// as in `-v x:/y`, behind a letter, as in `-Tx`, and in `file://x`.
+fn names_inside(word: &Word) -> BTreeSet<String> {
+    /// No system opens a longer one.
+    const LONGEST: usize = 4096;
+    let known = |part: &Part| if let Part::Text(text) = part { text.clone() } else { "\0".into() };
+    let text: String = word.parts.iter().map(known).collect();
+    // A sentence is no list.
+    let parts = text.split([',', ';']).filter(|_| !text.contains(char::is_whitespace));
+    let mut found = BTreeSet::new();
+    for part in parts.chain([text.as_str()]).filter(|part| part.len() <= LONGEST) {
+        let value = part.split_once('=').map_or(part, |(_, value)| value);
+        let joined = part.strip_prefix('-').and_then(|part| part.strip_prefix(|c: char| c != '-'));
+        for name in [Some(value), joined].into_iter().flatten() {
+            if let Some((scheme, rest)) = name.split_once("://") {
+                // With a computer before the path, or without one.
+                if scheme.to_lowercase().starts_with("file") {
+                    found.insert(rest.to_owned());
+                    found.extend(rest.find('/').map(|at| rest[at..].to_owned()));
+                }
+                continue;
+            }
+            let behind = name.split_once('@').map(|(_, name)| name).or_else(|| name.strip_prefix('<'));
+            // `@"a b"`
+            let behind = behind.map(|name| name.split('"').find(|name| !name.is_empty()).unwrap_or(name));
+            let shown_as = name.split_once(":/").map(|(name, _)| name);
+            found.extend([Some(name), behind, shown_as].into_iter().flatten().map(str::to_owned));
+        }
+    }
+    found.retain(|name| {
+        !name.is_empty() && !name.starts_with('-') && !name.contains(['\0', '"', '\n']) && *name != text
+    });
+    found
+}
+
+/// `kill -INT $pid` after `pid=$!`, and `kill %1`: what this line started, which runs in the same
+/// sandbox. From in there nothing else can be reached.
+fn ends_its_own(words: &[Word]) -> bool {
+    let is_own = |word: &Word| match word.literal() {
+        Some(text) => text.starts_with('%'),
+        None => matches!(word.parts.as_slice(), [Part::Unknown(unknown)] if unknown.child),
+    };
+    let is_signal = |word: &Word| {
+        word.literal().is_some_and(|text| !text.is_empty() && !text.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    words.iter().any(is_own) && words.iter().all(|word| is_own(word) || is_signal(word))
+}
+
+/// Those in `name=@a,b;type=x` and in `name=<a`, as `curl -F` takes them.
+fn files_of_a_form(value: &Word) -> Vec<Word> {
+    let Some(at) = value.start().find('=').map(|at| at + 1) else { return Vec::new() };
+    if !value.start()[at..].starts_with(['@', '<']) {
+        return Vec::new();
+    }
+    let files = value.after(at + 1);
+    let Some(text) = files.literal() else { return vec![files] };
+    let text = text.split(';').next().unwrap_or_default();
+    text.split(',').map(|name| Word::text(name.trim_matches('"'))).collect()
+}
+
+/// `host:x`, `me@host:x` and `s3://x`. A single letter is a drive of Windows.
+fn is_on_another(word: &Word) -> bool {
+    word.literal().and_then(|text| text.split_once(':')).is_some_and(|(place, rest)| {
+        !place.contains(['/', '\\']) && (place.len() > 1 || !cfg!(windows)) && !place.is_empty()
+            || rest.starts_with("//")
+    })
 }
 
 impl Judge<'_> {
@@ -413,6 +497,16 @@ impl Judge<'_> {
             functions: Arc::clone(&command.functions),
             hidden: None,
             destroys: None,
+            renews: false,
+            is_in_turn: {
+                let place = &command.place;
+                !(place.repeated
+                    || place.function
+                    || place.background
+                    || place.feeds_pipe
+                    || place.substitution)
+            },
+            is_there: false,
             always: None,
             refused: None,
             outer: None,
@@ -595,6 +689,12 @@ impl Judge<'_> {
             read_options(entry, own, entry.kind == Kind::Runs)
         };
         self.common(judged, &given, entry);
+        if entry.net && self.is_there(&path, entry, own, &judged.cwds) {
+            (judged.is_there, judged.network) = (true, false);
+        }
+        if name == "kill" && ends_its_own(own) {
+            judged.outside = false;
+        }
         self.starts_later(judged, &name, &words[at.min(words.len())..]);
         if name == "git" {
             self.git(judged, &given.arguments, entry.kind != Kind::Reads);
@@ -636,8 +736,43 @@ impl Judge<'_> {
                     judged.files.iter_mut().for_each(|file| file.finds_keys = true);
                 }
                 self.settle(judged, entry, &path);
+                let lists_files = match path.first().map(String::as_str) {
+                    Some("fd" | "fdfind") => true,
+                    Some("rg") => given.has(&["--files"]),
+                    _ => false,
+                };
+                if lists_files {
+                    self.only_names(judged, command);
+                }
             }
         }
+    }
+
+    /// It looks for files by name. Where the names go only to a person or through a filter, that is all
+    /// anybody learns. A command that gets them could open the files.
+    fn only_names(&self, judged: &mut Judged, command: &CommandFacts) {
+        const FILTERS: [&str; 9] = ["head", "tail", "wc", "sort", "uniq", "grep", "egrep", "cut", "nl"];
+        if judged.effect != Effect::Harmless || command.place.substitution || judged.outer.is_some() {
+            return;
+        }
+        let mut last = command;
+        while last.place.feeds_pipe {
+            let next =
+                self.facts.iter().find(|fact| fact.pipe == command.pipe && fact.stage == last.stage + 1);
+            let Some(next) = next.filter(|next| {
+                let name = next.words.first().and_then(Word::literal);
+                name.is_some_and(|name| FILTERS.contains(&name)) && !next.place.repeated
+            }) else {
+                return;
+            };
+            let mut filter = Vec::new();
+            self.whole(next, &mut filter);
+            if !filter.iter().all(|part| part.effect == Effect::Harmless && part.files.is_empty()) {
+                return;
+            }
+            last = next;
+        }
+        judged.files.iter_mut().for_each(|file| file.only_names = !file.writes);
     }
 
     /// What options mean for every command.
@@ -662,9 +797,7 @@ impl Judge<'_> {
             let files = self.file(folder, &judged.cwds, false, via);
             judged.files.extend(files.into_iter().map(|file| FileUse { names: true, ..file }));
             judged.cwds = match (folder.literal(), &judged.cwds.0) {
-                (Some(text), Some(cwds)) => {
-                    Cwds(Some(cwds.iter().map(|cwd| paths::join(cwd, text)).collect()))
-                }
+                (Some(text), Some(cwds)) => Cwds(cwds.iter().map(|cwd| paths::join(cwd, text)).collect()),
                 _ => Cwds(None),
             };
         }
@@ -724,14 +857,19 @@ impl Judge<'_> {
             };
             let writes = given.writes_arguments;
             match argument.what {
-                What::Text | What::Command | What::Folder => {}
+                What::Text | What::Command | What::Folder | What::Data | What::Form => {}
+                What::From | What::To if is_on_another(word) => judged.network = true,
                 What::Number => {
                     if word.shown().contains(['/', '~']) {
                         judged.files.extend(self.file(word, &judged.cwds, false, Via::Argument));
                     }
                 }
-                What::Read => judged.files.extend(self.file(word, &judged.cwds, writes, Via::Argument)),
-                What::Write => judged.files.extend(self.file(word, &judged.cwds, true, Via::Argument)),
+                What::Read | What::From => {
+                    judged.files.extend(self.file(word, &judged.cwds, writes, Via::Argument))
+                }
+                What::Write | What::To => {
+                    judged.files.extend(self.file(word, &judged.cwds, true, Via::Argument))
+                }
                 What::Revision => self.revision(judged, word),
             }
         }
@@ -777,6 +915,7 @@ impl Judge<'_> {
     fn settle(&self, judged: &mut Judged, entry: &Command, path: &[String]) {
         for file in &mut judged.files {
             file.names |= entry.names && !file.writes;
+            file.is_renewed = judged.renews && file.via == Via::Argument;
             file.partly = path.first().is_some_and(|name| {
                 ["grep", "egrep", "fgrep", "ggrep", "zgrep", "rg", "ag", "wc", "cmp", "file"]
                     .contains(&name.as_str())
@@ -786,7 +925,7 @@ impl Judge<'_> {
         judged.refused = judged.refused.take().or_else(|| disk(&judged.files));
         match entry.kind {
             Kind::Network => unsure(judged, GOES_ONLINE, false),
-            Kind::Other if entry.net => {
+            Kind::Other if entry.net && !judged.is_there => {
                 unsure(judged, GOES_ONLINE, false);
             }
             Kind::Other => unsure(judged, "it can change files and start other programs", false),
@@ -813,6 +952,9 @@ impl Judge<'_> {
                         names: true,
                         partly: false,
                         finds_keys: false,
+                        veiled: false,
+                        is_renewed: false,
+                        only_names: false,
                     });
                 }
                 if judged.effect == Effect::Harmless && judged.files.iter().any(|file| file.writes) {
@@ -1065,6 +1207,9 @@ impl Judge<'_> {
                         names: true,
                         partly: false,
                         finds_keys: false,
+                        veiled: false,
+                        is_renewed: false,
+                        only_names: false,
                     });
                 }
                 judged.files.iter_mut().for_each(|file| file.names = true);
@@ -1513,6 +1658,9 @@ impl Judge<'_> {
             }
         }
         self.settle(judged, table().command("find").unwrap_or_else(|| unreachable!()), &["find".to_owned()]);
+        if started.is_empty() {
+            self.only_names(judged, command);
+        }
         let found = Part::Unknown(Unknown {
             shown: "{}".into(),
             splits: !in_project,
@@ -1587,15 +1735,20 @@ impl Judge<'_> {
 
     // ---- Files
 
-    /// Any word of an unknown command can be a file: a refusal must see it.
+    /// Any word of an unknown command can be a file, or name one: a refusal must see it.
     fn look_for_secrets(&self, judged: &mut Judged) {
         for word in judged.words.get(1..).unwrap_or_default().to_vec() {
             let value = match word.start().split_once('=') {
                 Some((name, _)) => word.after(name.len() + 1),
-                None => word,
+                None => word.clone(),
             };
-            if value.unknown().is_none() && !value.parts.is_empty() && !value.start().starts_with('-') {
-                judged.files.extend(self.file(&value, &judged.cwds, false, Via::Perhaps));
+            let is_name = value.unknown().is_none()
+                && !value.parts.is_empty()
+                && !value.start().starts_with('-')
+                && !value.start().contains("://");
+            let inside = names_inside(&word).into_iter().map(Word::text);
+            for name in is_name.then_some(value).into_iter().chain(inside) {
+                judged.files.extend(self.file(&name, &judged.cwds, false, Via::Perhaps));
             }
         }
     }
@@ -1604,7 +1757,9 @@ impl Judge<'_> {
         if word.literal().is_some_and(|text| text == "-" && !writes || text.is_empty()) {
             return Vec::new();
         }
-        let place = self.locate(word, cwds);
+        let place = self.place(word, cwds);
+        let veiled = place.is_none();
+        let place = place.unwrap_or(Where::Unknown);
         if let Where::At(spots) = &place
             && !spots.is_empty()
             && spots.iter().all(|spot| matches!(paths::device(&spot.written), Some(Device::Harmless)))
@@ -1619,14 +1774,22 @@ impl Judge<'_> {
             names: false,
             partly: false,
             finds_keys: false,
+            veiled,
+            is_renewed: false,
+            only_names: false,
         }]
     }
 
     fn locate(&self, word: &Word, cwds: &Cwds) -> Where {
+        self.place(word, cwds).unwrap_or(Where::Unknown)
+    }
+
+    /// `None`: the name is known, and still nobody can tell which file that is.
+    fn place(&self, word: &Word, cwds: &Cwds) -> Option<Where> {
         if let Some(unknown) = word.unknown() {
             // `<(…)` is a file only this command sees.
             if unknown.number && word.parts.len() == 1 {
-                return Where::At(Vec::new());
+                return Some(Where::At(Vec::new()));
             }
             // Below a known folder a number changes nothing about where it is.
             if word.parts.iter().all(|part| !matches!(part, Part::Unknown(unknown) if !unknown.number)) {
@@ -1638,7 +1801,7 @@ impl Judge<'_> {
                         _ => "0",
                     })
                     .collect();
-                return self.locate(&Word::text(text), cwds);
+                return self.place(&Word::text(text), cwds);
             }
             // `src/{}` with names from `ls src`.
             let in_folder = match word.parts.as_slice() {
@@ -1651,19 +1814,22 @@ impl Judge<'_> {
             };
             let from = unknown.from.filter(|_| in_folder);
             let listed = unknown.listed.clone().filter(|_| in_folder);
-            return listed
-                .or_else(|| from.and_then(|source| self.printed_files(source)))
-                .map_or(Where::Unknown, Where::Listed);
+            let listed = listed.or_else(|| from.and_then(|source| self.printed_files(source)));
+            return Some(listed.map_or(Where::Unknown, Where::Listed));
         }
         let text = word.shown();
         let absolute = Path::new(&text).is_absolute() || text.starts_with('/');
         let folders = match &cwds.0 {
             _ if absolute => vec![PathBuf::from("/")],
             Some(cwds) => cwds.clone(),
-            None => return Where::Unknown,
+            None => return Some(Where::Unknown),
         };
         if !word.is_pattern() {
-            return Where::At(folders.iter().map(|folder| self.spot(&paths::join(folder, &text))).collect());
+            return folders
+                .iter()
+                .map(|folder| self.spot(folder, &text))
+                .collect::<Option<_>>()
+                .map(Where::At);
         }
         // Too many files to look at: whatever is below its fixed folder.
         let fixed: String = match word.parts.first() {
@@ -1672,21 +1838,23 @@ impl Judge<'_> {
             }
             _ => String::new(),
         };
+        let below = folders.iter().map(|folder| self.spot(folder, &fixed)).collect::<Option<_>>()?;
         let leaves = text
             .split('/')
             .any(|name| name == ".." || name.starts_with('.') && name.contains(['*', '?', '[']));
         let last = text.rsplit('/').next().unwrap_or_default();
         if leaves || paths::may_name_a_secret(&Pattern::read(last)) {
-            return Where::Unknown;
+            return Some(Where::Unknown);
         }
-        Where::Below(folders.iter().map(|folder| self.spot(&paths::join(folder, &fixed))).collect())
+        Some(Where::Below(below))
     }
 
     /// The same as [`Spot::new`], for many files in one folder.
-    fn spot(&self, path: &Path) -> Spot {
+    fn spot(&self, folder: &Path, text: &str) -> Option<Spot> {
+        let path = &paths::join(folder, text)?;
         let written = paths::straight(path);
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-            return Spot::from_both(written, paths::real(path));
+            return Some(Spot::from_both(written, paths::real(path)));
         };
         let folder = self
             .folders
@@ -1699,7 +1867,9 @@ impl Judge<'_> {
             Ok(about) if !about.is_symlink() => there,
             _ => paths::real(path),
         };
-        Spot::from_both(written, real)
+        // A link can lead there too. Only Linux has such places.
+        let is_veiled = cfg!(target_os = "linux") && real != written && paths::has_a_link_through_proc(path);
+        (!is_veiled).then(|| Spot::from_both(written, real))
     }
 
     /// Replaces patterns by the files they stand for, as the shell will do.
@@ -1863,9 +2033,10 @@ impl Judge<'_> {
         if judged.always.is_none()
             && matches!(path.first(), Some(&("rm" | "grm")))
             && !targets.is_empty()
-            && targets.iter().all(|word| self.can_be_made_again(word, &judged.cwds))
+            && targets.iter().all(|word| self.is_made_again(word, &judged.cwds))
         {
             judged.destroys = None;
+            judged.renews = true;
         }
     }
 
@@ -1914,11 +2085,12 @@ impl Judge<'_> {
         }
         let text = if whole.parts.is_empty() { ".".to_owned() } else { whole.shown() };
         let folders = cwds.0.clone().unwrap_or_else(|| vec![PathBuf::from("/")]);
-        folders
-            .iter()
-            .map(|folder| self.spot(&paths::join(folder, &text)))
-            .find(|spot| spot.both().any(|path| self.places.holds_everything(path)))
-            .map(|spot| {
+        let Some(spots) = folders.iter().map(|folder| self.spot(folder, &text)).collect::<Option<Vec<_>>>()
+        else {
+            return Some(format!("what it deletes isn't known before it runs: only it can follow `{text}`"));
+        };
+        spots.into_iter().find(|spot| spot.both().any(|path| self.places.holds_everything(path))).map(
+            |spot| {
                 let path = spot.real.display();
                 if self.places.home.as_deref() == Some(&spot.real) {
                     format!("it takes your whole home folder {path}")
@@ -1927,37 +2099,58 @@ impl Judge<'_> {
                 } else {
                     format!("it takes {path} and everything in it, your files included")
                 }
+            },
+        )
+    }
+
+    /// A folder in the project that a tool fills again. No link on the way, and a name that is
+    /// known before it runs.
+    fn is_made_again(&self, word: &Word, cwds: &Cwds) -> bool {
+        let (Some(text), Some(cwds)) = (word.literal(), &cwds.0) else { return false };
+        !cwds.is_empty()
+            && cwds.iter().all(|cwd| {
+                let Some(path) = paths::join(cwd, text).map(|path| paths::straight(&path)) else {
+                    return false;
+                };
+                let is_in_project = |path: &Path| {
+                    let real = paths::real(path);
+                    self.places.in_project(&real) && !self.places.roots.contains(&real)
+                };
+                let real = paths::real(&path);
+                let project = self.places.roots.iter().filter(|root| real.starts_with(root)).max();
+                is_in_project(&path)
+                    && !path.ancestors().take_while(|path| is_in_project(path)).any(Path::is_symlink)
+                    && project.is_some_and(|project| ignored::is_made_again(&real, project))
             })
     }
 
-    /// Folders that a build or an install fills again.
-    fn can_be_made_again(&self, word: &Word, cwds: &Cwds) -> bool {
-        const MADE: [&str; 18] = [
-            "node_modules",
-            "dist",
-            "build",
-            "target",
-            "out",
-            ".next",
-            ".nuxt",
-            ".turbo",
-            ".cache",
-            ".parcel-cache",
-            "coverage",
-            "__pycache__",
-            ".pytest_cache",
-            ".mypy_cache",
-            ".ruff_cache",
-            ".vite",
-            ".svelte-kit",
-            "tmp",
-        ];
-        let Some(text) = word.literal() else { return false };
-        let name = text.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-        MADE.contains(&name)
-            && matches!(self.locate(word, cwds), Where::At(spots) if spots.iter().all(|spot| {
-                self.places.in_project(&spot.real) && !self.places.roots.contains(&spot.real)
-            }))
+    /// What it starts is there already, so it can begin in the sandbox. When it wants the network all
+    /// the same, it fails, and only then somebody is asked.
+    fn is_there(&self, path: &[String], entry: &Command, words: &[Word], cwds: &Cwds) -> bool {
+        // What stands behind the program belongs to that.
+        let given = read_options(entry, words, true);
+        match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["uv", "run"] => !given.has(&[
+                "--with",
+                "--with-editable",
+                "--with-requirements",
+                "--python",
+                "-p",
+                "--script",
+            ]),
+            ["npx" | "bunx"] | ["npm", "exec" | "x"] => {
+                let program = words.get(given.first).and_then(Word::literal);
+                let program = program.filter(|program| !program.contains(['/', '\\', '@']));
+                let has = |cwd: &PathBuf, program: &str| {
+                    cwd.ancestors()
+                        .take_while(|folder| self.places.in_project(&paths::real(folder)))
+                        .any(|folder| folder.join("node_modules/.bin").join(program).exists())
+                };
+                matches!((program, &cwds.0), (Some(program), Some(cwds))
+                    if !cwds.is_empty() && cwds.iter().all(|cwd| has(cwd, program)))
+            }
+            _ => false,
+        }
     }
 }
 

@@ -132,18 +132,22 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         "session_started"
         | "turn_started"
         | "agent_started"
+        | "agent_finished"
         | "model_changed"
         | "effort_changed"
         | "permission_mode_changed"
         | "todos_changed"
         | "plan_proposed"
         | "plan_answered"
+        | "folder_changed"
+        | "withheld"
         | "goal"
         | "goal_ended"
         | "scheduled"
         | "unscheduled"
         | "permission_requested"
         | "permission_resolved" => EventKind::State,
+        "swarm" => EventKind::Swarm,
         _ => EventKind::Other,
     }
 }
@@ -161,18 +165,22 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         EventBody::SessionStarted { .. }
         | EventBody::TurnStarted { .. }
         | EventBody::AgentStarted { .. }
+        | EventBody::AgentFinished { .. }
         | EventBody::ModelChanged { .. }
         | EventBody::EffortChanged { .. }
         | EventBody::PermissionModeChanged { .. }
         | EventBody::TodosChanged { .. }
         | EventBody::PlanProposed { .. }
         | EventBody::PlanAnswered { .. }
+        | EventBody::FolderChanged { .. }
+        | EventBody::Withheld { .. }
         | EventBody::Goal { .. }
         | EventBody::GoalEnded { .. }
         | EventBody::Scheduled { .. }
         | EventBody::Unscheduled { .. }
         | EventBody::PermissionRequested { .. }
         | EventBody::PermissionResolved { .. } => EventKind::State,
+        EventBody::Swarm(_) => EventKind::Swarm,
         _ => EventKind::Other,
     }
 }

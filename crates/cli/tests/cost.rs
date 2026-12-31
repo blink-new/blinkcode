@@ -60,11 +60,13 @@ async fn a_tool_that_comes_later_makes_the_history_read_again_once() {
     assert!(kept.iter().filter(|kept| !**kept).count() <= MOST_BREAKS, "{kept:?}");
 }
 
-/// Somebody with many skills: the model has to learn that they are there, and what some are for.
+/// Somebody with many skills: the model has to learn that they are there, and with few of them what
+/// each is for.
 #[tokio::test]
 async fn many_skills_stay_known_and_cheap() {
-    // WANTED: words for at least 50 of 1,000 too. All of them vanish at once there.
-    for (count, least_described, most_bytes) in [(100, 100, 23_500), (300, 300, 23_500), (1_000, 0, 23_500)] {
+    // Nobody used one here. What was used is described, see `hundreds_of_skills_stay_a_short_list`, and
+    // `Skill` finds the others by words.
+    for (count, least_described, most_bytes) in [(40, 40, 23_500), (100, 0, 9_000), (1_000, 0, 23_500)] {
         let stage = Stage::new([Reply::text("Hello.")]).await;
         for n in 0..count {
             let folder = stage.home.path().join(format!(".claude/skills/skill-{n:04}"));
@@ -101,12 +103,23 @@ async fn an_equal_result_is_not_sent_without_end() {
     assert!(copies <= MOST_COPIES);
 }
 
-/// What was read so far is lost if the program gives up while the provider is busy.
+/// What was read so far is lost if the program gives up while the provider is busy. Its waits grow, and
+/// how long it goes on is for the clock: see `a_provider_that_always_says_one_second_is_waited_for`.
+/// Here nobody waits, because each `retrying` is answered with `retry_now`.
 #[tokio::test]
 async fn a_provider_that_is_busy_for_long_is_survived() {
-    // WANTED: 14, about half a minute of a real provider that says "in a second" each time.
-    const BUSY: usize = 9;
+    const BUSY: usize = 14;
     let busy = Reply::error(429, json!({"error": {"message": "Slow down"}})).with_header("retry-after", "0");
     let stage = Stage::new(vec![busy; BUSY].into_iter().chain([Reply::text("Here.")])).await;
-    done(&stage, &["-p", "go"]).await;
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    for attempt in 1..=BUSY {
+        assert_eq!(talk.until("retrying").await["attempt"], attempt);
+        talk.say(r#"{"type":"retry_now"}"#).await;
+    }
+    assert_eq!(talk.until("result").await["result"], "Here.");
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
 }

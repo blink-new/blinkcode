@@ -1,5 +1,6 @@
 //! Limits of `docs/performance.md` that belong to the program itself.
 #![allow(clippy::unwrap_used)]
+#![allow(clippy::print_stdout, reason = "the numbers are the point")]
 
 mod support;
 
@@ -42,7 +43,18 @@ fn repository(stage: &Stage) {
     stage.write("AGENTS.md", &"Use four spaces.\n".repeat(200));
 }
 
-/// From the start of the program until the model has the first request.
+/// The limit is for a machine that starts the smallest program in this time. GitHub's differ by half, and a
+/// slower one gets as much more as it is slower: so what fails here is our code and not the machine.
+const BARE: Duration = Duration::from_micros(600);
+
+fn bare_start() -> Duration {
+    let start = Instant::now();
+    assert!(Command::new("true").status().unwrap().success());
+    start.elapsed()
+}
+
+/// From the start of the program until the model has the first request. The best of many counts, and
+/// before each of them the smallest program is started, so that both meet the same machine.
 #[tokio::test]
 #[ignore = "a limit: run with --release"]
 async fn the_first_request_leaves_within_30_ms() {
@@ -50,9 +62,10 @@ async fn the_first_request_leaves_within_30_ms() {
     repository(&stage);
     // The mode depends on the sandbox, which is tried out beside the rest and remembered.
     for args in [&["-p", "hi"][..], &["-p", "hi", "--permission-mode", "default"]] {
-        let mut times = Vec::new();
-        for _ in 0..21 {
+        let (mut times, mut bare) = (Vec::new(), Vec::new());
+        for _ in 0..41 {
             stage.model.push(Reply::text("Hi."));
+            bare.push(bare_start());
             let start = Instant::now();
             let ended = stage.run(args).await;
             assert_eq!(ended.code, Some(0), "{}", ended.stderr);
@@ -60,9 +73,15 @@ async fn the_first_request_leaves_within_30_ms() {
                 stage.model.requests().into_iter().rfind(|request| request.path.ends_with("completions"));
             times.push(asked.unwrap().at - start);
         }
-        let middle = middle(times);
-        println!("start to first request with {args:?}: {middle:?} in the middle");
-        assert!(middle < Duration::from_millis(30), "{middle:?}");
+        let (best, bare_best) = (*times.iter().min().unwrap(), *bare.iter().min().unwrap());
+        let limit =
+            Duration::from_millis(30).mul_f64((bare_best.as_secs_f64() / BARE.as_secs_f64()).max(1.0));
+        println!("start to first request with {args:?}: {best:?} at best, {:?} in the middle", middle(times));
+        println!(
+            "the smallest program: {bare_best:?} at best, {:?} in the middle, so the limit is {limit:?}",
+            middle(bare)
+        );
+        assert!(best < limit, "{best:?}");
     }
 }
 
@@ -114,13 +133,15 @@ async fn a_tool_call_takes_10_ms() {
 fn the_first_frame_is_there_within_50_ms() {
     use blinkcode_testkit::{Answers, Terminal, TerminalOptions};
     let home = tempfile::tempdir().unwrap();
-    // Somebody who is signed in, and no network, as on a train.
-    let nowhere = "http://127.0.0.1:9";
+    // Somebody who is signed in, and a network that swallows everything, as on a train. One that
+    // refuses at once would bring the card about it in place of the prompt.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nowhere = &format!("http://{}", silent.local_addr().unwrap());
     let environment: Vec<(String, String)> = [
         ("HOME", home.path().to_str().unwrap()),
         ("BLINK_API_KEY", support::KEY),
-        ("BLINK_APIS_URL", nowhere),
-        ("BLINK_APP_URL", nowhere),
+        ("BLINK_APIS_URL", nowhere.as_str()),
+        ("BLINK_APP_URL", nowhere.as_str()),
     ]
     .map(|(name, value)| (name.to_owned(), value.to_owned()))
     .to_vec();
@@ -145,6 +166,163 @@ fn the_first_frame_is_there_within_50_ms() {
         times.sort();
         println!("start to first frame, {what}: {:?} in the middle, {:?} at most", times[10], times[20]);
         assert!(times[10] < Duration::from_millis(50), "{what}: {:?}", times[10]);
+    }
+}
+
+/// A person who types, at the whole program.
+#[cfg(unix)]
+mod typing {
+    use std::{
+        fs,
+        io::{BufWriter, Write},
+        path::{Path, PathBuf},
+        thread,
+    };
+
+    use blinkcode_testkit::{Key, Terminal};
+
+    use super::{support::person::*, *};
+
+    /// How long each key of a word takes to its letter on the screen. The word is taken away
+    /// again. The terminal of the test looks every 5 ms, so up to that much is the test.
+    fn keys(terminal: &Terminal, what: &str, word: &str) {
+        let mut typed = String::from("› ");
+        let mut times = Vec::new();
+        for letter in word.chars() {
+            typed.push(letter);
+            let begun = Instant::now();
+            terminal.type_text(&letter.to_string()).unwrap();
+            terminal.wait_for(&typed).unwrap();
+            times.push(begun.elapsed());
+            thread::sleep(Duration::from_millis(15));
+        }
+        terminal.press(Key::Ctrl('u')).unwrap();
+        times.sort();
+        let (middle, most) = (times[times.len() / 2], times[times.len() - 1]);
+        println!("a key {what}: {middle:?} in the middle, {most:?} at most");
+        assert!(middle < Duration::from_millis(21), "{what}: {middle:?} in the middle");
+        assert!(most < Duration::from_millis(60), "{what}: {most:?} at most");
+    }
+
+    const WORD: &str = "thequickbrownfoxjumpsoverthelazydog";
+
+    fn find(folder: &Path, name: &str) -> Option<PathBuf> {
+        fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() { find(&path, name) } else { path.ends_with(name).then_some(path) }
+        })
+    }
+
+    /// F-0576: a session of 10,000 messages, and an answer that arrives with 1,000 words a second.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "a limit: run with --release"]
+    async fn a_key_shows_at_once_in_a_long_session_while_an_answer_streams() {
+        let stage = Stage::new([Reply::text("It is in the file.")]).await;
+        let id = "0198f0a0-0000-7000-8000-000000000001";
+        assert_eq!(stage.run(&["--session-id", id, "-p", "where is it?"]).await.code, Some(0));
+        let file = find(stage.home.path(), &format!("{id}.jsonl")).unwrap();
+        // The one turn, 5,000 times, without the facts that only stand in front of the first one.
+        let lines: Vec<serde_json::Value> = fs::read_to_string(&file)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let begins = lines.iter().position(|line| line["type"] == "turn_started").unwrap();
+        let mut out = BufWriter::new(fs::OpenOptions::new().append(true).open(&file).unwrap());
+        let mut seq = lines.last().unwrap()["seq"].as_u64().unwrap();
+        for _ in 1..5_000 {
+            for line in &lines[begins..] {
+                seq += 1;
+                let mut line = line.clone();
+                line["seq"] = json!(seq);
+                if let Some(parts) = line["message"]["parts"].as_array_mut() {
+                    parts.retain(|part| !part.to_string().contains("<environment>"));
+                }
+                writeln!(out, "{line}").unwrap();
+            }
+        }
+        out.flush().unwrap();
+
+        let words: String = (0..20_000).map(|n| format!("word{n} ")).collect();
+        stage.model.push(Reply::text(&words).split_every(40).with_pause(Duration::from_millis(1)));
+        let begun = Instant::now();
+        let terminal = open(&stage, &["--resume", id], &[]);
+        terminal.wait_for("It is in the file.").unwrap();
+        println!("the session is there after {:?}", begun.elapsed());
+        keys(&terminal, "in a session of 10,000 messages", WORD);
+        say(&terminal, "tell me all of it");
+        terminal.wait_for("word500").unwrap();
+        keys(&terminal, "there, while an answer streams", WORD);
+        assert!(terminal.screen().contains("esc to stop"), "it streamed all the time");
+    }
+
+    /// F-0586: `@` in a repository of a million files, from the first moment on.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "a limit: run with --release"]
+    async fn a_key_shows_at_once_while_a_million_files_are_looked_through() {
+        let stage = Stage::new([]).await;
+        let root = stage.project.path();
+        // Links are much quicker to make than files, and are found the same way.
+        thread::scope(|scope| {
+            for part in 0..4 {
+                scope.spawn(move || {
+                    for folder in (part..1_000).step_by(4) {
+                        let folder = root.join(format!("d{}/f{folder:04}", folder / 20));
+                        fs::create_dir_all(&folder).unwrap();
+                        let first = folder.join("m0.rs");
+                        fs::write(&first, "").unwrap();
+                        for file in 1..1_000 {
+                            fs::hard_link(&first, folder.join(format!("m{file}.rs"))).unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        stage.write("d42/f0850/needle_in_the_hay.rs", "");
+        let terminal = open(&stage, &[], &[]);
+        terminal.wait_for("Ask for anything").unwrap();
+        keys(&terminal, "while a million files are looked through", "@needleinthehay");
+        terminal.wait_for("Ask for anything").unwrap();
+        terminal.type_text("@needleinthehay").unwrap();
+        terminal.wait_for("d42/f0850/needle_in_the_hay.rs").unwrap();
+        let took = terminal.elapsed();
+        println!("found among a million files after another {took:?}");
+        terminal.press(Key::Ctrl('u')).unwrap();
+        terminal.wait_for("Ask for anything").unwrap();
+        keys(&terminal, "with all of them known", "@m999rs");
+    }
+
+    /// F-0624: a line of 10 MB that is read and changed, and a file of 1 GB.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "a limit: run with --release"]
+    async fn a_key_shows_at_once_with_huge_lines_and_files_open() {
+        let stage = Stage::new([]).await;
+        let long = stage.write("long.json", &format!("{{\"needle\": \"{}\"}}\n", "x y ".repeat(2_500_000)));
+        let huge = stage.project.path().join("huge.log");
+        let mut out = BufWriter::new(fs::File::create(&huge).unwrap());
+        let block = "2026-12-30 12:00:00 a line of the log, like all the others\n".repeat(18_000);
+        for _ in 0..1_000 {
+            out.write_all(block.as_bytes()).unwrap();
+        }
+        out.flush().unwrap();
+        let calls = [
+            ("Read", json!({"file_path": long})),
+            ("Edit", json!({"file_path": long, "old_string": "needle", "new_string": "thread"})),
+            ("Read", json!({"file_path": huge, "offset": 17_000_000, "limit": 2_000})),
+        ];
+        for (n, (name, input)) in calls.into_iter().enumerate() {
+            stage.model.push(Reply::tool_calls(&[(&format!("c{n}"), name, input)]));
+        }
+        let words: String = (0..20_000).map(|n| format!("word{n} ")).collect();
+        stage.model.push(Reply::text(&words).split_every(40).with_pause(Duration::from_millis(1)));
+        let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+        terminal.wait_for("Ask for anything").unwrap();
+        say(&terminal, "change it");
+        terminal.wait_for("esc to stop").unwrap();
+        keys(&terminal, "while they are read and changed", WORD);
+        terminal.wait_for("word500").unwrap();
+        keys(&terminal, "with a line of 10 MB and a file of 1 GB open", WORD);
+        assert!(stage.read("long.json").starts_with("{\"thread\""));
     }
 }
 
@@ -217,4 +395,34 @@ async fn a_gigabyte_of_output_stays_out_of_memory() {
     assert!(got.contains("The whole output is in "), "{got:.300}");
     let whole = last_text(&stage.asked()[2]);
     assert_eq!(whole.trim(), (1_000_000_000 + "first\n\nlast\n".len()).to_string());
+}
+
+/// MODEL-041: a server says nothing for ten seconds in the middle of its answer. The limit is 1% of
+/// a core.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn waiting_for_a_silent_server_takes_no_processor() {
+    let stage = Stage::new([Reply::text("one two three").hangs_after(1)]).await;
+    let mut child = stage.command(&["-p", "go"]).spawn().unwrap();
+    while stage.asked().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // What the start itself took is not what is measured.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let stat = format!("/proc/{}/stat", child.id().unwrap());
+    let used = || {
+        let stat = std::fs::read_to_string(&stat).unwrap();
+        // Behind the name of the program, which can hold anything: user and system time are fields
+        // 14 and 15 of all, in hundredths of a second.
+        let rest = stat.rsplit_once(") ").unwrap().1;
+        rest.split(' ').skip(11).take(2).map(|field| field.parse::<u64>().unwrap()).sum::<u64>()
+    };
+    let before = used();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let hundredths = used() - before;
+    println!("silent server: {hundredths} hundredths of a second in ten seconds");
+    assert!(child.try_wait().unwrap().is_none(), "it still waits");
+    child.kill().await.unwrap();
+    assert!(hundredths <= 10, "{hundredths}");
 }

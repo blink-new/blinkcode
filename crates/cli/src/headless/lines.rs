@@ -1,13 +1,14 @@
 //! What another program says over stdin: one JSON object a line, in our form or in the one
 //! scripts for Claude Code write.
 
-use std::{collections::VecDeque, io::BufRead, thread};
+use std::collections::VecDeque;
 
 use blinkcode_protocol::{Command, Part};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::own_command;
+use crate::streams::read_lines;
 
 /// One line, understood.
 #[derive(Debug, PartialEq)]
@@ -41,16 +42,7 @@ pub struct Lines {
 
 impl Lines {
     pub fn read() -> Self {
-        let (lines, received) = mpsc::channel(16);
-        thread::spawn(move || {
-            for line in std::io::stdin().lock().lines() {
-                let Ok(line) = line else { return };
-                if !line.trim().is_empty() && lines.blocking_send(line).is_err() {
-                    return;
-                }
-            }
-        });
-        Self { received: Some(received), waiting: VecDeque::new() }
+        Self { received: Some(read_lines()), waiting: VecDeque::new() }
     }
 
     /// Whether somebody can still say something.

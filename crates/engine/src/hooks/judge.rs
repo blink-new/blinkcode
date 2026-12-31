@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::run::too_slow;
 use crate::{
-    agent::MARGIN,
+    agent::margin,
     compaction::ask_beside,
     crew::{AgentDefinition, Order},
     host::AgentHost,
@@ -25,6 +25,8 @@ use crate::{
 
 const QUESTION: &str = include_str!("question.md");
 const JUDGE: &str = include_str!("judge.md");
+/// What a small agent is called.
+pub(crate) const OF_HOOK: &str = "hook";
 /// The tools of a small agent. It looks and checks, and changes nothing.
 const LOOKS: [&str; 5] = ["Read", "Glob", "Grep", "Bash", "BashOutput"];
 /// Those among them that can't do anything, whatever their arguments are.
@@ -73,7 +75,7 @@ impl AgentHost {
         };
         let size = estimate_request(&request);
         // Nothing is cut: what is left out could be just what the hook is there for.
-        if size + MARGIN > info.context_window {
+        if size + margin(info.context_window) > info.context_window {
             return Err(format!(
                 "it would have to read about {size} tokens, and {} reads {} at once",
                 request.model, info.context_window
@@ -101,10 +103,10 @@ impl AgentHost {
         time: Duration,
     ) -> Result<Verdict, String> {
         let kind = AgentDefinition {
-            name: "hook".into(),
+            name: OF_HOOK.into(),
             prompt: JUDGE.trim().into(),
             tools: Some(LOOKS.map(str::to_owned).to_vec()),
-            // Nobody is asked for it. What needs a yes is refused.
+            // What needs a yes is refused.
             permission_mode: Some(PermissionMode::DontAsk),
             max_turns: Some(STEPS),
             without_instructions: true,
@@ -122,6 +124,7 @@ impl AgentHost {
             heard: None,
             // Whoever waits for it may hold the last place.
             counted: false,
+            never_asks: true,
             stop: stop.clone(),
         })?;
         if let Some(host) = self.shared.crew.host_of(&id) {
@@ -154,7 +157,9 @@ impl AgentHost {
     fn model_of_judge(&self, named: Option<&str>) -> Result<String, String> {
         match named {
             Some(name) => self.shared.parts.catalog.find(name),
-            None => Ok(lock(&self.wanted).model.clone()),
+            None => Some(lock(&self.wanted).model.clone())
+                .filter(|model| !model.is_empty())
+                .ok_or_else(|| "there is no model here".into()),
         }
     }
 }

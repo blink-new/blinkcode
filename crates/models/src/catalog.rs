@@ -88,9 +88,26 @@ impl ModelInfo {
     /// Reads one row of a model list. It knows the field names of Blink, OpenRouter,
     /// Anthropic, vLLM, LM Studio and llama.cpp. `None` for a row that is no language model.
     pub fn from_row(row: &Value) -> Option<Self> {
-        let id = row.text("id").or_else(|| row.text("key"))?.trim();
-        let kind = row.text("type").or_else(|| row.text("kind"));
-        let other = ["embedding", "embeddings", "image", "video", "speech", "transcription", "reranking"];
+        // LiteLLM has the name of a model first and an id of its own further in.
+        let id = row.text("model_name").or_else(|| row.text("id")).or_else(|| row.text("key"))?.trim();
+        let kind =
+            row.text("type").or_else(|| row.text("kind")).or_else(|| row.at("model_info.mode")?.as_str());
+        let other = [
+            "embedding",
+            "embeddings",
+            "image",
+            "video",
+            "speech",
+            "transcription",
+            "reranking",
+            "image_generation",
+            "video_generation",
+            "audio_speech",
+            "audio_transcription",
+            "moderation",
+            "moderations",
+            "rerank",
+        ];
         if id.is_empty() || kind.is_some_and(|kind| other.contains(&kind)) {
             return None;
         }
@@ -118,18 +135,29 @@ impl ModelInfo {
                 "max_input_tokens",
                 "max_context_length",
                 "meta.n_ctx_train",
+                "model_info.max_input_tokens",
             ])
             .filter(|window| *window > 0),
-            max_output: first(&["max_tokens", "top_provider.max_completion_tokens", "max_output_tokens"])
-                .filter(|limit| *limit > 0),
+            max_output: first(&[
+                "max_tokens",
+                "top_provider.max_completion_tokens",
+                "max_output_tokens",
+                "model_info.max_output_tokens",
+            ])
+            .filter(|limit| *limit > 0),
             images: reads(&["image"])
+                .or_else(|| row.at("model_info.supports_vision")?.as_bool())
                 .or_else(|| capability("image_input"))
                 .or_else(|| (row.text("type") == Some("vlm")).then_some(true)),
             pdfs: reads(&["pdf", "file"]).or_else(|| capability("pdf_input")),
-            tools: decides.then_some(false).or_else(|| knows("tools")).or_else(|| {
-                let list = row.list("capabilities")?;
-                Some(list.iter().any(|capability| capability.as_str() == Some("tool_use")))
-            }),
+            tools: decides
+                .then_some(false)
+                .or_else(|| knows("tools"))
+                .or_else(|| row.at("model_info.supports_function_calling")?.as_bool())
+                .or_else(|| {
+                    let list = row.list("capabilities")?;
+                    Some(list.iter().any(|capability| capability.as_str() == Some("tool_use")))
+                }),
             output_schema: knows("structured_outputs").or_else(|| capability("structured_outputs")),
             efforts: efforts(row),
             prices: prices(row),
@@ -155,7 +183,7 @@ fn efforts(row: &Value) -> Option<Vec<String>> {
 }
 
 fn prices(row: &Value) -> Option<Prices> {
-    blink_prices(row).or_else(|| {
+    blink_prices(row).or_else(|| litellm_prices(row)).or_else(|| {
         // OpenRouter: dollars for one token, as text.
         let rate = |name: &str| {
             let value = row.at("pricing")?.at(name)?;
@@ -170,6 +198,21 @@ fn prices(row: &Value) -> Option<Prices> {
         };
         Some(Prices { base, tiers: Vec::new() })
     })
+}
+
+/// Dollars for one token, as numbers. LiteLLM says 0 where it doesn't know a price.
+fn litellm_prices(row: &Value) -> Option<Prices> {
+    let rate = |name: &str| {
+        let price = row.at("model_info")?.at(name)?.as_f64()?;
+        (price.is_finite() && price > 0.0).then_some(price * 1e6)
+    };
+    let base = Rates {
+        input: rate("input_cost_per_token")?,
+        output: rate("output_cost_per_token")?,
+        cache_read: rate("cache_read_input_token_cost"),
+        cache_write: rate("cache_creation_input_token_cost"),
+    };
+    Some(Prices { base, tiers: Vec::new() })
 }
 
 /// `prices: [{unit, per, usd, when?}]`. Rows without `when` are the usual price; of the others
@@ -310,6 +353,10 @@ impl Catalog {
 
     /// The provider refused a request and named the real size. It holds until the program ends.
     pub fn learn_window(&self, id: &str, window: u64) {
+        // A refusal never makes a window larger. Its number can be that of a machine on the way.
+        if self.get(id).context_window.is_some_and(|known| known <= window) {
+            return;
+        }
         let learned = ModelInfo { id: id.to_owned(), context_window: Some(window), ..ModelInfo::default() };
         self.define(learned);
     }
@@ -323,12 +370,7 @@ impl Catalog {
     /// Takes the answer to `GET /models` and keeps it on disk. Rows that make no sense are
     /// skipped. An answer without a single model changes nothing.
     pub fn accept(&self, answer: &Value) -> Result<usize, CatalogError> {
-        let rows = ["data", "models"]
-            .into_iter()
-            .find_map(|name| answer.list(name))
-            .or_else(|| answer.as_array().map(Vec::as_slice))
-            .ok_or(CatalogError::NoList)?;
-        let models: Vec<ModelInfo> = rows.iter().filter_map(ModelInfo::from_row).collect();
+        let models = models_in(answer).ok_or(CatalogError::NoList)?;
         if models.is_empty() {
             return Err(CatalogError::NoList);
         }
@@ -395,6 +437,15 @@ pub enum CatalogError {
     /// The new list is in use, and the next start will not have it.
     #[error("the model list could not be saved: {0}")]
     NotSaved(io::Error),
+}
+
+/// The language models of a list, or `None` when this is no list.
+pub(crate) fn models_in(answer: &Value) -> Option<Vec<ModelInfo>> {
+    let rows = ["data", "models"]
+        .into_iter()
+        .find_map(|name| answer.list(name))
+        .or_else(|| answer.as_array().map(Vec::as_slice))?;
+    Some(rows.iter().filter_map(ModelInfo::from_row).collect())
 }
 
 fn built_in() -> Vec<ModelInfo> {
@@ -599,6 +650,8 @@ mod tests {
         catalog.accept(&json!({"data": [blink_row()]})).unwrap();
         let model = catalog.get("openai/gpt-6.2-sol");
         assert_eq!((model.context_window, model.max_output), (Some(262_144), Some(128_000)));
+        catalog.learn_window("openai/gpt-6.2-sol", 500_000);
+        assert_eq!(catalog.get("openai/gpt-6.2-sol").context_window, Some(262_144), "never larger");
     }
 
     #[test]
@@ -606,8 +659,10 @@ mod tests {
         let all: Vec<ModelInfo> = serde_json::from_str(BUILT_IN).unwrap();
         for id in ["deepseek/deepseek-v4.1-flash-1214", "moonshotai/kimi-k3.1-pro", "zai/glm-5.4"] {
             let model = all.iter().find(|model| model.id == id).unwrap();
-            assert!(!model.window().1 && model.prices.is_some() && model.tools == Some(true), "{id}");
+            assert!(!model.window().1 && model.tools == Some(true), "{id}");
         }
+        // Prices and plans are the gateway's to say, and it can change them any day.
+        assert!(all.iter().all(|model| model.prices.is_none() && model.plan.is_none()));
         assert!(BUILT_IN.len() < 32_000);
     }
 

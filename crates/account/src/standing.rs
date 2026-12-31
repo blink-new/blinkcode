@@ -99,7 +99,7 @@ impl Credits {
     }
 
     /// A call needs money in the balance, or at least one plan credit.
-    fn can_pay(&self) -> bool {
+    pub fn can_pay(&self) -> bool {
         self.balance.0 > 0.0 || self.plan_credits.0 >= 1.0
     }
 }

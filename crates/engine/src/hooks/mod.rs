@@ -5,21 +5,27 @@
 //! The caller hands in only hooks that may run: none of a project the person doesn't trust.
 
 mod answer;
+pub(crate) mod given;
 mod judge;
+pub(crate) mod moments;
 mod run;
 mod tool;
+mod watch;
 
 use std::{
     collections::HashSet,
     path::PathBuf,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use blinkcode_net::Net;
-use blinkcode_protocol::{Effort, EventBody, HookOutcome, PermissionMode};
+use blinkcode_protocol::{EventBody, HookOutcome};
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::{
     sync::Semaphore,
     task::{JoinSet, spawn_blocking},
@@ -28,9 +34,11 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(crate) use answer::{Permission, Said};
 use answer::{judged, read};
+pub(crate) use judge::OF_HOOK;
 pub use run::Started;
 
 use crate::{
+    News,
     host::{AgentHost, Input},
     lock,
 };
@@ -78,6 +86,9 @@ pub struct Hook {
     /// The person or the company wrote it. What another hook exports counts only for commands in
     /// the sandbox, because the agent can change what lies behind it.
     pub is_own: bool,
+    /// Its yes answers a question. Not where a company lets only its own rules allow anything, and
+    /// somebody else wrote the hook: that would be a rule by another name.
+    pub may_allow: bool,
 }
 
 /// Variables hooks wrote for later commands.
@@ -207,7 +218,7 @@ pub struct Hooks {
     pub transcript: Option<PathBuf>,
     /// For hooks that are web addresses. Without it they fail.
     pub net: Option<Net>,
-    /// Where long texts for the model go.
+    /// Where long texts for the model go, and what a hook hands on. No command may write there.
     pub scratch: PathBuf,
 }
 
@@ -221,6 +232,9 @@ pub(crate) struct HookSet {
     pub exported: Arc<Mutex<Exports>>,
     /// Places for hooks that ask a model.
     asking: Semaphore,
+    /// Files a hook wants to hear about, besides those a matcher names.
+    watched: Mutex<Vec<PathBuf>>,
+    is_watching: AtomicBool,
 }
 
 /// One moment at which hooks may run.
@@ -251,6 +265,8 @@ impl HookSet {
             aside: TaskTracker::new(),
             exported: Arc::default(),
             asking: Semaphore::new(ASKED_AT_ONCE),
+            watched: Mutex::default(),
+            is_watching: AtomicBool::new(false),
         }
     }
 
@@ -273,7 +289,13 @@ impl HookSet {
         let hooks = Arc::clone(&lock(&self.hooks));
         let mut found: Vec<Hook> = Vec::new();
         for hook in hooks.iter().filter(|hook| hook.event == moment.event) {
-            let fits = matches(hook.matcher.as_deref(), moment.subject)
+            let names = given::names_of(moment.event, moment.subject);
+            let matcher = hook.matcher.as_deref();
+            let is_for = |name: &&str| match moment.event {
+                "FileChanged" => watch::names_file(matcher, name),
+                _ => matches(matcher, name),
+            };
+            let fits = names.iter().any(is_for)
                 && hook.condition.as_deref().is_none_or(moment.fits)
                 && !found.iter().any(|other| other.action == hook.action);
             // Only one that fits is used up.
@@ -313,18 +335,6 @@ fn matches(matcher: Option<&str>, subject: &str) -> bool {
     // A pattern that can't be read guards nothing. It counts as fitting, so that a guard
     // with a typing mistake is noticed and not skipped.
     Regex::new(matcher).map_or(true, |pattern| pattern.is_match(subject))
-}
-
-/// The names scripts for Claude Code know.
-fn mode_name(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Default => "default",
-        PermissionMode::AcceptEdits => "acceptEdits",
-        PermissionMode::Plan => "plan",
-        PermissionMode::Auto => "auto",
-        PermissionMode::DontAsk => "dontAsk",
-        PermissionMode::Bypass => "bypassPermissions",
-    }
 }
 
 impl AgentHost {
@@ -378,20 +388,32 @@ impl AgentHost {
             self.emit(EventBody::Notice { text });
         }
         self.limit_context(&mut said);
+        if let Some(paths) = said.watch.take() {
+            self.watch_these(paths);
+        }
         said
     }
 
-    /// For moments nobody waits for, such as a notification.
+    /// What happened outside the engine, such as a file of instructions that was read.
+    pub fn hear_news(self: &Arc<Self>) {
+        for News { event, subject, fields } in self.shared.parts.surroundings.news() {
+            self.hooks_aside(event, subject, fields);
+        }
+    }
+
     /// Takes over hooks of changed settings.
-    pub async fn hear_of_hooks(&self) {
+    pub async fn hear_of_hooks(self: &Arc<Self>) {
         let around = Arc::clone(&self.shared.parts.surroundings);
         let Ok(Some(now)) = spawn_blocking(move || around.hooks()).await else { return };
         self.shared.hooks.replace(now.list);
         for text in now.notes {
             self.shared.outbox.emit(None, EventBody::Notice { text });
         }
+        self.hear_news();
+        self.watch_files();
     }
 
+    /// For moments nobody waits for, such as a notification.
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
@@ -441,8 +463,8 @@ impl AgentHost {
         let mut exit_code = None;
         let mut said = match &hook.action {
             HookAction::Command(command) => {
-                let env = self.hook_env(hook);
-                let (done, exports) = run::command(&**command, &self.place.cwd, env, input, time).await;
+                let (cwd, env) = (&self.place.cwd, self.hook_env(hook));
+                let (done, exports) = run::command(&**command, cwd, env, input, time, set.scratch()).await;
                 {
                     let mut exported = lock(&set.exported);
                     if hook.is_own { &mut exported.own } else { &mut exported.inside }.extend(exports);
@@ -470,7 +492,19 @@ impl AgentHost {
                 read(self.call_hook_tool((server, tool), arguments, input, time).await, hook)
             }
         };
+        said.voids_yes = !hook.may_allow && said.updated_input.is_some();
+        if !hook.may_allow && said.permission == Some(Permission::Allow) {
+            said.permission = None;
+            // Once is enough. No event is called that.
+            if lock(&set.done_once).insert(format!("its yes\n{name}")) {
+                said.messages.push(format!(
+                    "The yes of the hook `{name}` doesn't count, because your company lets only its own rules \
+                     allow anything."
+                ));
+            }
+        }
         said.mask(&self.shared.masker);
+        said.allowed_by = said.permission.filter(|word| *word == Permission::Allow).map(|_| name.clone());
         let outcome = match (&said.block, &said.trouble) {
             (Some(_), _) => HookOutcome::Blocked,
             (None, Some(_)) => HookOutcome::Failed,
@@ -495,31 +529,12 @@ impl AgentHost {
                 env.push((name.into(), cwd.clone()));
             }
         }
+        let effort = self.effort_now().and_then(given::level);
+        if let Some(level) = effort.as_ref().and_then(Value::as_str) {
+            env.push(("CLAUDE_EFFORT".into(), level.to_owned()));
+        }
         env.extend(hook.env.iter().cloned());
         env
-    }
-
-    fn hook_input(&self, moment: &Moment<'_>) -> Value {
-        let set = &self.shared.hooks;
-        let using = lock(&self.wanted).clone();
-        let effort: Option<Effort> = using.effort;
-        let mut input = Map::new();
-        input.insert("session_id".into(), json!(set.session_id));
-        input.insert("transcript_path".into(), json!(set.setup.transcript));
-        input.insert("cwd".into(), json!(self.place.cwd));
-        input.insert("hook_event_name".into(), json!(moment.event));
-        input.insert("permission_mode".into(), json!(mode_name(self.mode())));
-        input.insert("model".into(), json!(using.model));
-        if let Some(effort) = effort {
-            input.insert("effort".into(), json!(effort));
-        }
-        if let Some(id) = &self.id {
-            input.insert("agent_id".into(), json!(id));
-        }
-        if let Value::Object(fields) = &moment.fields {
-            input.extend(fields.clone());
-        }
-        Value::Object(input)
     }
 
     /// Puts very long texts into files, so that a hook can't fill the context.

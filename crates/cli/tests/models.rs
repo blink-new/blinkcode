@@ -164,6 +164,79 @@ async fn any_address_works_from_the_settings() {
     }
 }
 
+/// F-0372: what the entry of a provider says about its models counts, and the provider hears its own
+/// name for them. What can't be used is named at the start.
+#[tokio::test]
+async fn a_provider_describes_its_models() {
+    let stage = Stage::new([]).await;
+    let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 100_000});
+    let answer = || {
+        Reply::chunks(vec![
+            json!({"id": "x", "choices": [{"index": 0, "delta": {"content": "Hi."}, "finish_reason": "stop"}]}),
+            json!({"id": "x", "choices": [], "usage": usage}),
+        ])
+    };
+    let server = provider([answer(), answer()]).await;
+    let models = json!({
+        "quick": {"id": "org/quick-v2", "contextWindow": 2_000_000, "maxOutputTokens": 777,
+            "price": {"input": 1, "output": 10}, "extraFields": {"top_k": 5}, "efforts": ["off", "low", "high"], "name": "The quick one"},
+        "plain": {},
+    });
+    // `cmd` prints quotes as they are, and a shell takes them away.
+    let turn = r#"{"X-Turn":"nine"}"#;
+    let helper = if cfg!(windows) { format!("echo {turn}") } else { format!("echo '{turn}'") };
+    let corp = json!({"baseUrl": format!("{}/v1", server.url()), "keyHeader": "x-corp-key", "apiKeyEnv": "CORP_KEY",
+        "listModels": false, "extraFields": {"tier": "slow", "messages": []}, "models": models, "query": {"api-version": "7"},
+        "headersHelper": helper, "compatibility": {"maxTokensField": "max_completion_tokens", "flavour": 3}});
+    settings(
+        &stage,
+        &json!({"providers": {"corp": corp, "nowhere": {"models": ["a"]}}, "models": {"corp:quick": {"temperature": 0.5}}}),
+    );
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env("CORP_KEY", "sk-of-my-own").env_remove("BLINK_API_KEY");
+        stage.end(command, None).await
+    };
+    let ended =
+        run(&["-p", "go", "--model", "corp:quick", "--effort", "xhigh", "--output-format", "json"]).await;
+    assert_eq!(ended.code, Some(0), "{}\n{}", ended.stdout, ended.stderr);
+    assert_eq!(ended.result()["total_cost_usd"], 2.0, "a dollar in, a dollar out");
+    for said in [
+        "`compatibility` of the provider `corp`: `flavour`",
+        "`corp` can't set messages",
+        "`nowhere` in the settings has no `baseUrl`",
+    ] {
+        assert!(ended.stderr.contains(said), "{said} in {}", ended.stderr);
+    }
+    assert_eq!(run(&["-p", "go", "--model", "corp:plain"]).await.code, Some(0));
+
+    let requests = server.requests();
+    assert!(requests.iter().all(|request| request.method == "POST"), "nobody asks for its models");
+    let (quick, plain) = (&requests[0], &requests[1]);
+    assert_eq!((quick.header("x-corp-key"), quick.header("authorization")), (Some("sk-of-my-own"), None));
+    assert_eq!((&quick.body["model"], &plain.body["model"]), (&json!("org/quick-v2"), &json!("plain")));
+    assert_eq!((&quick.body["max_completion_tokens"], &quick.body["top_k"]), (&json!(777), &json!(5)));
+    assert_eq!((&quick.body["temperature"], plain.body.get("top_k")), (&json!(0.5), None));
+    assert_eq!((&quick.body["reasoning_effort"], plain.body.get("reasoning_effort")), (&json!("high"), None));
+    for request in [quick, plain] {
+        assert!(request.path.ends_with("?api-version=7"), "{}", request.path);
+        assert_eq!(request.header("x-turn"), Some("nine"));
+        assert!(request.body["tier"] == "slow" && !request.body["messages"].as_array().unwrap().is_empty());
+    }
+
+    let list = run(&["models", "--json"]).await;
+    for name in ["corp:quick", "corp:plain"] {
+        assert!(list.stdout.contains(&format!("\"{name}\"")), "{name} in {}", list.stdout);
+    }
+    assert!(
+        list.stdout.contains("The quick one") && !list.stdout.contains("org/quick-v2"),
+        "{}",
+        list.stdout
+    );
+    let ended = run(&["-p", "go", "--model", "nowhere:a"]).await;
+    assert!(ended.code == Some(2) && ended.stderr.contains("has no `baseUrl`"), "{}", ended.stderr);
+}
+
 /// F-0011: `blinkcode login corp` was a sign-in that nothing used.
 #[tokio::test]
 async fn a_key_saved_for_an_address_of_ones_own_is_used_there() {
@@ -321,7 +394,7 @@ async fn words_are_there_before_the_answer_ends() {
         }
         text
     };
-    let text = tokio::time::timeout(Duration::from_secs(30), read).await.expect("the first words come first");
+    let text = tokio::time::timeout(HANGS, read).await.expect("the first words come first");
     assert_eq!(text, "First words, last words.");
 }
 
@@ -343,7 +416,7 @@ async fn a_failed_request_is_sent_again_after_the_wait_it_asks_for() {
     assert!(waits[0]["reason"].as_str().unwrap().starts_with("Overloaded"), "{waits:?}");
     assert!(waits[1]["reason"].as_str().unwrap().starts_with("Slow down"), "{waits:?}");
     assert!(waits[1]["delay_ms"].as_u64().unwrap() >= 2_000);
-    assert!(waits.iter().all(|wait| wait["max_attempts"] == 10));
+    assert!(waits.iter().all(|wait| wait["max_attempts"].as_u64() >= Some(10)), "{waits:?}");
     assert!(started.elapsed() >= Duration::from_secs(2));
     let bodies: Vec<Value> = asked(&stage.model).into_iter().map(|request| request.body).collect();
     assert_eq!(bodies.len(), 3);
@@ -387,7 +460,7 @@ async fn first_failure(stage: &Stage, args: &[&str]) -> (bool, String) {
         }
         panic!("the run ended without a word");
     };
-    tokio::time::timeout(Duration::from_secs(60), find).await.expect("a failure is told")
+    tokio::time::timeout(HANGS, find).await.expect("a failure is told")
 }
 
 /// F-0391: what happened, who it was, and what to do next.

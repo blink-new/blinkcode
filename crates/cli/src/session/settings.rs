@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 
-use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths};
+use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths, PullRequest};
 use serde_json::{Value, json};
 
-use super::{Failure, Notes, live, usage};
+use super::{Failure, Notes, company, live, own_models, rules, usage};
 use crate::headless::args::{Extra, RunArgs, split_rules};
 
 /// The text of an option that takes JSON or the name of a file with it.
@@ -23,6 +23,8 @@ fn file_or_json(option: &str, given: &str) -> Result<(String, String), Failure> 
 pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Result<Config, Failure> {
     let mut options = Options::new(paths, cwd);
     options.levels = cli.setting_sources.unwrap_or_default();
+    // In the build of a pull request its author wrote what lies here, and nobody looks at it first.
+    options.pull_request = PullRequest::detect().filter(|_| !notes.has_screen);
     for given in &cli.settings {
         let (name, text) = file_or_json("--settings", given)?;
         options.command_line.push((name, text));
@@ -56,6 +58,9 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     if !cli.fallback_model.is_empty() {
         own["fallbackModels"] = json!(cli.fallback_model);
     }
+    if let Some(model) = &cli.model {
+        own["model"] = json!(model);
+    }
     if let Some(effort) = cli.effort {
         own["effort"] = json!(effort);
     }
@@ -69,7 +74,14 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     own["budget"] = Value::Object(budget);
     options.command_line.push(("<command line>".into(), own.to_string()));
     let config = Config::load(options).map_err(usage)?;
+    let read_from = config.project_files().to_string();
+    if !read_from.is_empty() {
+        notes.add(read_from);
+    }
     live::said(&config).for_each(|text| notes.add(text));
+    company::may_start(&config).map_err(usage)?;
+    company::not_applied(&config).into_iter().for_each(|text| notes.add(text));
+    own_models::check(cli, &config, notes);
     Ok(config)
 }
 
@@ -88,15 +100,17 @@ pub fn load(config: Config, cli: &RunArgs, notes: &Notes) -> Result<Loaded, Fail
     }
     let read = |config: Config| {
         let found = config.find_extensions(&[]);
-        // Until rules can be asked, no file is refused here; imports of keys and logins are
-        // refused by the reader itself.
-        let instructions = Instructions::load(&config, &|_| false);
+        let instructions = Instructions::load(&config, &rules::refuses(&config));
         Loaded { config, found, instructions }
     };
     let loaded = read(config);
     let more = [loaded.found.held_back(), loaded.instructions.held_back()].concat();
     if cli.trust {
-        return Ok(read(loaded.config.trust_project_with(&more, false).map_err(usage)?));
+        let trusted = loaded.config.trust_project_with(&more, false).map_err(usage)?;
+        // What counts only now can have mistakes too.
+        let known: Vec<String> = live::said(&loaded.config).collect();
+        live::said(&trusted).filter(|text| !known.contains(text)).for_each(|text| notes.add(text));
+        return Ok(read(trusted));
     }
     // With a person there, the screen asks.
     let waiting: Vec<&HeldBack> = loaded.config.held_back().iter().chain(&more).collect();

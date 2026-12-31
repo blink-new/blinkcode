@@ -1,21 +1,23 @@
 //! The line of the person's own under the prompt: their command gets what is known about the
 //! session as JSON on standard input, and what it prints is shown with its colors and links.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
+use blinkcode_api::shell_line;
 use blinkcode_config::{Config, Program, Start};
 use blinkcode_protocol::{Event, EventBody, PermissionMode};
-use blinkcode_tui::Inbox;
+use blinkcode_tui::{self as tui, Inbox};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
-    sync::watch,
+    sync::{Notify, watch},
     time::{Instant, sleep, sleep_until, timeout},
 };
 
 use super::folder;
+use crate::session::Live;
 
 /// Changes that come close together are one.
 const SETTLED: Duration = Duration::from_millis(300);
@@ -34,6 +36,8 @@ pub struct Facts {
     effort: Option<String>,
     mode: PermissionMode,
     dollars: f64,
+    /// Nobody knows what some call cost.
+    has_unknown: bool,
     input: u64,
     output: u64,
     /// Tokens of the last call of the main agent, which is what the next one starts from.
@@ -54,6 +58,7 @@ impl Facts {
             effort: start["effort"].as_str().map(str::to_owned),
             mode: serde_json::from_value(start["permission_mode"].clone()).unwrap_or_default(),
             dollars: 0.0,
+            has_unknown: false,
             input: 0,
             output: 0,
             context: 0,
@@ -63,10 +68,22 @@ impl Facts {
         }
     }
 
+    pub fn turns(&self) -> u64 {
+        self.turns
+    }
+
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
     /// Take in what happened. True when the command should hear of it.
     pub fn event(&mut self, event: &Event) -> bool {
         match &event.body {
-            EventBody::ModelChanged { model } => self.model.clone_from(model),
+            EventBody::ModelChanged { model } => {
+                self.model.clone_from(model);
+                // That of the new one comes right behind, if it has such a setting.
+                self.effort = None;
+            }
             EventBody::EffortChanged { effort } => {
                 self.effort =
                     serde_json::to_value(effort).ok().and_then(|name| Some(name.as_str()?.to_owned()));
@@ -74,6 +91,7 @@ impl Facts {
             EventBody::PermissionModeChanged { mode } => self.mode = *mode,
             EventBody::UsageUpdated { usage, cost, context_window, .. } => {
                 self.dollars += cost.as_ref().map_or(0.0, |cost| cost.usd);
+                self.has_unknown |= cost.is_none();
                 self.input += usage.input;
                 self.output += usage.output;
                 if event.agent_id.is_none() {
@@ -89,7 +107,32 @@ impl Facts {
         true
     }
 
+    /// The ready parts, in the order of the settings. A name nobody knows is left out.
+    fn parts(&self, names: &[String]) -> String {
+        let part = |name: &String| {
+            let used = (self.context * 100).checked_div(self.window).unwrap_or(0).min(100);
+            Some(match name.as_str() {
+                "folder" => self.folder.rsplit(['/', '\\']).next()?.to_owned(),
+                "branch" => folder::branch(Path::new(&self.folder))?,
+                "model" => self.model.rsplit('/').next()?.to_owned(),
+                "effort" => format!("effort {}", self.effort.as_ref()?),
+                "mode" => serde_json::to_value(self.mode).ok()?.as_str()?.to_owned(),
+                "context" => format!("{used}% full"),
+                "left" => format!("{}% left", 100 - used),
+                "cost" => tui::dollars(self.dollars),
+                "tokens" => format!("{} read, {} written", tui::count(self.input), tui::count(self.output)),
+                "time" => tui::elapsed(self.worked_ms),
+                "turns" => format!("{} {}", self.turns, if self.turns == 1 { "turn" } else { "turns" }),
+                "session" => self.session_id.clone(),
+                _ => return None,
+            })
+        };
+        names.iter().filter_map(part).collect::<Vec<_>>().join("   ")
+    }
+
     fn to_json(&self) -> Value {
+        // Zero would say that it was free.
+        let dollars = Some(self.dollars).filter(|usd| *usd > 0.0 || !self.has_unknown);
         let used = if self.window == 0 { 0.0 } else { self.context as f64 / self.window as f64 * 100.0 };
         json!({
             "hook_event_name": "Status",
@@ -107,7 +150,7 @@ impl Facts {
                 "project_dir": self.project,
                 "branch": folder::branch(Path::new(&self.folder)),
             },
-            "cost": {"total_cost_usd": self.dollars, "total_duration_ms": self.worked_ms},
+            "cost": {"total_cost_usd": dollars, "total_duration_ms": self.worked_ms},
             "context_window": {
                 "total_input_tokens": self.input,
                 "total_output_tokens": self.output,
@@ -121,30 +164,38 @@ impl Facts {
     }
 }
 
-/// Runs the command of the settings whenever the facts change, and as often as the settings
-/// say, until the session is over.
-pub async fn keep(config: Config, mut facts: watch::Receiver<Facts>, inbox: Inbox) {
-    let Some(line) = config.settings().status_line.clone().filter(|line| !line.command.trim().is_empty())
-    else {
-        return;
-    };
-    let every = line.refresh_seconds.filter(|seconds| *seconds > 0).map(Duration::from_secs);
+/// Shows what the settings want whenever the facts change, when `saved` rings, and as often as the
+/// settings say, until the session is over.
+pub async fn keep(live: Arc<Live>, saved: Arc<Notify>, mut facts: watch::Receiver<Facts>, inbox: Inbox) {
     let mut has_failed = false;
+    let mut was_shown = false;
     loop {
+        let config = live.now();
+        let line = config.settings().status_line.clone().unwrap_or_default();
+        let every = line.refresh_seconds.filter(|seconds| *seconds > 0).map(Duration::from_secs);
         let now = facts.borrow_and_update().clone();
-        match run(&config, &line.command, &now).await {
-            Ok(text) => {
+        let text = if !line.command.trim().is_empty() {
+            Some(run(&config, &line.command, &now).await)
+        } else if line.parts.is_empty() {
+            was_shown.then(|| Ok(String::new()))
+        } else {
+            Some(Ok(now.parts(&line.parts)))
+        };
+        was_shown = !line.command.trim().is_empty() || !line.parts.is_empty();
+        match text {
+            None => {}
+            Some(Ok(text)) => {
                 let margin = " ".repeat(line.padding.unwrap_or(0).min(40) as usize);
                 let text: Vec<_> = text.trim_end().lines().map(|row| format!("{margin}{row}")).collect();
                 inbox.status_line(text.join("\n"));
                 has_failed = false;
             }
             // Once is enough: it would come again after every answer.
-            Err(why) if !has_failed => {
+            Some(Err(why)) if !has_failed => {
                 has_failed = true;
                 inbox.say(format!("Your status line didn't run: {why}"));
             }
-            Err(_) => {}
+            Some(Err(_)) => {}
         }
         let next = every.map(|every| Instant::now() + every);
         tokio::select! {
@@ -154,6 +205,7 @@ pub async fn keep(config: Config, mut facts: watch::Receiver<Facts>, inbox: Inbo
                 }
                 sleep(SETTLED).await;
             }
+            () = saved.notified() => {}
             () = async { sleep_until(next.unwrap_or_else(Instant::now)).await }, if next.is_some() => {}
         }
     }
@@ -172,13 +224,14 @@ async fn run(config: &Config, line: &str, facts: &Facts) -> Result<String, Strin
 }
 
 async fn talk(program: Program, input: String) -> Result<String, String> {
-    let (shell, option) = match (program.powershell, cfg!(windows)) {
-        (true, _) => ("powershell", "-Command"),
-        (_, true) => ("cmd", "/C"),
-        _ => ("sh", "-c"),
+    let mut command = if program.powershell {
+        let mut command = Command::new("powershell");
+        command.args(["-Command", &program.command]);
+        command
+    } else {
+        Command::from(shell_line(&program.command))
     };
-    let mut command = Command::new(shell);
-    command.arg(option).arg(&program.command).current_dir(&program.folder).envs(&program.env);
+    command.current_dir(&program.folder).envs(&program.env);
     // The keys are for the model, not for a line under the prompt.
     for name in SECRET_VARIABLES {
         command.env_remove(name);

@@ -10,7 +10,10 @@ use std::{
 use blinkcode_protocol::{Event, EventBody, Role};
 
 use super::{Header, Paths, Record, SessionId, SessionReader, line, lock::Lock, log, pack};
-use crate::{Result, StoreError, fsio, index::Index};
+use crate::{
+    Result, StoreError, fsio,
+    index::{Index, IndexState},
+};
 
 /// What is not urgent reaches the disk itself at least this often.
 const SYNC_WITHIN: Duration = Duration::from_secs(1);
@@ -97,6 +100,7 @@ struct State {
 #[derive(Clone, Copy)]
 enum Ended {
     WrittenByOther,
+    Discarded,
 }
 
 struct Files {
@@ -162,7 +166,7 @@ impl SessionWriter {
 
     /// Go on with a session.
     pub(crate) fn resume(paths: Paths, index: Option<Arc<Index>>) -> Result<Self> {
-        let locked = match Lock::take(&paths.lock()) {
+        let locked = match Lock::take_after_a_moment(&paths.lock()) {
             Err(e) if !matches!(e, StoreError::Io { .. }) => return Err(e),
             other => other,
         };
@@ -288,10 +292,37 @@ impl SessionWriter {
         while state.synced_end < target {
             shared.ask_for_sync(&mut state, Duration::ZERO);
             state = shared.synced.wait(state).unwrap_or_else(PoisonError::into_inner);
+            if let Some(ended) = state.ended {
+                return Err(ended.into());
+            }
             if state.sync_failed {
                 return Err(failed(&state));
             }
         }
+        Ok(())
+    }
+
+    /// Nobody wanted this session after all: its files go now, for good. It doesn't matter who else still
+    /// holds it, because it takes nothing from anybody any more.
+    pub fn discard(&self) -> Result<()> {
+        let shared = &self.inner.shared;
+        let mut state = shared.lock();
+        let files = state.files.take();
+        // As if nothing had ever been written, so that nothing is brought up to date either.
+        *state = State {
+            ended: Some(Ended::Discarded),
+            closing: state.closing,
+            last_seq: state.last_seq,
+            last_at: state.last_at,
+            ..State::new(state.header.clone())
+        };
+        // Whoever waits for the disk waits for nothing now.
+        shared.synced.notify_all();
+        // Without files there is no lock of ours, and nothing that we wrote.
+        let Some(Files { _lock: ours, .. }) = files else { return Ok(()) };
+        remove(&shared.paths, shared.index.as_deref())?;
+        drop(ours);
+        let _ = std::fs::remove_file(shared.paths.lock());
         Ok(())
     }
 
@@ -305,6 +336,8 @@ impl SessionWriter {
 
     /// A file for the complete output of a tool. Its path can be given to the model.
     pub fn output_file(&self, call_id: &str) -> Result<OutputFile> {
+        // Held until the file is there, so that none is made beside a session that goes.
+        let _state = self.wanted()?;
         let dir = self.paths().outputs();
         fsio::private_dir(&dir).map_err(StoreError::io(&dir))?;
         // The id comes from a model, and some give every call the same one.
@@ -315,6 +348,35 @@ impl SessionWriter {
         let file = fsio::open_ours(&path, fsio::private_file().write(true).create_new(true))
             .map_err(StoreError::io(&path))?;
         Ok(OutputFile { path, file })
+    }
+
+    /// Keeps a text that left the conversation, in a file the model can read. The same text has
+    /// the same file, so whoever replays the session finds it again.
+    pub fn keep_text(&self, text: &str) -> Result<PathBuf> {
+        let _state = self.wanted()?;
+        let dir = self.paths().outputs();
+        fsio::private_dir(&dir).map_err(StoreError::io(&dir))?;
+        let path = self.paths().kept_text(text);
+        match fsio::open_ours(&path, fsio::private_file().write(true).create_new(true)) {
+            Ok(mut file) => {
+                std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|error| {
+                    // Half of it must not pass for all of it.
+                    std::fs::remove_file(&path).ok();
+                    StoreError::io(&path)(error)
+                })?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(StoreError::io(&path)(error)),
+        }
+        Ok(path)
+    }
+
+    fn wanted(&self) -> Result<MutexGuard<'_, State>> {
+        let state = self.inner.shared.lock();
+        match state.ended {
+            Some(Ended::Discarded) => Err(StoreError::Discarded),
+            _ => Ok(state),
+        }
     }
 
     /// Read this session, unsaved events included.
@@ -333,10 +395,31 @@ impl SessionWriter {
     }
 }
 
+/// Removes the files of a session. Whoever calls this holds its lock, and removes that file last.
+pub(crate) fn remove(paths: &Paths, index: Option<&Index>) -> Result<()> {
+    // The session itself first: what a crash leaves behind then is no session any more.
+    let gone = |path: PathBuf, result: io::Result<()>| match result {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(StoreError::io(path)(e)),
+        _ => Ok(()),
+    };
+    for path in [paths.log(), paths.meta(), paths.pack(), paths.offsets()] {
+        gone(path.clone(), std::fs::remove_file(&path))?;
+    }
+    // A fork may still name the files in there. They go when the last fork is gone.
+    if index.is_none_or(|index| !index.has_forks(paths.id())) {
+        gone(paths.outputs(), std::fs::remove_dir_all(paths.outputs()))?;
+    }
+    match index.map(|index| (index.remove(paths.id()), index)) {
+        Some((Err(e), index)) if index.state() != IndexState::Unavailable => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl From<Ended> for StoreError {
     fn from(ended: Ended) -> Self {
         match ended {
             Ended::WrittenByOther => Self::WrittenByOther,
+            Ended::Discarded => Self::Discarded,
         }
     }
 }
@@ -609,7 +692,12 @@ impl Shared {
             // The index is a help. What it misses now it finds at its next refresh.
             let _ = index.update(&self.paths);
         }
-        self.lock()
+        let state = self.lock();
+        if let (Some(Ended::Discarded), Some(index)) = (state.ended, &self.index) {
+            // It was read just before it went.
+            let _ = index.remove(self.paths.id());
+        }
+        state
     }
 
     fn sync<'a>(&'a self, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {

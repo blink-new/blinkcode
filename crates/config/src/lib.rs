@@ -20,8 +20,10 @@
 //! ```
 
 mod check;
+mod company;
 mod config;
 mod extension;
+mod fetched_rules;
 mod files;
 mod fill;
 mod front;
@@ -37,20 +39,26 @@ mod paths;
 mod plugins;
 mod policy;
 mod project;
+mod providers;
 mod pull_request;
 mod runs;
 mod secrets;
 mod settings;
 mod shape;
+mod spending;
 mod start;
 mod text;
+#[allow(dead_code, reason = "the heads of skills will read the rest of it")]
+mod tool_names;
 mod trust;
 
+pub use company::CompanyRules;
 pub use config::{Config, Options, WriteError};
 pub use extension::*;
+pub use fetched_rules::{FRESH, LARGEST_RULES, RulesAnswer, RulesToFetch, keep_rules, rules_to_fetch};
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
 pub use instructions::{
-    InstructionChange, InstructionFile, InstructionState, Instructions, Refuses,
+    InstructionChange, InstructionFile, InstructionState, Instructions, Refuses, holds_login,
     render as render_instructions,
 };
 pub use jsonc::Edit;
@@ -65,8 +73,10 @@ pub use policy::{
 };
 pub use project::Project;
 pub use pull_request::{ProjectFiles, PullRequest};
-pub use secrets::{find_secrets, has_secret, hide_secrets};
+pub use secrets::{SECRET_VARIABLES, find_secrets, has_secret, hide_secrets};
 pub use settings::*;
 pub use shape::settings_schema;
+pub use spending::{Period, Room, SetAside, Spending, SpendingLimit, Totals};
 pub use start::{Cleared, NotStarted, Program, Refusal, RunFile, Start};
+pub use tool_names::{TOOLS, with_our_name};
 pub use trust::Trust;

@@ -21,6 +21,8 @@ pub struct Offered {
     pub provider: String,
     /// What `--model` takes, and what is known about it.
     pub models: Vec<(String, ModelInfo)>,
+    /// They run on this computer, where nothing has a price.
+    pub is_local: bool,
     /// Why the list is empty or may be old.
     pub problem: Option<String>,
 }
@@ -56,7 +58,12 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         Ok(connected) => connected.client,
         Err(failure) if failure.exit == Exit::SignIn => return None,
         Err(failure) => {
-            return Some(Offered { provider, models: Vec::new(), problem: Some(failure.message) });
+            return Some(Offered {
+                provider,
+                models: Vec::new(),
+                is_local: false,
+                problem: Some(failure.message),
+            });
         }
     };
     let asked = client.refresh_models();
@@ -68,28 +75,33 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         asked.await.err()
     };
     let refused = matches!(problem, Some(ModelError::SignIn { .. }));
-    let mut known: Vec<ModelInfo> =
-        client.catalog().list().iter().map(|model| (**model).clone()).filter(|_| !refused).collect();
-    for id in own.iter().flat_map(|own| &own.models) {
-        if !refused && !known.iter().any(|model| model.id == *id) {
-            known.push((*client.model(id)).clone());
-        }
+    let mut known: Vec<ModelInfo> = client
+        .catalog()
+        .list()
+        .iter()
+        .map(|model| (*client.model(&model.id)).clone())
+        .filter(|_| !refused)
+        .collect();
+    for (name, own) in own.iter().flat_map(|own| &own.models).filter(|_| !refused) {
+        // It is there once, under the name the person gave it.
+        known.retain(|model| model.id != *name && model.id != client.name_there(name));
+        let mut model = (*client.model(name)).clone();
+        model.id.clone_from(name);
+        model.name.clone_from(own.name.as_ref().unwrap_or(name));
+        known.push(model);
     }
     let now = SystemTime::now();
     known.retain(|model| {
         model.tools != Some(false)
             && model.unavailable.is_none()
             && !model.is_retired(now)
-            && config.policy().model(&provider, &model.id).is_ok()
+            && config.policy().model(&provider, client.name_there(&model.id)).is_ok()
     });
-    for model in &mut known {
-        let own = config.settings().models.get(&model.id);
-        model.context_window = own.and_then(|own| own.context_window).or(model.context_window);
-    }
     let problem = problem.map(|error| error.to_string());
+    let is_local = client.is_ones_own();
     if known.is_empty() && problem.is_none() {
         return None;
     }
     let models = known.into_iter().map(|model| (format!("{prefix}{}", model.id), model)).collect();
-    Some(Offered { provider, models, problem })
+    Some(Offered { provider, models, is_local, problem })
 }

@@ -138,7 +138,9 @@ fn read_into(story: &mut Story, at: &mut u64, path: &Path, bytes: u64, depth: us
                     read_base(story, at, path, base, depth)?;
                 }
             }
-            Some("session_meta" | "world_state" | "inter_agent_communication_metadata") => {}
+            Some(
+                "session_meta" | "world_state" | "token_usage_record" | "inter_agent_communication_metadata",
+            ) => {}
             Some("turn_context") => {
                 if let Some(model) = text(payload, "model") {
                     story.model = Some(model.to_owned());
@@ -277,6 +279,9 @@ fn result_of(id: &str, output: &Value) -> ToolResult {
             content.push(ToolContent::Text { text: said.into() });
         }
         Value::Array(blocks) => {
+            // The first block is about the script, and what it printed is in those after it.
+            let about = blocks.first().and_then(|block| text(block, "text")).unwrap_or_default();
+            failed = about.strip_prefix("Script failed\n").is_some_and(|more| more.starts_with("Wall time "));
             for block in blocks {
                 content.push(match (text(block, "text"), text(block, "image_url").and_then(picture)) {
                     (Some(text), _) => ToolContent::Text { text: text.into() },
@@ -330,6 +335,17 @@ fn add_event(story: &mut Story, event: &Value) {
         Some("task_complete" | "turn_complete") => {
             story.stopped =
                 Some(event.get("error").filter(|e| e.is_object()).map_or(Stopped::Finished, error));
+        }
+        // Also what a patch inside a command changed, which the call itself doesn't tell.
+        Some("item_completed")
+            if event.pointer("/item/type").and_then(Value::as_str) == Some("FileChange") =>
+        {
+            let changes = event.pointer("/item/changes").and_then(Value::as_object);
+            if event.pointer("/item/status").and_then(Value::as_str) == Some("completed") {
+                let at = story.steps.len();
+                let files = changes.into_iter().flat_map(|files| files.keys());
+                story.changed.extend(files.map(|path| (at, PathBuf::from(path))));
+            }
         }
         Some("error") => story.stopped = Some(error(event)),
         Some("task_started" | "turn_started") => story.stopped = None,

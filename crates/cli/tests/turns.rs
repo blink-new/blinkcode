@@ -95,7 +95,7 @@ async fn a_failed_request_is_sent_again_after_the_wait_it_asks_for() {
     let ended = stage.run(&["-p", "go"]).await;
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Here.\n"), "{}", ended.stderr);
     assert!(began.elapsed() >= Duration::from_secs(2));
-    assert!(ended.stderr.contains("(1 of 10)") && ended.stderr.contains("(2 of 10)"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("(1 of 1") && ended.stderr.contains("(2 of 1"), "{}", ended.stderr);
     let asked = stage.asked();
     assert_eq!((asked.len(), &asked[0]), (3, &asked[2]), "the same request each time");
 }
@@ -224,7 +224,7 @@ async fn plan_mode_changes_nothing_and_answers_with_the_plan() {
     assert_eq!((stage.read("a.txt").as_str(), new.exists()), ("one", false));
     let asked = stage.asked();
     assert!(asked[0]["tools"].to_string().contains("ExitPlanMode"));
-    assert!(last_text(&asked[2]).contains("Plan mode changes no file"));
+    assert!(last_text(&asked[2]).contains("nothing is changed while a plan is made. Show your plan"));
 }
 
 /// F-0207: a mistake is named by somebody who hasn't seen the work, and repaired before the
@@ -244,7 +244,7 @@ async fn a_change_is_reviewed_once_and_repaired() {
     stage.model.answer_to("Check the change against the task.", Reply::text(found));
     stage.model.push(edit("c3", "return b - a", "return abs(b - a)"));
     stage.model.push(Reply::text("days() works in both directions."));
-    let settings = r#"{"review": {"auto": true}}"#;
+    let settings = r#"{"review": {"when": "always"}}"#;
     let args = ["-p", "Count the days between two dates", "--permission-mode", "bypass"];
     let more = ["--output-format", "json", "--settings", settings];
     let ended = stage.run(&[&args[..], &more[..]].concat()).await;
@@ -259,6 +259,47 @@ async fn a_change_is_reviewed_once_and_repaired() {
     assert!(look.contains("Count the days between two dates"));
     assert!(look.contains("-    return 0\n+    return b - a"), "{look}");
     assert!(!look.contains("days() works."));
+}
+
+/// MODEL-123: marks that end a call or a thought somewhere else are text in a file, also when they
+/// arrive in small pieces.
+#[tokio::test]
+async fn marks_of_models_in_a_file_arrive_whole() {
+    let stage = Stage::new([]).await;
+    let content =
+        "a </think> b\n</parameter>\n</invoke></tool_call>\n<｜DSML｜ calls>\n<|tool_calls_section_end|>\n";
+    let write = json!({"file_path": "marks.txt", "content": content});
+    stage.model.push(Reply::tool_calls(&[("w", "Write", write)]).split_every(3));
+    stage.model.push(Reply::text("Written."));
+    let ended = stage.run(&["-p", "Write the marks", "--permission-mode", "bypass"]).await;
+    assert_eq!(ended.stdout, "Written.\n", "{}", ended.stderr);
+    assert_eq!(stage.read("marks.txt"), content);
+}
+
+/// MODEL-160: a file that a provider refuses to read blocks neither this turn nor the session when
+/// it goes on in another program.
+#[tokio::test]
+async fn what_a_provider_refuses_to_read_blocks_no_later_turn() {
+    let stage = Stage::new([]).await;
+    stage.write("exploit.log", "x31xc0 shell code");
+    stage.write("notes.txt", "seven plums");
+    // This model gives every call the same id, and only the refused result goes.
+    stage.model.push(read_call(&stage, "c1", "notes.txt"));
+    let no = json!({"error": {"code": "CONTENT_POLICY_BLOCKED", "message": "This content was blocked."}});
+    stage.model.push(read_call(&stage, "c1", "exploit.log"));
+    stage.model.push(Reply::error(403, no));
+    stage.model.push(Reply::text("I can't read that log."));
+    let first = stage.run(&["-p", "Read the log", "--output-format", "json"]).await.result();
+    assert_eq!(first["result"], "I can't read that log.", "{first}");
+    let id = first["session_id"].as_str().unwrap();
+    stage.model.push(Reply::text("Still here."));
+    let second = stage.run(&["-p", "And now?", "--resume", id]).await;
+    assert_eq!(second.stdout, "Still here.\n", "{}", second.stderr);
+    let asked = stage.asked();
+    let have =
+        |words: &str| asked.iter().map(|request| request.to_string().contains(words)).collect::<Vec<_>>();
+    assert_eq!(have("shell code"), [false, false, true, false, false]);
+    assert_eq!(have("seven plums"), [false, true, true, true, true]);
 }
 
 /// F-0225: nothing is asked of a model for it, and the parts add up.

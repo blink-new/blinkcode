@@ -5,6 +5,7 @@
 
 pub mod calls;
 pub mod person;
+pub mod window;
 
 use std::{path::PathBuf, process::Stdio, time::Duration};
 
@@ -16,8 +17,7 @@ use tokio::{io::AsyncWriteExt, process::Command};
 pub const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST";
 pub const MODEL: &str = "test/model";
 
-/// Only ends a broken test.
-pub const HANGS: Duration = Duration::from_secs(60);
+pub use blinkcode_testkit::HANGS;
 
 pub struct Stage {
     pub model: FakeModel,
@@ -36,6 +36,12 @@ impl Stage {
         let model = FakeModel::start(replies).await.unwrap();
         let stage = Self { model, home: tempfile::tempdir().unwrap(), project: tempfile::tempdir().unwrap() };
         stage.has_models(&[(MODEL, 200_000)]);
+        // The account behind the key. The program looks at it by itself, and that must not take an
+        // answer of the model.
+        let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
+        route("/api/v1/ai/key", json!({"data": {"plan": "pro", "is_free_tier": false}}));
+        route("/api/v1/ai/credits", json!({"data": {"remaining": 20.0, "plan_credits": 0}}));
+        route("/api/usage/summary", json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}}));
         stage
     }
 
@@ -63,6 +69,17 @@ impl Stage {
         std::fs::read_to_string(self.project.path().join(name)).unwrap()
     }
 
+    /// Its home and its project don't lie below `/tmp`, where everybody may read and write.
+    pub async fn apart() -> Self {
+        let mut stage = Self::new([]).await;
+        (stage.home, stage.project) = (folder_apart(), folder_apart());
+        // Else the project would be this repository, which is around it.
+        let mut git = std::process::Command::new("git");
+        git.args(["init", "-q"]).current_dir(stage.project.path()).env("GIT_CONFIG_GLOBAL", "/dev/null");
+        assert!(git.status().unwrap().success());
+        stage
+    }
+
     /// The program with this home and project, and nothing of whoever runs the tests.
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_blinkcode"));
@@ -78,6 +95,7 @@ impl Stage {
             .env("BLINK_API_KEY", KEY)
             .env("BLINKCODE_MODEL", MODEL)
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
+            .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -173,6 +191,10 @@ pub fn text_of(message: &Value) -> String {
     }
 }
 
+pub fn folder_apart() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
 /// A program that is spoken to line by line.
 pub struct Talk {
     stdin: tokio::process::ChildStdin,
@@ -209,13 +231,36 @@ impl Talk {
         tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("{kinds:?} did not all come"));
     }
 
-    /// Reads until the main agent has an event of this kind.
-    pub async fn until(&mut self, kind: &str) -> Value {
+    /// Reads until one of these events comes, whatever else is said.
+    pub async fn either(&mut self, kinds: &[&str]) -> Value {
         let read = async {
             while let Some(line) = self.lines.next_line().await.unwrap() {
                 let event: Value = serde_json::from_str(&line).unwrap();
-                // The turns of an agent are its own business.
-                if event["type"] == kind && (event["agent_id"].is_null() || kind.starts_with("agent_")) {
+                if kinds.iter().any(|kind| event["type"] == *kind) {
+                    return event;
+                }
+            }
+            panic!("the program ended before {kinds:?}");
+        };
+        tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("none of {kinds:?} came"))
+    }
+
+    /// Reads until the main agent has an event of this kind.
+    pub async fn until(&mut self, kind: &str) -> Value {
+        // The turns of an agent are its own business.
+        self.until_one(kind, |event| event["agent_id"].is_null() || kind.starts_with("agent_")).await
+    }
+
+    /// The same for an event of anybody.
+    pub async fn until_anybody(&mut self, kind: &str) -> Value {
+        self.until_one(kind, |_| true).await
+    }
+
+    async fn until_one(&mut self, kind: &str, fits: impl Fn(&Value) -> bool) -> Value {
+        let read = async {
+            while let Some(line) = self.lines.next_line().await.unwrap() {
+                let event: Value = serde_json::from_str(&line).unwrap();
+                if event["type"] == kind && fits(&event) {
                     return event;
                 }
                 assert_ne!(event["type"], "notice", "{event}");

@@ -26,6 +26,40 @@ impl NetworkPolicy {
         let any = |rules: &[String]| rules.iter().any(|rule| covers(rule, &domain));
         !domain.is_empty() && any(&self.allowed) && !any(&self.denied)
     }
+
+    /// Whether `*` can be meant to allow it, or a rule of its own does. A single word, and an
+    /// ending that the internet doesn't have, belong to the network of a company or a home.
+    #[cfg(unix)]
+    pub(crate) fn means(&self, domain: &str) -> bool {
+        const INSIDE: &[&str] =
+            &["corp", "home", "home.arpa", "internal", "intranet", "lan", "local", "localdomain", "private"];
+        let domain = plain(domain);
+        let is_outside = domain.contains('.') && !INSIDE.iter().any(|ending| covers(ending, &domain));
+        is_outside || self.allowed.iter().any(|rule| rule != "*" && covers(rule, &domain))
+    }
+}
+
+/// The hosts of one command. A name means that host alone: who gives a key to `github.io` doesn't
+/// mean every page below it. `*.example.com` says that all of them are meant.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+pub(crate) struct OnlyHosts {
+    hosts: Vec<String>,
+    domains: NetworkPolicy,
+}
+
+#[cfg(unix)]
+impl OnlyHosts {
+    pub fn new(named: &[String]) -> Self {
+        let is_wide = |name: &&String| name.trim() == "*" || name.trim().starts_with("*.");
+        let (domains, hosts): (Vec<_>, Vec<_>) = named.iter().partition(is_wide);
+        let hosts = hosts.into_iter().map(|host| plain(host)).filter(|host| !host.is_empty()).collect();
+        Self { hosts, domains: NetworkPolicy::new(domains) }
+    }
+
+    pub fn allows(&self, host: &str) -> bool {
+        self.hosts.contains(&plain(host)) || self.domains.allows_domain(host)
+    }
 }
 
 fn domains(domains: impl IntoIterator<Item = impl Into<String>>) -> Vec<String> {
@@ -53,6 +87,26 @@ fn is_address(host: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_host_of_one_command_is_that_host_alone() {
+        let only =
+            |named: &[&str]| OnlyHosts::new(&named.iter().map(|&name| name.into()).collect::<Vec<_>>());
+        let hosts = only(&["API.example.com.", "*.example.org", " github.io ", "1.1.1.1", ""]);
+        for allowed in
+            ["api.example.com", "Api.Example.Com.", "example.org", "a.b.example.org", "github.io", "1.1.1.1"]
+        {
+            assert!(hosts.allows(allowed), "{allowed}");
+        }
+        for refused in
+            ["example.com", "x.api.example.com", "evil.github.io", "example.org.evil.test", "8.8.8.8", ""]
+        {
+            assert!(!hosts.allows(refused), "{refused}");
+        }
+        assert!(only(&["*"]).allows("a.test") && !only(&["*"]).allows("1.1.1.1"));
+        assert!(!only(&[]).allows("a.test"));
+    }
+
     #[test]
     fn a_domain_covers_what_is_below_it_and_nothing_that_only_looks_like_it() {
         let policy =
@@ -75,6 +129,18 @@ mod tests {
         let policy = NetworkPolicy::new(["*", "1.1.1.1", "2606:4700::1111", "0.1"]);
         for allowed in ["a.test", "1.1.1.1", "2606:4700::1111", "4.example.com", "3com.com"] {
             assert!(policy.allows_domain(allowed), "{allowed}");
+        }
+        #[cfg(unix)]
+        {
+            let policy = NetworkPolicy::new(["*", "wiki.corp", "printer"]);
+            for meant in ["a.test", "corp.example.com", "wiki.corp", "de.wiki.corp.", "PRINTER"] {
+                assert!(policy.means(meant), "{meant}");
+            }
+            for inside in
+                ["intranet", "intranet.", "git.corp", "corp", "nas.local", "a.b.INTERNAL", "x.home.arpa"]
+            {
+                assert!(policy.allows_domain(inside) && !policy.means(inside), "{inside}");
+            }
         }
         for address in ["8.8.8.8", "134744072", "0x8.0x8.0x8.0x8", "2001:4860:4860::8888", "10.0.0.1"] {
             assert!(!policy.allows_domain(address), "{address}");

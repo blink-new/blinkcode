@@ -21,8 +21,9 @@ pub struct Takeover {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_because: Option<String>,
     /// The other program still has the session open, so two agents could edit the same files.
-    #[serde(default)]
-    pub still_open: bool,
+    /// Absent when there is no telling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still_open: Option<bool>,
     /// The person's own words.
     pub task: String,
     /// Steps of its to-do list: done, all.
@@ -39,6 +40,17 @@ pub struct Takeover {
     pub cost: Option<Cost>,
 }
 
+/// The first request of a takeover, word for word as it would be sent. Keys are taken out of
+/// it, there as here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeoverText {
+    pub id: String,
+    pub host: String,
+    pub model: String,
+    pub tokens: u64,
+    pub text: String,
+}
+
 /// What `Command::Rewind` would do. Nothing has changed yet.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RewindPlan {
@@ -50,6 +62,10 @@ pub struct RewindPlan {
     pub file_count: u64,
     /// Files somebody else changed since. They stay as they are unless named in `overwrite`.
     pub conflicts: Vec<String>,
+    /// Those of `conflicts` that changed while a command ran. Nothing shows that the command
+    /// did it, so it may be the person's own work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maybe_yours: Vec<String>,
     /// What can't come back, and why.
     pub uncovered: Vec<Uncovered>,
 }
@@ -237,6 +253,10 @@ pub struct Receipt {
     pub unproved: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// Why there is no review, when there would have been one: nobody else looked at the change,
+    /// or whoever did came to no end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_reviewed: Option<String>,
     pub files: FileCount,
     /// All calls of the turn, subagents and reviewer included.
     pub usage: Usage,

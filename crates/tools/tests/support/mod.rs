@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    io::{Read, Seek},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -68,6 +69,7 @@ impl Bench {
             readable: vec![],
             unix_sockets: vec![],
             network: false,
+            only_hosts: None,
         }
     }
 
@@ -193,8 +195,7 @@ impl Host {
                 changed.await;
             }
         };
-        let limit = std::time::Duration::from_secs(20);
-        tokio::time::timeout(limit, wait).await.expect("no such event in 20 s")
+        tokio::time::timeout(blinkcode_testkit::HANGS, wait).await.expect("no such event")
     }
 }
 
@@ -245,8 +246,10 @@ pub struct Files {
 }
 
 impl FileJournal for Files {
-    fn read(&self, path: &Path) -> Result<Vec<u8>, ToolError> {
-        let content = std::fs::read(path).map_err(|e| ToolError::Failed(e.to_string()))?;
+    fn read(&self, path: &Path, mut file: &std::fs::File) -> Result<Vec<u8>, ToolError> {
+        let mut content = Vec::new();
+        let read = file.rewind().and_then(|()| file.read_to_end(&mut content));
+        read.map_err(|e| ToolError::Failed(e.to_string()))?;
         self.known.lock().unwrap().insert(path.to_owned(), content.clone());
         Ok(content)
     }

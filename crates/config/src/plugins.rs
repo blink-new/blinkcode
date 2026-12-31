@@ -591,7 +591,7 @@ impl Plugins<'_> {
             .as_ref()
             .map(|listed| listed.name.clone())
             .or_else(|| manifest.name.clone())
-            .or_else(|| Some(inner.file_name()?.to_string_lossy().into_owned()))
+            .or_else(|| place.last_name())
             .unwrap_or_default();
         if !is_plain(&name) {
             return refused(format!(
@@ -941,7 +941,8 @@ impl Plugins<'_> {
         ))
     }
 
-    fn data_folder(&self, id: &str) -> Option<PathBuf> {
+    /// A folder a plugin may write to, kept when it is updated. It is there from its first start on.
+    pub(crate) fn data_folder(&self, id: &str) -> Option<PathBuf> {
         let (name, market) = id.split_once('@')?;
         (is_plain(name) && is_plain(market)).then(|| self.root.join("data").join(format!("{name}-{market}")))
     }
@@ -1291,6 +1292,19 @@ impl Source {
         }
     }
 
+    /// What a plugin that doesn't say its name is called: like its folder or its repository.
+    fn last_name(&self) -> Option<String> {
+        match self {
+            Self::Folder(folder) => Some(folder.file_name()?.to_string_lossy().into_owned()),
+            Self::Git { url, inside, .. } => {
+                let path = inside.as_deref().unwrap_or(url).trim_end_matches('/');
+                let name = path.rsplit(['/', ':', '\\']).next()?;
+                Some(name.strip_suffix(".git").unwrap_or(name).to_owned())
+            }
+            Self::Web(_) => None,
+        }
+    }
+
     /// Puts the files into an empty folder and says which commit they are.
     fn fetch(&self, target: &Path, web: Web<'_>) -> Result<Option<String>, PluginError> {
         match self {
@@ -1366,7 +1380,7 @@ impl Source {
 }
 
 fn git(folder: &Path, args: &[&str]) -> Result<String, PluginError> {
-    match git::run(folder, args, &[], None) {
+    match git::run_online(folder, args) {
         Ok(out) => Ok(String::from_utf8_lossy(&out).into_owned()),
         Err(why) => refused(why),
     }

@@ -13,21 +13,28 @@
 //! a permission, and then the mode. Some things no permission lifts: deleting a disk, a home
 //! folder or a project, writing where programs are started from, and leaving the sandbox.
 
+mod deeds;
 mod engine;
 mod facts;
+mod folders;
 mod glob;
+mod ignored;
 mod judge;
+mod made;
 mod paths;
 mod policy;
 mod project;
 mod rules;
 mod scripts;
+mod sums;
 mod syntax;
 mod table;
 mod windows;
 
+pub use deeds::{Deed, Does, Facts, Name, Script, Touched};
 pub use engine::{Action, Call, Evaluation, Hold, Offer, PermissionEngine, RefusedFiles, Sandbox, Shell};
 pub use facts::{CommandFacts, Place, Word};
+pub use made::Made;
 pub use paths::Places;
 pub use policy::{PolicyCheck, PolicyExample, PolicyFailure, PolicyFile, PolicyFileError};
 pub use rules::{Rule, RuleProblem, RuleSet};

@@ -3,6 +3,7 @@
 mod clean;
 mod output;
 mod running;
+mod wanted;
 
 use std::{
     fs::File,
@@ -16,8 +17,8 @@ use blinkcode_api::{CommandRequest, Confinement, Tool, ToolContext, ToolError, T
 use blinkcode_protocol::{Access, ToolSpec};
 use output::Output;
 use regex::Regex;
-pub use running::Shells;
-use running::{BY_THE_MODEL, Phase, Running, Start, Wake};
+use running::{BY_THE_MODEL, Phase, Running, STOPPED_WITHIN, Start, Wake};
+pub use running::{Background, LeftRunning, Shells};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, sleep_until};
@@ -144,6 +145,10 @@ impl Tool for Bash {
         shown(input, "command")
     }
 
+    fn time_to_stop(&self) -> Duration {
+        STOPPED_WITHIN
+    }
+
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let args = self.args(input)?;
         let wake =
@@ -197,12 +202,18 @@ impl Bash {
                 folder.display()
             )));
         }
-        self.shared.set_folder(context, &context.cwd);
+        self.go_to(context, &context.cwd);
         Err(ToolError::Failed(format!(
             "The folder {} is gone. You are back in {}. Nothing was run.",
             folder.display(),
             context.cwd.display()
         )))
+    }
+
+    /// The next command begins here. Said by the program, because a command can print anything.
+    fn go_to(&self, context: &ToolContext, folder: &Path) {
+        self.shared.set_folder(context, folder);
+        context.session.folder_changed(folder);
     }
 
     async fn start(
@@ -254,13 +265,13 @@ impl Bash {
             output: Output::new(options.output_limit, file, Arc::clone(&options.room)),
             live: Some(context.live.clone()),
             folder_mark: mark.into_bytes(),
-            log: log.map(|(_, file)| file),
+            log,
             is_confined,
             lost,
             limit: options.background_limit,
             keep_running: shells.keep_running,
         };
-        let running = Running::start(command, start, shells.token());
+        let running = Running::start(command, start, shells);
         shells.keep(Arc::clone(&running));
         Ok(running)
     }
@@ -303,7 +314,7 @@ impl Bash {
         }
         let on =
             wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
-        if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
+        if let Some(code) = running.to_background(Arc::clone(&context.session), wake, true) {
             return Ok(finished(running, code, "", &context.confinement));
         }
         running.take_fresh();
@@ -311,22 +322,31 @@ impl Bash {
         let file =
             running.file().map(|file| format!(" All output goes to {}.", file.display())).unwrap_or_default();
         let id = &running.id;
-        let note = format!("[{id} runs in the background. You are told when it ends{on}.{file}]");
-        Ok(output(join(&said, &note), None, running))
+        let alone = alone(&context.confinement);
+        let note = format!("[{id} runs in the background. You are told when it ends{on}{alone}.{file}]");
+        Ok(output(&said, &note, None, running))
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
         let mut notes = self.moved(running, folder, context);
+        let moved_to = (!notes.is_empty()).then(|| self.shared.folder(context));
         if matches!(running.phase(), Phase::LeftRunning(_))
-            && running.to_background(Arc::clone(&context.session), Wake::default()).is_none()
+            && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
         {
             running.take_fresh();
+            let stays = running.can_stay() && !context.session.outlives_the_answer();
+            let after = if stays { ", also when you are done" } else { "" };
             notes.push_str(&format!(
-                "[something it started goes on as {0}; KillShell stops it]\n",
-                running.id
+                "[something it started goes on as {0}{after}; KillShell stops it{1}]\n",
+                running.id,
+                alone(&context.confinement)
             ));
         }
-        finished(running, code, &notes, &context.confinement)
+        let mut output = finished(running, code, &notes, &context.confinement);
+        if let (Some(display), Some(folder)) = (&mut output.display, moved_to) {
+            display["moved_to"] = json!(folder);
+        }
+        output
     }
 
     fn goes_on(
@@ -337,15 +357,18 @@ impl Bash {
         folder: &Path,
         why: &str,
     ) -> ToolOutput {
-        if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
+        if let Some(code) = running.to_background(Arc::clone(&context.session), wake, false) {
             return self.ended(running, code, folder, context);
         }
         running.take_fresh();
-        let note = format!(
-            "[{why} as {id}. You are told when it ends. BashOutput shows more, KillShell stops it.]",
-            id = running.id
-        );
-        output(join(&running.text(), &note), None, running)
+        let then = if context.session.outlives_the_answer() {
+            "You are told when it ends. BashOutput shows more, KillShell stops it."
+        } else {
+            "It ends with your last answer. If you need it, wait with BashOutput and a timeout; KillShell \
+             stops it."
+        };
+        let note = format!("[{why} as {id}. {then}]", id = running.id);
+        output(&running.text(), &note, None, running)
     }
 
     /// Follow the shell to where it ended, and say so.
@@ -356,7 +379,7 @@ impl Bash {
         if crate::paths::real(&after) == crate::paths::real(before) {
             return String::new();
         }
-        self.shared.set_folder(context, &after);
+        self.go_to(context, &after);
         format!("[you are now in {}]\n", after.display())
     }
 }
@@ -396,34 +419,53 @@ async fn interrupted(running: &Running) -> ToolError {
 fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement) -> ToolOutput {
     let said = running.text();
     if code == 0 {
-        let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
-        return output(join(said, notes), Some(code), running);
+        let notes = if said.is_empty() && notes.is_empty() { "(no output)" } else { notes };
+        return output(&said, notes, Some(code), running);
     }
     let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
     if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
-        notes.push_str(
-            "\n[This may be the sandbox: it allows writing only in the project and no network. If the \
-             command needs more, run it again with unconfined_reason.]",
-        );
+        let hosts = wanted::hosts(&said);
+        let wanted = if hosts.is_empty() {
+            String::new()
+        } else {
+            format!(" It wanted to reach {}; name that in the reason.", hosts.join(", "))
+        };
+        notes.push_str(&format!(
+            "\n[This may be the sandbox: it allows writing only in the project and no network.{wanted} If \
+             the command needs more, run it again with unconfined_reason.]",
+        ));
     }
     let is_no = code == 1 && says_no_with_one(&running.command);
-    ToolOutput { is_error: !is_no, ..output(join(&said, &notes), Some(code), running) }
+    ToolOutput { is_error: !is_no, ..output(&said, &notes, Some(code), running) }
 }
 
-/// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
-fn output(mut text: String, code: Option<i32>, running: &Running) -> ToolOutput {
+/// `notes` is what we say below what the command printed. `code` is how the command ended by itself,
+/// and absent while it runs or when it was stopped.
+fn output(said: &str, notes: &str, code: Option<i32>, running: &Running) -> ToolOutput {
+    let mut notes = notes.to_owned();
     if !running.lost.is_empty() {
         let names = running.lost.join(", ");
         let note = format!("[not set outside the sandbox, because a file of the project sets it: {names}]");
-        text = join(&text, &note);
+        notes = join(&notes, &note);
     }
     let display = json!({
         "kind": "command",
         "shell_id": running.id,
         "exit_code": code,
         "file": running.file(),
+        "notes": &notes,
     });
-    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(text) }
+    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(join(said, &notes)) }
+}
+
+/// A server is of no use to anybody there, and models don't know it.
+fn alone(confinement: &Confinement) -> &'static str {
+    match confinement {
+        Confinement::None => "",
+        Confinement::Sandbox { .. } => {
+            ". Inside the sandbox nobody outside can connect to it: a server for others needs unconfined_reason"
+        }
+    }
 }
 
 fn join(said: &str, notes: &str) -> String {
@@ -454,6 +496,9 @@ fn looks_confined(said: &str) -> bool {
         "getaddrinfo",
         "ENOTFOUND",
         "EAI_AGAIN",
+        "no such host",
+        "Name or service not known",
+        "nodename nor servname",
         "EROFS",
         "EPERM",
     ];
@@ -633,7 +678,7 @@ impl Tool for BashOutput {
             Phase::Ended(code) if !running.was_stopped() => Some(code),
             _ => None,
         };
-        Ok(output(join(&text, &state), code, &running))
+        Ok(output(&text, &state, code, &running))
     }
 }
 

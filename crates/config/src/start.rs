@@ -7,7 +7,7 @@
 
 use std::{
     collections::BTreeMap,
-    fmt, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -172,6 +172,14 @@ impl Cleared {
 }
 
 impl Start<'_> {
+    fn plugin(&self) -> Option<&str> {
+        match self {
+            Self::Hook(hook) => hook.plugin.as_ref().map(|(id, _)| id.as_str()),
+            Self::Server(server) => server.plugin.as_deref(),
+            Self::Line { .. } => None,
+        }
+    }
+
     fn program(&self, folder: &Path) -> Option<Program> {
         let line = |command: &str| Program {
             command: command.to_owned(),
@@ -214,6 +222,10 @@ impl Config {
     pub fn clear_to_start(&self, start: Start<'_>, folder: &Path) -> Result<Cleared, Refusal> {
         let files = self.check_start(start, folder)?;
         let program = start.program(folder).ok_or_else(|| "There is no command to start.".to_owned())?;
+        if let Some(folder) = start.plugin().and_then(|id| self.plugins().data_folder(id)) {
+            // Where it can't be made, a program that needs it says so itself.
+            let _ = fs::create_dir_all(folder);
+        }
         Ok(Cleared { program, files })
     }
 

@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
 };
 
@@ -12,7 +12,11 @@ use blinkcode_api::{ToolContext, ToolError};
 use blinkcode_protocol::ToolSpec;
 use serde_json::{Value, json};
 
-use crate::{ToolOptions, shell::Shells};
+use crate::{ToolOptions, place::Place, shell::Shells};
+
+/// Some models count the ids of their calls from the start in every conversation, so two agents have
+/// the same one at the same time.
+pub(crate) type CallOfAgent = (Option<String>, String);
 
 /// What the tools of one session share.
 pub struct Shared {
@@ -20,13 +24,13 @@ pub struct Shared {
     /// Where the shell of each agent is. Absent while it is in the project folder.
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
     /// Where the paths of each call led when it asked for permission.
-    pub(crate) asked: Mutex<HashMap<String, Vec<PathBuf>>>,
-    pub(crate) shells: Shells,
+    pub(crate) asked: Mutex<HashMap<CallOfAgent, Vec<Place>>>,
+    pub(crate) shells: Arc<Shells>,
 }
 
 impl Shared {
     pub(crate) fn new(options: ToolOptions) -> Self {
-        let shells = Shells::new(options.keep_running);
+        let shells = Shells::new(options.keep_running, &options.background);
         Self { options, folders: Mutex::default(), asked: Mutex::default(), shells }
     }
 

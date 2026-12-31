@@ -19,7 +19,7 @@ use blinkcode_protocol::{Effort, PermissionMode};
 use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
-use super::{Draft, Failure, Ground, Notes, facts::Beginning, other_provider, usage};
+use super::{Draft, Failure, Ground, Notes, draft::measures, facts::Beginning, other_provider, usage};
 
 /// More agents at once than this need a yes, when the settings say nothing.
 const MANY_AGENTS: usize = 8;
@@ -41,6 +41,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     hooks.transcript = Some(ground.saved.writer.path());
     hooks.scratch.clone_from(&ground.outputs);
     draft.options.hooks = hooks;
+    draft.options.setup = ground.cli.setup();
 
     let mut agents = agents(config, found, ground.cli.agents.as_deref()).map_err(usage)?;
     agents.facts = Some(Beginning::of(ground).opening.text());
@@ -49,6 +50,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
         // A run without a person would lose its agents to a question nobody answers.
         agents.limits.ask_above.get_or_insert(MANY_AGENTS);
     }
+    agents.own_addresses = measures("own-addresses");
     draft.options.agents = agents;
     Ok(())
 }
@@ -56,7 +58,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
 type Variables = Vec<(String, String)>;
 
 /// The moments hooks can run at in this version.
-const EVENTS: [&str; 16] = [
+const EVENTS: [&str; 27] = [
     "SessionStart",
     "SessionEnd",
     "UserPromptSubmit",
@@ -73,6 +75,17 @@ const EVENTS: [&str; 16] = [
     "SubagentStop",
     "PreCompact",
     "PostCompact",
+    "Interrupt",
+    "UserPromptExpansion",
+    "PreModelSwitch",
+    "PostModelSwitch",
+    "TaskCreated",
+    "TaskCompleted",
+    "InstructionsLoaded",
+    "ConfigChange",
+    "CwdChanged",
+    "FileChanged",
+    "Setup",
 ];
 
 /// The moments at which the answer of a model changes something. At any other it would only cost.
@@ -109,11 +122,11 @@ pub fn hooks(config: &Config, extensions: &Extensions, net: Net, with: &With<'_>
     let With { folder, bare, provider, own } = *with;
     let everything = environment();
     let mut env = without_keys(config, &everything);
-    env.retain(|(name, _)| !own.iter().any(|(known, _)| known == name));
+    env.retain(|(name, _)| value_of(own, name).is_none());
     env.extend_from_slice(own);
     let project = config.project().root.display().to_string();
     for name in ["CLAUDE_PROJECT_DIR", "BLINKCODE_PROJECT_DIR"] {
-        env.retain(|(known, _)| known != name);
+        env.retain(|(known, _)| !is_same_variable(known, name));
         env.push((name.into(), project.clone()));
     }
     let mut list = Vec::new();
@@ -138,13 +151,16 @@ pub fn hooks(config: &Config, extensions: &Extensions, net: Net, with: &With<'_>
             continue;
         }
         let mut own = Variables::new();
+        let named = |name: &str, folder: &Path| {
+            ["CLAUDE", "BLINKCODE"].map(|prefix| (format!("{prefix}_{name}"), folder.display().to_string()))
+        };
         if let Some((id, folder)) = &found.plugin {
-            own.push(("CLAUDE_PLUGIN_ROOT".into(), folder.display().to_string()));
-            let data = extensions.plugins().iter().find(|plugin| plugin.id == *id).map(|plugin| &plugin.data);
-            own.extend(data.map(|data| ("CLAUDE_PLUGIN_DATA".into(), data.display().to_string())));
+            own.extend(named("PLUGIN_ROOT", folder));
+            let plugin = extensions.plugins().iter().find(|plugin| plugin.id == *id);
+            own.extend(plugin.into_iter().flat_map(|plugin| named("PLUGIN_DATA", &plugin.data)));
         }
-        let places: Variables =
-            own.iter().cloned().chain([("CLAUDE_PROJECT_DIR".into(), project.clone())]).collect();
+        let mut places = own.clone();
+        places.extend(named("PROJECT_DIR", &config.project().root));
         let handler = found.handler();
         let action = match handler.kind {
             HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
@@ -159,8 +175,10 @@ pub fn hooks(config: &Config, extensions: &Extensions, net: Net, with: &With<'_>
         };
         match action {
             Ok(action) => {
-                let is_own = is_own(found.origin.level);
-                list.push(Hook { is_own, ..hook(found.event, found.matcher, handler, action, own) });
+                let level = found.origin.level;
+                let may_allow = level == Level::Company || !config.policy().company_rules_only();
+                let made = hook(found.event, found.matcher, handler, action, own);
+                list.push(Hook { is_own: is_own(level), may_allow, ..made });
             }
             Err(problem) => notes.add(format!("A hook for {} is left out: {problem}", found.event)),
         }
@@ -188,6 +206,7 @@ fn hook(
         status: from.status_message,
         env,
         is_own: false,
+        may_allow: false,
     }
 }
 
@@ -269,7 +288,7 @@ fn action(
         }
         HookKind::Http => {
             let url = from.url.clone().ok_or("it has no url.")?;
-            let named = |name: &String| environment.iter().find(|(known, _)| known == name).cloned();
+            let named = |name: &String| Some((name.clone(), value_of(environment, name)?.to_owned()));
             let allowed: Variables = from.allowed_env_vars.iter().filter_map(named).collect();
             let headers = from.headers.iter().map(|(name, value)| (name.clone(), fill_all(value, &allowed)));
             Ok(HookAction::Http { url, headers: headers.collect() })
@@ -301,20 +320,12 @@ fn judge_model(named: Option<&str>, small: Option<&str>) -> Option<String> {
 
 /// Puts values in for `$NAME` and `${NAME}`. Names that aren't there stay as they are written.
 fn fill(text: &str, values: &Variables) -> String {
-    replace(text, |name| values.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone()))
+    replace(text, |name| value_of(values, name).map(str::to_owned))
 }
 
 /// The same for headers: a name nobody allowed becomes nothing, so that it never leaves.
 fn fill_all(text: &str, values: &Variables) -> String {
-    replace(text, |name| {
-        Some(
-            values
-                .iter()
-                .find(|(known, _)| known == name)
-                .map(|(_, value)| value.clone())
-                .unwrap_or_default(),
-        )
-    })
+    replace(text, |name| Some(value_of(values, name).unwrap_or_default().to_owned()))
 }
 
 fn replace(text: &str, value: impl Fn(&str) -> Option<String>) -> String {
@@ -347,7 +358,7 @@ fn environment() -> Variables {
 
 /// Whether the person or the company wrote it. The agent can't have changed what it leads to
 /// without a question.
-fn is_own(level: Level) -> bool {
+pub fn is_own(level: Level) -> bool {
     matches!(level, Level::User | Level::Environment | Level::CommandLine | Level::Company)
 }
 
@@ -356,13 +367,12 @@ fn is_own(level: Level) -> bool {
 /// that, and no file of the project, trusted or not.
 pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
     let values = without_keys(config, &environment());
-    let value_of = |name: &str| values.iter().find(|(known, _)| known == name).map(|(_, value)| &**value);
     let mut all = CommandVariables::default();
     for (name, value) in &config.settings().env {
         // The project's may stand before the person's, which still counts outside the sandbox.
         let own = config.explain_at(&["env", name]).into_iter().find(|found| is_own(found.origin.level));
         if let Some(own) = own {
-            match filled(own.value.as_str().unwrap_or_default(), value_of) {
+            match filled(own.value.as_str().unwrap_or_default(), |name| value_of(&values, name)) {
                 Ok(value) => all.own.push((name.clone(), value)),
                 Err(missing) => {
                     notes.add(format!("env.{name} is left out, because {missing} isn't set."));
@@ -414,7 +424,21 @@ fn without_keys(config: &Config, environment: &Variables) -> Variables {
         }
     }
     keys.extend(config.settings().providers.values().filter_map(|own| own.api_key_env.as_deref()));
-    environment.iter().filter(|(name, _)| !keys.contains(&name.as_str())).cloned().collect()
+    without(&keys, environment)
+}
+
+fn without(keys: &[&str], environment: &Variables) -> Variables {
+    let is_key = |name: &str| keys.iter().any(|key| is_same_variable(key, name));
+    environment.iter().filter(|(name, _)| !is_key(name)).cloned().collect()
+}
+
+fn value_of<'a>(variables: &'a Variables, name: &str) -> Option<&'a str> {
+    variables.iter().find(|(known, _)| is_same_variable(known, name)).map(|(_, value)| &**value)
+}
+
+/// Windows takes `Path` and `PATH` for one variable, and gives its name as somebody once wrote it.
+fn is_same_variable(one: &str, other: &str) -> bool {
+    if cfg!(windows) { one.eq_ignore_ascii_case(other) } else { one == other }
 }
 
 /// The kinds of agents the model may start.
@@ -459,6 +483,7 @@ fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Resu
         model: wanted.model.clone(),
         facts: None,
         instructions: None,
+        own_addresses: false,
     })
 }
 
@@ -583,6 +608,19 @@ mod tests {
         ] {
             assert!(read(event, hook).is_err(), "{event}");
         }
+    }
+
+    /// A key is found under any spelling on Windows, so it has to be left out under any too. Elsewhere two
+    /// spellings are two variables.
+    #[test]
+    fn a_variable_is_the_same_as_the_system_sees_it() {
+        let environment = ["OPENAI_API_KEY", "OpenAI_Api_Key", "Path"];
+        let environment = environment.map(|name| (name.to_owned(), name.to_owned())).to_vec();
+        let left = without(&["OPENAI_API_KEY"], &environment);
+        let left: Vec<&str> = left.iter().map(|(name, _)| &**name).collect();
+        assert_eq!(left, if cfg!(windows) { &["Path"][..] } else { &["OpenAI_Api_Key", "Path"] });
+        assert_eq!(value_of(&environment, "PATH"), cfg!(windows).then_some("Path"));
+        assert_eq!(value_of(&environment, "Path"), Some("Path"));
     }
 
     /// CC-712

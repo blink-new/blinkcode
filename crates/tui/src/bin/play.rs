@@ -18,8 +18,8 @@ use std::{
 
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
-    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, Setup,
-    Theme, Trusted, end_by, picture, run, run_plain,
+    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, ServerOrder,
+    Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
@@ -39,8 +39,14 @@ struct Arguments {
     typed: String,
     /// What the project would run, from a file.
     held: Option<String>,
+    /// What `/diff` shows in a picture, from a file.
+    changes: Option<String>,
+    /// Servers for `/mcp`, from a file.
+    servers: Option<String>,
     /// Lines in words instead of a screen.
     plain: bool,
+    /// In the terminal's own scrollback.
+    inline: bool,
     /// The file of earlier prompts.
     history: Option<String>,
     /// Break on purpose at the first command: `drawing` or `other-thread`.
@@ -51,6 +57,9 @@ fn main() -> ExitCode {
     let result = arguments().and_then(|arguments| {
         let events = read_events(&arguments.session)?;
         let mut app = App::new(read_options(arguments.options.as_deref())?);
+        if let Some(path) = &arguments.servers {
+            app.set_servers(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
+        }
         if let Some(path) = &arguments.held {
             app.hold(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
         }
@@ -79,7 +88,10 @@ fn arguments() -> Result<Arguments, String> {
         agents: false,
         typed: String::new(),
         held: None,
+        changes: None,
+        servers: None,
         plain: false,
+        inline: false,
         history: None,
         panic: None,
     };
@@ -91,8 +103,11 @@ fn arguments() -> Result<Arguments, String> {
             "--svg" => out.svg = Some(value()?),
             "--text" => out.text = true,
             "--plain" => out.plain = true,
+            "--inline" => out.inline = true,
             "--agents" => out.agents = true,
+            "--servers" => out.servers = Some(value()?),
             "--held" => out.held = Some(value()?),
+            "--changes" => out.changes = Some(value()?),
             "--type" => out.typed = value()?,
             "--light" => out.ground = Ground::LIGHT,
             "--commands" => out.commands = Some(value()?),
@@ -139,7 +154,10 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     if arguments.agents {
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
-    app.set_models(ThisFolder.models());
+    ThisFolder.models(&mut |models, more_come| app.set_models(models, more_come));
+    if let Some(path) = &arguments.changes {
+        app.show_changes(&Since::Commit, Ok(read(path)?));
+    }
     for letter in arguments.typed.chars() {
         let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
         app.input(Input::Key(Key::new(code)));
@@ -178,6 +196,7 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
     let mut setup = Setup::from_environment();
     setup.history = arguments.history.as_deref().map(Into::into);
     setup.host = Arc::new(ThisFolder);
+    setup.inline = arguments.inline;
     let send = |command: Command| {
         match panic.as_deref() {
             Some("drawing") => panic!("broken on purpose, on the drawing thread"),
@@ -199,6 +218,7 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             let _ = writeln!(std::io::stdout(), "switched to {}", session.as_deref().unwrap_or("a new one"));
             Ok(ExitCode::SUCCESS)
         }
+        Ended::Elsewhere { .. } => Ok(ExitCode::SUCCESS),
         Ended::Signal(signal) => end_by(signal),
         Ended::Gone => Ok(ExitCode::from(1)),
     }
@@ -208,6 +228,10 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
 struct ThisFolder;
 
 impl Host for ThisFolder {
+    fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
+        Ok(format!("{name}: {order:?}"))
+    }
+
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Ok(())
     }
@@ -217,6 +241,7 @@ impl Host for ThisFolder {
             value: value.into(),
             label: Some(title.into()),
             detail: detail.into(),
+            is_blind: false,
         };
         let all = [
             session("0198f0a0", "Retry payments that time out", "2 hours ago   $0.41"),
@@ -230,14 +255,19 @@ impl Host for ThisFolder {
         Ok(Trusted { said: format!("{} trusted", which.len()), left: HeldBack::default() })
     }
 
-    fn models(&self) -> Vec<Choice> {
-        let model =
-            |value: &str, detail: &str| Choice { value: value.into(), label: None, detail: detail.into() };
-        vec![
+    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
+        let model = |value: &str, detail: &str| Choice {
+            value: value.into(),
+            label: None,
+            detail: detail.into(),
+            is_blind: false,
+        };
+        let known = vec![
             model("deepseek/deepseek-v4.1-flash", "1M context   $0.25 in, $1.00 out"),
             model("moonshotai/kimi-k3.2-flash", "1M context   $0.30 in, $1.20 out"),
             model("zai/glm-5.4", "1M context   $1.40 in, $4.40 out"),
-        ]
+        ];
+        show(known, false);
     }
 
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {

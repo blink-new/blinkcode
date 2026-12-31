@@ -28,7 +28,12 @@ pub enum ModelError {
     #[error("{message}")]
     ContextTooLong { message: String },
     #[error("{message}")]
-    Refused { message: String },
+    Refused {
+        message: String,
+        /// Something in the request is not wanted, so the same one is refused again and another
+        /// may not be. False when it is about who asks.
+        about_content: bool,
+    },
     #[error("{message}")]
     BadRequest { message: String },
     /// The provider is down or busy, or the network failed before or during the answer.
@@ -39,11 +44,14 @@ pub enum ModelError {
         /// The HTTP status, when there was an answer.
         status: Option<u16>,
     },
+    /// This computer has no network. Nothing is wrong with the request or the provider.
+    #[error("{message}")]
+    Offline { message: String },
 }
 
 impl ModelError {
     pub fn may_retry(&self) -> bool {
-        matches!(self, Self::RateLimited { .. } | Self::Unavailable { .. })
+        matches!(self, Self::RateLimited { .. } | Self::Unavailable { .. } | Self::Offline { .. })
     }
 
     pub fn status(&self) -> Option<u16> {

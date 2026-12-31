@@ -48,7 +48,7 @@ jobs:
           mac=true
           if [ -n "$NUMBER" ]; then
             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --jq '.[].filename')
-            grep -qE '^(\.github/|Cargo\.(toml|lock)$|crates/(sandbox|account|update|testkit)/|crates/mcp/src/tokens|crates/tui/src/terminal/|crates/store/src/changes/|crates/tools/src/shell/|.*(macos|unix|darwin))' <<< "$files" || mac=false
+            grep -qE '^(\.github/|Cargo\.(toml|lock)$|crates/(sandbox|account|update|testkit)/|crates/mcp/src/tokens|crates/tui/src/terminal/|crates/store/src/changes/|crates/tools/src/shell/|crates/permissions/(src/(paths|sums|deeds|folders)|tests/(caches|facts|rules|sums))\.rs|.*(macos|unix|darwin))' <<< "$files" || mac=false
           fi
           echo "mac=$mac" >> "$GITHUB_OUTPUT"
 
@@ -119,6 +119,8 @@ jobs:
       # The server that the tests of MCP start has to be built by its name then.
       - run: cargo build --locked --profile limits -p blinkcode-mcp --examples
       - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only --test load --no-capture
+      # Sessions that fill windows from 8,000 to 1,000,000 tokens, in every way we know.
+      - run: cargo nextest run -p blinkcode --locked --cargo-profile limits --test window
 
   # Undo once more on a disk that can share space between files, as on many Linux machines.
   undo-on-clones:

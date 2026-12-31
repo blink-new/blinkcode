@@ -1,5 +1,4 @@
 //! Agents the program itself starts, in place of a model: it gives an order and gets data back.
-#![cfg_attr(not(test), expect(dead_code, reason = "the swarm is its first user"))]
 
 use std::{path::Path, pin::Pin, sync::Arc};
 
@@ -89,7 +88,7 @@ impl AgentHost {
                 Some(error) => error.chars().take(super::SUMMARY).collect(),
                 None => report.words.chars().take(super::SUMMARY).collect(),
             };
-            host.emit(EventBody::AgentFinished { id: id.clone(), ok: report.ok(), summary });
+            host.emit(EventBody::AgentFinished { id: id.clone(), ok: report.ok(), summary, cut_off: false });
             let cost_usd =
                 lock(&host.shared.crew.members).get(id).map_or(0.0, |member| member.host.purses.spent().usd);
             Done {

@@ -9,7 +9,7 @@ use std::{
 
 use blinkcode_api::{ToolContext, ToolError};
 
-use crate::tool::Shared;
+use crate::{place::Place, tool::Shared};
 
 /// Files in `/proc` say they are empty and are not.
 const SIZE_UNKNOWN: u64 = 1024 * 1024;
@@ -38,20 +38,22 @@ pub enum Encoding {
     Utf16Be,
 }
 
-pub fn failed(shared: &Shared, path: &Path, context: &ToolContext, error: &std::io::Error) -> ToolError {
+pub fn failed(shared: &Shared, path: &Place, context: &ToolContext, error: &std::io::Error) -> ToolError {
     if error.kind() == std::io::ErrorKind::NotFound {
         return crate::paths::missing(path, &shared.folder(context), context);
     }
     ToolError::Failed(format!("{}: {error}", shared.shown(path, context)))
 }
 
-pub fn open(path: &Path) -> std::io::Result<Opened> {
-    // Looked at before opening: opening a pipe would wait for a writer.
-    let about = std::fs::metadata(path)?;
-    if !about.is_file() {
-        return Err(std::io::Error::other("this is a device, a pipe or a socket, not a file"));
-    }
-    let mut file = File::open(path)?;
+pub fn open(path: &Place) -> std::io::Result<Opened> {
+    let is_file = |about: std::fs::Metadata| {
+        let no_file = || std::io::Error::other("this is a device, a pipe or a socket, not a file");
+        about.is_file().then_some(about).ok_or_else(no_file)
+    };
+    // Looked at before opening too: opening a device can do something.
+    is_file(std::fs::symlink_metadata(path.real())?)?;
+    let mut file = path.open()?;
+    let about = is_file(file.metadata()?)?;
     let mut start = Vec::with_capacity(8192);
     (&mut file).take(8192).read_to_end(&mut start)?;
     file.seek(SeekFrom::Start(0))?;

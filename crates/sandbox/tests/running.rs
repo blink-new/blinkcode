@@ -129,6 +129,58 @@ async fn stopping_ends_all_of_it_also_what_refuses_and_when_nobody_reads() {
     }
 }
 
+/// In many containers nobody takes note of the end of an orphan, so it stays in the list of the
+/// system for ever. It has ended all the same.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_dead_orphan_is_dead_also_when_nobody_clears_it_away() {
+    // SAFETY: orphans come to this process from now on, and it never asks for them.
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }, 0);
+    let ground = Ground::new();
+    let is_kept = |name: &str| {
+        let id = std::fs::read_to_string(ground.project.join(name)).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", id.trim())).unwrap_or_default();
+        stat.contains(") Z ")
+    };
+    // One that is stopped with its shell. A shell that waits could still take note of its end, and it
+    // would be gone. A program in its place never does.
+    let job = "sleep 601 & echo $! > stopped; echo ready; exec sleep 602";
+    let mut command = ground.start(job, Confinement::None).await;
+    until(&mut command, "ready").await;
+    command.stop(LONG).await.expect("it is over");
+    assert!(!command.is_alive() && is_kept("stopped"));
+
+    // One that ends by itself, after its shell. It is no server that goes on.
+    let job = "(until [ -e go ]; do sleep 0.01; done) >/dev/null 2>&1 & echo $! > left; exit 0";
+    let mut command = ground.start(job, Confinement::None).await;
+    assert_eq!(command.wait().await, Ok(0));
+    assert!(command.is_alive());
+    std::fs::write(ground.project.join("go"), "").unwrap();
+    eventually_gone(&mut command).await;
+    assert!(is_kept("left"));
+}
+
+/// To the system it looks like one that has ended, and it still runs.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_program_whose_first_thread_has_ended_is_alive() {
+    let ground = Ground::new();
+    let program = "import ctypes, os, threading, time\n\
+                   threading.Thread(target=time.sleep, args=(601,)).start()\n\
+                   open('id', 'w').write(str(os.getpid()))\n\
+                   ctypes.CDLL(None).pthread_exit(None)\n";
+    std::fs::write(ground.project.join("program.py"), program).unwrap();
+    let start = "python3 program.py >/dev/null 2>&1 & until [ -s id ]; do sleep 0.01; done";
+    let mut command = ground.start(start, Confinement::None).await;
+    assert_eq!(command.wait().await, Ok(0));
+    let id = std::fs::read_to_string(ground.project.join("id")).unwrap();
+    let stat = || std::fs::read_to_string(format!("/proc/{id}/stat")).unwrap_or_default();
+    eventually("its first thread ends", || stat().contains(") Z ")).await;
+    assert!(command.is_alive());
+    command.stop(LONG).await.unwrap();
+    assert!(!command.is_alive());
+}
+
 /// SAFE-007: on Linux nothing gets out of the namespace, not even a daemon in its own session.
 #[cfg(target_os = "linux")]
 #[tokio::test]
@@ -164,6 +216,144 @@ async fn detached_means_it_goes_on() {
             std::fs::remove_file(ground.project.join(file)).unwrap();
         }
     }
+}
+
+/// However we end, nothing goes on for nobody. Only what was let go on purpose does.
+#[tokio::test]
+async fn a_killed_program_leaves_nothing_running() {
+    if let Ok(step) = std::env::var("BLINKCODE_TEST_STEP") {
+        return be_killed(&step).await;
+    }
+    for step in ["alone", "after its guard", "with its guard"] {
+        let ground = Ground::new();
+        let run = |step: &str| {
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", "a_killed_program_leaves_nothing_running"]);
+            again.current_dir(&ground.project).env("BLINKCODE_TEST_STEP", step).output().unwrap()
+        };
+        let killed = run(step);
+        let signal = std::os::unix::process::ExitStatusExt::signal(&killed.status);
+        assert_eq!(signal, Some(libc::SIGKILL), "it never got so far: {killed:?}");
+        if step == "with its guard" {
+            assert!(run("next").status.success());
+        }
+        let beats = || std::fs::read_dir(&ground.project).unwrap().map(|file| file.unwrap());
+        // Those that write their file anew within half a second.
+        let who_beats = async || {
+            beats().for_each(|file| drop(std::fs::remove_file(file.path())));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let files = beats().filter(|file| file.metadata().is_ok_and(|about| about.is_file()));
+            let mut names: Vec<_> = files.map(|file| file.file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        // What doesn't listen gets a second before it is killed, and on a busy computer that is a long one.
+        // So the state counts and not the time, twice in a row, because one beat can be late too.
+        let (mut names, mut twice, start) = (Vec::new(), false, std::time::Instant::now());
+        while !twice && start.elapsed() < LONG {
+            let before = std::mem::replace(&mut names, who_beats().await);
+            twice = names == ["free-held", "free-plain"] && before == names;
+        }
+        println!("{step}: it took {:?}", start.elapsed());
+        ground.write("stop", "");
+        assert!(twice, "{step}: only what was let go may go on, and all of it: {names:?}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// The sandbox is built in a few milliseconds. Whether somebody gives up in one of them or we are killed,
+/// nothing half-built may stay. It would wait for ever.
+#[tokio::test]
+async fn a_start_that_is_not_finished_leaves_nothing() {
+    let step = std::env::var("BLINKCODE_TEST_STEP").ok();
+    let start = async |ground: &Ground, name: &str| {
+        let runner = blinkcode_sandbox::SandboxRunner::new();
+        drop(runner.start(ground.request(&format!(": {name}"), ground.sandbox())).await);
+    };
+    if let Some((name, after)) = step.as_deref().and_then(|step| step.split_once(' ')) {
+        let ground = Ground::new();
+        let after = Duration::from_micros(after.parse().unwrap());
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            // SAFETY: ends this process at once.
+            unsafe { libc::raise(libc::SIGKILL) };
+        });
+        return start(&ground, name).await;
+    }
+    let ground = Ground::new();
+    // Nobody else has this in its arguments.
+    let name = |way: &str| format!("half-built-{way}-{}", std::process::id());
+    let is_gone = |way: &str| {
+        let found = std::process::Command::new("pgrep").args(["-f", &name(way)]).output().unwrap();
+        found.status.code() == Some(1)
+    };
+    for step in 0..60 {
+        let _ =
+            tokio::time::timeout(Duration::from_micros(250 * step), start(&ground, &name("dropped"))).await;
+    }
+    eventually("all that nobody waited for to end", || is_gone("dropped")).await;
+    for step in 0..60 {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_start_that_is_not_finished_leaves_nothing"])
+            .env("BLINKCODE_TEST_STEP", format!("{} {}", name("killed"), 400 * step))
+            .output()
+            .unwrap();
+    }
+    eventually("all of those that were killed to end", || is_gone("killed")).await;
+}
+
+/// Starts all kinds of commands, and ends without any clean-up.
+async fn be_killed(step: &str) {
+    let cwd = std::env::current_dir().unwrap();
+    let runner = blinkcode_sandbox::SandboxRunner::new();
+    let held = Confinement::Sandbox {
+        writable: vec![cwd.clone()],
+        unreadable: vec![],
+        read_only: vec![],
+        readable: vec![],
+        unix_sockets: vec![],
+        network: false,
+        only_hosts: None,
+    };
+    let start = async |command: String, confinement: &Confinement| {
+        let (cwd, confinement) = (cwd.clone(), confinement.clone());
+        runner.start(CommandRequest { command, cwd, env: vec![], confinement, terminal: None }).await.unwrap()
+    };
+    if step == "next" {
+        assert_eq!(start("true".into(), &Confinement::None).await.wait().await, Ok(0));
+        // What it ends gets a second to do that itself.
+        return tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    let mut running = Vec::new();
+    let mut names = Vec::new();
+    for (kind, confinement) in [("plain", Confinement::None), ("held", held)] {
+        let mut beat = |name: &str| {
+            names.push(format!("{name}-{kind}"));
+            format!("while [ ! -e stop ]; do date > {name}-{kind}; sleep 0.05; done")
+        };
+        let (behind, front) = (beat("behind"), beat("front"));
+        running.push(start(format!("({behind}) & {front}"), &confinement).await);
+        running.push(start(format!("({}) & true", beat("left")), &confinement).await);
+        running.push(start(format!("trap '' TERM; {}", beat("deaf")), &confinement).await);
+        // Out of the group, but not out of the sandbox of Linux.
+        if cfg!(target_os = "linux") && kind == "held" {
+            running.push(start(format!("setsid sh -c '{}' & true", beat("away")), &confinement).await);
+        }
+        start(beat("free"), &confinement).await.detach();
+    }
+    eventually("all to run", || names.iter().all(|name| cwd.join(name).exists())).await;
+    if step.contains("guard") {
+        // Nobody else has this in its arguments.
+        let guard = format!("running/in[0-9]*-{}-", std::process::id());
+        let ended = std::process::Command::new("pkill").args(["-KILL", "-f", &guard]).status().unwrap();
+        assert!(ended.success());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if step == "after its guard" {
+        running.push(start("true".into(), &Confinement::None).await);
+    }
+    // SAFETY: ends this process at once.
+    unsafe { libc::raise(libc::SIGKILL) };
 }
 
 /// CX-124, SAFE-001, SAFE-069: a terminal of its own, which Ctrl-C reaches the program through.

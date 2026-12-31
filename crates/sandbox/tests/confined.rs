@@ -141,8 +141,9 @@ async fn the_shared_temporary_folder_is_open_but_not_what_is_private_in_it() {
     // only the other one is tried, since the tests that run now are using ours.
     let own = ground.inside("dirname $(cd $TMPDIR && pwd -P)").await.ok();
     let shared = std::path::PathBuf::from(own.trim());
-    let other = shared.with_extension(format!("other-{}", std::process::id()));
-    let moved = other.with_extension("moved");
+    // Names of this process alone: `mv` puts it into a folder that is there already.
+    let [other, moved] =
+        ["other", "moved"].map(|what| shared.with_extension(format!("{what}-{}", std::process::id())));
     let away = |from: &Path| format!("mv {} {}", from.display(), moved.display());
     std::fs::create_dir(&other).unwrap();
     ground.inside(&away(&other)).await.ok();
@@ -348,7 +349,8 @@ async fn an_open_place_that_nobody_used_is_not_made() {
     ground.writable.push(ground.project.join(".vscode/tasks.json"));
     ground.writable.push(ground.project.join(".mcp.json"));
     ground.inside("true").await.ok();
-    assert_eq!(std::fs::read_dir(&ground.project).unwrap().count(), 0);
+    let left: Vec<_> = std::fs::read_dir(&ground.project).unwrap().map(|file| file.unwrap().path()).collect();
+    assert_eq!(left, [] as [std::path::PathBuf; 0]);
     ground.inside("mkdir -p .vscode && touch .vscode/tasks.json").await.ok();
     assert!(ground.project.join(".vscode/tasks.json").exists(), "an empty file can be what was wanted");
 }
@@ -1060,6 +1062,7 @@ async fn where_nothing_can_be_confined_nothing_runs() {
             readable: vec![],
             unix_sockets: vec![],
             network: false,
+            only_hosts: None,
         };
         let folder = std::path::PathBuf::from(std::env::var_os("TMPDIR").unwrap());
         let request = blinkcode_api::CommandRequest {

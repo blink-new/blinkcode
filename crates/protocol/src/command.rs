@@ -87,6 +87,14 @@ pub enum Command {
     TakeOver {
         id: String,
     },
+    /// Show what `TakeOver` would send. `TakeoverShown` answers; nothing leaves this machine.
+    ShowTakeover {
+        id: String,
+    },
+    /// Start fresh, and don't offer this session again.
+    DeclineTakeover {
+        id: String,
+    },
     /// Run what the person typed as their own terminal would: outside the sandbox and without a
     /// question. It shows as `EventBody::OwnStarted` and `OwnFinished`, and the next request has
     /// what it printed.
@@ -98,11 +106,18 @@ pub enum Command {
     /// runs, or an agent.
     Stop {
         id: String,
+        /// Whose call it is, as the events of the call say. Nobody is the main agent: many models
+        /// count these ids from the start in every conversation, so agents have the same ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
     },
     /// Let it go on without anybody waiting for it: a command of the person, a command or agent
     /// of a call, or an agent by its own id.
     ToBackground {
         id: String,
+        /// As in [`Command::Stop`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
     },
     /// Message, or stop, one agent of a swarm or a subagent.
     AgentMessage {

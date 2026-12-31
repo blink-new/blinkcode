@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use blinkcode_config::Paths;
-use blinkcode_protocol::{Event, EventBody, event::TurnOutcome};
+use blinkcode_protocol::{Event, EventBody, OwnEnd, event::TurnOutcome};
 use blinkcode_store::{Record, RecordBody, SessionId, Store};
 
 /// Read this many records at a time.
@@ -47,16 +47,19 @@ fn leave_open_requests_out(events: &mut Vec<Event>) {
     });
 }
 
-/// A program that is killed writes no end. Without one, its last turn and its agents would seem to
-/// work for ever.
+/// A program that is killed writes no end. Without one, its last turn, its agents and the person's
+/// own commands would seem to work for ever.
 fn end_what_was_cut_off(events: &mut Vec<Event>) {
     let Some((seq, at)) = events.last().map(|last| (last.seq, last.at)) else { return };
     let mut agents = Vec::new();
+    let mut own = Vec::new();
     let mut turn = None;
     for event in events.iter() {
         match &event.body {
             EventBody::AgentStarted { id, .. } => agents.push(id.clone()),
             EventBody::AgentFinished { id, .. } => agents.retain(|open| open != id),
+            EventBody::OwnStarted { id, .. } => own.push((id.clone(), event.at)),
+            EventBody::OwnFinished { id, .. } => own.retain(|(open, _)| open != id),
             EventBody::TurnStarted { turn: number } if event.agent_id.is_none() => {
                 turn = Some((*number, event.at));
             }
@@ -65,14 +68,22 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
         }
     }
     let summary = "The program ended before it was done.";
-    let ends =
-        agents.into_iter().map(|id| EventBody::AgentFinished { id, ok: false, summary: summary.into() });
+    let ended = |id| EventBody::AgentFinished { id, ok: false, summary: summary.into(), cut_off: false };
+    let ends = agents.into_iter().map(ended);
     let end = turn.map(|(turn, since)| EventBody::TurnFinished {
         turn,
         outcome: TurnOutcome::Interrupted,
         duration_ms: at.saturating_sub(since),
     });
-    let ends: Vec<_> = ends.chain(end).map(|body| Event { seq, at, agent_id: None, body }).collect();
+    let own = own.into_iter().map(|(id, since)| EventBody::OwnFinished {
+        id,
+        how: OwnEnd::Stopped,
+        exit_code: None,
+        output: String::new(),
+        duration_ms: at.saturating_sub(since),
+    });
+    let ends: Vec<_> =
+        ends.chain(own).chain(end).map(|body| Event { seq, at, agent_id: None, body }).collect();
     events.extend(ends);
 }
 

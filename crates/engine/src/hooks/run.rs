@@ -23,11 +23,16 @@ pub(super) struct Done {
     pub errors: String,
     /// It could not run, or took too long.
     pub trouble: Option<String>,
+    pub is_late: bool,
 }
 
 impl Done {
     pub fn failed(trouble: impl Into<String>) -> Self {
         Self { trouble: Some(trouble.into()), ..Self::default() }
+    }
+
+    fn late(trouble: String) -> Self {
+        Self { is_late: true, ..Self::failed(trouble) }
     }
 }
 
@@ -42,12 +47,13 @@ impl CommandLine {
             command.args(args);
             return command;
         }
-        let powershell = self.shell.as_deref().is_some_and(|shell| shell.eq_ignore_ascii_case("powershell"));
-        let (shell, options): (&str, &[&str]) = match self.shell.as_deref() {
-            _ if powershell => ("powershell", &["-NoProfile", "-NonInteractive", "-Command"]),
-            Some(shell) => (shell, &["-c"]),
-            None if cfg!(windows) => ("cmd", &["/C"]),
-            None => ("sh", &["-c"]),
+        let Some(shell) = self.shell.as_deref() else {
+            return Command::from(blinkcode_api::shell_line(&self.command));
+        };
+        let (shell, options): (&str, &[&str]) = if shell.eq_ignore_ascii_case("powershell") {
+            ("powershell", &["-NoProfile", "-NonInteractive", "-Command"])
+        } else {
+            (shell, &["-c"])
         };
         let mut command = Command::new(shell);
         command.args(options).arg(&self.command);
@@ -61,8 +67,11 @@ pub(super) async fn command(
     env: Vec<(String, String)>,
     input: &str,
     time: Duration,
+    folder: &Path,
 ) -> (Done, Vec<(String, String)>) {
-    let env_file = tempfile::NamedTempFile::new().ok();
+    // Not in the temporary folder: commands write there too, and what it says counts outside their sandbox.
+    let new = || std::fs::create_dir_all(folder).and_then(|()| tempfile::NamedTempFile::new_in(folder));
+    let env_file = new().ok();
     let env_path = env_file.as_ref().map(|file| file.path().to_owned());
     let start = move |line: CommandLine| {
         let mut command = line.command();
@@ -82,7 +91,7 @@ pub(super) async fn command(
     };
     let done = match tokio::time::timeout(time, talk(child, input)).await {
         Ok(done) => done,
-        Err(_) => Done::failed(too_slow(time)),
+        Err(_) => Done::late(too_slow(time)),
     };
     drop(group);
     let exports = env_file.and_then(|file| std::fs::read_to_string(file.path()).ok());
@@ -140,7 +149,7 @@ async fn talk(mut child: Child, input: &str) -> Done {
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
     match status {
         Ok(status) => {
-            Done { exit_code: status.code(), output: text(output), errors: text(errors), trouble: None }
+            Done { exit_code: status.code(), output: text(output), errors: text(errors), ..Done::default() }
         }
         Err(error) => Done::failed(error.to_string()),
     }
@@ -178,7 +187,7 @@ pub(super) async fn http(
     match tokio::time::timeout(time, ask).await {
         Ok(Ok(output)) => Done { exit_code: Some(0), output, ..Done::default() },
         Ok(Err(trouble)) => Done::failed(trouble),
-        Err(_) => Done::failed(format!("it did not answer within {} s", time.as_secs_f32())),
+        Err(_) => Done::late(format!("it did not answer within {} s", time.as_secs_f32())),
     }
 }
 
@@ -211,6 +220,7 @@ fn unquote(value: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may panic")]
 mod tests {
     use super::*;
 
@@ -221,5 +231,23 @@ mod tests {
             "export A=1\nB='two words'\n# note\nexport C=\"say \\\"hi\\\"\"\n1X=no\nexport PATH=/x:$PATH\n";
         let expected = [("A", "1"), ("B", "two words"), ("C", "say \"hi\""), ("PATH", "/x:$PATH")];
         assert_eq!(read_exports(text), expected.map(|(name, value)| (name.to_owned(), value.to_owned())));
+    }
+
+    /// The folder of a plugin can have a space in its path, on Windows too, where `cmd` reads quotes in
+    /// its own way.
+    #[tokio::test]
+    async fn quotes_in_a_line_arrive_as_they_are_written() {
+        let folder = tempfile::Builder::new().prefix("my hooks").tempdir().unwrap();
+        let (name, text, start) = if cfg!(windows) {
+            ("say it.cmd", "@echo [%~1]\r\n", "")
+        } else {
+            ("say it.sh", "echo \"[$1]\"\n", "sh ")
+        };
+        let script = folder.path().join(name);
+        std::fs::write(&script, text).unwrap();
+        let line = format!("{start}\"{}\" \"a b\"", script.display());
+        let done = CommandLine { command: line, ..CommandLine::default() }.command().output().await.unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert_eq!(said.trim(), "[a b]", "{}", String::from_utf8_lossy(&done.stderr));
     }
 }

@@ -1,9 +1,11 @@
 //! What a hook says: its exit code, its output, and the JSON in it.
 
+use std::path::PathBuf;
+
 use blinkcode_protocol::Masker;
 use serde_json::Value;
 
-use super::{Hook, HookAction, judge::Verdict, run::Done};
+use super::{Hook, HookAction, given::text_of_output, judge::Verdict, run::Done};
 
 /// What one hook, or all hooks of a moment together, said.
 #[derive(Debug, Default, PartialEq)]
@@ -18,9 +20,17 @@ pub(crate) struct Said {
     pub messages: Vec<String>,
     /// What a hook decided about a permission question.
     pub permission: Option<Permission>,
+    /// The hook that said yes.
+    pub allowed_by: Option<String>,
+    /// Why a hook wants the person to decide.
+    pub asks: Option<String>,
     pub updated_input: Option<Value>,
+    /// Its own yes doesn't count, and it changed the arguments. So nobody else's yes was for these.
+    pub voids_yes: bool,
     /// Put in place of what the tool gave.
     pub updated_output: Option<String>,
+    /// Files whose changes a hook wants to hear about from now on.
+    pub watch: Option<Vec<PathBuf>>,
     /// The hook itself did not work.
     pub trouble: Option<String>,
 }
@@ -34,7 +44,8 @@ pub(crate) enum Permission {
 impl Said {
     /// A hook can print anything, also a key of ours it found somewhere.
     pub fn mask(&mut self, masker: &Masker) {
-        let all = [&mut self.block, &mut self.stop, &mut self.updated_output, &mut self.trouble];
+        let all =
+            [&mut self.block, &mut self.stop, &mut self.asks, &mut self.updated_output, &mut self.trouble];
         let one = all.into_iter().filter_map(Option::as_mut);
         for text in one.chain(&mut self.context).chain(&mut self.messages) {
             *text = masker.mask(text).into_owned();
@@ -48,8 +59,15 @@ impl Said {
         self.context.extend(other.context);
         self.messages.extend(other.messages);
         self.permission = self.permission.max(other.permission);
+        self.allowed_by = other.allowed_by.or(self.allowed_by.take());
+        join(&mut self.asks, other.asks);
         self.updated_input = other.updated_input.or(self.updated_input.take());
+        self.voids_yes |= other.voids_yes;
+        if self.voids_yes && self.permission == Some(Permission::Allow) {
+            self.permission = None;
+        }
         self.updated_output = other.updated_output.or(self.updated_output.take());
+        self.watch = other.watch.or(self.watch.take());
         join(&mut self.trouble, other.trouble);
     }
 }
@@ -66,7 +84,8 @@ fn join(all: &mut Option<String>, more: Option<String>) {
 }
 
 /// Moments at which plain output, without JSON, is meant for the model.
-const PLAIN_OUTPUT_IS_CONTEXT: [&str; 3] = ["UserPromptSubmit", "UserPromptExpansion", "SessionStart"];
+const PLAIN_OUTPUT_IS_CONTEXT: [&str; 4] =
+    ["UserPromptSubmit", "UserPromptExpansion", "SessionStart", "PostModelSwitch"];
 
 /// Moments at which a no sends the agent back to work. It can't mend a hook, so one that doesn't
 /// work never holds it there.
@@ -126,8 +145,22 @@ pub(super) fn read(done: Done, hook: &Hook) -> Said {
             said.trouble.take()
         }
         (None, Some(2)) => {
-            let reason = done.errors.trim();
-            said.block = Some(if reason.is_empty() { "a hook said no".into() } else { reason.to_owned() });
+            // What it prints can add words and reasons. A yes in there is none.
+            if let Ok(answer @ Value::Object(_)) = serde_json::from_str::<Value>(done.output.trim()) {
+                understand(&answer, hook, &mut said);
+                (said.permission, said.updated_input) = (None, None);
+            }
+            let reason = [done.errors.as_str(), if hook.wakes { &done.output } else { "" }];
+            let reason = reason.into_iter().map(str::trim).find(|text| !text.is_empty());
+            said.block.get_or_insert_with(|| reason.unwrap_or("a hook said no").to_owned());
+            None
+        }
+        // A script that ends with another code and prints an answer has answered, unless the
+        // person wants to rely on it.
+        (None, Some(_)) if !hook.must_work && is_answer(&done.output) => {
+            if let Ok(answer) = serde_json::from_str(done.output.trim()) {
+                understand(&answer, hook, &mut said);
+            }
             None
         }
         (None, Some(code)) => Some(format!("it ended with exit code {code}. {}", first_line(&done.errors))),
@@ -135,7 +168,9 @@ pub(super) fn read(done: Done, hook: &Hook) -> Said {
     };
     if let Some(trouble) = trouble {
         let name = hook.action.name();
-        if hook.must_work && !NO_IS_MORE_WORK.contains(&hook.event.as_str()) {
+        // Nobody waits longer for a word about another model, and without it the old one stays.
+        let must_answer = done.is_late && hook.event == "PreModelSwitch";
+        if must_answer || hook.must_work && !NO_IS_MORE_WORK.contains(&hook.event.as_str()) {
             said.block = Some(format!("The hook `{name}` must work for this, and it failed: {trouble}"));
         } else {
             said.messages.push(format!("The hook `{name}` for {} did not work: {trouble}", hook.event));
@@ -143,6 +178,20 @@ pub(super) fn read(done: Done, hook: &Hook) -> Said {
         said.trouble = Some(trouble);
     }
     said
+}
+
+/// Whether this is a JSON object with a field that means something.
+fn is_answer(output: &str) -> bool {
+    const FIELDS: [&str; 6] = [
+        "continue",
+        "decision",
+        "hookSpecificOutput",
+        "systemMessage",
+        "permissionDecision",
+        "additionalContext",
+    ];
+    let Ok(Value::Object(answer)) = serde_json::from_str(output.trim()) else { return false };
+    FIELDS.iter().any(|field| answer.contains_key(*field))
 }
 
 /// Whether words that are no JSON are no answer. What a tool says to a model may be anything, so
@@ -163,8 +212,11 @@ fn understand(answer: &Value, hook: &Hook, said: &mut Said) {
         said.stop = Some(text(&answer["stopReason"]).unwrap_or_else(|| "A hook ended the turn.".into()));
     }
     said.messages.extend(text(&answer["systemMessage"]));
-    if answer["decision"] == "block" {
-        said.block = Some(reason.clone().unwrap_or_else(|| "a hook said no".into()));
+    match answer["decision"].as_str() {
+        Some("block") => said.block = Some(reason.clone().unwrap_or_else(|| "a hook said no".into())),
+        // The older word, which many scripts still use before a tool.
+        Some("approve") if hook.event == "PreToolUse" => said.permission = Some(Permission::Allow),
+        _ => {}
     }
     let own = &answer["hookSpecificOutput"];
     said.context.extend(text(&own["additionalContext"]).or_else(|| text(&answer["additionalContext"])));
@@ -173,25 +225,32 @@ fn understand(answer: &Value, hook: &Hook, said: &mut Said) {
         Some("deny") => said.block = Some(why.unwrap_or_else(|| "a hook said no".into())),
         Some("allow") => said.permission = Some(Permission::Allow),
         // Nobody can answer later in the same run, so `defer` asks now.
-        Some("ask" | "defer") => said.permission = Some(Permission::Ask),
+        Some("ask" | "defer") => (said.permission, said.asks) = (Some(Permission::Ask), why),
         _ => {}
     }
     let decision = &own["decision"];
     match decision["behavior"].as_str() {
         Some("deny") => {
-            said.block = Some(text(&decision["message"]).unwrap_or_else(|| "a hook said no".into()))
+            let why = text(&decision["message"]).unwrap_or_else(|| "a hook said no".into());
+            if decision["interrupt"] == true {
+                said.stop = Some(format!("A hook ended the turn: {why}"));
+            }
+            said.block = Some(why);
         }
         Some("allow") => said.permission = Some(Permission::Allow),
         _ => {}
     }
     said.updated_input =
         [&own["updatedInput"], &decision["updatedInput"]].into_iter().find(|v| v.is_object()).cloned();
-    said.updated_output = match (&own["updatedToolOutput"], hook.event.as_str()) {
-        (Value::Null, _) => None,
-        (Value::String(output), "PostToolUse") => Some(output.clone()),
-        (output, "PostToolUse") => Some(output.to_string()),
-        _ => None,
-    };
+    if let ("SessionStart" | "CwdChanged" | "FileChanged", Some(paths)) =
+        (hook.event.as_str(), own["watchPaths"].as_array())
+    {
+        said.watch = Some(paths.iter().filter_map(|path| path.as_str().map(PathBuf::from)).collect());
+    }
+    if hook.event == "PostToolUse" {
+        let outputs = ["updatedToolOutput", "updatedMCPToolOutput"];
+        said.updated_output = outputs.iter().find_map(|name| text_of_output(&own[*name]));
+    }
 }
 
 #[cfg(test)]
@@ -228,11 +287,12 @@ mod tests {
             status: None,
             env: Vec::new(),
             is_own: true,
+            may_allow: true,
         }
     }
 
     fn ended(code: i32, output: &str, errors: &str) -> Done {
-        Done { exit_code: Some(code), output: output.into(), errors: errors.into(), trouble: None }
+        Done { exit_code: Some(code), output: output.into(), errors: errors.into(), ..Done::default() }
     }
 
     /// CC-618
@@ -329,6 +389,36 @@ mod tests {
         assert_eq!(block.block.as_deref(), Some("run the tests"));
         let asked = json!({"hookSpecificOutput": {"decision": {"behavior": "deny", "message": "not today"}}});
         assert_eq!(said("PermissionRequest", asked).block.as_deref(), Some("not today"));
+    }
+
+    /// CC-618, CC-629: the words of a script count beside its exit code, and never as a yes when it
+    /// says no.
+    #[test]
+    fn an_answer_counts_beside_the_exit_code() {
+        let yes = json!({"hookSpecificOutput": {"permissionDecision": "allow", "additionalContext": "note",
+            "updatedInput": {"command": "ls"}}})
+        .to_string();
+        let no = read(ended(2, &yes, "use make"), &hook("PreToolUse"));
+        assert_eq!((no.block.as_deref(), no.permission, no.updated_input), (Some("use make"), None, None));
+        assert_eq!(no.context, ["note"]);
+        let deny = json!({"decision": "block", "reason": "not on main"}).to_string();
+        assert_eq!(read(ended(2, &deny, "noise"), &hook("PreToolUse")).block.as_deref(), Some("not on main"));
+
+        let odd = read(ended(1, &deny, "noise"), &hook("PreToolUse"));
+        assert_eq!((odd.block.as_deref(), odd.trouble), (Some("not on main"), None));
+        let strict = Hook { must_work: true, ..hook("PreToolUse") };
+        assert!(read(ended(1, &yes, ""), &strict).block.unwrap().contains("must work"));
+        assert!(read(ended(1, "{}", ""), &hook("PreToolUse")).trouble.is_some());
+
+        let old = json!({"decision": "approve"}).to_string();
+        assert_eq!(read(ended(0, &old, ""), &hook("PreToolUse")).permission, Some(Permission::Allow));
+        assert_eq!(read(ended(0, &old, ""), &hook("Stop")), Said::default());
+        let wakes = Hook { wakes: true, ..hook("PostToolUse") };
+        assert_eq!(read(ended(2, "2 tests fail", ""), &wakes).block.as_deref(), Some("2 tests fail"));
+        assert_eq!(
+            read(ended(2, "2 tests fail", ""), &hook("Stop")).block.as_deref(),
+            Some("a hook said no")
+        );
     }
 
     /// CC-621, CC-635, CC-638

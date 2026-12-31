@@ -17,16 +17,32 @@ pub(crate) const REVIEW: &str = "review";
 /// The words the last line of a review ends with.
 const GOOD: &str = "VERDICT: ok";
 const BAD: &str = "VERDICT: problems";
-/// More steps than this is work of its own.
-const STEPS: u32 = 25;
+/// After a turn. A review that finds something finds it by then; those that go on longer looked at
+/// right work.
+const STEPS: u32 = 10;
+/// For somebody who asked for a review, which can be of a whole branch.
+pub(crate) const STEPS_ON_REQUEST: u32 = 25;
 /// What a receipt has room for.
 const LONGEST_SUMMARY: usize = 300;
+
+/// Which changes are reviewed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReviewWhen {
+    /// Small ones too: a mistake in three lines passes the tests as well as one in three hundred.
+    #[default]
+    Always,
+    /// Not a small one whose tests or build passed after the last edit.
+    Large,
+}
 
 /// Whether and how changes are reviewed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReviewOptions {
+    pub when: ReviewWhen,
     /// The model that reviews. Absent, it is the one that did the work.
     pub model: Option<String>,
+    /// No fresh agent: the one that did the work looks at it once more. For measuring.
+    pub by_itself: bool,
 }
 
 /// What came of a review.
@@ -36,21 +52,28 @@ pub(crate) struct Reviewed {
     pub note: Option<String>,
 }
 
+/// Why there is no review.
+pub(crate) enum NoReview {
+    /// It took all its steps and said nothing.
+    OutOfSteps,
+    Failed(String),
+}
+
 impl AgentHost {
-    /// Lets a fresh agent compare a change with the task. `Err` says why there is no review.
+    /// Lets a fresh agent compare a change with the task.
     pub async fn review(
         self: &Arc<Self>,
         task: &str,
         change: &str,
         options: &ReviewOptions,
-    ) -> Result<Reviewed, String> {
-        let kind = kind(options.model.clone());
+    ) -> Result<Reviewed, NoReview> {
+        let kind = kind(options.model.clone(), STEPS);
         let prompt = format!(
             "<task>\n{}\n</task>\n\n<change>\n{}\n</change>\n\nCheck the change against the task.",
             defang(task),
             defang(change)
         );
-        let (_, work) = self.start_order(Order {
+        let started = self.start_order(Order {
             kind,
             prompt,
             title: REVIEW.into(),
@@ -60,11 +83,18 @@ impl AgentHost {
             tools: Vec::new(),
             heard: None,
             counted: true,
+            never_asks: false,
             stop: lock(&self.turn).clone(),
-        })?;
+        });
+        let (_, work) = started.map_err(NoReview::Failed)?;
         let done = work.await;
-        if done.outcome != TurnOutcome::Done {
-            return Err(done.error.unwrap_or_else(|| "it was stopped before it was done".into()));
+        match done.outcome {
+            TurnOutcome::Done => {}
+            TurnOutcome::TurnLimit => return Err(NoReview::OutOfSteps),
+            _ => {
+                let why = done.error.unwrap_or_else(|| "it was stopped before it was done".into());
+                return Err(NoReview::Failed(why));
+            }
         }
         let (review, is_good) = read(&done.words);
         let note = (!is_good).then(|| {
@@ -80,15 +110,36 @@ impl AgentHost {
     }
 }
 
+/// What a receipt says when a reviewer came to no end.
+pub(crate) fn nothing_found() -> String {
+    format!("Nothing found in {STEPS} steps")
+}
+
+/// For the one who did the work, in place of a reviewer: all of the change at once, and what the
+/// checks said.
+pub(crate) fn look_again(change: &str, checks: &str) -> String {
+    let checks = if checks.is_empty() { "Nothing was run after the last change." } else { checks };
+    format!(
+        "Before your work counts, look at it once more, like somebody who hasn't seen how you worked. This is all \
+         that you changed, and what the checks said after it:\n<change>\n{}\n</change>\n<checks>\n{}\n</checks>\n\
+         Compare it with the task. Find what is really wrong: a part of the task that isn't done, an input or a state \
+         with which it fails, something that worked before and doesn't now. The checks passed without such a case, so \
+         they don't show it. Look at the code around it and try the cases you doubt. Repair what is wrong and check \
+         again. Then give your whole final answer again; when nothing was wrong, the same as before.",
+        defang(change),
+        defang(checks)
+    )
+}
+
 /// The agent that reviews: it reads and checks, and changes nothing.
-pub(crate) fn kind(model: Option<String>) -> AgentDefinition {
+pub(crate) fn kind(model: Option<String>, steps: u32) -> AgentDefinition {
     AgentDefinition {
         name: REVIEW.into(),
         prompt: PROMPT.into(),
         tools: Some(["Read", "Glob", "Grep", "Bash"].map(str::to_owned).to_vec()),
         model,
         permission_mode: Some(PermissionMode::Plan),
-        max_turns: Some(STEPS),
+        max_turns: Some(steps),
         ..AgentDefinition::default()
     }
 }

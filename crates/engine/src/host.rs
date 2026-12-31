@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -13,7 +13,7 @@ use std::{
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, ModelRequest, Part, PermissionMode, PlanAnswer, Question,
-    RuleScope, Todo, ToolCall, ToolSpec,
+    RuleScope, Schedule, Todo, ToolCall, ToolSpec,
     report::{ContextKind, UsageReport},
 };
 use serde_json::Value;
@@ -25,7 +25,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
-    crew::{Crew, held_to},
+    asides::RunLimits,
+    crew::{Crew, Touched, held_to},
     hooks::HookSet,
     lock,
     meter::{Meter, Purses},
@@ -41,6 +42,7 @@ pub(crate) struct Shared {
     pub parts: Parts,
     pub outbox: Outbox,
     pub meter: Arc<Meter>,
+    pub limits: RunLimits,
     /// Who used what, for the person who asks.
     pub usage: Mutex<UsageReport>,
     pub masker: Masker,
@@ -57,16 +59,16 @@ pub(crate) struct Shared {
     pub crew: Crew,
     /// What runs now and can be stopped alone.
     pub switches: Arc<Switches>,
-    /// What every new conversation begins with, and the same without instruction files.
+    /// What the conversation of an agent begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
     /// What we add to every beginning: kinds of agents, and tools that are only named.
     pub lists: Vec<String>,
     /// The instruction files alone.
-    #[expect(dead_code, reason = "the swarm is its first user")]
     pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
+    pub own_addresses: bool,
     /// The model for agents, when the person set one.
     pub agent_model: Option<String>,
     /// Calls the person said no to. An agent isn't asked about the same one again.
@@ -78,10 +80,19 @@ pub(crate) struct Shared {
     pub attended: bool,
     /// A prompt runs that came by itself, so nobody may be looking.
     pub is_alone: AtomicBool,
+    /// Changed only by [`set_mode`](Self::set_mode).
     pub mode: Mutex<PermissionMode>,
+    /// The session was started without limits. Only then can it go back to that.
+    pub may_bypass: bool,
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,
     pub last_request: AtomicU64,
+    /// Which prompt of the person is worked on, for hooks. Absent before the first one.
+    pub prompt_id: Mutex<Option<String>>,
+    /// Where the last command of the main conversation left off.
+    pub folder: Mutex<PathBuf>,
+    /// What will come by itself, as it stands now.
+    pub schedules: Mutex<Vec<Schedule>>,
 }
 
 /// A question on the screen that nobody has answered yet.
@@ -92,6 +103,7 @@ pub(crate) enum OpenRequest {
         access: Access,
         /// Whose call it is: its mode can be stricter than the session's.
         host: Arc<AgentHost>,
+        of_hook: bool,
         answer: oneshot::Sender<Answered>,
     },
     Question {
@@ -102,10 +114,17 @@ pub(crate) enum OpenRequest {
     },
 }
 
-/// The answer to a permission question and who gave it.
-pub(crate) struct Answered {
-    pub decision: Decision,
-    pub by: String,
+/// How a permission question ended.
+pub(crate) enum Answered {
+    Person {
+        decision: Decision,
+        by: String,
+    },
+    /// A new rule or mode has something to say about the call. It is no yes: the call is checked anew.
+    Settled {
+        allowed: bool,
+        by: String,
+    },
 }
 
 impl Shared {
@@ -151,6 +170,7 @@ impl Shared {
             input: question.input.clone(),
             access: question.access.clone(),
             host: Arc::clone(host),
+            of_hook: question.of_hook,
             answer,
         });
         let agent_id = host.id.as_deref();
@@ -172,7 +192,10 @@ impl Shared {
         };
         lock(&self.open).remove(&id);
         let (allowed, by) = match &answered {
-            Some(Answered { decision, by }) => (!matches!(decision, Decision::Deny { .. }), by.clone()),
+            Some(Answered::Person { decision, by }) => {
+                (!matches!(decision, Decision::Deny { .. }), by.clone())
+            }
+            Some(Answered::Settled { allowed, by }) => (*allowed, by.clone()),
             None => (false, "interrupt".into()),
         };
         self.outbox.emit(agent_id, EventBody::PermissionResolved { request_id: id.to_string(), allowed, by });
@@ -191,7 +214,7 @@ impl Shared {
             Decision::AllowAlways { rule, scope } => Some((rule.clone(), *scope)),
             _ => None,
         };
-        answer.send(Answered { decision, by: "person".into() }).ok();
+        answer.send(Answered::Person { decision, by: "person".into() }).ok();
         if let Some((rule, scope)) = rule {
             self.remember(&rule, scope);
         }
@@ -239,12 +262,26 @@ impl Shared {
         self.check_open_requests();
     }
 
-    pub fn set_mode(&self, mode: PermissionMode) {
+    /// The one way into another mode while the session runs, whoever asks. False when it isn't
+    /// allowed: the mode stays as it was, and a notice says who forbids it.
+    pub fn set_mode(&self, mode: PermissionMode) -> bool {
+        let allowed = match self.parts.permissions.may_use(mode) {
+            Ok(()) if mode == PermissionMode::Bypass && !self.may_bypass => {
+                Err("Only a session that was started without limits can go back to that.".to_owned())
+            }
+            allowed => allowed,
+        };
+        if let Err(reason) = allowed {
+            let text = format!("The permission mode stays as it was. {reason}");
+            self.outbox.emit(None, EventBody::Notice { text });
+            return false;
+        }
         if std::mem::replace(&mut *lock(&self.mode), mode) == mode {
-            return;
+            return true;
         }
         self.outbox.emit(None, EventBody::PermissionModeChanged { mode });
         self.check_open_requests();
+        true
     }
 
     /// Asks first from now on, if `from` is still the mode.
@@ -260,17 +297,22 @@ impl Shared {
         self.outbox.emit(None, EventBody::PermissionModeChanged { mode: PermissionMode::Default });
     }
 
-    /// Answers the questions a new rule or mode has settled, so nobody is asked twice.
+    /// Ends the questions a new rule or mode has settled, so nobody is asked twice, and nobody says yes
+    /// to what is forbidden by now.
     fn check_open_requests(&self) {
         let mut open = lock(&self.open);
         let settled: Vec<(u64, Answered)> = open
             .iter()
             .filter_map(|(id, request)| {
-                let OpenRequest::Permission { tool, input, access, host, .. } = request else { return None };
-                match host.verdict(&host.check(tool, input, access)) {
-                    Verdict::Allow { by, .. } => Some((*id, Answered { decision: Decision::Allow, by })),
-                    Verdict::Ask { .. } | Verdict::Deny { .. } => None,
-                }
+                let OpenRequest::Permission { tool, input, access, host, of_hook, .. } = request else {
+                    return None;
+                };
+                let (allowed, by) = match host.verdict(&host.check(tool, input, access)) {
+                    Verdict::Allow { by, .. } if !of_hook => (true, by),
+                    Verdict::Deny { .. } => (false, "a rule or mode that is new".into()),
+                    Verdict::Allow { .. } | Verdict::Ask { .. } => return None,
+                };
+                Some((*id, Answered::Settled { allowed, by }))
             })
             .collect();
         for (id, answered) in settled {
@@ -288,6 +330,8 @@ pub(crate) struct PermissionQuestion<'a> {
     pub reason: String,
     pub suggested_rule: Option<String>,
     pub destructive: bool,
+    /// A hook wants the person to decide, whatever the rules say.
+    pub of_hook: bool,
 }
 
 /// Something that waits for an agent's next look at its inbox.
@@ -318,6 +362,8 @@ impl Input {
 pub(crate) struct AgentHost {
     /// `None` for the main agent.
     pub id: Option<String>,
+    /// The name of its kind, such as `explore`. `None` for the main agent.
+    pub kind: Option<String>,
     pub shared: Arc<Shared>,
     pub tools: Toolbox,
     pub place: Place,
@@ -351,6 +397,8 @@ pub(crate) struct AgentHost {
     pub tool_calls: AtomicU64,
     /// A hook started it to judge something. No other hook judges it in turn.
     pub is_judge: AtomicBool,
+    /// What became of its changes to files, since its last report.
+    pub touched: Mutex<Touched>,
     me: Weak<AgentHost>,
 }
 
@@ -372,9 +420,10 @@ impl AgentHost {
             };
             let mut host = Self {
                 id: None,
+                kind: None,
                 tools: Toolbox::default(),
                 place,
-                purses: Purses::of_session(&shared.meter),
+                purses: Purses::of_session(&shared.meter, shared.parts.till.clone()),
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
@@ -393,6 +442,7 @@ impl AgentHost {
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
                 is_judge: AtomicBool::new(false),
+                touched: Mutex::default(),
                 me: me.clone(),
             };
             set(&mut host);
@@ -465,6 +515,19 @@ impl AgentHost {
         (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
     }
 
+    /// The wishes to make room that wait. Everything else stays for the next turn: a prompt that
+    /// was taken here would never be answered.
+    pub fn take_wishes(&self) -> Vec<Option<String>> {
+        let mut inbox = lock(&self.inbox);
+        let (wishes, others): (Vec<Input>, Vec<Input>) =
+            inbox.drain(..).partition(|input| matches!(input, Input::Compact(_)));
+        inbox.extend(others);
+        wishes
+            .into_iter()
+            .filter_map(|input| if let Input::Compact(wish) = input { Some(wish) } else { None })
+            .collect()
+    }
+
     /// Stops the turn and gives back the prompts it had not read. Both happen in one step, so
     /// no prompt is read and given back. Notices stay for the next turn.
     pub fn interrupt(&self) -> Vec<Vec<Part>> {
@@ -501,6 +564,17 @@ impl AgentHost {
         let before = inbox.len();
         inbox.retain(|input| *input != Input::Look);
         inbox.len() < before
+    }
+
+    /// Until the person has said something new.
+    pub async fn until_prompt(&self) {
+        loop {
+            let woken = self.woken.notified();
+            if self.has_prompt() {
+                return;
+            }
+            woken.await;
+        }
     }
 
     pub fn has_prompt(&self) -> bool {
@@ -605,11 +679,11 @@ impl SessionHost for AgentHost {
                 };
                 *lock(&self.shared.plan) = Some(changed.unwrap_or(plan));
                 // A yes to a plan that left us planning would mean nothing.
-                self.shared.set_mode(if mode == PermissionMode::Plan {
-                    PermissionMode::Default
-                } else {
-                    mode
-                });
+                let mode = if mode == PermissionMode::Plan { PermissionMode::Default } else { mode };
+                if !self.shared.set_mode(mode) {
+                    // The yes holds. In a mode nobody may use, each change is asked about instead.
+                    self.shared.set_mode(PermissionMode::Default);
+                }
                 Ok(ToolOutput::text(said))
             }
             Some(PlanAnswer::Revise { feedback }) => {
@@ -645,9 +719,25 @@ impl SessionHost for AgentHost {
         self.tools.find(query)
     }
 
+    fn folder_changed(&self, folder: &Path) {
+        // An agent has a shell of its own, which is nobody else's business.
+        if self.id.is_none() {
+            self.emit(EventBody::FolderChanged { folder: folder.display().to_string() });
+        }
+    }
+
     fn background_started(&self, id: &str, title: &str) {
         lock(&self.background).insert(id.to_owned(), title.to_owned());
-        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into() });
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: false });
+    }
+
+    fn background_left(&self, id: &str, title: &str) {
+        lock(&self.background).insert(id.to_owned(), title.to_owned());
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: true });
+    }
+
+    fn outlives_the_answer(&self) -> bool {
+        self.shared.attended
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
@@ -655,6 +745,6 @@ impl SessionHost for AgentHost {
     }
 
     async fn sent_to_background(&self, call_id: &str) {
-        self.shared.switches.sent_behind(call_id).await;
+        self.shared.switches.sent_behind(self.id.as_deref(), call_id).await;
     }
 }

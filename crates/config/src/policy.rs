@@ -26,7 +26,10 @@ settings! {
         denied_providers "deniedProviders": Vec<String> = Replace, Company;
         /// Use only providers that keep nothing.
         zero_data_retention_only "zeroDataRetentionOnly": bool = Replace, Company;
-        /// Only the company's permission rules may allow something.
+        /// Only the company's permission rules may allow something. Other people's rules, "don't ask
+        /// again" and the yes of a hook that isn't the company's don't count. What a mode or the
+        /// sandbox lets run without a question still does: `deniedModes` and `sandboxRequired` are
+        /// for those.
         company_rules_only "companyRulesOnly": bool = Replace, Company;
         /// Only the company's hooks run.
         company_hooks_only "companyHooksOnly": bool = Replace, Company;
@@ -58,7 +61,9 @@ settings! {
         instructions "instructions": Option<String> = Replace, Company;
         /// Refuse settings, agents, plugins and MCP servers given on the command line.
         no_command_line_extensions "noCommandLineExtensions": bool = Replace, Company;
-        /// Hours a policy from the network may be used without being fetched again.
+        /// An https address with more rules, in the form of `managed.json`. They are fetched again every hour.
+        rules_from "rulesFrom": Option<String> = Replace, Company;
+        /// Hours the rules from there hold when they can't be fetched, 72 unless you say so. Then nothing starts.
         offline_hours "offlineHours": Option<u64> = Replace, Company;
     }
 

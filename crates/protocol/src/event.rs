@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     Access, Cost, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep,
-    Takeover, ToolCall, ToolResult, Usage,
+    Takeover, TakeoverText, ToolCall, ToolResult, Usage,
     model::Effort,
     report::{CarriedPart, ContextReport, UsageReport},
 };
@@ -174,6 +174,16 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// A provider refuses every request with the results in this message, so they are not sent any
+    /// more. It is named by the number of its event, because ids of calls can come twice.
+    Withheld {
+        message: u64,
+    },
+    /// The shell of the main agent is in this folder now. The next command begins there, one of
+    /// the person too.
+    FolderChanged {
+        folder: String,
+    },
     /// The person runs a command themselves. What it prints comes as `ToolOutputDelta` with this id.
     OwnStarted {
         id: String,
@@ -256,6 +266,10 @@ pub enum EventBody {
     TakeoverFound {
         takeover: Takeover,
     },
+    /// The answer to `ShowTakeover`. Never written to the session file.
+    TakeoverShown {
+        shown: TakeoverText,
+    },
     /// The answer to `PlanRewind`. Never written to the session file.
     RewindPlanned {
         plan: RewindPlan,
@@ -265,11 +279,20 @@ pub enum EventBody {
         name: String,
         model: String,
         task: String,
+        /// The name of its definition, to make the same one again after a restart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        /// Where it works, when that is a copy and not the project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
     },
     AgentFinished {
         id: String,
         ok: bool,
         summary: String,
+        /// It was at work when the session ended, and nobody has read that yet.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut_off: bool,
     },
     /// A step of the swarm. [`Swarm`](crate::Swarm) is made from them.
     Swarm(SwarmStep),
@@ -297,6 +320,10 @@ pub enum EventBody {
     BackgroundStarted {
         id: String,
         title: String,
+        /// Nobody sent it there: its time was up, or it left something behind that runs. A run without a
+        /// person doesn't wait for it: the first ends with the run, the second goes on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     BackgroundFinished {
         id: String,
@@ -339,6 +366,7 @@ impl EventBody {
                 | Self::ToolCallDelta { .. }
                 | Self::ToolOutputDelta { .. }
                 | Self::TakeoverFound { .. }
+                | Self::TakeoverShown { .. }
                 | Self::RewindPlanned { .. }
         )
     }

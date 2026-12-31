@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use blinkcode_protocol::{PermissionMode, Question, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
@@ -29,9 +31,23 @@ pub trait SessionHost: Send + Sync {
         std::future::pending().await
     }
 
+    /// The shell of this agent is in another folder now, and its next command begins there.
+    fn folder_changed(&self, _folder: &Path) {}
+
     /// A command goes on after its call returned. The session shows it, and a script waits for
     /// it before it ends.
     fn background_started(&self, id: &str, title: &str);
+
+    /// The same for a command nobody wanted in the background: its time was up, or it left
+    /// something behind that runs. A script doesn't wait for it once the model has stopped.
+    fn background_left(&self, id: &str, title: &str) {
+        self.background_started(id, title);
+    }
+
+    /// Whether a command that took too long is still there after the last answer.
+    fn outlives_the_answer(&self) -> bool {
+        true
+    }
 
     /// Wake the model with `note`: the command ended, a line matched, or its time is up. An
     /// empty note wakes nobody, because the model already knows.
