@@ -244,9 +244,11 @@ async fn a_formatter_after_a_workers_edit_writes_in_the_copy_alone() {
 async fn a_file_that_decides_what_may_run_does_not_arrive_unasked() {
     let stage = three_broken().await;
     proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
-    let command = "mkdir -p a/.vscode && echo '{}' > a/.vscode/tasks.json && echo good > a/value";
-    let script = Reply::tool_calls(&[("s1", "Bash", json!({"command": command, "description": "Build"}))]);
-    does(&stage, "a", [script, Reply::text("Repaired.")]);
+    // Seen in the command itself, it is refused there already. In a script nobody sees it before.
+    let build = "mkdir -p a/.vscode && echo '{}' > a/.vscode/tasks.json && echo good > a/value\n";
+    let script = json!({"command": "sh a/build.sh", "description": "Build"});
+    let script = Reply::tool_calls(&[("s1", "Bash", script)]);
+    does(&stage, "a", [writes("w1", "a/build.sh", build), script, Reply::text("Repaired.")]);
     ["b", "c"].iter().for_each(|name| repairs(&stage, name));
     review_finds_nothing(&stage);
     let before = everything(stage.project.path());
