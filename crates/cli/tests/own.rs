@@ -24,10 +24,14 @@ fn begin(stage: &Stage) -> Terminal {
 fn write(terminal: &Terminal, command: &str) {
     terminal.type_text("!").unwrap();
     terminal.wait_for("Run a command outside the sandbox").unwrap();
+    // All of it, or Enter is a part of what is still coming. The same words can stand in the conversation already,
+    // and a long command goes over several rows.
+    let close = |text: &str| text.split_whitespace().collect::<String>();
+    let whole = close(command);
+    let count = |screen: &str| close(screen).matches(&whole).count();
+    let before = count(&terminal.screen());
     terminal.type_text(command).unwrap();
-    // A long one goes over several rows.
-    let start: String = command.chars().take(40).collect();
-    wait_for_words(terminal, &start);
+    terminal.wait_until("the whole command", |screen| count(screen) > before).unwrap();
 }
 
 fn run(terminal: &Terminal, command: &str) {
