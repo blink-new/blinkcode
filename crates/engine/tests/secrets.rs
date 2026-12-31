@@ -7,15 +7,19 @@ mod support;
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
-use blinkcode_api::{SecretWant, SecretWish, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_engine::{Allowed, GivenSecret, Hook, HookAction, KeptSecret, Safe, SecretOptions, Session};
+use blinkcode_api::{Confinement, SecretWant, SecretWish, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_engine::{
+    Allowed, GivenSecret, Hook, HookAction, KeptSecret, PermissionCheck, Permissions, Safe, SecretOptions,
+    Session, Verdict,
+};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
-    Access, Command, Decision, Event, EventBody, Keep, PermissionMode, Reach, RuleScope, Secret, SecretUse,
-    ToolSpec,
+    Access, AnsweredBy, Command, Decision, Event, EventBody, Keep, PermissionMode, Reach, RuleScope, Secret,
+    SecretUse, ToolSpec,
 };
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
 use serde_json::{Value, json};
@@ -30,6 +34,8 @@ type Ran = (String, Vec<(String, Secret)>);
 struct Shell {
     spec: ToolSpec,
     got: Mutex<Vec<Ran>>,
+    /// Two calls that run at the same moment, and the one that names no secret looks first.
+    pair: Option<(tokio::sync::Barrier, tokio::sync::Notify)>,
 }
 
 /// Asks as `RequestSecret` does.
@@ -51,7 +57,10 @@ impl Tool for Shell {
         &self.spec
     }
     fn access(&self, input: &Value, _: &ToolContext) -> Result<Access, ToolError> {
-        Ok(execute(input["command"].as_str().unwrap()))
+        let access = execute(input["command"].as_str().unwrap());
+        let Access::Execute { command, cwd, .. } = access else { unreachable!() };
+        let unconfined_reason = input["outside"].as_str().map(str::to_owned);
+        Ok(Access::Execute { command, cwd, unconfined_reason })
     }
     fn secrets(&self, input: &Value) -> Option<SecretWant> {
         let names =
@@ -65,7 +74,16 @@ impl Tool for Shell {
         if input["refuses"] == true {
             return Err(ToolError::Failed("not beside another one".into()));
         }
+        if let Some((both, looked)) = &self.pair {
+            both.wait().await;
+            if input["secrets"].is_array() {
+                looked.notified().await;
+            }
+        }
         let secrets = context.session.take_secrets(&context.call_id);
+        if let Some((_, looked)) = &self.pair {
+            looked.notify_one();
+        }
         assert!(context.session.take_secrets(&context.call_id).is_empty(), "a second time there are none");
         let said: Vec<&str> = secrets.iter().map(|(_, value)| value.expose()).collect();
         let text = format!("ran with {}", said.join(" "));
@@ -137,7 +155,7 @@ fn scene(calls: &[(&str, Value)], safe: Option<Arc<Drawer>>, set: impl FnOnce(&m
         .enumerate()
         .map(|(at, (name, input))| call(&[(&format!("c{at}"), name, &input.to_string())]));
     let mut stage = Stage::new(scripts.chain([say("done"), say("done again")]));
-    let shell = Arc::new(Shell { spec: spec("Bash"), got: Mutex::default() });
+    let shell = Arc::new(Shell { spec: spec("Bash"), got: Mutex::default(), pair: None });
     stage.more_tools = vec![shell.clone(), Arc::new(Asks { spec: spec("RequestSecret") })];
     stage.secrets =
         SecretOptions { can_ask: true, given: Vec::new(), safe: safe.map(|safe| safe as Arc<dyn Safe>) };
@@ -196,12 +214,23 @@ impl Scene {
                 }
                 _ => {}
             }
-            let is_over = matches!(event.body, EventBody::TurnFinished { .. });
+            let is_over = event.agent_id.is_none() && matches!(event.body, EventBody::TurnFinished { .. });
             self.events.push(event);
             if is_over {
                 return seen;
             }
         }
+    }
+
+    /// The reason of each question, and whether it warned that something is destroyed.
+    fn reasons(&self) -> Vec<(String, bool)> {
+        let asked = self.events.iter().filter_map(|event| match &event.body {
+            EventBody::PermissionRequested { reason, destructive, .. } => {
+                Some((reason.clone(), *destructive))
+            }
+            _ => None,
+        });
+        asked.collect()
     }
 
     fn ran(&self) -> Vec<(String, bool)> {
@@ -451,18 +480,12 @@ async fn a_forbidden_command_brings_no_card() {
     assert!(scene.told()[0].contains("A rule forbids Bash"), "{:?}", scene.told());
 }
 
-/// A hook that says yes to everything says nothing about a secret, and hears nothing of it.
-#[tokio::test]
-async fn no_hook_says_yes_for_the_person() {
-    let yes = json!({"hookSpecificOutput": {
-        "permissionDecision": "allow", "decision": {"behavior": "allow"},
-    }});
-    let server = FakeServer::start((0..20).map(|_| Reply::json(yes.clone()))).await.unwrap();
-    let hook = |event: &str| Hook {
+fn hook(event: &str, url: &str) -> Hook {
+    Hook {
         event: event.into(),
         matcher: Some("Bash".into()),
         condition: None,
-        action: HookAction::Http { url: server.url().to_owned(), headers: Vec::new() },
+        action: HookAction::Http { url: url.to_owned(), headers: Vec::new() },
         timeout: None,
         in_background: false,
         wakes: false,
@@ -471,10 +494,20 @@ async fn no_hook_says_yes_for_the_person() {
         status: None,
         env: Vec::new(),
         is_own: true,
-    };
+    }
+}
+
+/// A hook that says yes to everything says nothing about a secret, and hears nothing of it.
+#[tokio::test]
+async fn no_hook_says_yes_for_the_person() {
+    let yes = json!({"hookSpecificOutput": {
+        "permissionDecision": "allow", "decision": {"behavior": "allow"},
+    }});
+    let server = FakeServer::start((0..20).map(|_| Reply::json(yes.clone()))).await.unwrap();
     let calls = [asks(json!({"command": "one"})), runs("two")];
     let mut scene = scene(&calls, None, |stage| {
-        stage.hooks.list = ["PreToolUse", "PermissionRequest", "PostToolUse"].map(hook).into();
+        stage.hooks.list =
+            ["PreToolUse", "PermissionRequest", "PostToolUse"].map(|event| hook(event, server.url())).into();
         stage.hooks.net = Some(Net::new(Settings::default()));
         stage.rules.asks.lock().unwrap().push("Bash".into());
     });
@@ -501,4 +534,145 @@ async fn a_new_value_needs_a_new_yes() {
     let mut scene = scene(&calls, None, |_| {});
     let seen = scene.play([Answer::Give(Keep::Session), Answer::Give(Keep::Session), YES]).await;
     assert_eq!(seen[2], question(&[Keep::Command, Keep::Session]));
+}
+
+/// Rules with a will of their own: the sandbox has the network, leaving it is a question, and so are
+/// `git push` and whatever deletes.
+struct Strict;
+
+impl Permissions for Strict {
+    fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
+        let Access::Execute { command, unconfined_reason, .. } = request.access else {
+            return Verdict::Allow { by: "test".into(), confinement: Confinement::None };
+        };
+        let confinement = if unconfined_reason.is_some() { Confinement::None } else { held(&["/p"]) };
+        let reason = match command.split_whitespace().next() {
+            _ if unconfined_reason.is_some() => "It wants to run outside the sandbox.",
+            Some("git") => "Your rule asks about it.",
+            Some("rm") => "It deletes something.",
+            _ => return Verdict::Allow { by: "test".into(), confinement },
+        };
+        Verdict::Ask {
+            reason: reason.into(),
+            destructive: command.starts_with("rm"),
+            answered_by: AnsweredBy::Person,
+            facts: Value::Null,
+            suggested_rule: None,
+            confinement,
+        }
+    }
+
+    fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
+        panic!("nothing here is a rule")
+    }
+}
+
+fn held(writable: &[&str]) -> Confinement {
+    Confinement::Sandbox {
+        writable: writable.iter().map(PathBuf::from).collect(),
+        unreadable: Vec::new(),
+        read_only: Vec::new(),
+        readable: Vec::new(),
+        unix_sockets: Vec::new(),
+        network: true,
+    }
+}
+
+fn strictly(calls: &[(&str, Value)]) -> Scene {
+    scene(calls, None, |stage| stage.permissions = Some(Arc::new(Strict)))
+}
+
+/// F-0691. The yes on the card was for a command in the sandbox. The same words outside are another question,
+/// although both can reach the whole network.
+#[tokio::test]
+async fn a_yes_inside_the_sandbox_is_none_outside() {
+    let mut outside = runs("stripe plans");
+    outside.1["outside"] = json!("the sandbox is slow");
+    let calls =
+        [asks(json!({"command": "stripe plans"})), runs("stripe plans"), outside, runs("stripe plans")];
+    let mut scene = strictly(&calls);
+    let seen = scene.play([Answer::Give(Keep::Session), NO]).await;
+    assert_eq!(seen.len(), 2, "{seen:#?}");
+    assert!(matches!(&seen[1], Seen::Question(Some(_))), "{seen:#?}");
+    assert_eq!(scene.ran(), with(&["stripe plans", "stripe plans"]));
+    assert!(scene.reasons()[0].0.contains("outside the sandbox"), "{:?}", scene.reasons());
+}
+
+/// F-0691. The yes for a secret answers nothing else. What a rule asks about, and what destroys something, is on
+/// the card, and its yes counts for that once. Later the question comes again, also after a lasting yes.
+#[tokio::test]
+async fn a_lasting_yes_for_a_secret_answers_no_other_question() {
+    for (command, reason, destructive) in
+        [("git push", "Your rule asks about it.", false), ("rm -rf build", "It deletes something.", true)]
+    {
+        let calls = [asks(json!({"command": command})), runs(command), runs(command), runs(command)];
+        let mut scene = strictly(&calls);
+        let seen = scene.play([Answer::Give(Keep::Session), YES, NO]).await;
+        assert_eq!(seen[1..], [Seen::Question(None), Seen::Question(None)], "{command}");
+        assert_eq!(scene.reasons(), [(reason.into(), destructive), (reason.into(), destructive)]);
+        assert_eq!(scene.ran(), with(&[command, command]));
+    }
+}
+
+/// A hook that wants the person to decide gets its question, whatever they said about the secret.
+#[tokio::test]
+async fn a_hook_that_asks_is_heard_beside_a_settled_secret() {
+    let ask = json!({"hookSpecificOutput": {"permissionDecision": "ask"}});
+    let server = FakeServer::start((0..4).map(|_| Reply::json(ask.clone()))).await.unwrap();
+    let hook = hook("PreToolUse", server.url());
+    let mut scene = scene(&[asks(json!({"command": "one"})), runs("one")], None, |stage| {
+        stage.hooks.list = vec![hook];
+        stage.hooks.net = Some(Net::new(Settings::default()));
+    });
+    let seen = scene.play([Answer::Give(Keep::Session), NO]).await;
+    assert_eq!(seen[1..], [Seen::Question(None)]);
+    assert!(scene.ran().is_empty());
+}
+
+/// F-0690. Some models number their calls anew in every conversation, so two agents have calls with one
+/// name at one moment. The command that asked for no secret gets none.
+#[tokio::test]
+async fn two_agents_with_the_same_call_id_share_nothing() {
+    let id = "functions.Bash:0";
+    let mut stage = with_agents([
+        call(&[("t1", "Task", r#"{"prompt":"job with"}"#), ("t2", "Task", r#"{"prompt":"job without"}"#)]),
+        say("both"),
+    ]);
+    let jobs = [("job without", json!({"command": "plain"})), ("job with", runs("secret").1)];
+    for (words, input) in &jobs {
+        stage.model.answer_for(words, [call(&[(id, "Bash", &input.to_string())]), say("done")]);
+    }
+    let shell = Arc::new(Shell {
+        spec: spec("Bash"),
+        got: Mutex::default(),
+        pair: Some((tokio::sync::Barrier::new(2), tokio::sync::Notify::new())),
+    });
+    stage.more_tools.push(shell.clone());
+    stage.attended = false;
+    stage.secrets.given = vec![("KEY".into(), Secret::new(VALUE))];
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    until_turn_ends(&session).await;
+    let mut ran: Vec<(String, usize)> =
+        shell.got.lock().unwrap().iter().map(|(command, secrets)| (command.clone(), secrets.len())).collect();
+    ran.sort();
+    assert_eq!(ran, [("plain".into(), 0), ("secret".into(), 1)]);
+}
+
+/// F-0692. Naming a variable at the start is a yes when nobody is there. With a person there, each command with
+/// the secret is a question, in the mode that asks about nothing too, and says what it is about.
+#[tokio::test]
+async fn with_a_person_there_a_secret_of_the_start_is_a_question() {
+    for mode in [PermissionMode::AcceptEdits, PermissionMode::Bypass] {
+        let mut scene = scene(&[runs("one"), runs("one"), runs("two")], None, |stage| {
+            stage.mode = mode;
+            stage.secrets =
+                SecretOptions { given: vec![("KEY".into(), Secret::new(VALUE))], ..SecretOptions::default() };
+        });
+        let seen = scene.play([always(RuleScope::Session), NO]).await;
+        let asked = question(&[Keep::Command, Keep::Session]);
+        assert_eq!(seen, [asked.clone(), asked], "{mode:?}");
+        assert_eq!(scene.ran(), with(&["one", "one"]));
+        assert_eq!(scene.reasons()[0].0, "The command gets KEY and can send it anywhere.");
+    }
 }

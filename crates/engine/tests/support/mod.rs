@@ -579,6 +579,8 @@ pub struct Stage {
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
     pub secrets: SecretOptions,
+    /// In place of `rules`.
+    pub permissions: Option<Arc<dyn Permissions>>,
 }
 
 pub const PRICE: Price = Price { input: 1.0, cached_input: 0.1, output: 5.0 };
@@ -621,6 +623,7 @@ impl Stage {
             later_tools: Vec::new(),
             prices: Default::default(),
             secrets: SecretOptions::default(),
+            permissions: None,
         }
     }
 
@@ -652,7 +655,7 @@ impl Stage {
             later_tools: self.later_tools.clone(),
             commands: Arc::new(NoCommands),
             files: self.files.clone(),
-            permissions: self.rules.clone(),
+            permissions: self.permissions.clone().unwrap_or_else(|| self.rules.clone()),
             log: self.disk.clone(),
             surroundings: Arc::clone(&self.surroundings),
             servers: self.servers.clone(),
