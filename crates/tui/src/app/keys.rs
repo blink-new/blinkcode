@@ -868,6 +868,7 @@ impl App {
             Asked::Status => self.open_status(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
+            Asked::Rules => self.effects.push(Effect::Rules),
             Asked::Kinds => self.effects.push(Effect::Kinds),
             Asked::Config(change) if change.is_empty() => self.open_settings(),
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),

@@ -52,6 +52,8 @@ pub struct Handles {
     pub payer: Option<Payer>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
+    /// The rules, as they count at that moment.
+    pub rules: Option<super::rules::Look>,
     /// What still runs when the session is over.
     pub background: Background,
     /// The session's file, for a session that nobody wants after all.
@@ -142,6 +144,7 @@ impl Draft {
                 servers: None,
                 payer: None,
                 held_by: None,
+                rules: None,
                 background,
                 writer: saved.writer.clone(),
             },

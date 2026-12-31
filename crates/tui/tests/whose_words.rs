@@ -279,7 +279,7 @@ fn pages_are_no_earlier_prompts() {
     let words = |text: &str| blinkcode_tui::Words::from(text);
     let prompts = ["fix the loader", "/diff", "/config", "/goal all tests pass"].map(words).to_vec();
     person.app.set_history(blinkcode_tui::Earlier { prompts, ..Default::default() });
-    for page in ["/usage", "/hooks", "/diff turn 1", "/context"] {
+    for page in ["/usage", "/hooks", "/permissions", "/diff turn 1", "/context"] {
         person.types(page);
         person.press(Code::Enter);
         person.press(Code::Escape);
@@ -288,7 +288,7 @@ fn pages_are_no_earlier_prompts() {
     assert_eq!(kept.count(), 0);
     let screen = person.ctrl('r');
     assert!(screen.contains("fix the loader") && screen.contains("/goal all tests pass"), "{screen}");
-    for page in ["/diff", "/config", "/usage", "/hooks", "/context"] {
+    for page in ["/diff", "/config", "/usage", "/hooks", "/permissions", "/context"] {
         assert!(!screen.contains(page), "{page}: {screen}");
     }
 }

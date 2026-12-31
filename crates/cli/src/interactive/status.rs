@@ -22,6 +22,7 @@ pub struct About {
     /// With `--bare` nothing of the project is read, so nothing waits.
     pub is_bare: bool,
     pub masker: Masker,
+    pub rules: Option<crate::session::Look>,
 }
 
 /// Names and values, from the first line of the session and from the settings.

@@ -17,8 +17,8 @@ use blinkcode_store::{
     ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary, Store, StoreError, open_output,
 };
 use blinkcode_tui::{
-    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, ServerOrder,
-    SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted, is_usual_file,
+    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, RuleRow,
+    ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted, is_usual_file,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -285,6 +285,10 @@ impl Host for Folder {
 
     fn hooks(&self) -> Vec<HookRow> {
         self.waiting.hooks()
+    }
+
+    fn rules(&self) -> Vec<RuleRow> {
+        self.waiting.rules()
     }
 
     fn settings(&self) -> Kept {
