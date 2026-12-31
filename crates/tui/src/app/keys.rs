@@ -661,20 +661,15 @@ impl App {
         self.queue.push(std::mem::take(&mut self.draft));
     }
 
-    /// After a stop nobody would send what is queued, so all of it goes back into the empty prompt.
+    /// After a stop nobody would send what is queued, so all of it goes back to the person.
     pub(super) fn take_back_queue(&mut self) -> bool {
-        let is_free = self.draft.is_empty()
-            && !self.draft.is_own()
-            && self.menu.is_none()
-            && self.browsing.is_none()
-            && self.shown_agent.is_none();
-        if self.queue.is_empty() || !is_free {
-            return false;
-        }
+        let mut back = Composer::default();
         for queued in std::mem::take(&mut self.queue) {
-            self.draft.append(&queued);
+            back.append(&queued);
         }
-        true
+        let has_some = !back.is_empty();
+        self.give_back(back);
+        has_some
     }
 
     /// What is in the prompt, before it is sent or run.
