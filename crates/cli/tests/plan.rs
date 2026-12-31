@@ -82,10 +82,14 @@ async fn a_long_plan_needs_to_be_read_and_esc_approves_nothing() {
     assert_eq!(stage.asked().len(), 1, "nothing was approved: {}", terminal.screen());
     // One page for each key, and the next one only when it is there: keys that are still on their
     // way would come between the end of the plan and what is pressed there.
+    // Only the rows of the plan count, because a clock changes the screen as well.
+    let steps = |screen: &str| -> Vec<String> {
+        screen.lines().filter(|row| row.contains("Step number")).map(str::to_owned).collect()
+    };
     while !terminal.screen().contains("Step number 80.") {
-        let before = terminal.screen();
+        let before = steps(&terminal.screen());
         terminal.press(Key::PageDown).unwrap();
-        terminal.wait_until("the next page", |screen| screen != before).unwrap();
+        terminal.wait_until("the next page", |screen| steps(screen) != before).unwrap();
     }
     takes_a_yes(&terminal);
 
