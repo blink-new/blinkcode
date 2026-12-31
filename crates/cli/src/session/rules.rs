@@ -12,25 +12,18 @@ use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{Action, Call, Evaluation, Hold, PermissionEngine, Places, RuleSet};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope};
-use blinkcode_tools::PassesOver;
+use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
 
 use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
-    live, usage,
-    walls::{self, Held, Refused, Walls},
+    usage,
+    walls::{self, Closed, Held, Refused, Walls},
 };
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
-    let not_applied = live::not_applied(config);
-    if !not_applied.is_empty() {
-        let names = not_applied.join(", ");
-        notes.add(format!(
-            "This version can't apply these settings yet, so it asks about every call: {names}"
-        ));
-    }
     let idle = walls::without_effect(config);
     if !idle.is_empty() {
         notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
@@ -40,14 +33,6 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
             .trusting(config, ground.waits.is_empty())
     };
     let (usual, careful) = (build(false), build(true));
-    // Helpers run without a question, so they too hear of a rule that comes later.
-    let (live, usually, carefully) = (Arc::clone(&ground.live), usual.helpers(), careful.helpers());
-    draft.tools.helpers =
-        Arc::new(
-            move |mode, helper| {
-                if live.is_careful() { carefully(mode, helper) } else { usually(mode, helper) }
-            },
-        );
     let walls = if ground.live.is_careful() { &careful } else { &usual };
     let (mode, second_look) = ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
     if let Some(why) = walls.needs_questions().filter(|_| mode == PermissionMode::Bypass) {
@@ -61,6 +46,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (live, found) = (Arc::clone(&ground.live), Arc::clone(&ground.found));
     let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs);
     draft.tools.passes_over = rules.passes_over();
+    draft.tools.helpers = rules.helpers();
     draft.refuses = rules.refuses();
     let (told, attended) = (Arc::clone(&rules), ground.attended);
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
@@ -132,7 +118,7 @@ impl Rules {
     /// With the walls that hold now.
     fn engine_for(&self, config: Arc<Config>) -> (Arc<PermissionEngine>, &Walls) {
         let is_broken = self.live.is_broken();
-        let is_careful = is_broken || config.cautious() || !live::not_applied(&config).is_empty();
+        let is_careful = is_broken || config.cautious();
         let walls = if is_careful { &self.walls.careful } else { &self.walls.usual };
         let mut now = self.now();
         if let (Some((from, was_broken)), Some(engine)) = (&now.made_from, &now.engine)
@@ -194,6 +180,18 @@ impl Rules {
     fn refuses(self: &Arc<Self>) -> Refuses {
         let rules = Arc::clone(self);
         Arc::new(move |path| rules.engine().refuses_reading(path).is_some())
+    }
+
+    /// What holds for programs that run by themselves after an edit: what holds for a command at
+    /// that moment.
+    fn helpers(self: &Arc<Self>) -> HoldHelpers {
+        let rules = Arc::clone(self);
+        Arc::new(move |mode, helper| {
+            let config = rules.live.now();
+            let mode = rules.mode(mode, &config);
+            let (engine, walls) = rules.engine_for(config);
+            walls.helper(mode, helper, &closed(&engine))
+        })
     }
 
     /// What `Grep` and `Glob` leave out.
@@ -282,8 +280,8 @@ fn verdict(
     }
     let held = match &found.hold {
         None => Ok(Confinement::None),
-        Some(hold @ Hold::Outside) => walls.confinement(mode, hold, &[]),
-        Some(hold) => walls.confinement(mode, hold, &engine.refused_files().files),
+        Some(hold @ Hold::Outside) => walls.confinement(mode, hold, &Closed::default()),
+        Some(hold) => walls.confinement(mode, hold, &closed(engine)),
     };
     let facts = found.facts.map(|facts| json!(facts)).unwrap_or_default();
     match (held, found.action) {
@@ -310,6 +308,13 @@ fn verdict(
             confinement: Confinement::None,
         },
     }
+}
+
+/// What the rules refuse to read, and what the settings close.
+fn closed(engine: &PermissionEngine) -> Closed {
+    let (read_only, shut) = engine.places().closed();
+    let unreadable = [&*engine.refused_files().files, shut].concat();
+    Closed { read_only: read_only.to_vec(), unreadable }
 }
 
 fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {
