@@ -81,6 +81,11 @@ impl Menu {
         self.height = most.clamp(1, HEIGHT);
     }
 
+    /// How many fit what was typed.
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
+
     pub fn grows(&mut self, more_come: bool) {
         self.grows = (more_come || self.grows.is_some()).then_some(more_come);
     }

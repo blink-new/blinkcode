@@ -444,6 +444,8 @@ settings! {
         syntax_colors "syntaxColors": Option<bool> = Replace, Person;
         /// Follow new text to the bottom.
         auto_scroll "autoScroll": Option<bool> = Replace, Person;
+        /// Use the mouse. Off leaves it to the terminal, for marking text its own way.
+        mouse "mouse": Option<bool> = Replace, Person;
         /// Copy text when it is selected with the mouse.
         copy_on_select "copyOnSelect": Option<bool> = Replace, Person;
         /// The widest a line of an answer gets, in columns.

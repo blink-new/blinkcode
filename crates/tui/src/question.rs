@@ -11,10 +11,12 @@ use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
 use serde_json::Value;
 
 use crate::{
+    areas::{Area, Hit},
     ask::Ask,
     choices,
     code::{self, Language, Open},
     diff::{Change, Diff, Hunk},
+    input::{Code, Key},
     plan::Plan,
     quiet::Quiet,
     style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
@@ -98,9 +100,22 @@ pub struct Questions {
     in_frame: Option<String>,
     /// Changes of questions that haven't come yet.
     previews: Vec<(String, Diff)>,
+    /// The page of a form with all its answers is in the last frame that was drawn. Each time it comes
+    /// it has another number, because the answers on it may be others.
+    last_page_in_frame: Option<u64>,
+    /// Since when that page is on the terminal. Nobody can have read it before.
+    last_page: Option<Quiet>,
     quiet: Quiet,
     /// Another one for everything that has to be read anew.
     number: u64,
+}
+
+/// What can be read in a frame. The same as before only when nothing about it has changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InFrame {
+    number: u64,
+    is_end_of_plan: bool,
+    last_page: Option<u64>,
 }
 
 impl Questions {
@@ -125,6 +140,11 @@ impl Questions {
             Some(Pending::Plan(plan)) => Some(plan),
             _ => None,
         }
+    }
+
+    /// The question on screen, as the engine calls it.
+    pub fn id(&self) -> Option<&str> {
+        self.waiting.front().map(Pending::request_id)
     }
 
     /// The model's question is answered, or put aside.
@@ -167,13 +187,8 @@ impl Questions {
         if is_first {
             // It looks different now, so it has to be read again, and a frame that is still on its
             // way to the terminal shows the old one.
-            self.begin();
+            self.arrive();
         }
-    }
-
-    fn begin(&mut self) {
-        (self.quiet, self.in_frame) = (Quiet::default(), None);
-        self.number += 1;
     }
 
     pub fn ask(&mut self, mut question: Permission) {
@@ -214,7 +229,7 @@ impl Questions {
         let is_risky = self.permission().is_some_and(Permission::is_risky);
         let selected = if is_risky { self.choices().len().saturating_sub(1) } else { 0 };
         (self.selected, self.confirming, self.scroll) = (selected, false, 0);
-        self.begin();
+        self.arrive();
     }
 
     /// `y` says yes to a risky question, where Enter alone says no.
@@ -227,43 +242,56 @@ impl Questions {
         self.in_frame = self.waiting.front().map(|question| question.request_id().to_owned());
     }
 
-    /// What can be read in the last frame: which question, and whether the end of a plan is there. The
-    /// same as before only when nothing about it has changed.
-    pub fn sight(&self) -> Option<(u64, bool)> {
+    /// What can be read of the question in the last frame.
+    pub fn sight(&self) -> Option<InFrame> {
         let front = self.waiting.front()?;
         let is_there = Some(front.request_id()) == self.in_frame.as_deref();
-        let is_end = matches!(front, Pending::Plan(plan) if plan.end_is_in_frame());
-        is_there.then_some((self.number, is_end))
+        let is_end_of_plan = matches!(front, Pending::Plan(plan) if plan.end_is_in_frame());
+        let last_page = self.last_page_in_frame;
+        is_there.then_some(InFrame { number: self.number, is_end_of_plan, last_page })
     }
 
     /// Something in that frame has not been on the terminal before, as far as we know.
     pub fn is_sight_new(&self) -> bool {
-        let is_end_new = matches!(self.waiting.front(), Some(Pending::Plan(plan)) if plan.end_is_in_frame() && !plan.was_read());
-        self.sight().is_some() && (!self.quiet.was_shown() || is_end_new)
+        let is_end_new = matches!(self.waiting.front(), Some(Pending::Plan(plan)) if plan.is_end_new());
+        let is_page_new = self.last_page_in_frame.is_some() && self.last_page.is_none();
+        self.sight().is_some() && (!self.quiet.was_shown() || is_end_new || is_page_new)
     }
 
-    /// The last frame is on the terminal. A question that came after it wasn't in it. What decides
-    /// whether a key counts changes here, and never while a frame is drawn.
+    /// The last frame is on the terminal. A question that came after it wasn't in it. What makes a key
+    /// count changes here, and never while a frame is drawn.
     pub fn drawn(&mut self, now: u64) {
         if self.sight().is_none() {
             return;
         }
         self.quiet.shown(now);
-        // The end of a plan is in view for the first time, so a key that was meant to read on is no
-        // yes.
-        if self.planned().is_some_and(Plan::shown) {
+        if self.last_page_in_frame.is_some() {
+            self.last_page.get_or_insert_default().shown(now);
+        }
+        // The end of a plan is in view for the first time, so a key that was meant to read on is no yes.
+        let is_end_new = self.planned().is_some_and(Plan::shown);
+        if is_end_new {
             self.quiet.begin_again(now);
         }
+    }
+
+    /// Somebody comes back to this session, and has to read the question again.
+    pub fn arrive(&mut self) {
+        (self.quiet, self.last_page, self.in_frame) = (Quiet::default(), None, None);
+        self.last_page_in_frame = None;
+        self.number += 1;
     }
 
     /// No key is on its way to us.
     pub fn settle(&mut self, now: u64) {
         self.quiet.settle(now);
+        self.last_page.iter_mut().for_each(|page| page.settle(now));
     }
 
     /// When a key will count, if none is pressed before.
     pub fn arms_at(&self) -> Option<u64> {
-        self.quiet.arms_at()
+        let page = self.last_page.and_then(|page| page.arms_at());
+        [self.quiet.arms_at(), page].into_iter().flatten().min()
     }
 
     /// Whoever looks at the terminal has seen it, for however short a time.
@@ -283,6 +311,13 @@ impl Questions {
     /// Any key: the person may still be typing.
     pub fn key_pressed(&mut self, now: u64) {
         self.quiet.begin_again(now);
+    }
+
+    /// Nobody can have read all the answers yet, so a key that was meant for the page before must
+    /// not send them.
+    pub fn is_last_page_new(&self) -> bool {
+        let is_there = matches!(self.waiting.front(), Some(Pending::Ask(ask)) if ask.is_last_page());
+        is_there && !self.last_page.is_some_and(|page| page.is_armed())
     }
 
     /// Will a key count as an answer?
@@ -309,11 +344,11 @@ impl Questions {
         self.selected = self.selected.saturating_add_signed(by).min(count.saturating_sub(1));
     }
 
-    pub fn scroll(&mut self, by: isize) {
-        if let Some(plan) = self.planned() {
-            return plan.scroll(by);
+    pub fn scroll(&mut self, forward: bool) {
+        match self.planned() {
+            Some(plan) => plan.scroll_page(forward),
+            None => self.scroll = self.scroll.saturating_add_signed(if forward { 5 } else { -5 }),
         }
-        self.scroll = self.scroll.saturating_add_signed(by);
     }
 
     /// Take the marked choice. `None` when it opened a second step instead of answering.
@@ -366,8 +401,17 @@ impl Questions {
     /// The question, at most `height` rows. Marks in the margin are returned with their row.
     pub fn rows(&mut self, width: usize, height: usize) -> Panel {
         let armed = self.is_armed();
+        let may_send = self.last_page.is_some_and(|page| page.is_armed());
         if let Some(ask) = self.asked() {
-            return ask.rows(width, height, armed);
+            ask.may_send = may_send;
+            let (panel, is_last_page) = (ask.rows(width, height, armed), ask.is_last_page());
+            if !is_last_page {
+                (self.last_page_in_frame, self.last_page) = (None, None);
+            } else if self.last_page_in_frame.is_none() {
+                self.number += 1;
+                self.last_page_in_frame = Some(self.number);
+            }
+            return panel;
         }
         if let Some(plan) = self.planned() {
             return plan.rows(width, height, armed);
@@ -397,9 +441,14 @@ impl Questions {
             head.push(Line::default());
         }
         let first_choice = head.len();
+        let mut areas: Vec<_> =
+            (0..choices.len()).map(|at| Area::new(first_choice + at, 0..width, Hit::Choice(at))).collect();
+        if self.len() > 1 {
+            areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
+        }
         head.extend(choices);
         let mark = armed.then_some(first_choice + self.selected);
-        Panel { rows: head, mark, cursor: None }
+        Panel { rows: head, mark, cursor: None, areas }
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
@@ -443,10 +492,6 @@ fn covers(rule: &str, access: &Access) -> bool {
                     is_one_command && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
                 }
                 None => rule == command,
-            }) || ["Edit", "Read"].iter().any(|name| {
-                // `mkdir made` is allowed with the one file it changes.
-                let file = inside(name).and_then(|path| path.rsplit('/').next());
-                file.is_some_and(|file| !file.is_empty() && !file.contains('*') && command.contains(file))
             })
         }
         Access::Network { url } => {
@@ -477,14 +522,11 @@ fn in_words(rule: &str) -> String {
     if let Some(domain) = inside("WebFetch").and_then(|rule| rule.strip_prefix("domain:")) {
         return format!("pages on {domain}");
     }
-    // `//x` starts at the root of the disk, `/x` in the project.
-    let place =
-        |path: &str| path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path).to_owned();
-    if let Some(path) = inside("Edit") {
-        return format!("changes to {}", place(path));
+    if let Some(paths) = inside("Edit") {
+        return format!("changes to {paths}");
     }
-    if let Some(path) = inside("Read") {
-        return format!("reading {}", place(path));
+    if let Some(paths) = inside("Read") {
+        return format!("reading {paths}");
     }
     rule.to_owned()
 }
@@ -496,6 +538,8 @@ pub struct Panel {
     pub mark: Option<usize>,
     /// Column and row of the cursor, when words are typed into it.
     pub cursor: Option<(usize, usize)>,
+    /// What a click on it means.
+    pub areas: Vec<Area>,
 }
 
 /// Fit rows into `room`, keeping the start and the end, and saying what isn't shown.
@@ -714,7 +758,7 @@ mod tests {
         questions.add(Pending::Plan(Plan::new("p".into(), &long, &[])));
         questions.rows(60, 20);
         shown_until(&mut questions, 1_000);
-        questions.planned().unwrap().scroll(1_000);
+        (0..50).for_each(|_| questions.planned().unwrap().scroll_page(true));
         // A slow computer draws the key only now. Before that frame is on the terminal the end was not
         // seen, and after it the time begins again.
         let is_ready = |panel: &Panel| text(panel).lines().any(|row| row.contains("enter"));
@@ -895,8 +939,6 @@ mod tests {
             ("mcp__linear__list", tool.clone(), true),
             ("mcp__linear__delete", tool, false),
             ("Edit(src/**)", run("make"), false),
-            ("Edit(//work/made)", run("mkdir made"), true),
-            ("Edit(//work/other)", run("mkdir made"), false),
         ] {
             assert_eq!(covers(rule, &access), covered, "{rule} for {access:?}");
         }
