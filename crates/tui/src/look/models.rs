@@ -72,7 +72,16 @@ impl Page<'_> {
         let columns = Columns {
             good_for: (width >= NARROW).then_some(if width >= WIDE { 40 } else { 35 }),
             window: (width >= WIDE).then_some(30),
-            prices: if width >= WIDE { [14, 0] } else { [10, 0] },
+            prices: [
+                if width >= WIDE {
+                    14
+                } else if width >= NARROW {
+                    10
+                } else {
+                    9
+                },
+                0,
+            ],
         };
         let mut title = Line::new("Choose a model", TEXT.bold());
         push_to(&mut title, width, "$ per million tokens", SOFT);
@@ -199,7 +208,10 @@ impl Page<'_> {
         if let Some(why) = model.and_then(|model| model.unavailable.as_ref()) {
             return Line::new(&text::shorten(&text::prose(why), width), WARN);
         }
-        if row.is_in_use || self.tokens == 0 {
+        if row.is_in_use {
+            return Line::new("In use", ACCENT);
+        }
+        if self.tokens == 0 {
             return Line::default();
         }
         let host = model.map_or("", |model| &model.host);
@@ -258,13 +270,22 @@ fn labels_of(width: usize, columns: &Columns) -> Line {
     line
 }
 
+const IN_USE: &str = "  in use";
+
 fn row_of(row: &Row<'_>, is_marked: bool, (width, digits): (usize, [usize; 2]), columns: &Columns) -> Line {
     let style = if is_marked { TEXT.bold() } else { TEXT };
-    let in_use = if row.is_in_use { "  in use" } else { "" };
-    let room = columns.good_for.unwrap_or(width - columns.prices[0] - 7) - 2 - in_use.len();
+    // Without a column behind it the name may go up to the price.
+    let price = row
+        .model
+        .and_then(|model| model.price)
+        .map_or(0, |price| in_full(price.read).len() + digits[0] - digits_of(price.read));
+    let room = columns.good_for.map_or(width - columns.prices[0] - price - 1, |from| from - 2);
     let name = row.model.map_or(row.value, |model| &model.name);
     let mut line = Line::new(&text::shorten(&text::exact(name), room), style);
-    line.push(in_use, ACCENT);
+    // Its version tells a model from the next one, so the name goes first. The panel says it as well.
+    if row.is_in_use && line.width() + IN_USE.len() <= room {
+        line.push(IN_USE, ACCENT);
+    }
     let Some(model) = row.model else { return line };
     if let Some(from) = columns.good_for.filter(|_| !model.good_for.is_empty()) {
         push_from(&mut line, from, &model.good_for, SOFT);
