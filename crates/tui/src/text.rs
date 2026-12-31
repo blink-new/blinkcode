@@ -100,6 +100,17 @@ pub fn shorten(text: &str, max: usize) -> Cow<'_, str> {
     Cow::Borrowed(text)
 }
 
+/// The same for a sentence: cut behind a word, unless that would leave less than half.
+pub fn shorten_words(text: &str, max: usize) -> Cow<'_, str> {
+    let cut = shorten(text, max);
+    let Some(kept) = cut.strip_suffix('…').filter(|kept| kept.len() < text.len()) else { return cut };
+    let is_whole = text[kept.len()..].starts_with(char::is_whitespace);
+    match kept.rfind(char::is_whitespace).filter(|at| !is_whole && *at > kept.len() / 2) {
+        Some(at) => Cow::Owned(format!("{}…", kept[..at].trim_end())),
+        None => cut,
+    }
+}
+
 /// Cut the middle out of a path or an address, whose end says the most.
 pub fn shorten_middle(text: &str, max: usize) -> Cow<'_, str> {
     if width(text) <= max || max < 8 {

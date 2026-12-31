@@ -546,6 +546,19 @@ impl Transcript {
             return;
         }
         self.push(Body::Thinking { text: text.to_owned(), since: now, took: None, open: None });
+        let view = self.view;
+        self.live().iter_mut().for_each(|item| item.hide_thought(view));
+    }
+
+    /// The last sentence of what the model thinks right now. The row that says what goes on has it, so it has none in
+    /// the conversation.
+    pub fn thought(&self) -> Option<String> {
+        let item =
+            self.items[self.live_from..].last().filter(|item| item.is_hidden && self.view == View::Normal)?;
+        let Body::Thinking { text, took: None, .. } = &item.body else { return None };
+        let text = text::prose(text);
+        let last = text.trim().rsplit(". ").next().unwrap_or_default();
+        Some(last.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|last| !last.is_empty())
     }
 
     fn end_thinking(&mut self, now: u64) {
@@ -1650,9 +1663,9 @@ impl Item {
         Self { seq, body, rows: None, is_hidden, is_asked_for, calls: None, is_unfolded }
     }
 
-    /// What was thought is over when the next step comes, so the usual view leaves it out from then on.
+    /// The usual view has no row for what was thought. While it is thought, the row that says what goes on has it.
     fn hide_thought(&mut self, view: View) {
-        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { took: Some(_), .. });
+        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { .. });
     }
 
     /// Lay out if needed, with `all` there is to see; returns the height.

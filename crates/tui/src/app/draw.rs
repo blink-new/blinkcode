@@ -33,6 +33,14 @@ const START: usize = 14;
 /// More that the program has to say about the start goes before it.
 const MOST_NOTES: usize = 6;
 
+/// Cells for what the model thinks right now.
+const LEAST_THOUGHT: usize = 16;
+
+/// A blank row at the edge of the window, where there is room for one.
+fn air_below(screen: &Screen) -> usize {
+    usize::from(screen.rows() >= HIGH)
+}
+
 impl App {
     /// Draw the state a moment later, when an open question takes answers.
     pub fn settle_for_picture(&mut self, screen: &mut Screen) {
@@ -324,8 +332,10 @@ impl App {
 
     /// On the same left edge as the line above them.
     fn draw_own_lines(&self, screen: &mut Screen, place: &Place, floor: usize) {
+        // Right below the last row of ours. That one stands at the very end of a low window.
+        let first = floor - air_below(screen);
         for (at, line) in self.own_lines.iter().enumerate().take(screen.rows() - floor) {
-            screen.put_line(place.left, floor - 1 + at, place.right, line);
+            screen.put_line(place.left, first + at, place.right, line);
         }
     }
 
@@ -348,9 +358,7 @@ impl App {
     }
 
     fn draw_foot(&self, screen: &mut Screen, place: &Place, bottom: usize, has_model: bool) -> usize {
-        // A blank row at the edge of the window, where there is room for one.
-        let air = usize::from(screen.rows() >= HIGH);
-        let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
+        let Some(row) = bottom.checked_sub(1 + air_below(screen)) else { return 0 };
         // Nothing may move under a pointer that is about to click an answer a second time. So what is said
         // under a question takes this row, and none of its own.
         match self.said.as_ref().filter(|(_, until)| *until > self.now && !self.questions.is_empty()) {
@@ -830,6 +838,12 @@ impl App {
             let after = screen.put(from, row, place.right, name, ACCENT.bold());
             end = screen.put(after, row, place.right, does, SOFT);
             screen.areas.push(Area::new(row, from..end, Hit::Key(key)));
+        }
+        // Behind the clock and the keys, so that those never move while it writes. Less than this says nothing.
+        let from = end + GAP.len() + 1;
+        let room = place.right.saturating_sub(from);
+        if let Some(thought) = self.transcript.thought().filter(|_| own.is_none() && room >= LEAST_THOUGHT) {
+            screen.put(from, row, place.right, &text::shorten_words(&thought, room), SOFT.italic());
         }
         row
     }

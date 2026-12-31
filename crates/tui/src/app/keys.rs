@@ -522,6 +522,13 @@ impl App {
         self.aside.push((name, draft));
     }
 
+    /// Nothing else would hear the next Esc, and there is something to empty.
+    fn escape_clears(&self) -> bool {
+        let stops = self.turn.is_some() || self.own.iter().any(|own| !own.is_stopping);
+        let is_elsewhere = self.shown_agent.is_some() || self.transcript.is_scrolled();
+        !(self.draft.is_empty() || stops || is_elsewhere || self.waits_for_money().is_some())
+    }
+
     /// Esc with nothing to stop or to close: twice empties the draft, and with an empty one it
     /// goes back in the conversation.
     fn escape(&mut self) {
@@ -556,6 +563,8 @@ impl App {
     /// The prompts of this session, to go back to before one of them.
     fn open_prompts(&mut self) {
         if self.transcript.prompts().next().is_none() {
+            // An answer, so it goes with the next key.
+            self.is_answering = true;
             return self.say("No earlier prompts in this session");
         }
         self.unsent = Some(std::mem::take(&mut self.draft));
@@ -1470,6 +1479,7 @@ impl App {
             Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
             Code::Escape => {
                 let (kind, from, has_words) = (menu.kind, menu.from, !menu.query.is_empty());
+                let was_covering = self.has_covered_draft();
                 if self.close_list() {
                 } else if kind == Kind::Argument {
                     // Nothing was chosen, so nothing stays behind.
@@ -1480,6 +1490,10 @@ impl App {
                     self.draft.complete(from - 1, "");
                 }
                 self.uncover_draft();
+                // It was the first of two times Esc: what was written for the list stands there still.
+                if kind != Kind::Argument && has_words && !was_covering && self.escape_clears() {
+                    self.ask_again(Again::Escape, "esc again clear prompt");
+                }
             }
             Code::Tab => self.take_item(false),
             // There is nothing to choose from at all, and the list says so.

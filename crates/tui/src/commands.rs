@@ -267,7 +267,7 @@ pub const LINE_PARTS: &[(&str, &str)] = &[
     ("branch", "The Git branch"),
     ("model", "The model"),
     ("effort", "Thinking effort"),
-    ("mode", "Choose when Blink Code asks for approval"),
+    ("mode", "The permission mode"),
     ("context", "Context used"),
     ("left", "Context remaining"),
     ("cost", "Session cost"),
