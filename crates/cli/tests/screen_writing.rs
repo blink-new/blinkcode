@@ -348,8 +348,9 @@ async fn the_first_list_of_models_grows() {
     assert!(screen.contains("DeepSeek V4.1 Flash") && !screen.contains("ours/new-one"), "{screen}");
     gate.wait().await;
     terminal.type_text("new-one").unwrap();
-    let screen = terminal.wait_for_marked("ours/new-one").unwrap();
-    assert!(!screen.contains("Loading models"), "{screen}");
+    terminal.wait_for_marked("ours/new-one").unwrap();
+    // The other providers are asked as well, and may take longer.
+    terminal.wait_until("the end of the waiting", |screen| !screen.contains("Loading models")).unwrap();
 }
 
 /// CC-178: on a bad line nobody is told to wait for ever, and the account's models still come.
