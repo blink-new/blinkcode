@@ -287,7 +287,11 @@ fn a_package_is_not_followed_into_its_depths() {
     let config = world.load();
     let held = only(config.held_back());
     assert_eq!(held.files.len(), 1);
-    assert!(held.unclear[0].contains("Their other files are not checked"), "{:?}", held.unclear);
+    assert!(
+        held.unclear[0].contains("Blink Code doesn't check the other files in those packages"),
+        "{:?}",
+        held.unclear
+    );
 }
 
 /// The agent changed the script itself in this session: it is a changed file like any other.
@@ -362,7 +366,7 @@ fn a_question_says_what_changed() {
     let why = Refusal::from(Box::new(only(config.held_back()).clone()));
     assert_eq!(
         why.to_string(),
-        "`sh a.sh && sh b.sh` waits for your yes. Changed since your last yes: a.sh. Files you haven't approved yet: b.sh"
+        "`sh a.sh && sh b.sh` is off until trusted. Changed since last trusted: a.sh · Files not yet trusted: b.sh."
     );
     assert!(!format!("{why:?}").contains("sk-1"));
     let Refusal::Held(held) = why else { panic!() };
