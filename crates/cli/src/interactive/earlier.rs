@@ -43,8 +43,6 @@ fn leave_open_requests_out(events: &mut Vec<Event>) {
         EventBody::PermissionRequested { request_id, .. }
         | EventBody::QuestionAsked { request_id, .. }
         | EventBody::PlanProposed { request_id, .. } => answered.contains(request_id),
-        // The answer to somebody who asked then.
-        EventBody::Schedules { .. } => false,
         _ => true,
     });
 }

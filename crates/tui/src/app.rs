@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_protocol::{
     Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
-    Schedule, Takeover, event::TurnOutcome,
+    Takeover, event::TurnOutcome,
 };
 use serde::Deserialize;
 
@@ -433,8 +433,6 @@ enum What {
     Payer(payer::Question),
     /// One server, and how far its tools are scrolled.
     Server(Box<Server>, usize),
-    /// The prompts that will come by themselves.
-    Planned(Vec<Schedule>),
 }
 
 impl What {
@@ -446,7 +444,6 @@ impl What {
             Self::Trust(question) => question.choices().len(),
             Self::Payer(question) => question.answers().len(),
             Self::Server(server, _) => server.choices().0.len(),
-            Self::Planned(list) => goals::answers(list),
         }
     }
 }
@@ -580,15 +577,16 @@ impl App {
         }
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
-        if let Some(said) = self.goals.hear(&event) {
+        let listed = self.listed_plans();
+        let said = self.goals.hear(&event);
+        self.follow_plans(&listed);
+        if let Some(said) = said {
             self.transcript_of(None).note(&said.text, said.style);
             if matches!(event.body, EventBody::GoalEnded { .. }) {
                 self.notify(said.text);
             }
         }
         match event.body {
-            EventBody::Schedules { list } if list.is_empty() => self.say(goals::NOTHING_PLANNED),
-            EventBody::Schedules { list } => self.open(What::Planned(goals::sorted(list))),
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {

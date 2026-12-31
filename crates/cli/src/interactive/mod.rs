@@ -441,12 +441,13 @@ async fn relay(
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
-                let begins_work = match &command {
-                    Command::Prompt { .. } | Command::Goal { .. } | Command::Loop { .. } => true,
-                    // Without words it only asks what is planned.
-                    Command::Schedule { words } => !words.is_empty(),
-                    _ => false,
-                };
+                let begins_work = matches!(
+                    command,
+                    Command::Prompt { .. }
+                        | Command::Goal { .. }
+                        | Command::Loop { .. }
+                        | Command::Schedule { .. }
+                );
                 now.was_used |= begins_work;
                 match command {
                     Command::TakeOver { id } => {

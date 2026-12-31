@@ -120,10 +120,6 @@ impl App {
                 let rows = server.rows(*selected, *scroll, armed, place.width, height);
                 frame::card(screen, place, bottom, rows, (*selected, count))
             }
-            Some(Panel { what: What::Planned(list), selected, .. }) => {
-                let rows = goals::rows(list, *selected, armed, self.now, (place.width, height));
-                frame::card(screen, place, bottom, rows, (*selected, count))
-            }
             _ if self.agent_list.is_some() => {
                 let first = if self.is_inline || screen.rows() < HIGH { 0 } else { 4 };
                 if self.draw_side(screen, place, first, bottom) {

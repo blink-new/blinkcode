@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{Marks, has_choice, is_chosen, is_idle},
+    look::{Marks, is_idle},
 };
 use support::{
     person::{leave, open, say},
@@ -72,7 +72,9 @@ async fn a_goal_on_the_screen_rests_after_esc_and_goes_on() {
     terminal.wait_until("the goal after a resume", rests).unwrap();
     assert_eq!(stage.asked().len(), 2, "nothing goes on by itself");
     type_command(&terminal, "/goal");
-    wait_for_words(&terminal, "Goal: every light in the house is off (rests, /goal go on continues it, $");
+    let page = wait_for_words(&terminal, "Rests you stopped it");
+    assert!(page.contains("every light in the house is off") && page.contains("esc back"), "{page}");
+    terminal.press(Key::Escape).unwrap();
     stage.model.push(Reply::text("One of them has no switch.\nGOAL: impossible"));
     // As it is called elsewhere.
     type_command(&terminal, "/goal resume");
@@ -176,25 +178,28 @@ async fn planned_prompts_are_listed_and_taken_away() {
     wait_for_words(&terminal, "Called.");
 
     type_command(&terminal, "/schedule");
-    let card = terminal.wait_until("the list", |screen| is_chosen(screen, "1 Leave all")).unwrap();
-    let card = words(&card);
-    assert!(card.contains("2 prompts come by themselves"), "{card}");
-    assert!(card.contains("read the log every day at 9:00 $0.00 of $5.00"), "{card}");
+    let page = wait_for_words(&terminal, "read the log every day at 9:00 $0.00 of $5.00");
+    assert!(page.contains("Planned prompts") && page.contains("write the summary"), "{page}");
+    // Pressed twice, as it happens.
     terminal.press(Key::Enter).unwrap();
-    type_command(&terminal, "/schedule");
-    terminal.wait_until("both again", |screen| is_chosen(screen, "1 Leave all")).unwrap();
-    let screen = terminal.screen();
-    let number = ["2", "3"].iter().find(|n| has_choice(&screen, &format!("{n} Take away s1"))).unwrap();
-    terminal.type_text(number).unwrap();
+    if !terminal.screen().marks("s1") {
+        terminal.press(Key::Down).unwrap();
+        terminal.wait_for_marked("s1").unwrap();
+    }
+    // Nobody can have read it before that.
+    std::thread::sleep(Duration::from_millis(700));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("one is left", |screen| !screen.contains("write the summary")).unwrap();
+    assert!(terminal.screen().contains("read the log"), "{}", terminal.screen());
+    terminal.press(Key::Escape).unwrap();
     wait_for_words(&terminal, "s1 comes no more: you ended it");
     assert_eq!(leave(terminal), 0);
 
     let terminal = open(&stage, &[&MODE[..], &["--continue"]].concat(), &[]);
     wait_for_words(&terminal, "s1 comes no more: you ended it");
     type_command(&terminal, "/schedule");
-    let screen = terminal.wait_until("one is left", |screen| is_chosen(screen, "1 Leave all")).unwrap();
-    assert!(words(&screen).contains("1 prompt comes by itself"), "{screen}");
-    assert!(has_choice(&screen, "2 Take away s2"), "{screen}");
+    let page = wait_for_words(&terminal, "every day at 9:00 $0.00 of $5.00");
+    assert!(page.contains("Planned prompts") && !page.contains("write the summary"), "{page}");
 }
 
 /// The three commands stand in the list behind `/` and in the help.

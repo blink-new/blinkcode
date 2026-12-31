@@ -209,6 +209,10 @@ pub enum Asked {
     View(View),
     /// How far the goal is.
     Goal,
+    /// What will come by itself.
+    Planned {
+        only_loops: bool,
+    },
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
@@ -270,6 +274,7 @@ pub fn read(line: &str) -> Asked {
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
         "goal" if rest.is_empty() => Asked::Goal,
         "goal" => Asked::Engine(Command::Goal { words: goal_words(rest).to_owned() }),
+        "loop" | "schedule" if rest.is_empty() => Asked::Planned { only_loops: builtin.name == "loop" },
         "loop" => Asked::Engine(Command::Loop { words: rest.to_owned() }),
         "schedule" => Asked::Engine(Command::Schedule { words: rest.to_owned() }),
         "compact" => {
@@ -337,7 +342,8 @@ mod tests {
         assert_eq!((read("/goal clear"), read("/goal resume")), (goal("stop"), goal("go on")));
         assert_eq!(read("/goal clear the queue"), goal("clear the queue"));
         assert_eq!(read("/loop 5m look"), Asked::Engine(Command::Loop { words: "5m look".into() }));
-        assert_eq!(read("/schedule"), Asked::Engine(Command::Schedule { words: String::new() }));
+        assert_eq!(read("/schedule"), Asked::Planned { only_loops: false });
+        assert_eq!(read("/loop"), Asked::Planned { only_loops: true });
     }
 
     #[test]

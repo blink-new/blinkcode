@@ -639,7 +639,7 @@ impl App {
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
-        if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo | Asked::Goal) {
+        if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
             self.say(&format!("/{name} is for the main conversation. esc goes there"));
             return true;
         }
@@ -669,10 +669,14 @@ impl App {
                 self.say("This mode isn't allowed here. /status says by whom");
             }
             Asked::Engine(command) => self.commands.push(command),
-            Asked::Goal => {
-                let words = self.goals.in_words(self.now);
-                self.transcript.note(&words, TEXT);
-                self.transcript.go_to_end();
+            Asked::Goal if self.goals.is_set() => self.open_page(Page::new("Goal", About::Goal)),
+            Asked::Goal => self.say(goals::NO_GOAL),
+            Asked::Planned { only_loops } if self.goals.plans(only_loops).is_empty() => {
+                self.say(if only_loops { goals::NO_LOOP } else { goals::NOTHING_PLANNED });
+            }
+            Asked::Planned { only_loops } => {
+                let title = if only_loops { "Loops" } else { "Planned prompts" };
+                self.open_page(Page::new(title, About::Planned { only_loops }));
             }
             // Asks once more only when something would be lost.
             Asked::Exit
@@ -1443,7 +1447,7 @@ impl App {
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
             let what = self.panel.take().map(|panel| panel.what);
-            if matches!(what, Some(What::Server(..) | What::Planned(_))) {
+            if matches!(what, Some(What::Server(..))) {
                 return;
             }
             if self.asked_with_u {
@@ -1490,7 +1494,6 @@ impl App {
             What::Payer(question) => (question.leaves(), false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
-            What::Planned(_) => (0, false),
             What::Server(server, _) => {
                 let leaves = server.choices().1;
                 (leaves, leaves == 0)
@@ -1544,10 +1547,6 @@ impl App {
                 if let Some(order) = server.order(choice) {
                     self.effects.push(Effect::Server { name: server.name, order });
                 }
-            }
-            (What::Planned(list), choice) => {
-                let words = goals::order(&list, choice);
-                self.commands.extend(words.map(|words| Command::Schedule { words }));
             }
             (What::Undo(plan), choice) => match undo::answers(&plan).get(choice).map(|(_, act)| *act) {
                 Some(undo::Act::Go { files, conversation, overwrite }) => {
