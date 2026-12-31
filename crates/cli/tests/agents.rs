@@ -442,6 +442,50 @@ async fn agents_of_a_killed_program_can_be_gone_on_with() {
     assert!(tools(again).contains(&"Read") && !tools(again).contains(&"Write"), "{:?}", tools(again));
 }
 
+/// AGENT-081: agents end with the session, and the person reads it on the way out. After a resume
+/// the model knows which, and can go on with them.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_at_work_end_with_the_session_and_the_person_hears_it() {
+    let stage = Stage::new([]).await;
+    let never = Arc::new(Barrier::new(100));
+    let tasks: Vec<_> = (0..3)
+        .map(|n| {
+            let prompt = format!("Count basket {n}.");
+            stage.model.answer_to(&prompt, Reply::text("never").waits_at(&never));
+            let more =
+                json!({"prompt": prompt, "description": format!("basket {n}"), "run_in_background": true});
+            task(&format!("c{n}"), more)
+        })
+        .collect();
+    stage.model.push(start(&tasks));
+    stage.model.push(Reply::text("They count."));
+    let mut terminal = person::open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    person::say(&terminal, "count them");
+    terminal.wait_for("They count.").unwrap();
+    stage.until_asked(5).await;
+    for _ in 0..2 {
+        terminal.press(blinkcode_testkit::Key::Ctrl('c')).unwrap();
+    }
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+    let screen = terminal.screen();
+    assert!(screen.contains("3 agents were still at work and have been stopped."), "{screen}");
+    let id = screen.split("--resume ").nth(1).unwrap().split_whitespace().next().unwrap().to_owned();
+
+    stage.model.push(Reply::text("Yes."));
+    let ended = stage.run(&["-p", "and now?", "--resume", &id]).await;
+    assert_eq!(ended.stdout, "Yes.\n", "{}", ended.stderr);
+    let told = last_text(&stage.asked().pop().unwrap());
+    assert!(
+        (0..3).all(|n| told.contains(&format!("(basket {n})"))) && told.contains("were cut off"),
+        "{told}"
+    );
+    stage.model.push(Reply::text("Yes."));
+    stage.run(&["-p", "and now?", "--resume", &id]).await;
+    let told = last_text(&stage.asked().pop().unwrap());
+    assert!(!told.contains("were cut off"), "said once: {told}");
+}
+
 /// One that goes on after a kill gets the rights that hold now: the tools its kind has today, the
 /// mode and the rules of this run. When its kind is gone, nobody knows what it may do, and it stays
 /// where it is.

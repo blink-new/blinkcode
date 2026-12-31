@@ -64,7 +64,7 @@ pub struct AgentLeft {
     /// The name of its definition. Absent in sessions of older versions.
     pub kind: Option<String>,
     pub model: String,
-    /// False for one that was at work when the program ended.
+    /// False for one that was at work when the session or the program ended.
     pub is_done: bool,
 }
 
@@ -342,8 +342,9 @@ impl Replay {
                     }),
                 }
             }
-            Some(EventBody::AgentFinished { id, .. }) => {
-                self.crew.iter_mut().filter(|agent| agent.id == *id).for_each(|agent| agent.is_done = true);
+            Some(EventBody::AgentFinished { id, cut_off, .. }) => {
+                let of_it = self.crew.iter_mut().filter(|agent| agent.id == *id);
+                of_it.for_each(|agent| agent.is_done = !cut_off);
             }
             Some(EventBody::Scheduled { schedule }) => {
                 self.schedules.retain(|known| known.id != schedule.id);

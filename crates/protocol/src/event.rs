@@ -280,6 +280,9 @@ pub enum EventBody {
         id: String,
         ok: bool,
         summary: String,
+        /// It was at work when the session ended, and nobody has read that yet.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut_off: bool,
     },
     /// A step of the swarm. [`Swarm`](crate::Swarm) is made from them.
     Swarm(SwarmStep),

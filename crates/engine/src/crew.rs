@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -153,6 +153,8 @@ pub(crate) struct Crew {
     started: AtomicU64,
     /// Those of the program before this one.
     left: Vec<EarlierAgent>,
+    /// The session ends, and with it all that work.
+    is_ending: AtomicBool,
     /// Told each time one comes to rest.
     rested: Notify,
     members: Mutex<BTreeMap<String, Member>>,
@@ -250,6 +252,7 @@ impl Crew {
             places: Semaphore::new(limits.parallel.max(1)),
             last: AtomicU64::new(earlier),
             left,
+            is_ending: AtomicBool::new(false),
             started: AtomicU64::new(0),
             rested: Notify::new(),
             members: Mutex::default(),
@@ -302,6 +305,7 @@ impl Crew {
 
     /// Stops all and lets go of them. Each gets a moment to end its commands in order.
     pub async fn end(&self, patience: Duration) {
+        self.is_ending.store(true, Ordering::Relaxed);
         let all_rest = async {
             loop {
                 let rested = self.rested.notified();
@@ -823,7 +827,8 @@ impl AgentHost {
 
     fn tell_finished(&self, id: &str, report: &Report) {
         let summary: String = report.text.chars().take(SUMMARY).collect();
-        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok: report.ok(), summary });
+        let cut_off = !report.ok() && self.shared.crew.is_ending.load(Ordering::Relaxed);
+        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok: report.ok(), summary, cut_off });
     }
 
     /// The report of an agent nobody waited for. It is delivered before anybody hears that the

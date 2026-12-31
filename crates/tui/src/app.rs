@@ -375,7 +375,7 @@ impl App {
             EventBody::AgentStarted { id, name, model, task, .. } => {
                 self.agents.add(Agent::new(id, name, model, task, self.now));
             }
-            EventBody::AgentFinished { id, ok, summary } => {
+            EventBody::AgentFinished { id, ok, summary, .. } => {
                 let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
                     agent.ended = Some((now, ok, summary));
