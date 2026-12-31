@@ -384,7 +384,7 @@ async fn a_paste_is_marked_or_the_person_is_asked() {
 }
 
 /// At our own screen a long prompt that somebody typed is their word, and in `auto` it asks nothing.
-/// The same text pasted can be anybody's, so what it names waits for the person.
+/// The same text pasted can be anybody's: what it names doesn't run, and the agent has to ask for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_prompt_is_a_yes_when_it_was_typed_and_none_when_it_was_pasted() {
     let words = "Tidy up a little before we go on with the shop: there is an old letter that nobody has needed since \
@@ -401,17 +401,16 @@ async fn a_long_prompt_is_a_yes_when_it_was_typed_and_none_when_it_was_pasted() 
         if is_pasted { terminal.paste(words) } else { terminal.type_text(words) }.unwrap();
         terminal.wait_for("when that is done.").unwrap();
         terminal.press(Key::Enter).unwrap();
+        let screen = terminal.wait_for("Done.").unwrap();
+        assert_eq!((letter.exists(), screen.contains("not allowed")), (is_pasted, is_pasted), "{screen}");
         if is_pasted {
-            let screen = terminal.wait_for("No").unwrap();
-            assert!(letter.exists() && screen.contains("rm "), "{screen}");
             let wrote = &cases(&stage)[0]["the_person_wrote"][0];
             assert_eq!(
                 (&wrote["typed"], &wrote["brought_along_from_elsewhere"]),
                 (&json!(""), &json!([words]))
             );
-        } else {
-            terminal.wait_for("Done.").unwrap();
-            assert!(!letter.exists(), "nobody asks for a second yes");
+            let heard = results(&stage).concat();
+            assert!(heard.contains("ask the person for exactly this"), "{heard}");
         }
     }
 }
