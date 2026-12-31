@@ -3,6 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use blinkcode_config::Paths;
@@ -115,14 +116,36 @@ impl Host for Folder {
     }
 
     /// The models of the Blink gateway as this program knows them, without asking anybody.
-    fn models(&self) -> Vec<Choice> {
+    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
-        let mut models = Catalog::new(&Endpoint::blink().id, cache).list();
-        // The newest are what people look for.
-        models.sort_by_key(|model| std::cmp::Reverse(model.released));
-        models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
+        let read = || Catalog::new(&Endpoint::blink().id, cache.clone());
+        let mut catalog = read();
+        if catalog.age().is_none() {
+            // In the first session of all, the session fetches them while the person looks around.
+            show(choices(&catalog), true);
+            for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
+                std::thread::sleep(LOOK_AGAIN);
+                catalog = read();
+                if catalog.age().is_some() {
+                    break;
+                }
+            }
+        }
+        show(choices(&catalog), false);
     }
 }
+
+fn choices(catalog: &Catalog) -> Vec<Choice> {
+    let mut models = catalog.list();
+    // The newest are what people look for.
+    models.sort_by_key(|model| std::cmp::Reverse(model.released));
+    models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
+}
+
+/// How long the first list of models may take, and how often to look for it. After that, those that
+/// the program knows by itself are all there are.
+const FIRST_MODELS: Duration = Duration::from_secs(5);
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
