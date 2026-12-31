@@ -400,11 +400,15 @@ async fn one_yes_covers_the_edits_of_the_session() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(unix)]
 async fn a_status_line_of_ones_own() {
-    let stage = Stage::new([Reply::text("Done.")]).await;
+    // It says its price itself: the list with the prices can come later than a quick answer.
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 10, "cost": 0.002}});
+    let stage = Stage::new([Reply::chunks(vec![done])]).await;
     stage.write(".git/HEAD", "ref: refs/heads/fix/retry\n");
     let folder = stage.home.path().join("blinkcode");
     std::fs::create_dir_all(&folder).unwrap();
-    let script = "cat > \"$HOME/told.json\"; printf '\\033[32mmine %s\\033[0m \\033]8;;https://example.com/7\\033\\\\#7\\033]8;;\\033\\\\\\nsecond row' \
+    // Moved into place, so that nobody reads half of it.
+    let script = "cat > \"$HOME/told\"; mv \"$HOME/told\" \"$HOME/told.json\"; printf '\\033[32mmine %s\\033[0m \\033]8;;https://example.com/7\\033\\\\#7\\033]8;;\\033\\\\\\nsecond row' \
                   \"$(grep -o '\"turns\":[0-9]*' \"$HOME/told.json\")\"; [ -z \"$BLINK_API_KEY\" ] || printf ' key!'";
     let settings = json!({"statusLine": {"command": script}});
     std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();

@@ -14,6 +14,6 @@ junit.path = "junit.xml"
 filter = '''
 (binary(screen) | binary(screen_reading) | binary(screen_writing) | binary(steps) | binary(live))
   & (package(blinkcode) | package(blinkcode-tui))
-  - test(/undo|redo|goes_back|yes|trust|permission|allow|forbid|denied|refuse|sandbox|outside|mode|holds|asks|answered|secret|key_|keychain|sign_in|never|changed|files_of|nobody_can/)
+  - test(/undo|redo|goes_back|yes|trust|permission|allow|forbid|denied|refuse|sandbox|outside|the_mode|holds|asks|answered|secret|key_|keychain|sign_in|never|changed|files_of|nobody_can/)
 '''
 retries = 1
