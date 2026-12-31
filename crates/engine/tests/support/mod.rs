@@ -690,6 +690,7 @@ impl Stage {
             log: self.disk.clone(),
             surroundings: Arc::clone(&self.surroundings),
             servers: self.servers.clone(),
+            till: None,
         };
         Session::start(
             parts,
