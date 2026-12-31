@@ -174,6 +174,11 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// The shell of the main agent is in this folder now. The next command begins there, one of
+    /// the person too.
+    FolderChanged {
+        folder: String,
+    },
     /// The person runs a command themselves. What it prints comes as `ToolOutputDelta` with this id.
     OwnStarted {
         id: String,

@@ -241,10 +241,10 @@ async fn a_change_is_reviewed_once_and_repaired() {
     stage.model.push(Reply::text("days() works."));
     let found =
         "It is negative when a is later.\n\n1. `dates.py:2`: days(3, 1) gives -2.\n\nVERDICT: problems";
-    stage.model.answer_to("Check the change against the task.", Reply::text(found));
+    stage.model.answer_to("Answer now, in one message.", Reply::text(found));
     stage.model.push(edit("c3", "return b - a", "return abs(b - a)"));
     stage.model.push(Reply::text("days() works in both directions."));
-    let settings = r#"{"review": {"auto": true}}"#;
+    let settings = r#"{"review": {"when": "always"}}"#;
     let args = ["-p", "Count the days between two dates", "--permission-mode", "bypass"];
     let more = ["--output-format", "json", "--settings", settings];
     let ended = stage.run(&[&args[..], &more[..]].concat()).await;
@@ -255,7 +255,7 @@ async fn a_change_is_reviewed_once_and_repaired() {
     assert_eq!(review["passed"], false, "nobody looked at the repair: {result}");
     assert!(review["summary"].as_str().unwrap().starts_with("It is negative when a is later."));
     let asked = stage.asked();
-    let look = asked.iter().map(last_text).find(|text| text.contains("Check the change against")).unwrap();
+    let look = asked.iter().map(last_text).find(|text| text.contains("Answer now, in one message.")).unwrap();
     assert!(look.contains("Count the days between two dates"));
     assert!(look.contains("-    return 0\n+    return b - a"), "{look}");
     assert!(!look.contains("days() works."));

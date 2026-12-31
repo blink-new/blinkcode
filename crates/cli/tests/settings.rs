@@ -415,3 +415,26 @@ async fn a_company_file_that_breaks_makes_the_session_careful() {
     assert!(!last_text(&office.stage.asked()[1]).contains("the plan"));
     assert!(ended.stderr.contains(&company.display().to_string()), "{}", ended.stderr);
 }
+
+/// The walls of a session stand from its start. Whoever makes them stricter in the middle hears
+/// that it counts from the next one, and doesn't believe it holds already.
+#[tokio::test]
+async fn new_walls_count_from_the_next_session_and_that_is_said() {
+    let stage = Stage::new([Reply::text("One."), Reply::text("Two."), Reply::text("Three.")]).await;
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut child = child;
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("one")).await;
+    talk.until("result").await;
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, r#"{"sandbox": {"allowUnconfined": false}}"#).unwrap();
+    for text in ["two", "three"] {
+        talk.say(&said(text)).await;
+        talk.until("result").await;
+    }
+    talk.finish().await;
+    let stderr = ended(child).await.stderr;
+    assert_eq!(stderr.matches("count from the next session").count(), 1, "{stderr}");
+}

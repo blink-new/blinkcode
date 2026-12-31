@@ -34,6 +34,9 @@ pub struct ModelRequest {
     /// resume. A subagent has its own. It keeps a conversation with one provider, which is
     /// what keeps its prompt cache warm.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// `session/a1` is a conversation of its own that shares its start with those of `session`:
+    /// the provider only hears what stands before the slash.
     pub conversation: Option<String>,
     /// Kept apart from `messages` so it stays byte-for-byte the same between turns, which
     /// is what makes a provider's prompt cache hit.

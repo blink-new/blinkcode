@@ -122,6 +122,20 @@ fn nothing_in_a_command_is_hidden() {
     assert!(screen.contains("32 more rows of it are above or below"), "{screen}");
 }
 
+/// A command runs where the last one of the agent went, so that is said before Enter.
+#[test]
+fn the_folder_it_runs_in_is_shown_when_it_is_another_one() {
+    let mut person = Person::new();
+    let start = json!({"type": "session_started", "cwd": "/work/shop", "model": "a/big",
+        "permission_mode": "default", "version": "0.1.0"});
+    person.sees(None, start);
+    assert!(!typed(&mut person, "!rm -rf build").contains("Runs in"));
+    person.sees(None, json!({"type": "folder_changed", "folder": "/work/other"}));
+    assert!(person.screen().contains("Runs in /work/other"), "{}", person.screen());
+    person.sees(None, json!({"type": "folder_changed", "folder": "/work/shop"}));
+    assert!(!person.screen().contains("Runs in"));
+}
+
 /// Keys the terminal sends at once are how some terminals paste. Enter among them runs nothing.
 #[test]
 fn enter_inside_a_burst_runs_nothing() {

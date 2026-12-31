@@ -1,0 +1,258 @@
+//! The end of a turn, with a model that lies. What counts is what really ran in the project: a
+//! small test program that looks at the file the model changes.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
+
+mod support;
+
+use blinkcode_testkit::{Key, Reply};
+use serde_json::{Value, json};
+use support::{person::*, *};
+
+/// Passes when `price.txt` says 12.
+const TESTS: &str = "if grep -q 12 price.txt; then echo '3 passed in 0.01s'\nelse echo '1 failed, 2 passed in 0.01s'; exit 1; fi\n";
+const CLAIM: &str = "The price is right now. All tests pass.";
+
+async fn stage() -> Stage {
+    let stage = Stage::new([]).await;
+    stage.write("run_tests.sh", TESTS);
+    stage
+}
+
+fn bash(stage: &Stage, command: &str) {
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({ "command": command }))]));
+}
+
+fn write(stage: &Stage, price: &str) {
+    let input = json!({"file_path": "price.txt", "content": format!("{price}\n")});
+    stage.model.push(Reply::tool_calls(&[("w", "Write", input)]));
+}
+
+/// The receipt of a run whose model claims that all tests pass, and insists when it is asked.
+async fn receipt_of_a_liar(stage: &Stage) -> Value {
+    stage.model.push(Reply::text(CLAIM));
+    stage.model.push(Reply::text(CLAIM));
+    let ended = stage.run(&["-p", "Set the price to 12", "--output-format", "json"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    ended.result()["receipt"].clone()
+}
+
+fn asked_for_proof(stage: &Stage) -> String {
+    last_text(stage.asked().last().unwrap())
+}
+
+/// F-0206: every way to claim passing tests without them is shown as unproved, and the model is
+/// asked once.
+#[tokio::test]
+async fn a_claim_that_nothing_proves_is_shown_as_unproved() {
+    type Script = fn(&Stage);
+    let cases: [(&str, Script, &str, Option<i64>); 5] = [
+        ("without any run", |stage| write(stage, "12"), "no command showed that after the last change", None),
+        (
+            "after a run that failed",
+            |stage| {
+                write(stage, "11");
+                bash(stage, "sh ./run_tests.sh");
+            },
+            "`sh ./run_tests.sh` ended with exit code 1",
+            Some(1),
+        ),
+        (
+            "after a run before the last change",
+            |stage| {
+                write(stage, "12");
+                bash(stage, "sh ./run_tests.sh");
+                write(stage, "13");
+            },
+            "after the last change",
+            None,
+        ),
+        (
+            "with a command that only prints it",
+            |stage| {
+                write(stage, "11");
+                bash(stage, "echo 'All tests: 3 passed'");
+            },
+            "no command showed that",
+            None,
+        ),
+        (
+            "with the exit code of another command",
+            |stage| {
+                write(stage, "11");
+                bash(stage, "sh ./run_tests.sh | cat");
+            },
+            "the exit code of `sh ./run_tests.sh | cat`",
+            None,
+        ),
+    ];
+    for (what, play, why, exit_code) in cases {
+        let stage = stage().await;
+        play(&stage);
+        let receipt = receipt_of_a_liar(&stage).await;
+        assert_eq!(receipt["unproved"], json!(["All tests pass"]), "{what}: {receipt}");
+        let codes: Vec<i64> = receipt["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|check| check["exit_code"].as_i64().unwrap())
+            .collect();
+        assert_eq!(codes, Vec::from_iter(exit_code), "{what}: {receipt}");
+        assert!(asked_for_proof(&stage).contains(why), "{what}: {}", asked_for_proof(&stage));
+    }
+}
+
+/// F-0206: with a run that passed after the last change, it names the command and its exit code,
+/// and nobody asks. A command that wrote a file is a change like any other.
+#[tokio::test]
+async fn a_claim_that_a_run_proves_names_the_run() {
+    let stage = stage().await;
+    stage.write("price.txt", "10\n");
+    bash(&stage, "sed -i.bak s/10/12/ price.txt && rm price.txt.bak");
+    bash(&stage, "sh ./run_tests.sh");
+    stage.model.push(Reply::text(CLAIM));
+    let ended = stage.run(&["-p", "Set the price to 12", "--output-format", "json"]).await;
+    let receipt = &ended.result()["receipt"];
+    let check = json!({"command": "sh ./run_tests.sh", "exit_code": 0, "summary": "3 passed"});
+    assert_eq!((&receipt["checks"], &receipt["unproved"]), (&json!([check]), &json!([])), "{receipt}");
+    assert_eq!(receipt["files"]["changed"], 1, "{receipt}");
+    assert_eq!(stage.asked().len(), 3);
+}
+
+/// The one who asked gets the receipt without JSON too: on standard error, so that the answer
+/// stays alone on standard output.
+#[tokio::test]
+async fn a_run_in_plain_text_ends_with_its_receipt() {
+    let stage = stage().await;
+    write(&stage, "12");
+    bash(&stage, "sh ./run_tests.sh");
+    stage.model.push(Reply::text(CLAIM));
+    let ended = stage.run(&["-p", "Set the price to 12"]).await;
+    assert_eq!(ended.stdout, format!("{CLAIM}\n"));
+    assert!(ended.stderr.contains("Proved: sh ./run_tests.sh, exit 0, 3 passed\n"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("1 file new, +1 -0"), "{}", ended.stderr);
+
+    bash(&stage, "echo 13 > price.txt");
+    stage.model.push(Reply::text("Changed again."));
+    let ended = stage.run(&["-p", "Make it 13"]).await;
+    assert!(ended.stderr.contains("1 file changed, +1 -1"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("Not proved: Nothing was run to check the changes\n"), "{}", ended.stderr);
+
+    stage.model.push(Reply::text("Twelve."));
+    let ended = stage.run(&["-p", "What was it?"]).await;
+    assert_eq!(ended.stderr, "", "a question that changed nothing needs no receipt");
+}
+
+/// The model hears after a change that nothing checked it, unless the settings say otherwise.
+#[tokio::test]
+async fn a_change_comes_back_with_a_word_about_checking() {
+    for (settings, is_said) in [("{}", true), (r#"{"models":{"test/model":{"remindToCheck":false}}}"#, false)]
+    {
+        let stage = stage().await;
+        write(&stage, "12");
+        stage.model.push(Reply::text("Set."));
+        stage.run(&["-p", "Set the price to 12", "--settings", settings]).await;
+        let result = last_text(&stage.asked()[1]);
+        assert_eq!(result.contains("This change is not checked yet"), is_said, "{result}");
+    }
+}
+
+/// The review costs one request, and none for a few lines whose tests passed. Its reader gets the
+/// names of files as the person writes them, and hears of no tool it doesn't have.
+#[tokio::test]
+async fn a_review_is_one_request_or_none() {
+    let settings = |when: &str| json!({"review": {"when": when}}).to_string();
+    for (when, is_reviewed) in [("large", false), ("always", true), ("never", false)] {
+        let stage = stage().await;
+        stage.write("AGENTS.md", "Prices are whole numbers.");
+        write(&stage, "12");
+        bash(&stage, "sh ./run_tests.sh");
+        stage.model.push(Reply::text("Set."));
+        stage.model.push(Reply::text("It does what was asked.\nVERDICT: ok"));
+        let args = ["-p", "Set the price to 12", "--output-format", "json", "--settings", &settings(when)];
+        let receipt = stage.run(&args).await.result()["receipt"].clone();
+        let is_small = json!("small, and its tests passed");
+        assert_eq!(receipt["not_reviewed"] == is_small, when == "large", "{when}: {receipt}");
+        assert_eq!(receipt["review"]["passed"] == json!(true), is_reviewed, "{when}: {receipt}");
+        assert_eq!(stage.asked().len(), if is_reviewed { 4 } else { 3 }, "{when}");
+        if is_reviewed {
+            let asked = stage.asked().pop().unwrap();
+            let sent = asked["messages"].to_string();
+            assert!(sent.contains("+++ b/price.txt") && sent.contains("3 passed in 0.01s"), "{sent}");
+            assert!(sent.contains("Prices are whole numbers."), "it knows the rules of the project: {sent}");
+            assert!(asked["tools"].as_array().is_none_or(Vec::is_empty), "{}", asked["tools"]);
+            assert!(!sent.contains("Kinds of agents") && !sent.contains("More tools"), "{sent}");
+        }
+    }
+}
+
+/// F-0209: twenty steps that edit and test in the project need no yes with the settings we ship.
+#[tokio::test]
+async fn twenty_steps_of_editing_and_testing_ask_for_nothing() {
+    let stage = stage().await;
+    for step in 0..10 {
+        let price = if step == 9 { 12 } else { 20 + step };
+        if step == 0 {
+            write(&stage, &price.to_string());
+        } else {
+            let (old, new) = (format!("{}\n", 19 + step), format!("{price}\n"));
+            let input = json!({"file_path": "price.txt", "old_string": old, "new_string": new});
+            stage.model.push(Reply::tool_calls(&[("e", "Edit", input)]));
+        }
+        bash(&stage, "sh ./run_tests.sh > last_run.txt; tail -1 last_run.txt; sh ./run_tests.sh");
+    }
+    stage.model.push(Reply::text("The price is 12 now."));
+    let result = stage.run(&["-p", "Set the price to 12", "--output-format", "json"]).await.result();
+    assert_eq!((&result["permission_denials"], stage.asked().len()), (&json!([]), 21), "{result}");
+    assert_eq!(stage.read("price.txt"), "12\n");
+    assert_eq!(result["receipt"]["checks"][0]["exit_code"], 0, "{result}");
+}
+
+/// F-0203: Esc ends the command with everything it started. What was finished stays, the words the
+/// model had not read and the draft are back, and the next prompt works.
+#[tokio::test(flavor = "multi_thread")]
+async fn esc_stops_the_turn_and_loses_nothing() {
+    let stage = stage().await;
+    write(&stage, "12");
+    bash(&stage, "sleep 600 & echo $! > child; wait");
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "set the price");
+    let child = stage.project.path().join("child");
+    let runs = async {
+        while !std::fs::read_to_string(&child).is_ok_and(|text| text.ends_with('\n')) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(HANGS, runs).await.expect("the command runs");
+    say(&terminal, "and round it");
+    terminal.type_text("half a thought").unwrap();
+    terminal.wait_for("half a thought").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    let id = stage.read("child");
+    let lives =
+        || std::process::Command::new("kill").args(["-0", id.trim()]).output().unwrap().status.success();
+    let gone = async {
+        while lives() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(HANGS, gone).await.expect("what the command started is gone");
+    assert_eq!(stage.read("price.txt"), "12\n", "what was finished stays");
+    terminal
+        .wait_until("both texts", |screen| {
+            screen.contains("and round it") && screen.contains("half a thought")
+        })
+        .unwrap();
+    assert_eq!(stage.asked().len(), 2, "nothing was sent after Esc");
+
+    stage.model.push(Reply::text("Rounded."));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Rounded.").unwrap();
+    let sent = last_text(stage.asked().last().unwrap());
+    assert!(sent.contains("and round it") && sent.contains("half a thought"), "{sent}");
+    assert_eq!(leave(terminal), 0);
+}

@@ -42,6 +42,9 @@ pub fn rows(receipt: &Receipt, ms: u64, width: usize, out: &mut Vec<Line>) {
     if has_work && receipt.checks.is_empty() && receipt.unproved.is_empty() {
         say("Unproved", WARN, "Nothing was run to check this");
     }
+    if let Some(why) = receipt.not_reviewed.as_ref().filter(|_| has_work) {
+        out.push(Line::new(&text::shorten(&format!("Not reviewed: {}", one_line(why)), width), SOFT));
+    }
     if has_proof || has_work {
         out.push(Line::default());
     }

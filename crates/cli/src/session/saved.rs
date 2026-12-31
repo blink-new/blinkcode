@@ -63,6 +63,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         messages,
         todos: replay.todos,
         plan: replay.plan,
+        folder: replay.folder,
         usage: replay.usage,
         turn: replay.turn,
         spent,

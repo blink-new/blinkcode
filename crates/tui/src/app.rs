@@ -216,7 +216,8 @@ pub struct App {
     own: Vec<own_keys::Running>,
     own_count: u64,
     completing: Option<own_keys::Completing>,
-    /// Where commands run now, once one of them went elsewhere.
+    /// The folder of the session, and where its commands run now, once one of them went elsewhere.
+    folder: String,
     command_folder: Option<PathBuf>,
     /// The other sessions: those of this window, and while the list is open those from the files.
     beside: Vec<Beside>,
@@ -425,6 +426,7 @@ impl App {
             own: Vec::new(),
             own_count: 0,
             completing: None,
+            folder: String::new(),
             command_folder: None,
             beside: Vec::new(),
             stored: Vec::new(),
@@ -605,6 +607,7 @@ impl App {
         match body {
             EventBody::SessionStarted { cwd, model, permission_mode, .. } => {
                 self.transcript_of(None).set_folder(&cwd);
+                (self.folder, self.command_folder) = (cwd, None);
                 self.model = model;
                 (self.mode, self.mode_is_known) = (permission_mode, true);
             }
@@ -649,6 +652,9 @@ impl App {
                 self.transcript_of(None).tool_output(&call_id, &text)
             }
             EventBody::OwnStarted { id, command } => self.own_started(id, command),
+            EventBody::FolderChanged { folder } => {
+                self.command_folder = (folder != self.folder).then(|| folder.into());
+            }
             EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
                 self.own_finished(&id, how, exit_code, &output, duration_ms);
             }

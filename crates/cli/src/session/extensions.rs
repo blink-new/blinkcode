@@ -42,6 +42,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
         // A run without a person would lose its agents to a question nobody answers.
         agents.limits.ask_above.get_or_insert(MANY_AGENTS);
     }
+    // For the benchmark, and not a setting: nobody should have to think about it.
+    agents.own_addresses = std::env::var_os("BLINKCODE_MEASURE").is_some_and(|what| what == "own-addresses");
     draft.options.agents = agents;
     Ok(())
 }
@@ -304,6 +306,7 @@ fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Resu
         model: wanted.model.clone(),
         facts: None,
         instructions: None,
+        own_addresses: false,
     })
 }
 

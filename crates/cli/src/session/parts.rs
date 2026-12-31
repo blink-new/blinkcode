@@ -38,6 +38,9 @@ impl ModelCatalog for Models {
                 output: prices.base.output,
             }),
             compact_at: own.and_then(|own| own.compact_at).or(self.client.profile(model).compact_at),
+            remind_to_check: own
+                .and_then(|own| own.remind_to_check)
+                .unwrap_or(self.client.profile(model).remind_to_check),
         }
     }
 }
