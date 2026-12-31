@@ -1,7 +1,7 @@
 //! The list of agents, and the way into one of them and back.
 
 use super::*;
-use crate::areas::Hit;
+use crate::{areas::Hit, look::frame};
 
 impl App {
     pub(super) fn open_agents(&mut self) {
@@ -95,21 +95,21 @@ impl App {
         (self.menu, self.reading, self.is_command) = (None, None, false);
     }
 
-    pub(super) fn draw_agents(&mut self, screen: &mut Screen, place: &Place, height: usize) {
+    pub(super) fn draw_agents(&mut self, screen: &mut Screen, place: &Place, first: usize, height: usize) {
         let waiting = self.questions.agents();
         let Some(list) = &self.agent_list else { return };
         let rows = self.agents.rows(list, &waiting, place.width, height.saturating_sub(1), self.now);
         for (at, line) in rows.rows.iter().enumerate() {
-            screen.put_line(place.left, 1 + at, place.right, line);
+            screen.put_line(place.left, first + at, place.right, line);
         }
         for (at, (mark, style)) in rows.marks {
-            screen.put(place.mark, 1 + at, place.left, mark, style);
+            frame::put_sign(screen, place, first + at, signs::badge(mark, style));
         }
         for (at, id) in rows.agents {
-            screen.areas.push(Area::new(1 + at, place.mark..place.right, Hit::Agent(id)));
+            screen.areas.push(Area::new(first + at, place.mark..place.right, Hit::Agent(id)));
         }
         if let Some(at) = rows.marked {
-            screen.highlight(place.mark, 1 + at, place.right, Paper::Selected);
+            screen.highlight(place.mark, first + at, place.right, Paper::Chosen);
         }
     }
 }

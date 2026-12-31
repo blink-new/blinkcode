@@ -4,7 +4,10 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{is_chosen, is_idle},
+};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -14,7 +17,7 @@ fn propose(id: &str, plan: &str) -> Reply {
 
 /// Its first yes is marked, and a key counts now.
 fn takes_a_yes(terminal: &Terminal) {
-    let is_marked = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+    let is_marked = |screen: &str| screen.lines().any(|row| is_chosen(row, "1 ") && row.contains("enter"));
     terminal.wait_until("the plan to take a yes", is_marked).unwrap();
 }
 
@@ -40,7 +43,7 @@ async fn a_plan_is_read_sent_back_and_approved() {
     terminal.wait_for("1. Change a.txt.").unwrap();
     takes_a_yes(&terminal);
     terminal.type_text("looks good, but keep the old name").unwrap();
-    let screen = terminal.wait_for("3  looks good, but keep the old name").unwrap();
+    let screen = terminal.wait_for("3   looks good, but keep the old name").unwrap();
     assert!(screen.contains("Plans only"), "words approve nothing: {screen}");
     terminal.press(Key::Enter).unwrap();
 
@@ -48,7 +51,7 @@ async fn a_plan_is_read_sent_back_and_approved() {
     assert!(last_text(stage.asked().last().unwrap()).contains("looks good, but keep the old name"));
     takes_a_yes(&terminal);
     terminal.press(Key::Down).unwrap();
-    let screen = terminal.wait_for("› 2").unwrap();
+    let screen = terminal.wait_until("the mark", |screen| is_chosen(screen, "2 ")).unwrap();
     assert!(screen.contains("Plans only"), "the mode waits for the yes: {screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Renamed.").unwrap();
@@ -162,8 +165,8 @@ async fn a_plan_nobody_answered_is_not_asked_about_again() {
     drop(terminal);
 
     let terminal = open(&stage, &["--permission-mode", "plan", "--resume", id], &[]);
-    terminal.wait_for("› change it").unwrap();
-    let screen = terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_for_marked("change it").unwrap();
+    let screen = terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert!(!screen.contains("Yes, and ask"), "{screen}");
     say(&terminal, "hello");
     terminal.wait_for("Where were we?").unwrap();
@@ -192,7 +195,7 @@ async fn a_forbidden_mode_is_not_offered() {
     let screen = terminal.wait_for("plan").unwrap();
     assert!(!screen.contains("accept-edits"), "{screen}");
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     // Shift+Tab leaves it out too: after asking first come the plans.
     terminal.send(b"\x1b[Z").unwrap();
     terminal.wait_for("Plans only").unwrap();

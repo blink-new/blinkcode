@@ -134,7 +134,7 @@ fn the_mark_survives_cutting() {
         person.types("why ");
         person.app.input(Input::Paste(long.clone()));
         person.ctrl('u');
-        assert!(person.screen().contains("Ask for anything"));
+        assert!(person.screen().contains("What should we work on?"));
         person.ctrl(if undoes { '_' } else { 'y' });
         person.press(Code::Backspace);
         person.press(Code::Enter);

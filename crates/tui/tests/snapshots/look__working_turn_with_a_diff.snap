@@ -3,45 +3,45 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"working-turn\", 110, 44)"
 ---
 
+    ▐━▙   Blink Code    ~/code/orders  /  main                                              1 file changed
 
 
-   › The client ignores Retry-After when the server sends a date. Fix it and prove it with a test.
+          Thought     Find where it is parsed first                                                   2.4s
+          Search      RETRY_AFTER                                                                3 matches
+          Read        src/http/retry.rs                                                          214 lines
 
-     Thought  Find where it is parsed first                                                          2.4s
-     Search   RETRY_AFTER                                                                       3 matches
-     Read     src/http/retry.rs                                                                 214 lines
+    ▐█■▌  header_secs only reads a number, so a date becomes no wait at all. I'll read both forms in one
+    ▐█˘█  place and keep the longest wait at self.longest, so a bad header can't stop the client for
+          hours.
 
-     header_secs only reads a number, so a date becomes no wait at all. I'll read both forms in one place
-     and keep the longest wait at self.longest, so a bad header can't stop the client for hours.
+          Edit        src/http/retry.rs                                                              +9 −2
 
-     Edit     src/http/retry.rs                                                                     +9 −2
+          38         /// How long to wait before the next attempt.
+          39         pub fn wait(&self, attempt: u32, headers: &HeaderMap) -> Duration {
+          40  −          if let Some(secs) = header_secs(headers, RETRY_AFTER) {
+          41  −              return Duration::from_secs(secs);
+          40  +          if let Some(wait) = retry_after(headers, SystemTime::now()) {
+          41  +              return wait.min(self.longest);
+          42             }
+          43             self.backoff(attempt)
+          44         }
+          45     }
+          46  +
+          47  +  /// `Retry-After` is a number of seconds or a date.
+          48  +  fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+          49  +      let value = headers.get(RETRY_AFTER)?.to_str().ok()?;
+          50  +      let secs = value.parse().map(Duration::from_secs).ok();
+          51  +      secs.or_else(|| httpdate::parse_http_date(value).ok()?.duration_since(now).ok())
+          52  +  }
 
-      38       /// How long to wait before the next attempt.
-      39       pub fn wait(&self, attempt: u32, headers: &HeaderMap) -> Duration {
-      40 −         if let Some(secs) = header_secs(headers, RETRY_AFTER) {
-      41 −             return Duration::from_secs(secs);
-      40 +         if let Some(wait) = retry_after(headers, SystemTime::now()) {
-      41 +             return wait.min(self.longest);
-      42           }
-      43           self.backoff(attempt)
-      44       }
-      45   }
-      46 +
-      47 + /// `Retry-After` is a number of seconds or a date.
-      48 + fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
-      49 +     let value = headers.get(RETRY_AFTER)?.to_str().ok()?;
-      50 +     let secs = value.parse().map(Duration::from_secs).ok();
-      51 +     secs.or_else(|| httpdate::parse_http_date(value).ok()?.duration_since(now).ok())
-      52 + }
+          Write       tests/retry.rs                                                                   +31
+          Run         cargo test retry                                                                 12s
+                      running 4 tests
 
-     Write    tests/retry.rs                                                                          +31
-     Run      cargo test retry                                                                        12s
-              running 4 tests
+    ▂▄▆   Working    18s    1.4k tokens written    esc to stop
 
-   ▍ Working  18s  1.4k tokens written                                                        esc to stop
 
-   ━━━━──────────────────────────────────────────────────────────────────────────────────────────────────
+     ›     Say more while it works                                       @ files    / commands    ? help
 
-   › Say more while it works
 
-     Asks first   deepseek-v4.1-flash high                       39k of 1M   91% cached   $0.004 of $2.00
+          deepseek-v4.1-flash  high    Asks first                      39k / 1M context    $0.004 of $2.00

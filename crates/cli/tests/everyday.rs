@@ -4,7 +4,11 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::look::Marks as _;
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{has_begun, is_idle},
+};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -111,10 +115,10 @@ async fn all_agents_are_stopped_with_one_key_pressed_twice() {
     terminal.wait_for("All are at work.").unwrap();
     terminal.wait_for("3 agents").unwrap();
     terminal.type_text("my draft").unwrap();
-    terminal.wait_for("› my draft").unwrap();
+    terminal.wait_for_marked("my draft").unwrap();
     alt(&terminal, 'x');
     let screen = terminal.wait_for("alt+x again stops 3 agents").unwrap();
-    assert!(screen.contains("› my draft"), "{screen}");
+    assert!(screen.marks("my draft"), "{screen}");
     alt(&terminal, 'x');
     let foot = |screen: &str| screen.lines().rev().find(|row| row.contains("Asks first")).map(str::to_owned);
     terminal
@@ -175,13 +179,16 @@ async fn one_chooses_how_much_one_sees() {
     stage.model.push(Reply::tool_calls(&calls));
     stage.model.push(Reply::text("All are read."));
     let terminal = open(&stage, args, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "/view focus");
     terminal.wait_for("focus, from now on").unwrap();
     say(&terminal, "go");
     terminal.wait_for("All are read.").unwrap();
     let screen = terminal.wait_for("Worked   30 calls").unwrap();
-    let from = screen.lines().position(|row| row.trim() == "› go").unwrap_or_else(|| panic!("{screen}"));
+    let from = screen
+        .lines()
+        .position(|row| row.marks("go") && row.trim_end().ends_with(" go"))
+        .unwrap_or_else(|| panic!("{screen}"));
     let rows: Vec<&str> =
         screen.lines().skip(from + 1).map(str::trim).filter(|row| !row.is_empty()).collect();
     assert!(rows[0].starts_with("Worked ") && rows[0].ends_with("1 failed"), "{screen}");
@@ -227,7 +234,7 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Asks first").unwrap();
     terminal.type_text("the first one").unwrap();
-    terminal.wait_for("› the first one").unwrap();
+    terminal.wait_for_marked("the first one").unwrap();
     terminal.press(Key::Ctrl('s')).unwrap();
     terminal.wait_for("Put aside").unwrap();
 
@@ -258,7 +265,7 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     assert!(request.contains("data:image/png;base64,iVBOR"), "{request}");
     assert!(request.contains("pasted line 20") && request.contains("the end"), "{request}");
     terminal.press(Key::Ctrl('s')).unwrap();
-    terminal.wait_for("› the first one").unwrap();
+    terminal.wait_for_marked("the first one").unwrap();
     drop(terminal);
 
     let terminal = open(&stage, ASKS, &[]);
@@ -295,27 +302,27 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     terminal.type_text("/dep").unwrap();
     terminal.wait_for("Brings it out.").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
 
     terminal.type_text("/effort h").unwrap();
     terminal.wait_for("For hard problems").unwrap();
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for("› /effort high").unwrap();
+    terminal.wait_for_marked("/effort high").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/mcp ").unwrap();
     terminal.wait_for("tickets").unwrap();
     terminal.type_text("tick").unwrap();
-    terminal.wait_for("› /mcp tick").unwrap();
+    terminal.wait_for_marked("/mcp tick").unwrap();
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for("› /mcp tickets").unwrap();
+    terminal.wait_for_marked("/mcp tickets").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
 
     terminal.type_text("run the tests, then /com").unwrap();
     terminal.wait_for("Writes a commit.").unwrap();
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for("› run the tests, then /commit").unwrap();
+    terminal.wait_for_marked("run the tests, then /commit").unwrap();
     terminal.wait_until("the list to close", |screen| !screen.contains("Writes a commit.")).unwrap();
     terminal.type_text("and look at /tmp/zzz").unwrap();
     let screen = terminal.wait_for("/tmp/zzz").unwrap();

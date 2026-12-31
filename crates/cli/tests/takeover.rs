@@ -14,7 +14,7 @@ use std::{
 };
 
 use blinkcode_store::{Store, foreign::Homes};
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{Key, Reply, Terminal, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -405,7 +405,7 @@ async fn esc_starts_fresh_and_nobody_asks_again() {
     terminal.press(Key::Escape).unwrap();
     card(&terminal, FROM_CLAUDE);
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "say hello");
     terminal.wait_for("Hello.").unwrap();
     let asked = stage.asked();

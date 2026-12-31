@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{FakeModel, RecordedRequest, Reply};
+use blinkcode_testkit::{FakeModel, RecordedRequest, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -88,7 +88,7 @@ async fn short_names_reach_the_newest_tested_model() {
         assert_eq!(ended.lines()[0]["model"], full);
     }
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     for (short, full) in full {
         say(&terminal, &format!("/model {short}"));
         let shown = full.split('/').next_back().unwrap();
@@ -195,7 +195,7 @@ async fn a_model_without_a_price_is_not_free() {
     assert_eq!((&result["total_cost_usd"], &result["cost_is_complete"]), (&Value::Null, &json!(false)));
 
     let terminal = open(&stage, &["--model", OTHER], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
     terminal.wait_for("Hi there.").unwrap();
     terminal.wait_for("no price").unwrap();
@@ -291,7 +291,7 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
     assert!(!ended.stdout.contains("glm-5.4-fp8"), "{}", ended.stdout);
 
     let terminal = open(&stage, &["--model", "zai:ours"], &[("ZAI_API_KEY", "sk-of-my-own")]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
     terminal.wait_for("Hi there.").unwrap();
     let screen = terminal.screen();
@@ -305,7 +305,7 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
 async fn a_model_of_another_provider_needs_another_session() {
     let stage = Stage::new([Reply::text("Hi there.")]).await;
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "/model openai:gpt-6-luna");
     terminal.wait_for("This session is with blink. For openai, start another one").unwrap();
     say(&terminal, "go");

@@ -5,6 +5,7 @@ use blinkcode_protocol::event::Question;
 
 use crate::{
     areas::{Area, Hit},
+    choices,
     composer::Composer,
     input::{Code, Key},
     look::signs,
@@ -320,11 +321,8 @@ impl Ask {
         let longest = [16, 10, 6, 0].into_iter().find(|longest| needs(*longest) <= width);
         // In the smallest windows there are signs and numbers only: `✓1 ○2 ○3 ›`.
         let is_tiny = longest.is_none();
-        let (longest, gap, send) = (
-            longest.unwrap_or(0),
-            if is_tiny { " " } else { "   " },
-            if is_tiny { signs::CHOSEN.0 } else { "Send" },
-        );
+        let (longest, gap, send) =
+            (longest.unwrap_or(0), if is_tiny { " " } else { "   " }, if is_tiny { "›" } else { "Send" });
         let mut line = Line::default();
         for at in 0..=count {
             let start = line.width();
@@ -358,37 +356,34 @@ impl Ask {
                 (true, false) => TEXT,
                 (false, _) => SOFT,
             };
-            let mut first = Line::new(&format!("{}  ", row + 1), SOFT);
+            let mut first = Line::default();
             if question.multi_select || self.questions.len() > 1 {
                 let (sign, color) = if is_chosen { signs::DONE } else { signs::TO_DO };
                 first.push(&format!("{sign} "), color);
             }
             let rest = Line::new(&" ".repeat(first.width()), TEXT);
             let label = Line::new(&text::prose(&option.label).replace('\n', " "), style);
+            let start = body.rows.len();
             wrap(&label, width, &first, &rest, &mut body.rows);
             if !option.description.trim().is_empty() {
                 let description = Line::new(&text::prose(&option.description).replace('\n', " "), SOFT);
                 wrap(&description, width, &rest, &rest, &mut body.rows);
             }
+            choices::number(&mut body.rows[start..], row, armed && row == mark);
         }
         body.starts.push(body.rows.len());
-        let label = Line::new(&format!("{}  ", last + 1), SOFT);
+        let start = body.rows.len();
         let words = &mut self.words[self.at];
         if words.is_empty() {
-            let mut line = label;
-            line.push("In your own words", if armed { TEXT } else { SOFT });
-            body.rows.push(line);
-            return (armed && mark == last).then_some((3, body.rows.len() - 1));
+            body.rows.push(Line::new("In your own words", if armed { TEXT } else { SOFT }));
+            choices::number(&mut body.rows[start..], last, armed && mark == last);
+            return (armed && mark == last).then_some((0, start));
         }
-        let rows = words.rows(width.saturating_sub(3).max(1));
+        let rows = words.rows(width);
         let (col, row) = words.place(&rows);
-        let cursor = (mark == last).then_some((col + 3, body.rows.len() + row));
-        let indent = Line::new("   ", TEXT);
-        for (at, row) in rows.iter().enumerate() {
-            let mut line = if at == 0 { label.clone() } else { indent.clone() };
-            line.push_line(&row.line);
-            body.rows.push(line);
-        }
+        let cursor = (mark == last).then_some((col, start + row));
+        body.rows.extend(rows.into_iter().map(|row| row.line));
+        choices::number(&mut body.rows[start..], last, armed && mark == last);
         cursor
     }
 
@@ -403,16 +398,17 @@ impl Ask {
         let mut open = 0;
         for (at, question) in self.questions.iter().enumerate() {
             body.starts.push(body.rows.len());
-            let mut first = Line::new(&format!("{}  ", at + 1), SOFT);
+            let start = body.rows.len();
+            let is_marked = armed && at == self.mark();
             let name = if question.header.trim().is_empty() { &question.question } else { &question.header };
             let name = text::prose(name.trim()).replace('\n', " ");
-            first.push(&text::shorten(&name, width.saturating_sub(4)), style(at));
-            body.rows.push(first);
-            let indent = Line::new("   ", TEXT);
+            body.rows.push(Line::new(&text::shorten(&name, width), style(at)));
+            let indent = Line::default();
             let answer = self.answer(at);
             if answer.is_empty() {
                 open += 1;
-                body.rows.push(Line::new("   no answer yet", WARN));
+                body.rows.push(Line::new("no answer yet", WARN));
+                choices::number(&mut body.rows[start..], at, is_marked);
                 continue;
             }
             let mut rows = Vec::new();
@@ -421,20 +417,23 @@ impl Ask {
             }
             if rows.len() > LONGEST {
                 rows.truncate(LONGEST - 1);
-                rows.push(Line::new("   …", SOFT));
+                rows.push(Line::new("…", SOFT));
             }
             body.rows.extend(rows);
+            choices::number(&mut body.rows[start..], at, is_marked);
         }
-        body.starts.push(body.rows.len());
-        let mut line = Line::new(&format!("{}  ", count + 1), SOFT);
+        let start = body.rows.len();
+        body.starts.push(start);
         let label = if open == 0 {
             "Send these answers".to_owned()
         } else {
             format!("Send them, {open} without an answer")
         };
         let style = if self.may_send { style(count) } else { SOFT };
-        line.push(&text::shorten(&label, width.saturating_sub(3)), style);
-        body.rows.push(line);
+        let is_marked = armed && self.may_send && self.mark() == count;
+        let line = Line::new(&text::shorten(&label, width.saturating_sub(8)), style);
+        body.rows.push(if is_marked { choices::with_enter(line, width) } else { line });
+        choices::number(&mut body.rows[start..], count, is_marked);
     }
 }
 

@@ -83,7 +83,7 @@ fn a_mark_stays_on_its_text() {
             person.size.1 = 18;
         }
         let screen = person.screen();
-        if screen.lines().next().unwrap().contains("line 20.") {
+        if screen.contains("line 20.") {
             break;
         }
     }

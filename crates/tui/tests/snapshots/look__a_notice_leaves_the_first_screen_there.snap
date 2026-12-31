@@ -1,27 +1,27 @@
 ---
 source: crates/tui/tests/look.rs
-expression: screen.text()
+expression: of_any_version(&screen.text())
 ---
 
 
 
 
+    ███████████
+    ███  ▄▄ ███     Blink Code   v0.1.1
+    ███▄▄▀▀▄██▀
+    ███▀████▀█▄▄    ~/code
+    ███▄    ▄███
+    ████████████
+
+
+     ›    What should we work on?
+
+
+         @ files    / commands    ? help    alt+p model
+
+         settings.json:3: `colour` isn't a setting
 
 
 
-  ▍ Blink Code   (version)
-    ~/code
 
-    Model
-
-    Screen reader? Start with --plain
-
-    settings.json:3: `colour` isn't a setting
-
-
-
-  ──────────────────────────────────────────────────────────────────────────
-
-  › Ask for anything, / for commands, ? for help
-
-    Asks first                                                         $0.00
+         Asks first                                                    $0.00

@@ -12,7 +12,10 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal, TerminalOptions,
+    look::{has_choice, is_chosen, is_idle},
+};
 use serde_json::{Value, json};
 use support::{calls::*, *};
 
@@ -631,16 +634,16 @@ fn open(stage: &Stage, args: &[&str]) -> Terminal {
 }
 
 fn say(terminal: &Terminal, text: &str) {
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
+    terminal.wait_for_marked(text).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
 
 /// A question takes no key before the person had a moment to see it.
 fn wait_for_a_question(terminal: &Terminal) {
     let is_ready = |line: &str| {
-        line.contains("1  Yes") && [" y", " enter"].iter().any(|key| line.trim_end().ends_with(key))
+        has_choice(line, "1 Yes") && [" y", " enter"].iter().any(|key| line.trim_end().ends_with(key))
     };
     terminal.wait_until("a question that takes a key", |screen| screen.lines().any(is_ready)).unwrap();
 }
@@ -673,8 +676,8 @@ async fn a_lasting_yes_is_a_rule_in_the_settings_of_this_project() {
     say(&terminal, "make it");
     wait_for_a_question(&terminal);
     terminal.type_text("2").unwrap();
-    terminal.wait_for("1  Yes, always allow").unwrap();
-    terminal.wait_until("the second look", |screen| screen.contains("› 2  Back")).unwrap();
+    terminal.wait_until("the rule", |screen| has_choice(screen, "1 Yes, always allow")).unwrap();
+    terminal.wait_until("the second look", |screen| is_chosen(screen, "2   Back")).unwrap();
     terminal.type_text("1").unwrap();
     terminal.wait_for("Done.").unwrap();
     drop(terminal);

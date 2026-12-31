@@ -18,12 +18,13 @@ use crate::{
     ask::Ask,
     choices,
     code::{self, Language, Open},
+    composer::Composer,
     diff::{Change, Diff, Hunk},
     input::{Code, Key},
-    look::frame,
+    look::{frame, signs},
     plan::Plan,
     quiet::Quiet,
-    style::{Paper, SOFT, TEXT, WARN},
+    style::{ACCENT, Paper, SOFT, TEXT, WARN},
     text::{self, Line, wrap},
 };
 
@@ -91,6 +92,13 @@ impl Pending {
     }
 }
 
+/// Looks at the next question first.
+const NEXT: &str = "shift+tab";
+
+fn next_key() -> Key {
+    Key { shift: true, ..Key::new(Code::Tab) }
+}
+
 #[derive(Debug, Default)]
 pub struct Questions {
     waiting: VecDeque<Pending>,
@@ -111,6 +119,9 @@ pub struct Questions {
     quiet: Quiet,
     /// Another one for everything that has to be read anew.
     number: u64,
+    /// A no in the person's own words, and whether they are writing it.
+    words: Composer,
+    is_writing: bool,
 }
 
 /// What can be read in a frame. The same as before only when nothing about it has changed.
@@ -218,13 +229,33 @@ impl Questions {
         can
     }
 
-    /// Answered somewhere else, or no longer needed.
-    pub fn withdraw(&mut self, request_id: &str) {
+    /// Answered somewhere else, or no longer needed. Gives the words that somebody was writing to it.
+    pub fn withdraw(&mut self, request_id: &str) -> Option<String> {
         let was_current = self.waiting.front().is_some_and(|current| current.request_id() == request_id);
         self.waiting.retain(|question| question.request_id() != request_id);
-        if was_current {
-            self.reset();
+        if !was_current {
+            return None;
         }
+        let words = self.words.full_text();
+        self.reset();
+        Some(words).filter(|words| !words.trim().is_empty())
+    }
+
+    /// Say no, and what to do instead. False when this isn't the time for it.
+    pub fn say_instead(&mut self) -> bool {
+        self.is_writing = !self.confirming && self.permission().is_some();
+        self.is_writing
+    }
+
+    /// The line for a no in one's own words, while it is open.
+    pub fn words(&mut self) -> Option<&mut Composer> {
+        self.is_writing.then_some(&mut self.words)
+    }
+
+    /// Those words are the answer. An empty line says nothing about what to do.
+    pub fn send_words(&mut self) -> Option<Answered> {
+        let feedback = Some(self.words.full_text()).filter(|text| !text.trim().is_empty())?;
+        self.answer(Decision::Deny { feedback: Some(feedback) })
     }
 
     /// Begin with the question that is first now. A risky one begins on No.
@@ -232,6 +263,7 @@ impl Questions {
         let is_risky = self.permission().is_some_and(Permission::is_risky);
         let selected = if is_risky { self.choices().len().saturating_sub(1) } else { 0 };
         (self.selected, self.confirming, self.scroll) = (selected, false, 0);
+        (self.words, self.is_writing) = (Composer::default(), false);
         self.arrive();
     }
 
@@ -382,6 +414,9 @@ impl Questions {
 
     /// Esc: one step back, and from the question itself a no.
     pub fn step_back(&mut self) -> Option<Answered> {
+        if std::mem::take(&mut self.is_writing) {
+            return None;
+        }
         if self.confirming {
             self.leave_confirming();
             return None;
@@ -419,21 +454,35 @@ impl Questions {
         if let Some(plan) = self.planned() {
             return plan.rows(width, height, armed);
         }
+        let (mut instead, cursor) = self.instead_rows(width, armed);
+        let is_writing = self.is_writing;
         let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(width, self.len() - 1)];
         question.places(width, &mut head);
         let mut facts = Vec::new();
         question.facts(width, &mut facts);
-        let choices = self.choice_rows(question, width, armed);
+        let choices = self.choice_rows(question, width, armed && !is_writing);
         let mut subject = Vec::new();
         question.subject(width, &mut subject);
 
         // The choices and the title always fit; then the command, then the reasons.
-        let spare = height.saturating_sub(head.len() + choices.len() + 3);
+        let needs = head.len() + subject.len() + facts.len() + choices.len() + 3;
+        if needs + instead.len() > height && !is_writing {
+            // What it is about matters more than one more way to say no.
+            instead.clear();
+        }
+        let spare = height.saturating_sub(head.len() + choices.len() + instead.len() + 3);
         // A command that fits is shown whole, before any reason; one that doesn't leaves two rows.
         let left = spare.saturating_sub(subject.len() + 1);
         let facts_room = if subject.len() < spare { left } else { 2.min(spare.saturating_sub(TAIL + 3)) };
-        facts.truncate(facts_room);
+        if facts.len() > facts_room {
+            facts.truncate(facts_room);
+            if let Some(last) = facts.last_mut() {
+                let shown = text::shorten(&last.text, width.saturating_sub(2)).len();
+                *last = last.slice(0, if last.width() + 2 > width { shown - '…'.len_utf8() } else { shown });
+                last.push(" …", WARN);
+            }
+        }
         let gap = usize::from(!facts.is_empty());
         let subject = fold(subject, spare.saturating_sub(facts.len() + gap).max(1), self.scroll, width);
 
@@ -445,14 +494,47 @@ impl Questions {
             head.push(Line::default());
         }
         let first_choice = head.len();
-        let mut areas: Vec<_> =
-            (0..choices.len()).map(|at| Area::new(first_choice + at, 0..width, Hit::Choice(at))).collect();
+        // With room to spare the choices stand apart, so that none is hit by mistake.
+        let step = if head.len() + 2 * choices.len() + instead.len() <= height { 2 } else { 1 };
+        let mut areas: Vec<_> = (0..choices.len())
+            .map(|at| Area::new(first_choice + at * step, 0..width, Hit::Choice(at)))
+            .collect();
         if self.len() > 1 {
-            areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
+            areas.push(Area::new(0, width.saturating_sub(NEXT.len())..width, Hit::Key(next_key())));
         }
-        head.extend(choices);
-        let mark = armed.then_some(first_choice + self.selected);
-        Panel { rows: head, mark, cursor: None, areas }
+        for (at, choice) in choices.into_iter().enumerate() {
+            head.extend((at > 0 && step > 1).then(Line::default));
+            head.push(choice);
+        }
+        let mark = (armed && !is_writing).then_some(first_choice + self.selected * step);
+        head.extend((step > 1 && !instead.is_empty()).then(Line::default));
+        let first = head.len();
+        if !is_writing && !instead.is_empty() {
+            areas.push(Area::new(first, 0..width, Hit::Key(Key::new(Code::Tab))));
+        }
+        head.extend(instead);
+        let cursor = cursor.map(|(col, row)| (col, first + row));
+        Panel { rows: head, mark, cursor, areas }
+    }
+
+    /// The third way: a no, and what to do instead. Also the column and the row of the cursor in it.
+    fn instead_rows(&mut self, width: usize, armed: bool) -> (Vec<Line>, Option<(usize, usize)>) {
+        if !self.is_writing {
+            let mut line = Line::new("tab", if armed { ACCENT.bold() } else { SOFT });
+            line.push(&text::shorten("  No, and say what to do instead", width.saturating_sub(3)), SOFT);
+            return (if self.confirming { Vec::new() } else { vec![line] }, None);
+        }
+        let words = &mut self.words;
+        let drawn = words.rows(width);
+        let cursor = words.place(&drawn);
+        let mut rows: Vec<_> = if words.is_empty() {
+            vec![Line::new(&text::shorten(" What should it do instead?", width), SOFT)]
+        } else {
+            drawn.into_iter().map(|row| row.line).collect()
+        };
+        rows.iter_mut().for_each(|row| row.fill = TEXT.on(Paper::Field));
+        rows[0].sign = Some(signs::PROMPT);
+        (rows, Some(cursor))
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
@@ -626,25 +708,36 @@ impl Permission {
             what = format!("{}: {what}", text::exact(&agent.name));
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
-        if more > 0 {
-            let waiting = format!("{more} more waiting   tab");
-            let spare = width.saturating_sub(line.width() + waiting.len());
-            line.push(&" ".repeat(spare.max(1)), TEXT);
+        let waiting = match more {
+            0 => vec!["Waiting for you".to_owned()],
+            _ => {
+                vec![format!("{more} more waiting   {NEXT}"), format!("+{more}  {NEXT}"), format!("+{more}")]
+            }
+        };
+        let room = width.saturating_sub(line.width() + 1);
+        if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
+            line.push(&" ".repeat(width - line.width() - waiting.len()), TEXT);
             line.push(&waiting, SOFT);
         }
         line
     }
 
+    /// Behind what will run. One that can do harm looks different before a word is read.
+    fn paper(&self) -> Paper {
+        if self.is_risky() { Paper::Careful } else { Paper::Panel }
+    }
+
     /// Exactly what will run or change.
     pub fn subject(&self, width: usize, out: &mut Vec<Line>) {
         let quoted = |text: &str, language: Option<&'static Language>, out: &mut Vec<Line>| {
-            let fill = TEXT.on(Paper::Panel);
+            let paper = self.paper();
+            let fill = TEXT.on(paper);
             let mut open = Open::default();
-            let margin = Line::new("  ", fill);
+            let margin = Line::default();
             for source in text::exact(text).split('\n') {
                 let mut line = Line::default().with_fill(fill);
-                code::color(language, &mut open, source, Paper::Panel, &mut line);
-                wrap(&line, width.saturating_sub(2), &margin, &margin, out);
+                code::color(language, &mut open, source, paper, &mut line);
+                wrap(&line, width, &margin, &margin, out);
             }
         };
         match &self.access {
@@ -703,14 +796,14 @@ impl Permission {
     pub fn facts(&self, width: usize, out: &mut Vec<Line>) {
         let mut fact = |name: &str, value: &str| {
             let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
-            frame::fact(name, SOFT, &value, width, out);
+            frame::fact(name, TEXT.bold(), &value, width, out);
         };
         if !self.reason.trim().is_empty() {
-            fact("Why", self.reason.trim());
+            fact(if self.is_risky() { "Risk" } else { "Why" }, self.reason.trim());
         }
         if let Access::Execute { cwd, unconfined_reason, .. } = &self.access {
             if let Some(reason) = unconfined_reason {
-                fact("It says", reason.trim());
+                fact("Agent", reason.trim());
             }
             fact("Folder", &cwd.display().to_string());
         }
@@ -776,8 +869,8 @@ mod tests {
             (question.call.name, question.access) = (name.into(), access.clone());
             question.title(80, 0).text
         };
-        assert_eq!(title("Read", &Access::Read { paths: paths.clone() }), "Read a.rs?");
-        assert_eq!(title("Write", &Access::Write { paths: paths.clone() }), "Change a.rs?");
+        assert!(title("Read", &Access::Read { paths: paths.clone() }).starts_with("Read a.rs? "));
+        assert!(title("Write", &Access::Write { paths: paths.clone() }).starts_with("Change a.rs? "));
     }
 
     /// The person reads where a yes really leads, for reading and for changing, and nothing that helps nobody.
@@ -904,7 +997,7 @@ mod tests {
                 let shown = text(&panel);
                 assert!(panel.rows.len() <= height, "{}\n{shown}", panel.rows.len());
                 assert!(shown.contains("rm -rf ~") && shown.contains("hidden"), "{shown}");
-                assert!(shown.contains("1  Yes") && shown.contains("2  No"), "{shown}");
+                assert!(shown.contains("\nYes, this") && shown.contains("\nNo"), "{shown}");
                 assert!(panel.rows.iter().all(|row| row.width() <= width), "{shown}");
             }
         }
@@ -921,7 +1014,7 @@ mod tests {
         questions.ask(question);
         let shown = text(&questions.rows(60, 30));
         assert!(shown.contains("Change a.rs?"), "{shown}");
-        assert!(shown.contains("    − let a = 1;\n    + let a = 2;\n"), "{shown}");
+        assert!(shown.contains("    −  let a = 1;\n    +  let a = 2;\n"), "{shown}");
     }
 
     /// One yes for all edits of the session, and only where the mode is what asks.
@@ -968,7 +1061,7 @@ mod tests {
         assert!(!questions.is_armed());
         for _ in 0..2 {
             let shown = text(&questions.rows(60, 30));
-            assert!(shown.contains("8 + new") && shown.contains("7   before"), "{shown}");
+            assert!(shown.contains("8  +  new") && shown.contains("7     before"), "{shown}");
             questions.answer(Decision::Allow);
         }
     }
@@ -1007,7 +1100,10 @@ mod tests {
             assert!(questions.takes_y());
             let shown = text(&questions.rows(60, 30));
             assert!(!shown.contains("don't ask again"), "{shown}");
-            assert!(shown.lines().any(|line| line.contains("1  Yes") && line.ends_with(" y")), "{shown}");
+            assert!(
+                shown.lines().any(|line| line.contains("Yes, this once") && line.ends_with(" y")),
+                "{shown}"
+            );
             let denied = Decision::Deny { feedback: None };
             assert_eq!(questions.choose(), answered(&risky.request_id, denied));
         }

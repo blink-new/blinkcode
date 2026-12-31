@@ -4,15 +4,19 @@
 
 mod support;
 
+use blinkcode_testkit::look::Marks as _;
 use std::time::Duration;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{has_begun, has_choice, is_chosen, is_idle},
+};
 use serde_json::json;
 use support::{person::*, *};
 
 fn ready(stage: &Stage, more: &[(&str, &str)]) -> Terminal {
     let terminal = open(stage, person::ASKS, more);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal
 }
 
@@ -105,7 +109,7 @@ async fn an_answer_is_copied_as_markdown() {
     terminal.wait_for("two").unwrap();
     wait_for_the_end(&terminal);
     terminal.type_text("/copy").unwrap();
-    terminal.wait_for("› /copy").unwrap();
+    terminal.wait_for_marked("/copy").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(copied(&terminal).trim_end(), answer.trim_end());
 }
@@ -140,13 +144,13 @@ async fn a_tiny_window_and_a_hundred_sizes() {
         .wait_until("the small screen", |screen| screen.lines().all(|line| line.chars().count() <= 20))
         .unwrap();
     terminal.type_text("go").unwrap();
-    terminal.wait_for("› go").unwrap();
+    terminal.wait_for_marked("go").unwrap();
     terminal.press(Key::Enter).unwrap();
     // What must be read before a yes: the file, both sides of the change, and each choice.
     for part in ["a.txt", "one", "two", "Yes", "No"] {
         terminal.wait_for(part).unwrap();
     }
-    terminal.wait_until("the mark", |screen| screen.contains("› 1")).unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 ")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("42").unwrap();
     assert_eq!(stage.read("a.txt"), "two\n");
@@ -168,7 +172,7 @@ async fn without_colors_every_state_has_its_word() {
     say(&terminal, "go");
     terminal.wait_for("+ two").unwrap();
     terminal.wait_for("− one").unwrap();
-    let screen = terminal.wait_until("the marked row", |screen| screen.contains("› 1  Yes")).unwrap();
+    let screen = terminal.wait_until("the marked row", |screen| is_chosen(screen, "1 Yes")).unwrap();
     assert!(screen.contains("failed"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Done.").unwrap();
@@ -194,7 +198,7 @@ async fn the_title_says_when_it_needs_you() {
     let terminal = ready(&stage, &[]);
     say(&terminal, "go");
     terminal.wait_until("the title", |_| raw(&terminal).contains("\x1b]2;needs you: ")).unwrap();
-    terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 Yes")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Done.").unwrap();
     wait_for_the_end(&terminal);
@@ -219,7 +223,7 @@ async fn without_motion_nothing_moves() {
     let slow = Reply::text("word after word").with_pause(Duration::from_secs(4));
     let stage = Stage::new([slow]).await;
     let terminal = open(&stage, &["--no-motion"], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let still = terminal.raw_output().len();
     std::thread::sleep(Duration::from_millis(1_500));
@@ -233,14 +237,14 @@ async fn foreign_text_goes_away_with_ctrl_l() {
     let stage = Stage::new([]).await;
     let terminal = ready(&stage, &[]);
     terminal.type_text("my draft").unwrap();
-    terminal.wait_for("› my draft").unwrap();
+    terminal.wait_for_marked("my draft").unwrap();
     let before = terminal.raw_output().len();
     terminal.press(Key::Ctrl('l')).unwrap();
     terminal
         .wait_until("a whole new frame", |screen| {
             let raw = terminal.raw_output();
             let new = String::from_utf8_lossy(&raw[before..]).into_owned();
-            new.contains("\x1b[2J") && new.contains("my") && screen.contains("› my draft")
+            new.contains("\x1b[2J") && new.contains("my") && screen.marks("my draft")
         })
         .unwrap();
 }
@@ -255,7 +259,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.wait_for("One.").unwrap();
     wait_for_the_end(&terminal);
     terminal.type_text("/effort high").unwrap();
-    terminal.wait_for("› /effort high").unwrap();
+    terminal.wait_for_marked("/effort high").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("model high").unwrap();
     say(&terminal, "second");
@@ -265,7 +269,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     let asked = stage.asked();
     assert!(effort(&asked[0]) != "high" && effort(&asked[1]) == "high", "{asked:?}");
     terminal.type_text("/model test/other").unwrap();
-    terminal.wait_for("› /model test/other").unwrap();
+    terminal.wait_for_marked("/model test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Asks first   other").unwrap();
     say(&terminal, "third");
@@ -289,7 +293,7 @@ async fn a_message_reaches_the_work_and_another_waits() {
     say(&terminal, "first");
     terminal.wait_for("esc to stop").unwrap();
     terminal.type_text("third").unwrap();
-    terminal.wait_for("› third").unwrap();
+    terminal.wait_for_marked("third").unwrap();
     terminal.press(Key::Tab).unwrap();
     terminal.wait_for("up takes it back").unwrap();
     say(&terminal, "second");
@@ -322,7 +326,7 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     say(&terminal, "go");
     terminal.wait_for("word word").unwrap();
     terminal.type_text("/status").unwrap();
-    terminal.wait_for("› /status").unwrap();
+    terminal.wait_for_marked("/status").unwrap();
     terminal.press(Key::Enter).unwrap();
     let parts = [
         env!("CARGO_PKG_VERSION"),
@@ -363,8 +367,8 @@ async fn one_yes_covers_the_edits_of_the_session() {
     {
         terminal.wait_for(part).unwrap();
     }
-    let screen = terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
-    assert!(screen.contains("2  Yes, and don't ask again for edits in this session"), "{screen}");
+    let screen = terminal.wait_until("the mark", |screen| is_chosen(screen, "1 Yes")).unwrap();
+    assert!(has_choice(&screen, "2 Yes, and don't ask again for edits in this session"), "{screen}");
     terminal.type_text("2").unwrap();
     terminal.wait_for("Both are changed.").unwrap();
     assert_eq!(stage.read("a.txt"), "one\n2\n3\nfour\n");
@@ -450,7 +454,7 @@ async fn the_changes_of_a_turn_a_commit_and_a_branch() {
         stage.model.push(Reply::text(&format!("Turn {id} is done.")));
     }
     let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     for turn in ["1", "2"] {
         say(&terminal, &format!("change number {turn}"));
         terminal.wait_for(&format!("Turn {turn} is done.")).unwrap();
@@ -459,7 +463,7 @@ async fn the_changes_of_a_turn_a_commit_and_a_branch() {
     stage.write("not-known.txt", "brand new\n");
     let view = |what: &str, title: &str| {
         terminal.type_text(&format!("/diff {what}")).unwrap();
-        terminal.wait_for(&format!("› /diff {what}")).unwrap();
+        terminal.wait_for_marked(&format!("/diff {what}")).unwrap();
         terminal.press(Key::Enter).unwrap();
         terminal.wait_for(title).unwrap();
         terminal.wait_for("▸").unwrap();
@@ -490,7 +494,7 @@ async fn leaving_restores_the_terminal_and_says_how_to_go_on() {
     let ways: [&dyn Fn(&Terminal); 3] = [
         &|terminal| {
             terminal.type_text("/exit").unwrap();
-            terminal.wait_for("› /exit").unwrap();
+            terminal.wait_for_marked("/exit").unwrap();
             terminal.press(Key::Enter).unwrap();
         },
         &|terminal| twice(terminal, 'd'),
@@ -499,7 +503,7 @@ async fn leaving_restores_the_terminal_and_says_how_to_go_on() {
     for leave in ways {
         stage.model.push(Reply::text("The answer is 42."));
         let terminal = open_shell(&stage, script, &[]);
-        terminal.wait_for("Model    model").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
         say(&terminal, "what is it?");
         terminal.wait_for("The answer is 42.").unwrap();
         wait_for_the_end(&terminal);
@@ -507,7 +511,7 @@ async fn leaving_restores_the_terminal_and_says_how_to_go_on() {
         terminal.wait_for("code=0").unwrap();
         terminal.wait_for("same settings").unwrap();
         let screen = terminal.screen();
-        assert!(screen.contains("earlier text") && !screen.contains("Ask for anything"), "{screen}");
+        assert!(screen.contains("earlier text") && !is_idle(&screen), "{screen}");
         let seen = raw(&terminal);
         let end = &seen[seen.rfind("\x1b[?1049l").unwrap() - 200..];
         for code in ["?2004l", "?1006l", "?1004l", "?25h", "<u"] {
@@ -516,7 +520,7 @@ async fn leaving_restores_the_terminal_and_says_how_to_go_on() {
         let line = screen.lines().find(|line| line.contains("--resume")).unwrap();
         terminal.type_text(&format!("{}\r", line.split_whitespace().last().unwrap())).unwrap();
         terminal.wait_for("The answer is 42.").unwrap();
-        terminal.wait_for("› what is it?").unwrap();
+        terminal.wait_for_marked("what is it?").unwrap();
     }
 }
 
@@ -578,7 +582,7 @@ async fn every_block_is_reached_and_copied_with_the_keyboard() {
     }
     terminal.press(Key::Escape).unwrap();
     terminal.type_text("and on").unwrap();
-    terminal.wait_for("› and on").unwrap();
+    terminal.wait_for_marked("and on").unwrap();
 }
 
 /// F-0639: one for a question and one for the end, while the window is in the back; none while
@@ -601,7 +605,7 @@ async fn a_notice_only_while_somebody_looks_elsewhere() {
             }
         };
         elsewhere();
-        terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+        terminal.wait_until("the mark", |screen| is_chosen(screen, "1 Yes")).unwrap();
         let notices = || raw(&terminal).matches("\x1b]9;").count();
         assert_eq!(notices(), usize::from(is_away), "the question");
         terminal.send(b"\x1b[I").unwrap();
@@ -625,14 +629,14 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
     wait_for_the_end(&terminal);
     let screens: [(&[u8], &str); 14] = [
         (b"?", "Run a command yourself"),
-        (b"\x10", "› /help"),
-        (b"\x12", "› hello"),
+        (b"\x10", "›   /help"),
+        (b"\x12", "›   hello"),
         (b"\x14", "agents"),
         (b"\x0f", "▸"),
         (b"\x1b[112;3u", "context"),
         (b"\x1b[116;3u", "For hard problems"),
-        (b"/theme ", "› auto"),
-        (b"/mode ", "› default"),
+        (b"/theme ", "›   auto"),
+        (b"/mode ", "›   default"),
         (b"/resume ", "/resume"),
         (b"/usage\r", "Written by the model"),
         (b"/status\r", "This session"),
@@ -653,7 +657,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
         terminal.press(Key::Ctrl('u')).unwrap();
         std::thread::sleep(Duration::from_millis(80));
         terminal.type_text("still here").unwrap();
-        terminal.wait_for("› still here").unwrap_or_else(|error| panic!("after {shows}: {error}"));
+        terminal.wait_for_marked("still here").unwrap_or_else(|error| panic!("after {shows}: {error}"));
         terminal.press(Key::Ctrl('u')).unwrap();
         terminal.wait_until("an empty prompt", |screen| !screen.contains("still here")).unwrap();
     }
@@ -675,7 +679,7 @@ async fn an_inline_session_stays_in_the_scrollback() {
     stage.model.push(Reply::text(&long("second")));
     let script = "echo before; \"$BLINKCODE\" --inline; echo after";
     let terminal = open_shell(&stage, script, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     for (prompt, last) in [("the first prompt", "first line 30"), ("the second prompt", "second line 30")] {
         say(&terminal, prompt);
         terminal.wait_for(last).unwrap();
@@ -683,11 +687,11 @@ async fn an_inline_session_stays_in_the_scrollback() {
     }
     // While it runs, the prompt stands under the text, and lists open and close.
     terminal.type_text("/").unwrap();
-    terminal.wait_for("› /help").unwrap();
+    terminal.wait_for_marked("/help").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_until("the list to close", |screen| !screen.contains("› /help")).unwrap();
+    terminal.wait_until("the list to close", |screen| !screen.marks("/help")).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     twice(&terminal, 'd');
     terminal.wait_for("after").unwrap();
 
@@ -699,9 +703,9 @@ async fn an_inline_session_stays_in_the_scrollback() {
     let all = terminal.scrollback();
     let mut from = 0;
     let lines = |name: &str| (1..=30).map(|line| format!("{name} line {line}\n")).collect::<Vec<_>>();
-    let mut wanted = vec!["before\n".to_owned(), "› the first prompt".to_owned()];
+    let mut wanted = vec!["before\n".to_owned(), "›   the first prompt".to_owned()];
     wanted.extend(lines("first"));
-    wanted.extend(["› the second prompt".to_owned(), "Read     a.txt".to_owned()]);
+    wanted.extend(["›   the second prompt".to_owned(), "Read     a.txt".to_owned()]);
     wanted.extend(lines("second"));
     wanted.push("after\n".to_owned());
     for text in &wanted {
@@ -711,7 +715,7 @@ async fn an_inline_session_stays_in_the_scrollback() {
         from += at + text.len();
         assert_eq!(all.matches(text.as_str()).count(), 1, "{text:?} is there more than once in\n{all}");
     }
-    assert!(!all.contains("Ask for anything"), "nothing of the prompt is left\n{all}");
+    assert!(!is_idle(&all), "nothing of the prompt is left\n{all}");
 }
 
 /// F-0632: the list, a look into one, a word to it, back to the same draft; the others go on, and
@@ -736,7 +740,7 @@ async fn agents_are_watched_told_and_stopped() {
     terminal.wait_for("Both are at work.").unwrap();
     terminal.wait_for("2 agents").unwrap();
     terminal.type_text("my draft").unwrap();
-    terminal.wait_for("› my draft").unwrap();
+    terminal.wait_for_marked("my draft").unwrap();
 
     terminal.press(Key::Ctrl('t')).unwrap();
     terminal.wait_for("the parser").unwrap();
@@ -748,7 +752,7 @@ async fn agents_are_watched_told_and_stopped() {
     assert!(!terminal.screen().contains("my draft"), "each has a prompt of its own");
     say(&terminal, "be brief");
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("› my draft").unwrap();
+    terminal.wait_for_marked("my draft").unwrap();
     terminal.wait_for("Both are at work.").unwrap();
     assert!(terminal.screen().contains("2 agents"), "looking stops nobody\n{}", terminal.screen());
 
@@ -764,7 +768,7 @@ async fn agents_are_watched_told_and_stopped() {
         std::thread::sleep(Duration::from_millis(80));
     }
     terminal.wait_for("1 agent ").unwrap();
-    terminal.wait_for("› my draft").unwrap();
+    terminal.wait_for_marked("my draft").unwrap();
 }
 
 /// F-0633: 200 agents, of which as many ask as may work at once. Tab goes to each question in
@@ -788,7 +792,7 @@ async fn two_hundred_agents_are_grouped_filtered_and_the_ones_that_ask_come_in_t
     say(&terminal, "go");
     // So many at once are asked about first.
     terminal.wait_for("Let 200 agents work at the same time?").unwrap();
-    terminal.wait_for("› 1  Start them").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 Start them")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("15 more waiting").unwrap();
 
@@ -831,9 +835,9 @@ async fn colors_are_readable_on_a_light_screen_and_a_theme_is_kept() {
     stage.model.push(Reply::text("## Done\n\n`one` is *changed*, see [the page](https://example.com).\n\n```rust\n// new\nlet a: u32 = 1;\n```"));
     let light = || Answers::modern("rgb:20/24/2c", "rgb:ff/ff/ff");
     let terminal = open_in(light(), &stage, ASKS, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
-    terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 Yes")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("let a: u32 = 1;").unwrap();
     wait_for_the_end(&terminal);
@@ -846,15 +850,15 @@ async fn colors_are_readable_on_a_light_screen_and_a_theme_is_kept() {
     let dark = |terminal: &Terminal| raw(terminal).contains("48;2;14;16;21");
     assert!(!dark(&terminal));
     terminal.type_text("/theme ").unwrap();
-    terminal.wait_for("› auto").unwrap();
+    terminal.wait_for_marked("auto").unwrap();
     terminal.press(Key::Down).unwrap();
-    terminal.wait_for("› dark").unwrap();
+    terminal.wait_for_marked("dark").unwrap();
     terminal.wait_until("the dark ground", |_| dark(&terminal)).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("dark, from now on").unwrap();
     assert_eq!(leave(terminal), 0);
     let again = open_in(light(), &stage, &[], &[]);
-    again.wait_for("Model    model").unwrap();
+    again.wait_until("the session to begin", has_begun).unwrap();
     again.wait_until("the dark ground", |_| dark(&again)).unwrap();
 }
 
@@ -938,8 +942,7 @@ async fn a_theme_of_ones_own_is_a_file() {
     terminal.wait_for("some words can't be read on their background: muted text (1.1 : 1)").unwrap();
     say(&terminal, "/theme broken");
     // The list says it too, so the command has to be gone first.
-    let is_said =
-        |screen: &str| screen.contains("broken can't be used") && !screen.contains("› /theme broken");
+    let is_said = |screen: &str| screen.contains("broken can't be used") && !screen.marks("/theme broken");
     terminal.wait_until("why it can't be used", is_said).unwrap();
     say(&terminal, "/theme night");
     terminal.wait_for("night, from now on").unwrap();
@@ -967,7 +970,7 @@ async fn a_line_from_ready_parts_or_written_for_you() {
         // The list is there again for the next part.
         terminal.wait_for("The Git branch").unwrap();
         terminal.type_text(part).unwrap();
-        terminal.wait_for(&format!("› {part}")).unwrap();
+        terminal.wait_for_marked(part).unwrap();
         terminal.press(Key::Enter).unwrap();
     }
     terminal.wait_for("✓ The folder, short").unwrap();

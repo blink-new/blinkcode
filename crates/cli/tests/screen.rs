@@ -5,9 +5,13 @@
 
 mod support;
 
+use blinkcode_testkit::look::Marks as _;
 use std::{path::Path, time::Duration};
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal, TerminalOptions,
+    look::{has_begun, is_chosen, is_idle},
+};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -22,8 +26,8 @@ async fn a_person_asks_and_a_file_is_changed() {
     stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
     stage.model.push(Reply::text("Fixed the **typo**."));
     let terminal = open(&stage, &["--permission-mode", "default"], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "fix the typo");
 
     terminal.wait_for("Change greeting.txt?").unwrap();
@@ -35,7 +39,7 @@ async fn a_person_asks_and_a_file_is_changed() {
     terminal.wait_for("Fixed the typo.").unwrap();
     let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     assert_eq!(stage.read("greeting.txt"), "hello world\n");
-    assert!(screen.contains("› fix the typo") && !screen.contains("<environment>"), "{screen}");
+    assert!(screen.marks("fix the typo") && !screen.contains("<environment>"), "{screen}");
     assert_eq!(leave(terminal), 0);
 }
 
@@ -90,7 +94,7 @@ async fn an_enter_from_before_a_standstill_allows_nothing() {
     stage.model.push(Reply::tool_calls(&[("c1", "Bash", run)]));
     stage.model.push(Reply::text("Done."));
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
     terminal.wait_for("Run this outside the sandbox?").unwrap();
     let id = terminal.process_id().unwrap().to_string();
@@ -119,10 +123,10 @@ async fn an_early_esc_is_never_lost() {
     stage.model.push(Reply::tool_calls(&[("c1", "Bash", run)]));
     stage.model.push(Reply::text("As you like."));
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
     let screen = terminal.wait_for("Run this outside the sandbox?").unwrap();
-    assert!(!screen.contains("› 1"), "nobody can have read it yet: {screen}");
+    assert!(!is_chosen(&screen, "1 "), "nobody can have read it yet: {screen}");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("As you like.").unwrap();
     assert!(!stage.project.path().join("made").exists());
@@ -149,15 +153,15 @@ async fn undo_gives_the_file_and_the_prompt_back_and_redo_returns() {
     say(&terminal, "/undo");
     terminal.wait_for("1 file goes back, nothing is lost").unwrap();
     assert_eq!(stage.read("greeting.txt"), "hello world\n", "a plan changes nothing");
-    let takes_keys = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+    let takes_keys = |screen: &str| screen.lines().any(|row| is_chosen(row, "1 ") && row.contains("enter"));
     terminal.wait_until("the plan to take keys", takes_keys).unwrap();
     terminal.press(Key::Enter).unwrap();
-    let is_back = |screen: &str| screen.contains("› fix the typo") && !screen.contains("Fixed.");
+    let is_back = |screen: &str| screen.marks("fix the typo") && !screen.contains("Fixed.");
     terminal.wait_until("the prompt to be there to change", is_back).unwrap();
     assert_eq!(stage.read("greeting.txt"), "hello wrold\n");
 
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "/redo");
     terminal.wait_for("Fixed.").unwrap();
     assert_eq!(stage.read("greeting.txt"), "hello world\n");
@@ -173,7 +177,7 @@ async fn a_session_starts_in_the_folder_that_was_named() {
     stage.model.push(Reply::tool_calls(&[("c1", "Write", write)]));
     stage.model.push(Reply::text("Written."));
     let terminal = open(&stage, &["-C", other.path().to_str().unwrap(), "--permission-mode", "default"], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "write a note");
     terminal.wait_for("note.txt?").unwrap();
     terminal.wait_for("enter").unwrap();
@@ -217,7 +221,7 @@ async fn a_session_goes_on_after_a_restart() {
 
     let second = open(&stage, &["--resume", id], &[]);
     let screen = second.wait_for("The answer is 42.").unwrap();
-    assert!(screen.contains("› what is the answer?"), "{screen}");
+    assert!(screen.marks("what is the answer?"), "{screen}");
     say(&second, "say it again");
     second.wait_for("As I said, 42.").unwrap();
     // Before that, Ctrl+C would stop the turn instead of asking.
@@ -236,7 +240,7 @@ async fn without_a_sign_in_nothing_opens() {
     terminal.wait_for("paste a key").unwrap();
     terminal.press(Key::Escape).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 3);
-    assert!(!terminal.screen().contains("Ask for anything"), "{}", terminal.screen());
+    assert!(!is_idle(&terminal.screen()), "{}", terminal.screen());
 }
 
 /// The project's hook and the script behind it are shown and stay off; a yes lasts, until the
@@ -252,7 +256,7 @@ async fn a_project_that_runs_things_is_trusted_once() {
     let ask = |terminal: &Terminal| {
         terminal.wait_for("1 thing this project would run is off").unwrap();
         terminal.type_text("/trust").unwrap();
-        terminal.wait_for("› /trust").unwrap();
+        terminal.wait_for_marked("/trust").unwrap();
         terminal.press(Key::Enter).unwrap();
         let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
         terminal.wait_until("the question", is_open).unwrap()
@@ -268,9 +272,9 @@ async fn a_project_that_runs_things_is_trusted_once() {
     assert_eq!(leave(first), 0);
 
     let second = open(&stage, &[], &[]);
-    second.wait_for("Model    model").unwrap();
+    second.wait_until("the session to begin", has_begun).unwrap();
     second.type_text("/trust").unwrap();
-    second.wait_for("› /trust").unwrap();
+    second.wait_for_marked("/trust").unwrap();
     second.press(Key::Enter).unwrap();
     second.wait_for("nothing that waits for a yes").unwrap();
     assert_eq!(leave(second), 0);
@@ -289,16 +293,16 @@ async fn a_project_that_runs_things_is_trusted_once() {
 async fn a_chosen_theme_is_kept() {
     let stage = Stage::new([]).await;
     let first = open(&stage, &[], &[]);
-    first.wait_for("Model    model").unwrap();
+    first.wait_until("the session to begin", has_begun).unwrap();
     first.type_text("/theme light").unwrap();
-    first.wait_for("› /theme light").unwrap();
+    first.wait_for_marked("/theme light").unwrap();
     first.press(Key::Enter).unwrap();
     first.wait_for("light, from now on").unwrap();
     assert_eq!(leave(first), 0);
 
     let second = open(&stage, &[], &[]);
     let paper = b"48;2;255;255;255";
-    second.wait_for("Model    model").unwrap();
+    second.wait_until("the session to begin", has_begun).unwrap();
     let raw = second.raw_output();
     assert!(raw.windows(paper.len()).any(|part| part == paper), "white, on a dark terminal");
     assert_eq!(leave(second), 0);
@@ -325,7 +329,7 @@ async fn a_stuck_answer_is_stopped_and_left_at_once() {
     let slow = Reply::text(&"word ".repeat(500)).with_pause(Duration::from_millis(200));
     let stage = Stage::new([slow]).await;
     let mut terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go on for ever");
     terminal.wait_for("word word").unwrap();
     let begun = std::time::Instant::now();
@@ -395,13 +399,11 @@ async fn effort_and_thinking_change_with_the_next_request() {
     let stage = Stage::new([think("The first."), Reply::text("At once."), think("The third.")]).await;
     let glm = "zai/glm-5.4";
     let terminal = open(&stage, &["--model", glm], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     // Text that follows Enter at once is a paste, so each command has to be gone first.
     let command = |text: &str| {
         say(&terminal, text);
-        terminal
-            .wait_until("the command to be taken", |screen| !screen.contains(&format!("› {text}")))
-            .unwrap();
+        terminal.wait_until("the command to be taken", |screen| !screen.marks(text)).unwrap();
     };
     command("/effort medium");
     say(&terminal, "one");
@@ -433,7 +435,7 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
         stage.model.push(Reply::text(&format!("It is {new}.")));
     }
     let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     for (prompt, new) in [("first", "two"), ("second", "three"), ("third", "four")] {
         say(&terminal, prompt);
         terminal.wait_for(&format!("It is {new}.")).unwrap();
@@ -442,7 +444,7 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
     let take = |label: &str| {
         let row = |screen: &str| screen.lines().find(|row| row.contains(label)).map(str::to_owned);
         terminal.wait_until(label, |screen| row(screen).is_some()).unwrap();
-        let is_ready = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+        let is_ready = |screen: &str| screen.lines().any(|row| is_chosen(row, "1 ") && row.contains("enter"));
         terminal.wait_until("the plan to take an answer", is_ready).unwrap();
         let row = row(&terminal.screen()).unwrap();
         let number = row.trim_start_matches(['›', ' ']).split_whitespace().next().unwrap().to_owned();
@@ -453,7 +455,7 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
     take("Go back further");
     // Each prompt says what changed after it.
     let marked = |prompt: &str| {
-        let is_marked = |row: &str| row.contains(&format!("› {prompt}")) && row.contains("1 changed");
+        let is_marked = |row: &str| row.marks(prompt) && row.contains("1 changed");
         terminal.wait_until(prompt, |screen| screen.lines().any(is_marked)).unwrap();
     };
     marked("third");

@@ -4,7 +4,10 @@
 
 mod support;
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal, TerminalOptions,
+    look::{is_chosen, is_idle},
+};
 use serde_json::{Value, json};
 use support::*;
 
@@ -25,16 +28,16 @@ fn open(stage: &Stage) -> Terminal {
 }
 
 fn say(terminal: &Terminal, text: &str) {
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
+    terminal.wait_for_marked(text).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
 
 /// A question takes no key before the person had a moment to see it. Then its first choice is
 /// marked.
 fn wait_for_question(terminal: &Terminal, text: &str) -> String {
-    terminal.wait_until(text, |screen| screen.contains(text) && screen.contains("› 1  ")).unwrap()
+    terminal.wait_until(text, |screen| screen.contains(text) && is_chosen(screen, "1 ")).unwrap()
 }
 
 fn call(stage: &Stage, id: &str, name: &str, input: Value) {
@@ -93,10 +96,10 @@ async fn a_question_takes_a_choice_several_or_own_words() {
     terminal.press(Key::Enter).unwrap();
     wait_for_question(&terminal, "Until when?");
     terminal.type_text("before the party").unwrap();
-    terminal.wait_for("3  before the party").unwrap();
+    terminal.wait_for("3   before the party").unwrap();
     terminal.press(Key::Enter).unwrap();
     // All answers are shown once more before they go out.
-    terminal.wait_for("› 4  Send these answers").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "4   Send these answers")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Thank you.").unwrap();
 

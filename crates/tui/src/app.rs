@@ -32,7 +32,7 @@ use crate::{
     diff::Diff,
     format, fuzzy,
     input::{Code, Input, Key},
-    look::{foot, frame::Place, signs},
+    look::{foot, frame::Place, letters, signs},
     menu::Menu,
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
@@ -43,7 +43,7 @@ use crate::{
     servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
-    style::{BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
@@ -224,6 +224,8 @@ pub struct App {
     /// `u` was pressed for undo. When letters follow it was the beginning of a word.
     asked_with_u: bool,
     pull_request: Option<PullRequest>,
+    /// The session stands in the terminal's own scrollback.
+    is_inline: bool,
     /// Drafts put aside for later with the names of their files, the newest last.
     aside: Vec<(String, Composer)>,
     /// A second Esc until then does more.
@@ -250,6 +252,8 @@ pub struct App {
     /// The folder of the session, and where its commands run now, once one of them went elsewhere.
     folder: String,
     command_folder: Option<PathBuf>,
+    /// When the large sign was first on the screen. It blinks once.
+    arrived: Option<u64>,
 }
 
 /// What only the terminal can do.
@@ -455,6 +459,7 @@ impl App {
             rekeying: None,
             asked_with_u: false,
             pull_request: None,
+            is_inline: false,
             aside: Vec::new(),
             escaping_until: 0,
             wanted_mode: None,
@@ -472,6 +477,7 @@ impl App {
             goes_behind: None,
             folder: String::new(),
             command_folder: None,
+            arrived: None,
         }
     }
 
@@ -580,7 +586,7 @@ impl App {
                 self.proposed = Some(plan);
             }
             EventBody::PlanAnswered { request_id, approved, plan } => {
-                self.questions.withdraw(&request_id);
+                self.withdraw(&request_id);
                 let proposed = self.proposed.take();
                 if approved {
                     self.plan = plan.or(proposed);
@@ -588,7 +594,7 @@ impl App {
                 }
             }
             EventBody::PermissionResolved { request_id, .. }
-            | EventBody::QuestionAnswered { request_id, .. } => self.questions.withdraw(&request_id),
+            | EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
             EventBody::AgentStarted { id, name, model, task } => {
                 self.agents.add(Agent::new(id, name, model, task, self.now));
             }
@@ -772,6 +778,15 @@ impl App {
         }
         let now = self.now;
         self.transcript_of(None).files_are_back(files, now);
+    }
+
+    /// Words that somebody was writing to a question that is gone now stand in the prompt again.
+    fn withdraw(&mut self, request_id: &str) {
+        if let Some(words) = self.questions.withdraw(request_id)
+            && self.draft.is_empty()
+        {
+            self.draft.take_from_editor(&words);
+        }
     }
 
     fn end_turn(&mut self, outcome: TurnOutcome, ms: u64) {
@@ -963,6 +978,11 @@ impl App {
         self.transcript.set_view(self.look.view);
     }
 
+    /// The session stands in the terminal's own scrollback, and not in a window of its own.
+    pub fn set_inline(&mut self) {
+        self.is_inline = true;
+    }
+
     pub fn set_pull_request(&mut self, pull: Option<PullRequest>) {
         self.pull_request = pull;
     }
@@ -1128,6 +1148,9 @@ impl App {
         }
         if !self.options.still && self.transcript.has_moment(self.now) {
             times.push(after(self.now + 16));
+        }
+        if let Some(arrived) = self.arrived.filter(|_| !self.options.still) {
+            times.push(letters::next_look(self.now.saturating_sub(arrived)).map(|ms| arrived + ms));
         }
         times.into_iter().flatten().min()
     }

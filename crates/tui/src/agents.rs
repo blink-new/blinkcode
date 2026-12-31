@@ -3,7 +3,7 @@
 use crate::{
     composer::Composer,
     format,
-    look::signs::{self, Sign},
+    look::signs::{self, Mark},
     meter::Meter,
     search,
     style::{SOFT, Style, TEXT, WARN},
@@ -29,7 +29,7 @@ impl Group {
         }
     }
 
-    fn mark(self) -> Sign {
+    fn mark(self) -> Mark {
         match self {
             Self::NeedsYou => signs::NEEDS_YOU,
             Self::Working => signs::DOING,
@@ -244,7 +244,7 @@ impl Agent {
         let right = if width < 40 {
             format!(" {}", format::elapsed(took))
         } else {
-            format!("{:>8}  {:>7}", format::elapsed(took), self.meter.spent.text())
+            format!("{:>7}  {:>7}", format::elapsed(took), self.meter.spent.text())
         };
         let name = if width < 40 { width.saturating_sub(right.len()) } else { NAME - 2 };
         let mut line = Line::new(&text::shorten(&text::exact(&self.name).replace('\n', " "), name), TEXT);

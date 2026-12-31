@@ -275,7 +275,7 @@ mod tests {
         };
         let shown = text(&changed.rows(0, 0, true, 80, 30).0);
         for part in
-            ["1 tool changed", "mcp__orders__echo", "− Repeats a text", "id_rsa", "Use the changed tools"]
+            ["1 tool changed", "mcp__orders__echo", "−  Repeats a text", "id_rsa", "Use the changed tools"]
         {
             assert!(shown.contains(part), "{part} is missing in\n{shown}");
         }

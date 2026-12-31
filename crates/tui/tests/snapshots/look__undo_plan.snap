@@ -2,34 +2,34 @@
 source: crates/tui/tests/look.rs
 expression: "screen(\"undo\", 80, 32)"
 ---
-    Done. The generated files and legacy/ are gone, and README.md no longer
-    mentions them.
 
-    ────────────────────────────────────────────────────────────────────────
-    Unproved Nothing was run to check this
+    ▐■▙   orders  /  main               41 files changed  +6  −2.9k    /undo
 
-    2 changed, 1 new, 38 deleted  +6  −2.9k   u undo                  $0.001
+          Run         git clean -fdx && rm -rf legacy scripts/old       0.9s
 
+    ▐█─▌  Done. The generated files and legacy/ are gone, and README.md no
+    ▐█˘█  longer mentions them.
 
-  ━─────────────────────────────────────────────────────────────────────────
-    40 files go back, 1 stays yours, 1 can't
-    Back to before “Clean up the project, there is too much old stuff in i…”
+    ▐?▙   Unchecked   Nothing was run to check this         4.6s  ·  $0.001
 
-    Restore  .env                                    not in Git, was deleted
-    Restore  config/keys.local.json                  not in Git, was deleted
-    Restore  legacy/                                    3 files were deleted
-    Restore  scripts/old/                              33 files were deleted
-    Revert   package.json                                              +4 −1
-    Remove   scripts/clean.sh                                         is new
+          40 files go back, 1 stays yours, 1 can't
+          Back to before “Clean up the project, there is too much old stuf…”
 
-    Keep     README.md                                  you changed it since
-    Lost     node_modules/             ignored folder, npm ci makes it again
+          Restore     .env                           not in Git, was deleted
+          Restore     config/keys.local.json         not in Git, was deleted
+          Restore     legacy/                           3 files were deleted
+          Restore     scripts/old/                     33 files were deleted
+          Revert      package.json                                     +4 −1
+          Remove      scripts/clean.sh                                is new
 
-  › 1  Undo files and conversation                                     enter
-    2  Undo only the files
-    3  Undo only the conversation
-    4  Undo all, also the one you changed (a copy is kept)
-    5  Go back further
-    6  Leave everything as it is                                         esc
+          Keep        README.md                         you changed it since
+          Lost        node_modules/    ignored folder, npm ci makes it again
 
-    Asks first   deepseek-v4.1-flash high        17k of 1M   $0.001 of $2.00
+     1    Undo files and conversation                                enter
+     2    Undo only the files
+     3    Undo only the conversation
+     4    Undo all, also the one you changed (a copy is kept)
+     5    Go back further
+     6    Leave everything as it is                                    esc
+
+          deepseek-v4.1-flash    Asks first      17k / 1M    $0.001 of $2.00

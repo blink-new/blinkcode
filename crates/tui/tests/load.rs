@@ -234,7 +234,7 @@ fn a_frame_allocates_and_writes_little() {
 mod live {
     use std::{fs, thread};
 
-    use blinkcode_testkit::{Answers, Key as TerminalKey, Terminal, TerminalOptions};
+    use blinkcode_testkit::{Answers, Key as TerminalKey, Terminal, TerminalOptions, look::is_idle};
 
     use super::*;
 
@@ -264,7 +264,7 @@ mod live {
             let mut times: Vec<_> = (0..21)
                 .map(|_| {
                     let terminal = start(&format!("{SESSIONS}/first-start.jsonl"), answers.clone());
-                    terminal.wait_for("Ask for anything").unwrap();
+                    terminal.wait_until("an empty prompt", is_idle).unwrap();
                     terminal.elapsed()
                 })
                 .collect();
@@ -302,14 +302,14 @@ mod live {
         let written = (terminal.raw_output().len() - before) as f64 / begun.elapsed().as_secs_f64() / 1024.0;
         println!("written while text streams: {written:.0} KB a second, limit 40");
         assert!(written < 40.0, "{written} KB a second");
-        let mut typed = String::from("› ");
+        let mut typed = String::new();
         let mut times = Vec::new();
         for letter in "thequickbrownfoxjumpsoverthelazydog".chars() {
             typed.push(letter);
             let begun = Instant::now();
             terminal.type_text(&letter.to_string()).unwrap();
             // Looks every 5 ms, so what is measured is up to that much too long.
-            terminal.wait_for(&typed).unwrap();
+            terminal.wait_for_marked(&typed).unwrap();
             times.push(begun.elapsed());
             thread::sleep(Duration::from_millis(20));
         }
@@ -324,7 +324,7 @@ mod live {
     #[ignore = "a limit: run with --release"]
     fn an_idle_screen_does_nothing() {
         let terminal = start(&format!("{SESSIONS}/receipt.jsonl"), modern());
-        terminal.wait_for("Unproved").unwrap();
+        terminal.wait_for("Unchecked").unwrap();
         thread::sleep(Duration::from_millis(500));
         let id = terminal.process_id().unwrap();
         let ticks = || {

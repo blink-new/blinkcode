@@ -347,8 +347,7 @@ fn code_row(
     let line = text::prose(line.strip_suffix('\r').unwrap_or(line));
     let mut out = Line::default().with_fill(paper);
     code::color(language, open, &line, Paper::Panel, &mut out);
-    let prefix = Line::new("  ", paper);
-    wrap(&out, width.saturating_sub(1), &prefix, &prefix, rows);
+    wrap(&out, width, &Line::default(), &Line::default(), rows);
 }
 
 /// The nearest place at or before `at` where a character begins.
@@ -486,7 +485,7 @@ impl Renderer<'_> {
             Event::End(tag) => self.end(tag),
             Event::Text(text) => self.text(&text),
             Event::Code(code) => {
-                let style = Style { paper: Paper::Panel, ..self.style };
+                let style = Style { ink: Ink::Type, ..self.style };
                 self.line.push(&code, style);
             }
             Event::Html(html) | Event::InlineHtml(html) => self.html(&html),
@@ -679,14 +678,16 @@ impl Renderer<'_> {
     fn prefix(&mut self, take: bool) -> Line {
         let mut line = Line::default();
         for prefix in &mut self.prefixes {
-            line.push_line(if prefix.used { &prefix.rest } else { &prefix.first });
+            let part = if prefix.used { &prefix.rest } else { &prefix.first };
+            line.push_line(part);
             prefix.used |= take;
         }
         line
     }
 
     fn room(&mut self) -> usize {
-        self.width.saturating_sub(self.prefix(false).width()).max(1)
+        let prefix = self.prefix(false);
+        self.width.saturating_sub(prefix.width()).max(1)
     }
 
     fn end_text(&mut self) {
@@ -708,9 +709,8 @@ impl Renderer<'_> {
         for source in code.strip_suffix('\n').unwrap_or(&code).split('\n') {
             let mut line = Line::default().with_fill(TEXT.on(Paper::Panel));
             code::color(language, &mut open, source, Paper::Panel, &mut line);
-            let mut prefix = self.prefix(true);
-            prefix.push("  ", TEXT.on(Paper::Panel));
-            wrap(&line, self.width.saturating_sub(1), &prefix, &prefix, self.out);
+            let (first, rest) = (self.prefix(true), self.prefix(true));
+            wrap(&line, self.width, &first, &rest, self.out);
         }
     }
 
@@ -950,8 +950,8 @@ mod tests {
     /// TUI-055, TUI-056
     #[test]
     fn fences_inside_fences() {
-        assert_eq!(draw("````md\n```sh\nls\n```\n````", 40), "  ```sh\n  ls\n  ```\n");
-        assert_eq!(draw("~~~\n```\n~~~", 40), "  ```\n");
+        assert_eq!(draw("````md\n```sh\nls\n```\n````", 40), "```sh\nls\n```\n");
+        assert_eq!(draw("~~~\n```\n~~~", 40), "```\n");
     }
 
     /// TUI-058, TUI-059, TUI-060, TUI-070

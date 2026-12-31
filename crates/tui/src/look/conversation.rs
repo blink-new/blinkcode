@@ -1,7 +1,7 @@
 //! The conversation on the screen: its rows with the signs beside them, what is marked, and the moments.
 
 use super::{
-    frame::{Place, put_sign},
+    frame::{Place, put_below, put_row, put_sign},
     rows::counted,
     signs,
 };
@@ -10,7 +10,7 @@ use crate::{
     format,
     screen::Screen,
     search,
-    style::{FAINT, GOOD, Paper, SOFT, TEXT},
+    style::{Paper, SOFT, TEXT},
     text::{self, Line},
     transcript::{MOMENT_MS, Moment, Point, Row},
 };
@@ -22,6 +22,8 @@ pub struct Reader<'a> {
     /// The block that is marked, and the word that is searched for.
     pub marked: Option<usize>,
     pub wanted: &'a str,
+    /// The first item of the turn that goes on.
+    pub works_from: Option<usize>,
     /// Text marked with the mouse, both ends included.
     pub selected: Option<(Point, Point)>,
 }
@@ -30,18 +32,27 @@ pub struct Reader<'a> {
 pub fn draw(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], view: &Reader<'_>) {
     let mut has_mark = false;
     for (at, row) in rows.iter().enumerate() {
-        if row.is_prompt {
-            put_sign(screen, place, top + at, signs::PROMPT);
+        put_row(screen, place, top + at, row.line);
+        if let Some(sign) = row.sign {
+            // What was said in this turn looks finished when the turn is.
+            let goes_on = view.works_from.is_some_and(|item| row.item >= item);
+            let sign = if goes_on && sign == signs::ANSWER { signs::ANSWERING } else { sign };
+            put_sign(screen, place, top + at, sign);
+            if rows.get(at + 1).is_none_or(|next| next.sign.is_none() && next.line.fill.paper == Paper::None)
+            {
+                put_below(screen, place, top + at + 1, sign);
+            }
         }
-        screen.put_line(place.left, top + at, place.right, row.line);
+        let start = place.left;
         if view.marked == Some(row.item) && row.line.width() > 0 {
             // Of a block that begins above the window, the first row that can be seen.
-            let is_mark = !std::mem::replace(&mut has_mark, true);
-            put_sign(screen, place, top + at, if is_mark { signs::READING } else { signs::NONE });
+            if !std::mem::replace(&mut has_mark, true) {
+                put_sign(screen, place, top + at, signs::READING);
+            }
         }
         for (from, to) in find_words(&row.line.text, view.wanted) {
             let paper = if view.marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
-            screen.highlight(place.left + from, top + at, place.left + to, paper);
+            screen.highlight(start + from, top + at, start + to, paper);
         }
         if let Some(cols) = &row.undo {
             let cols = place.left + cols.start..place.left + cols.end;
@@ -52,9 +63,9 @@ pub fn draw(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], vi
             let start = if here == (from.item, from.row) { from.col } else { 0 };
             let start = start.max(text::width(&row.line.text[..row.line.skip.min(row.line.text.len())]));
             let end = if here == (to.item, to.row) { to.col + 1 } else { usize::MAX };
-            let end = end.min(row.line.width());
+            let (end, left) = (end.min(row.line.width()), place.left);
             if (from.item, from.row) <= here && here <= (to.item, to.row) && start < end {
-                screen.highlight(place.left + start, top + at, place.left + end, Paper::Selected);
+                screen.highlight(left + start, top + at, left + end, Paper::Selected);
             }
         }
         if let Some(moment) = row.moment.filter(|_| !view.still) {
@@ -82,19 +93,12 @@ fn find_words(line: &str, wanted: &str) -> Vec<(usize, usize)> {
 fn draw_moment(screen: &mut Screen, place: &Place, row: usize, moment: Moment, now: u64) {
     match moment {
         Moment::Proved { since } if now.saturating_sub(since) < MOMENT_MS => {
-            let light = place.width / 6;
-            let head = eased(now - since) * (place.width + light) / 1_000;
-            // Behind the light the line is green, before it still grey.
-            screen.put(
-                place.left + head.min(place.width),
-                row,
-                place.right,
-                &signs::LINE.repeat(place.width),
-                FAINT,
-            );
-            let from = place.left + head.saturating_sub(light);
-            let to = place.left + head.min(place.width);
-            screen.put(from.min(to), row, to, &signs::HEAVY_LINE.repeat(light), GOOD);
+            let (width, light) = (place.width, place.width / 6);
+            let head = eased(now - since) * (width + light) / 1_000;
+            // Behind the light the row is green, before it still as any other. The words stand all the time.
+            let place_of = |at: usize| place.left + at.min(width);
+            screen.highlight(place_of(head), row, place.right, Paper::None);
+            screen.highlight(place_of(head.saturating_sub(light)), row, place_of(head), Paper::AddedWord);
         }
         Moment::Counted { count, since } if now.saturating_sub(since) < MOMENT_MS => {
             let so_far = count * eased(now - since) as u64 / 1_000;

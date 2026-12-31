@@ -6,7 +6,10 @@ mod support;
 
 use std::{thread, time::Duration};
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{is_chosen, is_idle},
+};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -32,7 +35,7 @@ async fn every_screen_can_be_clicked_through() {
 
     // The words of the last row open their lists, and a click takes a row of a list.
     click(&terminal, "Asks first");
-    terminal.wait_for("› default").unwrap();
+    terminal.wait_for_marked("default").unwrap();
     click(&terminal, "accept-edits");
     terminal.wait_for("Edits freely").unwrap();
     click(&terminal, "Edits freely");
@@ -51,13 +54,13 @@ async fn every_screen_can_be_clicked_through() {
     stage.model.push(Reply::tool_calls(&[("q", "AskUserQuestion", json!({"questions": questions}))]));
     stage.model.push(Reply::text("Square it is."));
     say(&terminal, "ask me");
-    terminal.wait_for("› 1").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 ")).unwrap();
     click(&terminal, "○ style");
     terminal.wait_for("Which style?").unwrap();
     click(&terminal, "Square");
     terminal.wait_for("○ SQLite").unwrap();
     click(&terminal, "SQLite");
-    terminal.wait_for("› 3  Send these answers").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "3   Send these answers")).unwrap();
     click(&terminal, "Send these answers");
     terminal.wait_for("Square it is.").unwrap();
     let told = last_text(stage.asked().last().unwrap());
@@ -69,7 +72,7 @@ async fn every_screen_can_be_clicked_through() {
     stage.model.push(edit("e", "one", "two"));
     stage.model.push(Reply::text("Changed."));
     say(&terminal, "change it");
-    terminal.wait_for("› 1  Yes, this once").unwrap();
+    terminal.wait_until("the mark", |screen| is_chosen(screen, "1 Yes, this once")).unwrap();
     click(&terminal, "Yes, this once");
     terminal.wait_for("Click it once more").unwrap();
     a_moment();
@@ -85,7 +88,7 @@ async fn every_screen_can_be_clicked_through() {
     terminal.wait_until("the change to fold", |screen| !screen.contains("+ two")).unwrap();
     click(&terminal, "u undo");
     terminal.wait_for("1 file goes back").unwrap();
-    let is_ready = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+    let is_ready = |screen: &str| screen.lines().any(|row| is_chosen(row, "1 ") && row.contains("enter"));
     terminal.wait_until("the plan to take an answer", is_ready).unwrap();
     click(&terminal, "Undo files and conversation");
     a_moment();
@@ -94,7 +97,7 @@ async fn every_screen_can_be_clicked_through() {
     terminal.wait_for("1 file is back").unwrap();
     assert_eq!(stage.read("a.txt"), "one\n");
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
 
     // Agents: the count, the list, one of them, and back. Then the turn is stopped.
     let task = json!({"description": "the parser", "prompt": "Work on it.", "run_in_background": true});
@@ -124,12 +127,12 @@ async fn the_mouse_can_be_left_to_the_terminal() {
     std::fs::create_dir_all(&folder).unwrap();
     let raw = |terminal: &Terminal| String::from_utf8_lossy(&terminal.raw_output()).into_owned();
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert!(raw(&terminal).contains("\x1b[?1000h"));
     drop(terminal);
     std::fs::write(folder.join("settings.json"), r#"{"screen": {"mouse": false}}"#).unwrap();
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     for mode in ["1000", "1002", "1003", "1006"] {
         assert!(!raw(&terminal).contains(&format!("\x1b[?{mode}h")), "{mode} is on");
     }

@@ -2,36 +2,36 @@
 source: crates/tui/tests/look.rs
 expression: "screen(\"receipt\", 80, 34)"
 ---
-     48 + fn retry_after(headers: &HeaderMap, now: SystemTime) ->
-          Option<Duration> {
-     49 +     let value = headers.get(RETRY_AFTER)?.to_str().ok()?;
-     50 +     let secs = value.parse().map(Duration::from_secs).ok();
-     51 +     secs.or_else(||
-          httpdate::parse_http_date(value).ok()?.duration_since(now).ok())
-     52 + }
 
-    Write    tests/retry.rs                                              +31
-    Run      cargo test retry                                       4 passed
+    ▐━▙   orders  /  main                  2 files changed  +40  −2    /undo
 
-    The client now honours both forms of Retry-After:
+          48  +  fn retry_after(headers: &HeaderMap, now: SystemTime) ->
+                 Option<Duration> {
+          49  +      let value = headers.get(RETRY_AFTER)?.to_str().ok()?;
+          50  +      let secs = value.parse().map(Duration::from_secs).ok();
+          51  +      secs.or_else(||
+                 httpdate::parse_http_date(value).ok()?.duration_since(now).
+                 ok())
+          52  +  }
 
-    • Seconds work as before.
-    • A date waits until then, and a date in the past means no wait.
+          Write       tests/retry.rs                                     +31
+          Run         cargo test retry                              4 passed
 
-    No wait is longer than self.longest.
+    ▐█─▌  The client now honours both forms of Retry-After:
+    ▐█˘█
+          • Seconds work as before.
+          • A date waits until then, and a date in the past means no wait.
 
-    ────────────────────────────────────────────────────────────────────────
-    Proved   cargo test retry                               5 passed  exit 0
-    Proved   cargo clippy --all-targets                               exit 0
-    Review   Found one missed case, a date in the past. Fixed, with a test.
-    Unproved Dates with a time zone other than GMT
+          No wait is longer than self.longest.
 
-    1 changed, 1 new  +40  −2   u undo          1m 12s   91% cached   $0.006
+    ▐✓▙   5 passed    cargo test retry        1m 12s   ·   $0.006 this turn
+          Passed      cargo clippy --all-targets
+          Review      Found one missed case, a date in the past. Fixed, with
+                      a test.
+          Unchecked   Dates with a time zone other than GMT
 
 
+     ›     Ask a follow-up                 @ files    / commands    ? help
 
-  ━━━───────────────────────────────────────────────────────────────────────
 
-  › Ask for anything, / for commands, ? for help
-
-    Asks first   deepseek-v4.1-flash high   1 agent          $0.006 of $2.00
+          deepseek-v4.1-flash    Asks first      45k / 1M    $0.006 of $2.00

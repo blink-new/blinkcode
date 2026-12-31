@@ -121,6 +121,9 @@ impl App {
         {
             return plan.paste(text);
         }
+        if let Some(words) = self.questions.words() {
+            return words.paste(text);
+        }
         self.reading = None;
         self.shortcuts.forget_waiting();
         self.uncover_prompt();
@@ -1271,11 +1274,23 @@ impl App {
             return;
         }
         // It answers nothing, so it needs no quiet moment.
-        if key.code == Code::Tab && !key.shift && !key.burst && self.questions.put_off() {
+        if key.code == Code::Tab && key.shift && !key.burst && self.questions.put_off() {
+            return;
+        }
+        if key.code == Code::Tab && !key.shift && counts && self.questions.say_instead() {
             return;
         }
         let is_first = self.draft.is_empty();
         let answer = match key.code {
+            _ if !matches!(key.code, Code::Enter | Code::Escape) && self.questions.words().is_some() => {
+                if let Some(words) = self.questions.words() {
+                    match key.code {
+                        Code::Up | Code::Down => drop(words.go_row(key.code == Code::Down)),
+                        _ => drop(words.key(key)),
+                    }
+                }
+                None
+            }
             Code::Up | Code::Down if counts || key.repeat => {
                 self.questions.select(if key.code == Code::Up { -1 } else { 1 });
                 None
@@ -1284,6 +1299,7 @@ impl App {
                 self.questions.scroll(key.code == Code::PageDown);
                 None
             }
+            Code::Enter if counts && self.questions.words().is_some() => self.questions.send_words(),
             Code::Enter if counts => self.questions.choose(),
             Code::Escape if counts => self.questions.step_back(),
             Code::Char(digit @ '1'..='9') if counts && is_first => {

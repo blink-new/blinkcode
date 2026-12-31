@@ -152,6 +152,9 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     modes::leave_out_mouse(setup.no_mouse);
     let system = system::System::open(kind, setup.log.as_deref(), inbox)?;
     let (cols, rows) = system.size();
+    if kind == Kind::Inline {
+        app.set_inline();
+    }
     let mut window = Window {
         system: &system,
         writer: Writer::start(inbox)?,

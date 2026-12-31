@@ -4,11 +4,11 @@ use blinkcode_protocol::event::{Todo, TodoStatus};
 
 use super::{
     frame::{self, ledger},
-    signs::{self, VERBS},
+    signs::{self, Sign, VERBS},
 };
 use crate::{
     format, receipt,
-    style::{ACCENT, BAD, OWN, SOFT, TEXT},
+    style::{ACCENT, BAD, Paper, SOFT, Style, TEXT},
     text::{self, Line, wrap},
     transcript::{Body, Calls, Detail, State, Tool},
 };
@@ -24,10 +24,9 @@ pub const OWN_PREVIEW: usize = 16;
 /// Rows of an opened block. Longer output has its own view.
 pub const MAX_OPEN: usize = 400;
 
-/// Blank rows between two things. Calls stand together, unless one is open; a prompt opens a chapter.
+/// Blank rows between two things. Calls stand together, unless one is open.
 pub fn gap(before: &Body, height: usize, next: &Body) -> usize {
     match (before, next) {
-        (_, Body::Prompt { .. }) => 2,
         (Body::Tool(_) | Body::Thinking { .. }, Body::Tool(_) | Body::Thinking { .. }) => {
             usize::from(height > 1)
         }
@@ -35,19 +34,29 @@ pub fn gap(before: &Body, height: usize, next: &Body) -> usize {
     }
 }
 
+/// Behind what the person has said.
+const BAND: Style = TEXT.on(Paper::Field);
+
 impl Body {
+    /// Who speaks, for what doesn't say so with its first row.
+    pub fn sign(&self) -> Option<Sign> {
+        matches!(self, Self::Answer(_)).then_some(signs::ANSWER)
+    }
+
     /// An answer draws itself, because it grows while one looks.
     pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
         match self {
             Self::Prompt { text, images, .. } => {
                 let text = text::prose(text);
-                let (first, rest) = (Line::default(), Line::default());
+                let (first, none) = (out.len(), Line::default());
                 for line in text.trim_end().split('\n') {
-                    wrap(&Line::new(line, TEXT.bold()), width, &first, &rest, out);
+                    wrap(&Line::new(line, TEXT.bold()).with_fill(BAND), width, &none, &none, out);
                 }
                 if *images > 0 {
-                    out.push(Line::new(&format::plural(*images, "image", "images"), SOFT));
+                    let images = format::plural(*images, "image", "images");
+                    out.push(Line::new(&images, SOFT).with_fill(BAND));
                 }
+                out[first].sign = Some(signs::SAID);
             }
             Self::Answer(_) => {}
             Self::Thinking { text, took, open, .. } => {
@@ -68,8 +77,8 @@ impl Body {
                 }
             }
             Self::Tool(tool) => tool.rows(width, all, out),
-            Self::Receipt { receipt, ms, open, .. } => {
-                receipt::rows(receipt, *ms, open.unwrap_or(all), width, out)
+            Self::Receipt { receipt, ms, open, is_told, .. } => {
+                receipt::rows(receipt, *ms, (open.unwrap_or(all), *is_told), width, out)
             }
             Self::Counted { count, .. } => out.push(counted(*count)),
             Self::Todos(todos) => todos.iter().for_each(|todo| step_rows(todo, width, out)),
@@ -95,12 +104,20 @@ impl Tool {
 
     pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
         let verb_style = match self.state {
-            _ if self.is_own => OWN,
-            State::Running { .. } => ACCENT,
+            State::Running { .. } => ACCENT.bold(),
             State::Failed => BAD,
             State::Waiting | State::Done => SOFT,
         };
-        out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
+        if self.is_own {
+            // The person's own words, as a prompt is.
+            let room = width.saturating_sub(self.result.width() + 2);
+            let mut line = Line::new(&text::shorten(&self.object, room), TEXT.bold());
+            line.push(&" ".repeat(width.saturating_sub(line.width() + self.result.width())), TEXT);
+            line.push_line(&self.result);
+            out.push(line.with_fill(BAND).with_sign(signs::OWN_COMMAND));
+        } else {
+            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
+        }
         if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
             let limit = self.limit(LIVE_PREVIEW, all);
             return output_rows(text, *lines, width, limit, false, out);
@@ -117,9 +134,6 @@ impl Tool {
             }
             Detail::Output { text, lines } => {
                 let limit = self.limit(FAILURE_PREVIEW, all);
-                if !self.is_own {
-                    out.push(Line::default());
-                }
                 output_rows(text, *lines, width, limit, true, out);
             }
         }

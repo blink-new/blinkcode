@@ -102,7 +102,7 @@ impl Diff {
     /// At most `limit` rows, then a line that says how many are left.
     pub fn rows(&self, width: usize, limit: usize, out: &mut Vec<Line>) {
         let last = self.hunks.iter().map(|hunk| hunk.old_start.max(hunk.new_start) + hunk.lines.len()).max();
-        let digits = last.unwrap_or(0).to_string().len().max(3);
+        let digits = last.unwrap_or(0).to_string().len().max(2);
         let language = Language::of_file(&self.path);
         let begin = out.len();
         let mut hidden = 0;
@@ -117,8 +117,7 @@ impl Diff {
             hidden += hunk.rows(width, digits, language, begin.saturating_add(limit), out);
         }
         if hidden > 0 {
-            let line = Line::new(&format!("{:digits$}  {hidden} more lines", ""), SOFT);
-            out.push(line);
+            out.push(Line::new(&format!("{hidden} more lines"), SOFT));
         }
     }
 }
@@ -170,10 +169,10 @@ impl Hunk {
 
             let number_style = SOFT.on(paper);
             let number = if self.old_start == 0 { String::new() } else { number.to_string() };
-            let mut first = Line::new(&format!("{number:>digits$} "), number_style);
+            let mut first = Line::new(&format!("{number:>digits$}  "), number_style);
             first.push(sign, sign_style.on(paper));
-            first.push(" ", number_style);
-            let rest = Line::new(&" ".repeat(digits + 3), number_style);
+            first.push("  ", number_style);
+            let rest = Line::new(&" ".repeat(digits + 5), number_style);
             wrap(&line, width, &first, &rest, out);
         }
         0
@@ -307,12 +306,12 @@ mod tests {
         assert_eq!(
             text,
             [
-                "  9       let a = 1;",
-                " 10 −     let wait = header.parse();",
-                " 10 +     let wait = parse_wait(header);",
-                " 11 +     log(wait);",
-                " 12       a",
-                " 13   }",
+                " 9         let a = 1;",
+                "10  −      let wait = header.parse();",
+                "10  +      let wait = parse_wait(header);",
+                "11  +      log(wait);",
+                "12         a",
+                "13     }",
             ]
         );
         assert_eq!(&rows[1].text[rows[1].skip..], "    let wait = header.parse();");

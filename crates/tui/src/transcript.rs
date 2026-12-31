@@ -17,10 +17,13 @@ use crate::{
     changes::Changed,
     diff::Diff,
     format,
-    look::rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
+    look::{
+        rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
+        signs::Sign,
+    },
     markdown::Document,
     receipt, search,
-    style::{BAD, SOFT, Style, TEXT, WARN},
+    style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
     terminal::keep_end,
     text::{self, Line},
     words::Words,
@@ -154,6 +157,8 @@ pub enum Body {
         ms: u64,
         since: u64,
         open: Option<bool>,
+        /// What changed stands at the top of the window.
+        is_told: bool,
     },
     Counted {
         count: u64,
@@ -221,8 +226,8 @@ pub struct Row<'a> {
     pub line: &'a Line,
     /// Drawn at the right edge: how long it has been running.
     pub since: Option<u64>,
-    /// The first row of something the person wrote.
-    pub is_prompt: bool,
+    /// What stands at the left edge beside it.
+    pub sign: Option<Sign>,
     /// The item it belongs to, which row of it this is, blank ones before it included.
     pub item: usize,
     pub row: usize,
@@ -328,7 +333,7 @@ impl Transcript {
     }
 
     pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
-        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: None });
+        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: None, is_told: false });
     }
 
     /// A model call begins: what comes now is live until its message arrives.
@@ -731,7 +736,7 @@ impl Transcript {
     fn collect(&self, first: Anchor, end: usize, height: usize) -> Vec<Row<'_>> {
         let mut rows = Vec::new();
         static BLANK: Line =
-            Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: None, fill: TEXT };
+            Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: None, fill: TEXT, sign: None };
         for index in first.item..end {
             let skip = if index == first.item { first.row } else { 0 };
             let gap = self.gap_before(index);
@@ -740,7 +745,7 @@ impl Transcript {
                     row,
                     line: &BLANK,
                     since: None,
-                    is_prompt: false,
+                    sign: None,
                     item: index,
                     undo: None,
                     moment: None,
@@ -758,7 +763,7 @@ impl Transcript {
                     row: gap + at,
                     line,
                     since: since.filter(|_| at == 0),
-                    is_prompt: at == 0 && item.body.is_prompt(),
+                    sign: line.sign.or_else(|| item.body.sign().filter(|_| at == 0)),
                     item: index,
                     undo: if offers_undo { undo(line) } else { None },
                     moment: item.moment().filter(|_| at == 0),
@@ -875,10 +880,41 @@ impl Transcript {
         }
     }
 
+    /// What the turn that goes on has changed so far, or else the last one that changed something.
+    pub fn changed(&self, works: bool) -> Option<FileCount> {
+        let mut files = Vec::new();
+        let now = self.items.iter().rev().take_while(|item| works && !item.body.is_prompt());
+        for item in now {
+            if let Body::Tool(tool) = &item.body
+                && let Detail::Diff(diff) = &tool.detail
+                && tool.state == State::Done
+                && !files.contains(&&diff.path)
+            {
+                files.push(&diff.path);
+            }
+        }
+        if !files.is_empty() {
+            return Some(FileCount { changed: files.len() as u64, ..FileCount::default() });
+        }
+        self.items.iter().rev().find_map(|item| item.body.files())
+    }
+
+    /// The head of the window says what the last turn changed, or it can't.
+    pub fn set_head(&mut self, has_head: bool) {
+        // Only the last one is told, and the one before may have been.
+        let receipts = self.items.iter_mut().rev().filter(|item| item.body.files().is_some());
+        for (item, tells) in receipts.zip([has_head, false]) {
+            if let Body::Receipt { is_told, .. } = &mut item.body
+                && *is_told != tells
+            {
+                (*is_told, item.rows) = (tells, None);
+            }
+        }
+    }
+
     /// The last thing is the receipt of a turn that changed files.
     pub fn offers_undo(&self) -> bool {
-        let last = self.items.last().map(|item| &item.body);
-        matches!(last, Some(Body::Receipt { receipt, .. }) if receipt.files != FileCount::default())
+        self.items.last().is_some_and(|item| item.body.files().is_some())
     }
 
     /// The prompts of the session, each with its number, the newest first.
@@ -1112,7 +1148,7 @@ impl Transcript {
             }
             Body::Receipt { receipt, ms, .. } => {
                 let mut rows = Vec::new();
-                receipt::rows(receipt, *ms, true, 80, &mut rows);
+                receipt::rows(receipt, *ms, (true, false), 80, &mut rows);
                 ("the receipt", rows.iter().skip(1).map(|row| format!("{}\n", row.text)).collect())
             }
             Body::Counted { count, .. } => ("the line", rows::counted(*count).text),
@@ -1369,6 +1405,16 @@ impl Body {
     fn is_prompt(&self) -> bool {
         matches!(self, Self::Prompt { .. })
     }
+
+    /// Of a receipt: what the turn has changed.
+    fn files(&self) -> Option<FileCount> {
+        match self {
+            Self::Receipt { receipt, .. } => {
+                Some(receipt.files).filter(|files| *files != FileCount::default())
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The parts of a prompt that the person wrote, without those the program puts beside them.
@@ -1437,7 +1483,10 @@ impl Tool {
             .join("\n");
         let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
         self.result = match shown("summary") {
-            Some(summary) => Line::new(&one_line(summary), SOFT),
+            Some(summary) => {
+                let is_new = summary.starts_with('+') && !summary.contains(' ');
+                Line::new(&one_line(summary), if is_new { GOOD } else { SOFT })
+            }
             None => self.summary(&output, ms),
         };
         if let Some(unified) = shown("diff") {
@@ -1578,7 +1627,7 @@ mod tests {
         transcript.text_delta("```rust\nfn main() {", 0);
         transcript.message(&Message::assistant("```rust\nfn main() {"), 1);
         transcript.message(&Message::user("go on"), 2);
-        assert_eq!(text(&mut transcript), "  fn main() {\n\n\ngo on\n");
+        assert_eq!(text(&mut transcript), "fn main() {\n\ngo on\n");
     }
 
     #[test]
@@ -1653,7 +1702,7 @@ mod tests {
         assert!(shown.contains("\ngo on\n") && !shown.contains("program-note"), "{shown}");
         assert!(!shown.contains("Be careful"), "{shown}");
         assert!(shown.starts_with("fix it\n") && shown.contains("<environment>\nmine"), "{shown}");
-        assert!(shown.contains("Read     src/a.rs\n") && shown.contains("/work/shopping/b.rs"), "{shown}");
+        assert!(shown.contains("Read        src/a.rs\n") && shown.contains("/work/shopping/b.rs"), "{shown}");
     }
 
     #[test]

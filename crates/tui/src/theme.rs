@@ -25,19 +25,49 @@ pub enum Depth {
     True,
 }
 
-/// The accent of Blink.
-const ACCENT: Rgb = Rgb(0x4c, 0x7d, 0xff);
-const GOOD: Rgb = Rgb(0x3f, 0xb0, 0x6b);
-const BAD: Rgb = Rgb(0xe5, 0x53, 0x4b);
-const WARN: Rgb = Rgb(0xd0, 0x8b, 0x1d);
-const KEYWORD: Rgb = Rgb(0x9a, 0x7c, 0xf0);
-const STRING: Rgb = Rgb(0x4f, 0xa8, 0x7a);
-const NUMBER: Rgb = Rgb(0xc9, 0x8a, 0x4b);
-const TYPE: Rgb = Rgb(0x3e, 0xa3, 0xb8);
+/// The colors of Blink, for a dark ground and for a light one.
+struct Tones {
+    brand: Rgb,
+    /// The same blue for words.
+    accent: Rgb,
+    good: Rgb,
+    bad: Rgb,
+    warn: Rgb,
+    keyword: Rgb,
+    string: Rgb,
+    number: Rgb,
+    kind: Rgb,
+}
 
-/// Blue and orange, which nearly everybody can tell apart.
-const GOOD_FOR_ALL: Rgb = Rgb(0x4f, 0xa9, 0xe0);
-const BAD_FOR_ALL: Rgb = Rgb(0xdd, 0x6b, 0x1a);
+const ON_DARK: Tones = Tones {
+    brand: Rgb(0x4c, 0x7d, 0xff),
+    accent: Rgb(0x91, 0xb4, 0xff),
+    good: Rgb(0x66, 0xdf, 0xb0),
+    bad: Rgb(0xff, 0x9b, 0x9e),
+    warn: Rgb(0xff, 0xca, 0x7b),
+    keyword: Rgb(0xc7, 0xaf, 0xff),
+    string: Rgb(0x66, 0xdf, 0xb0),
+    number: Rgb(0x85, 0xdb, 0xef),
+    kind: Rgb(0x85, 0xdb, 0xef),
+};
+const ON_LIGHT: Tones = Tones {
+    brand: Rgb(0x29, 0x5c, 0xe8),
+    accent: Rgb(0x20, 0x4f, 0xcf),
+    good: Rgb(0x00, 0x69, 0x4a),
+    bad: Rgb(0xa0, 0x29, 0x43),
+    warn: Rgb(0x8a, 0x4a, 0x00),
+    keyword: Rgb(0x68, 0x41, 0xb2),
+    string: Rgb(0x00, 0x69, 0x4a),
+    number: Rgb(0x00, 0x60, 0x81),
+    kind: Rgb(0x00, 0x60, 0x81),
+};
+
+/// Words on a badge are one of these, whichever can be read better.
+const TAGS: [Rgb; 2] = [Rgb(0x06, 0x11, 0x28), Rgb(0xff, 0xff, 0xff)];
+
+/// Blue and orange, which nearly everybody can tell apart, for a dark ground and for a light one.
+const GOOD_FOR_ALL: [Rgb; 2] = [Rgb(0x6c, 0xbd, 0xee), Rgb(0x0b, 0x5f, 0x96)];
+const BAD_FOR_ALL: [Rgb; 2] = [Rgb(0xff, 0x9e, 0x57), Rgb(0x9c, 0x42, 0x00)];
 
 /// Contrast that text needs to be read with ease (WCAG AA), and what the strong theme gives (AAA).
 const READABLE: f32 = 4.5;
@@ -155,6 +185,35 @@ pub struct Ground {
 struct Palette {
     inks: Inks,
     papers: Option<Papers>,
+    badges: Badges,
+}
+
+/// They have their own words on them, so they can be read on any background.
+#[derive(Debug, Clone, PartialEq)]
+struct Badges {
+    brand: Sheet,
+    slate: Sheet,
+    proved: Sheet,
+    asks: Sheet,
+    failed: Sheet,
+}
+
+impl Badges {
+    /// In the colors that the same words have, so that a sign can go on beside its badge.
+    fn of(inks: &Inks) -> Self {
+        let badge = |color: Rgb| {
+            let read = |tag: &Rgb| contrast(*tag, color);
+            let tag = TAGS.into_iter().max_by(|a, b| read(a).total_cmp(&read(b))).unwrap_or(TAGS[0]);
+            Sheet { color, inks: Inks::only(tag) }
+        };
+        Self {
+            brand: badge(inks.brand),
+            slate: badge(inks.soft),
+            proved: badge(inks.good),
+            asks: badge(inks.warn),
+            failed: badge(inks.bad),
+        }
+    }
 }
 
 /// Colors for words, readable on one background.
@@ -170,6 +229,9 @@ struct Inks {
     string: Rgb,
     number: Rgb,
     kind: Rgb,
+    brand: Rgb,
+    /// `None` is the text color.
+    tag: Option<Rgb>,
 }
 
 /// Backgrounds are only used when the terminal's own is known: a guess could hide the text.
@@ -180,6 +242,9 @@ struct Papers {
     added_word: Sheet,
     removed: Sheet,
     removed_word: Sheet,
+    field: Sheet,
+    chosen: Sheet,
+    careful: Sheet,
     selected: Sheet,
     found: Sheet,
     current: Sheet,
@@ -201,9 +266,24 @@ impl Ground {
     }
 }
 
-impl Wish {
-    fn good_and_bad(&self) -> (Rgb, Rgb) {
-        if self.is_for_all { (GOOD_FOR_ALL, BAD_FOR_ALL) } else { (GOOD, BAD) }
+impl Tones {
+    /// What a file names goes before ours.
+    fn wanted(is_dark: bool, wish: &Wish, own: &Colors) -> Self {
+        let ours = if is_dark { &ON_DARK } else { &ON_LIGHT };
+        let for_all = |colors: [Rgb; 2], ours: Rgb| {
+            if wish.is_for_all { colors[usize::from(!is_dark)] } else { ours }
+        };
+        Self {
+            brand: own.accent.unwrap_or(ours.brand),
+            accent: own.accent.unwrap_or(ours.accent),
+            good: own.good.unwrap_or_else(|| for_all(GOOD_FOR_ALL, ours.good)),
+            bad: own.bad.unwrap_or_else(|| for_all(BAD_FOR_ALL, ours.bad)),
+            warn: own.warn.unwrap_or(ours.warn),
+            keyword: own.keyword.unwrap_or(ours.keyword),
+            string: own.string.unwrap_or(ours.string),
+            number: own.number.unwrap_or(ours.number),
+            kind: own.kind.unwrap_or(ours.kind),
+        }
     }
 }
 
@@ -279,7 +359,7 @@ impl Theme {
     }
 
     fn write_plain(&self, style: Style, out: &mut Vec<u8>) {
-        if matches!(style.paper, Paper::Selected | Paper::CurrentMatch) {
+        if is_strong(style.paper) {
             out.extend_from_slice(b";7");
         } else if matches!(style.paper, Paper::Match | Paper::AddedWord | Paper::RemovedWord) {
             out.extend_from_slice(b";4");
@@ -297,7 +377,7 @@ impl Theme {
         }
         match (self.palette.paper(style.paper).or(own_paper), style.paper) {
             (Some(color), _) => self.write_color(b'4', color, out),
-            (None, Paper::Selected | Paper::CurrentMatch) => out.extend_from_slice(b";7"),
+            (None, paper) if is_strong(paper) => out.extend_from_slice(b";7"),
             (None, Paper::Match | Paper::AddedWord | Paper::RemovedWord) => out.extend_from_slice(b";4"),
             (None, _) => {}
         }
@@ -325,10 +405,9 @@ impl Theme {
 impl Palette {
     fn mixed(ground: Ground, wish: &Wish, own: &Colors) -> Self {
         let Ground { text, paper } = ground;
-        let (good, bad) = wish.good_and_bad();
-        let (good, bad) = (own.good.unwrap_or(good), own.bad.unwrap_or(bad));
-        let (accent, warn) = (own.accent.unwrap_or(ACCENT), own.warn.unwrap_or(WARN));
-        let on = |color: Rgb| Sheet { color, inks: Inks::on(color, text, wish, own) };
+        let is_dark = ground.is_dark();
+        let tones = Tones::wanted(is_dark, wish, own);
+        let on = |color: Rgb| Sheet { color, inks: Inks::on(color, text, wish, own, &tones) };
         let sheet = |color: Rgb, amount: f32| on(mix(paper, color, amount));
         // One that a file names comes closer to the background until text can be read on it.
         let named = |color: Option<Rgb>, otherwise: Sheet| {
@@ -336,19 +415,26 @@ impl Palette {
             let steps = (0..=20).map(|step| color.map(|color| mix(color, paper, step as f32 / 20.0)));
             steps.flatten().find(|color| contrast(text, *color) >= wanted).map_or(otherwise, on)
         };
+        // The same tint needs less color on white than on black.
+        let by_ground = |dark: f32, light: f32| if is_dark { dark } else { light };
         // Pale blue and pale orange need more color to look different than green and red do.
-        let (added, removed) = if wish.is_for_all { (0.18, 0.18) } else { (0.13, 0.12) };
+        let (added, removed) = if wish.is_for_all { (0.18, 0.18) } else { (0.14, 0.15) };
+        let inks = Inks::on(paper, text, wish, own, &tones);
         Self {
-            inks: Inks::on(paper, text, wish, own),
+            badges: Badges::of(&inks),
+            inks,
             papers: Some(Papers {
-                panel: named(own.panel, sheet(text, if ground.is_dark() { 0.055 } else { 0.04 })),
-                added: named(own.added, sheet(good, added)),
-                added_word: sheet(good, 0.32),
-                removed: named(own.removed, sheet(bad, removed)),
-                removed_word: sheet(bad, 0.30),
-                selected: sheet(accent, 0.28),
-                found: sheet(warn, 0.25),
-                current: sheet(warn, 0.55),
+                panel: named(own.panel, sheet(tones.brand, by_ground(0.115, 0.07))),
+                added: named(own.added, sheet(tones.good, added)),
+                added_word: sheet(tones.good, 0.32),
+                removed: named(own.removed, sheet(tones.bad, removed)),
+                removed_word: sheet(tones.bad, 0.30),
+                field: sheet(tones.brand, by_ground(0.115, 0.07)),
+                chosen: sheet(tones.brand, by_ground(0.21, 0.13)),
+                careful: sheet(tones.warn, by_ground(0.145, 0.12)),
+                selected: sheet(tones.brand, by_ground(0.34, 0.22)),
+                found: sheet(tones.warn, 0.25),
+                current: sheet(tones.warn, 0.45),
             }),
         }
     }
@@ -356,20 +442,22 @@ impl Palette {
     /// Readable on black and on white alike, for a terminal that doesn't say which it is.
     fn for_any_ground(wish: &Wish) -> Self {
         let middle = between_black_and_white;
-        let (good, bad) = wish.good_and_bad();
+        let tones = Tones::wanted(true, wish, &Colors::default());
         let inks = Inks {
             soft: Rgb(0x76, 0x76, 0x76),
             faint: Rgb(0x76, 0x76, 0x76),
-            accent: middle(ACCENT),
-            good: middle(good),
-            bad: middle(bad),
-            warn: middle(WARN),
-            keyword: middle(KEYWORD),
-            string: middle(STRING),
-            number: middle(NUMBER),
-            kind: middle(TYPE),
+            accent: middle(tones.brand),
+            good: middle(tones.good),
+            bad: middle(tones.bad),
+            warn: middle(tones.warn),
+            keyword: middle(tones.keyword),
+            string: middle(tones.string),
+            number: middle(tones.number),
+            kind: middle(tones.kind),
+            brand: tones.brand,
+            tag: None,
         };
-        Self { inks, papers: None }
+        Self { badges: Badges::of(&inks), inks, papers: None }
     }
 
     /// The color of words on this background. `None` is the text color itself.
@@ -387,6 +475,8 @@ impl Palette {
             Ink::Str => inks.string,
             Ink::Number => inks.number,
             Ink::Type => inks.kind,
+            Ink::Brand => inks.brand,
+            Ink::Tag => return inks.tag,
         })
     }
 
@@ -395,9 +485,22 @@ impl Palette {
     }
 
     fn sheet(&self, paper: Paper) -> Option<&Sheet> {
+        match paper {
+            Paper::Brand => return Some(&self.badges.brand),
+            Paper::Slate => return Some(&self.badges.slate),
+            Paper::Proved => return Some(&self.badges.proved),
+            Paper::Asks => return Some(&self.badges.asks),
+            Paper::Failed => return Some(&self.badges.failed),
+            _ => {}
+        }
         let papers = self.papers.as_ref()?;
         Some(match paper {
-            Paper::None => return None,
+            Paper::None | Paper::Brand | Paper::Slate | Paper::Proved | Paper::Asks | Paper::Failed => {
+                return None;
+            }
+            Paper::Field => &papers.field,
+            Paper::Chosen => &papers.chosen,
+            Paper::Careful => &papers.careful,
             Paper::Panel => &papers.panel,
             Paper::Added => &papers.added,
             Paper::AddedWord => &papers.added_word,
@@ -412,12 +515,9 @@ impl Palette {
 
 impl Inks {
     /// Mixed so that each can be read on `paper`.
-    fn on(paper: Rgb, text: Rgb, wish: &Wish, own: &Colors) -> Self {
-        let (good, bad) = wish.good_and_bad();
+    fn on(paper: Rgb, text: Rgb, wish: &Wish, own: &Colors, tones: &Tones) -> Self {
         let wanted = if wish.is_strong { STRONG } else { READABLE };
         let readable = |color: Rgb| until_readable(color, text, paper, wanted);
-        // Colored code sits closer to the text color, so a page of it stays quiet.
-        let quiet = |color: Rgb| readable(mix(color, text, 0.22));
         // A color from a file is taken as it is, as long as it can be read at all.
         let or = |own: Option<Rgb>, mixed: Rgb| match own {
             Some(own) if contrast(own, paper) >= FAINTEST => own,
@@ -425,25 +525,73 @@ impl Inks {
             None => mixed,
         };
         Self {
-            soft: or(own.soft, readable(mix(paper, text, 0.56))),
+            // A little of the blue, so that it doesn't look like something that is switched off.
+            soft: or(own.soft, readable(mix(mix(paper, text, 0.76), tones.brand, 0.12))),
             faint: own.faint.unwrap_or_else(|| mix(paper, text, if wish.is_strong { 0.5 } else { 0.22 })),
-            accent: or(own.accent, readable(ACCENT)),
-            good: or(own.good, readable(good)),
-            bad: or(own.bad, readable(bad)),
-            warn: or(own.warn, readable(WARN)),
-            keyword: or(own.keyword, quiet(KEYWORD)),
-            string: or(own.string, quiet(STRING)),
-            number: or(own.number, quiet(NUMBER)),
-            kind: or(own.kind, quiet(TYPE)),
+            accent: or(own.accent, readable(tones.accent)),
+            good: or(own.good, readable(tones.good)),
+            bad: or(own.bad, readable(tones.bad)),
+            warn: or(own.warn, readable(tones.warn)),
+            keyword: or(own.keyword, readable(tones.keyword)),
+            string: or(own.string, readable(tones.string)),
+            number: or(own.number, readable(tones.number)),
+            kind: or(own.kind, readable(tones.kind)),
+            brand: tones.brand,
+            tag: None,
+        }
+    }
+
+    /// One color for everything.
+    fn only(tag: Rgb) -> Self {
+        Self {
+            soft: tag,
+            faint: tag,
+            accent: tag,
+            good: tag,
+            bad: tag,
+            warn: tag,
+            keyword: tag,
+            string: tag,
+            number: tag,
+            kind: tag,
+            brand: tag,
+            tag: Some(tag),
         }
     }
 }
 
+/// Without tints it stands out by changing places with the text.
+fn is_strong(paper: Paper) -> bool {
+    matches!(
+        paper,
+        Paper::Selected
+            | Paper::CurrentMatch
+            | Paper::Chosen
+            | Paper::Brand
+            | Paper::Slate
+            | Paper::Proved
+            | Paper::Asks
+            | Paper::Failed
+    )
+}
+
 /// The terminal's own 16 colors. Bright black is never used: many themes hide it.
 fn write_sixteen(style: Style, out: &mut Vec<u8>) {
+    // A row that changes places with the text has one color, or it would be a patchwork.
+    let badge: &[u8] = match style.paper {
+        Paper::Brand => b";97;44",
+        Paper::Proved => b";30;42",
+        Paper::Asks => b";30;43",
+        Paper::Failed => b";97;41",
+        Paper::Chosen | Paper::Slate => b";7",
+        _ => b"",
+    };
+    if !badge.is_empty() {
+        return out.extend_from_slice(badge);
+    }
     let code: &[u8] = match style.ink {
-        Ink::Text | Ink::Soft | Ink::Faint | Ink::Comment | Ink::Ansi(_) => b"",
-        Ink::Accent => b";34",
+        Ink::Text | Ink::Soft | Ink::Faint | Ink::Comment | Ink::Tag | Ink::Ansi(_) => b"",
+        Ink::Accent | Ink::Brand => b";34",
         Ink::Good | Ink::Str => b";32",
         Ink::Bad => b";31",
         Ink::Warn | Ink::Number => b";33",
@@ -457,7 +605,7 @@ fn write_sixteen(style: Style, out: &mut Vec<u8>) {
     match style.paper {
         Paper::Selected | Paper::CurrentMatch => out.extend_from_slice(b";7"),
         Paper::Match | Paper::AddedWord | Paper::RemovedWord => out.extend_from_slice(b";4"),
-        Paper::None | Paper::Panel | Paper::Added | Paper::Removed => {}
+        _ => {}
     }
 }
 
@@ -672,8 +820,8 @@ mod tests {
     /// TUI-160, TUI-163
     #[test]
     fn only_codes_the_terminal_knows_are_sent() {
-        assert_eq!(codes(Depth::True, style::ACCENT), "\x1b[0;38;2;76;125;255m");
-        assert_eq!(codes(Depth::Many, style::ACCENT), "\x1b[0;38;5;69m");
+        assert_eq!(codes(Depth::True, style::ACCENT), "\x1b[0;38;2;145;180;255m");
+        assert_eq!(codes(Depth::Many, style::ACCENT), "\x1b[0;38;5;111m");
         assert_eq!(codes(Depth::Sixteen, style::ACCENT.bold()), "\x1b[0;1;34m");
         assert_eq!(codes(Depth::None, style::ACCENT), "\x1b[0;1m");
         assert_eq!(codes(Depth::None, TEXT.on(Paper::Selected)), "\x1b[0;7m");

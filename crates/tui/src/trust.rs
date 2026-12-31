@@ -272,8 +272,9 @@ mod tests {
                 assert!(rows[mark].text.contains("Leave them off"));
                 seen += &text(&rows);
             }
-            for at in 0..6 {
-                assert!(seen.contains(&format!("format-{at}.sh")), "{at} at {width}x{height}");
+            let (all, _) = Question::new(held(6)).rows(0, true, width, 10_000);
+            for row in all {
+                assert!(seen.contains(row.text.trim_end()), "{} at {width}x{height}", row.text);
             }
         }
     }

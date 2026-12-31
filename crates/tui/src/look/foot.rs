@@ -13,6 +13,11 @@ use crate::{
     text::{self, Line},
 };
 
+/// From this width on the tokens and the budget keep their place, and names make room for them.
+const ROOM_FOR_ALL: usize = 44;
+/// Room for both, without the word that says what the tokens are.
+const BRIEF: usize = 33;
+
 pub struct Foot<'a> {
     pub mode: Option<PermissionMode>,
     pub model: &'a str,
@@ -27,6 +32,7 @@ pub struct Foot<'a> {
 }
 
 impl Foot<'_> {
+    /// Under the text, so that the column of the signs stays free.
     pub fn draw(&self, screen: &mut Screen, place: &Place, row: usize) {
         let (left, areas) = self.left(place.width);
         for (cols, hit) in areas {
@@ -38,47 +44,57 @@ impl Foot<'_> {
         screen.put_line(start, row, place.right, &right);
     }
 
+    /// Is there room for the name of the model? What it may do without asking, and what it costs, go first.
+    pub fn has_model(&self, width: usize) -> bool {
+        let model = text::exact(self.model);
+        self.left(width).0.text.starts_with(&*model)
+    }
+
     /// Everything but the meter, and what a click on each part does.
     fn left(&self, width: usize) -> (Line, Vec<(std::ops::Range<usize>, Hit)>) {
-        let (mut line, mut areas) = (Line::default(), Vec::new());
-        let mut put = |line: &mut Line, words: &str, style: Style, hit: Option<Hit>| {
-            let from = line.width();
-            line.push(words, style);
-            areas.extend(hit.filter(|_| !words.is_empty()).map(|hit| (from..line.width(), hit)));
-        };
         let list = |command| self.can_change.then_some(Hit::List(command));
-        let mode = self.mode.map_or("", mode_name);
-        put(&mut line, mode, self.mode.map_or(SOFT, mode_style), list("/mode "));
-        line.push(GAP, TEXT);
-        // An amount that is cut off is a wrong amount, so all others make room for it.
-        let most = width.saturating_sub(self.meter.line(0).width() + 3);
-        let model = text::exact(self.model);
-        let model = text::shorten(&model, most.saturating_sub(line.width()));
-        put(&mut line, &model, TEXT, list("/model "));
-        let effort = self.effort.map(|effort| (effort_name(effort).to_owned(), SOFT));
-        let walls = self.has_no_sandbox.then(|| ("no sandbox".to_owned(), SOFT));
-        let agents = (self.agents > 0).then(|| (format::plural(self.agents, "agent", "agents"), TEXT));
-        let pull = self.pull_request.map(in_short);
+        let wide = GAP.len() + 1;
         let address = self.pull_request.map(|pull| Hit::Address(pull.url.clone()));
+        let words = |words: &str, style: Style| Some((words.to_owned(), style));
+        // As they stand from left to right, each with how much it matters.
         let parts = [
-            (" ", effort, list("/effort ")),
-            (GAP, walls, None),
-            (GAP, agents, Some(Hit::Agents)),
-            (GAP, pull, address),
+            (1, 0, words(&text::exact(self.model), TEXT), list("/model ")),
+            (2, 2, self.effort.and_then(|effort| words(effort_name(effort), SOFT)), list("/effort ")),
+            (0, wide, self.mode.and_then(|mode| words(mode_name(mode), mode_style(mode))), list("/mode ")),
+            (3, wide, self.has_no_sandbox.then(|| ("no sandbox".to_owned(), SOFT)), None),
+            (4, wide, self.agents(), Some(Hit::Agents)),
+            (5, wide, self.pull_request.map(in_short), address),
         ];
-        for (gap, part, hit) in parts {
-            let Some((words, style)) = part else { continue };
-            if line.width() + gap.len() + words.len() <= most {
-                line.push(gap, TEXT);
-                put(&mut line, &words, style, hit);
+        // An amount that is cut off is a wrong amount, so all others make room for it.
+        let meter = self.meter.line(if width < ROOM_FOR_ALL { 0 } else { BRIEF });
+        let mut room = width.saturating_sub(meter.width() + GAP.len());
+        let mut fits = [false; 6];
+        for matters in 0..parts.len() {
+            for (at, (_, gap, part, _)) in parts.iter().enumerate().filter(|(_, part)| part.0 == matters) {
+                let needs = part.as_ref().map_or(usize::MAX, |(words, _)| text::width(words) + gap);
+                if needs <= room {
+                    (fits[at], room) = (true, room - needs);
+                }
             }
         }
+        let (mut line, mut areas) = (Line::default(), Vec::new());
+        for ((_, gap, part, hit), _) in parts.into_iter().zip(fits).filter(|(_, fits)| *fits) {
+            line.push(&" ".repeat(if line.is_empty() { 0 } else { gap }), TEXT);
+            let from = line.width();
+            let (words, style) = part.unwrap_or_default();
+            line.push(&words, style);
+            areas.extend(hit.map(|hit| (from..line.width(), hit)));
+        }
         (line, areas)
+    }
+
+    fn agents(&self) -> Option<(String, Style)> {
+        (self.agents > 0).then(|| (format::plural(self.agents, "agent", "agents"), TEXT))
     }
 }
 
 /// What matters most comes first: a check that failed doesn't get better by waiting.
-fn in_short(pull: &PullRequest) -> (String, Style) {
+pub fn in_short(pull: &PullRequest) -> (String, Style) {
     let (how, style) = match pull {
         PullRequest { failed: 1.., .. } => (format!(" {} failed", pull.failed), BAD),
         PullRequest { running: 1.., .. } => (format!(" {} running", pull.running), SOFT),

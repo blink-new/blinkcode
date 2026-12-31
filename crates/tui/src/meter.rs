@@ -4,13 +4,14 @@ use blinkcode_protocol::{Cost, Usage};
 
 use crate::{
     format::{self, Spent},
-    look::frame,
-    style::{ACCENT, BAD, SOFT, TEXT, WARN},
+    style::{BAD, SOFT, TEXT, WARN},
     text::{self, Line},
 };
 
 /// From this share on the conversation is about to be compacted, or the budget to run out.
 const NEARLY_FULL: f64 = 0.85;
+/// With this much room the number of tokens has its name.
+const WITH_NAMES: usize = 34;
 
 #[derive(Debug, Clone, Default)]
 pub struct Meter {
@@ -92,19 +93,10 @@ impl Meter {
         if self.window == 0 { 0.0 } else { (self.context as f64 / self.window as f64).min(1.0) }
     }
 
-    /// The line over the prompt is the gauge: its heavy part is the share of the context in use.
-    pub fn rule(&self, width: usize) -> Line {
-        let share = self.share_of_context();
-        let used =
-            if self.context == 0 { 0 } else { ((share * width as f64).round() as usize).clamp(1, width) };
-        let style = if share >= NEARLY_FULL { WARN } else { ACCENT };
-        frame::gauge(used, width, style)
-    }
-
-    /// Context, cache and money. The last part goes first when there is no room.
+    /// Context and money. The last part goes first when there is no room.
     pub fn line(&self, room: usize) -> Line {
         let mut parts: Vec<Line> = Vec::new();
-        let mut money = Line::new(&self.spent.text(), TEXT);
+        let mut money = Line::new(&self.spent.text(), SOFT);
         if let Some(budget) = self.budget {
             let of_budget = format!(" of {}", format::dollars(budget));
             if money.width() + of_budget.len() <= room {
@@ -113,19 +105,17 @@ impl Meter {
             let share = self.spent.usd / budget.max(f64::EPSILON);
             if share >= NEARLY_FULL {
                 let end = money.text.len();
-                money.restyle(0, end, |_| if share >= 1.0 { BAD } else { WARN });
+                money.restyle(0, end, |_| if share >= 1.0 { BAD.bold() } else { WARN.bold() });
             }
         }
         parts.push(money);
         if self.window > 0 {
-            let mut context = Line::new(&format::count(self.context), TEXT);
-            context.push(&format!(" of {}", format::count(self.window)), SOFT);
+            // Soon the conversation will be summarized.
+            let style = if self.share_of_context() >= NEARLY_FULL { WARN.bold() } else { SOFT };
+            let name = if room >= WITH_NAMES { " context" } else { "" };
+            let used = format!("{} / {}{name}", format::count(self.context), format::count(self.window));
+            let context = Line::new(&used, style);
             parts.push(context);
-        }
-        if let Some(rate) = self.total.cache_hit_rate() {
-            let mut cached = Line::new(&format!("{:.0}%", rate * 100.0), TEXT);
-            cached.push(" cached", SOFT);
-            parts.push(cached);
         }
         while parts.len() > 1 && total_width(&parts) > room {
             parts.pop();
@@ -134,7 +124,7 @@ impl Meter {
         parts.rotate_left(1);
         let mut line = Line::default();
         for (index, part) in parts.iter().enumerate() {
-            line.push(if index > 0 { "   " } else { "" }, TEXT);
+            line.push(if index > 0 { "    " } else { "" }, TEXT);
             line.push_line(part);
         }
         line
@@ -142,7 +132,7 @@ impl Meter {
 }
 
 fn total_width(parts: &[Line]) -> usize {
-    parts.iter().map(|part| part.width() + 3).sum::<usize>().saturating_sub(3)
+    parts.iter().map(|part| part.width() + 4).sum::<usize>().saturating_sub(4)
 }
 
 #[cfg(test)]
@@ -158,11 +148,10 @@ mod tests {
 
     #[test]
     fn the_meter_says_what_was_used() {
-        assert_eq!(meter().line(80).text, "38k of 200k   91% cached   $0.041 of $2.00");
-        assert_eq!(meter().line(30).text, "38k of 200k   $0.041 of $2.00");
+        assert_eq!(meter().line(80).text, "38k / 200k context    $0.041 of $2.00");
+        assert_eq!(meter().line(30).text, "38k / 200k    $0.041 of $2.00");
         assert_eq!(meter().line(15).text, "$0.041 of $2.00");
         assert_eq!(meter().line(5).text, "$0.041");
-        assert_eq!(meter().rule(10).text, "━━────────");
     }
 
     #[test]

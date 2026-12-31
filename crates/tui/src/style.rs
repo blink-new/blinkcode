@@ -14,6 +14,10 @@ pub enum Ink {
     Good,
     Bad,
     Warn,
+    /// The blue of Blink itself, for large letters. As text it is [`Ink::Accent`].
+    Brand,
+    /// Whatever can be read on a badge.
+    Tag,
     Keyword,
     Str,
     Number,
@@ -33,6 +37,18 @@ pub enum Paper {
     AddedWord,
     Removed,
     RemovedWord,
+    /// Where the person writes, and what they have said.
+    Field,
+    /// The row that Enter takes.
+    Chosen,
+    /// A command that can do harm.
+    Careful,
+    /// Badges: Blink itself, who has spoken, that something was proved, that somebody is asked, and that it went wrong.
+    Brand,
+    Slate,
+    Proved,
+    Asks,
+    Failed,
     Selected,
     Match,
     CurrentMatch,
@@ -77,5 +93,3 @@ pub const ACCENT: Style = Style::ink(Ink::Accent);
 pub const GOOD: Style = Style::ink(Ink::Good);
 pub const BAD: Style = Style::ink(Ink::Bad);
 pub const WARN: Style = Style::ink(Ink::Warn);
-/// What the person runs themselves.
-pub const OWN: Style = Style::ink(Ink::Keyword);

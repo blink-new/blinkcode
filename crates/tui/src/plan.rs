@@ -180,9 +180,9 @@ impl Plan {
         let own = self.modes.len();
         areas.extend((start..rows.len()).map(|row| Area::new(row, 0..width, Hit::Choice(own))));
         let cursor = (armed && self.is_writing()).then(|| {
-            let drawn = self.words.rows(width.saturating_sub(3).max(1));
+            let drawn = self.words.rows(width);
             let (col, row) = self.words.place(&drawn);
-            (col + 3, start + row)
+            (col, start + row)
         });
         let is_shown = armed && (self.is_read() || self.is_writing());
         Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas }
@@ -190,23 +190,18 @@ impl Plan {
 
     /// The last choice is a line to write in.
     fn word_rows(&mut self, width: usize, armed: bool) -> Vec<Line> {
-        let number = Line::new(&format!("{}  ", self.modes.len() + 1), SOFT);
         let is_writing = self.is_writing();
         if self.words.is_empty() {
             let label = if is_writing { "What should be different?" } else { "No, go on planning" };
-            let hint = if is_writing { "esc again stops" } else { "esc" };
-            let mut line = number;
-            line.push(label, if armed && !is_writing { TEXT } else { SOFT });
-            return vec![if armed { with_hint(line, hint, width) } else { line }];
+            let hint = if is_writing { "esc again stops  " } else { "esc  " };
+            let line = Line::new(label, if armed && !is_writing { TEXT } else { SOFT });
+            let mut rows = vec![if armed { with_hint(line, hint, width) } else { line }];
+            choices::number(&mut rows, self.modes.len(), armed && is_writing);
+            return rows;
         }
-        let indent = Line::new("   ", TEXT);
-        let rows = self.words.rows(width.saturating_sub(3).max(1));
-        let whole = |(at, row): (usize, &crate::composer::Row)| {
-            let mut line = if at == 0 { number.clone() } else { indent.clone() };
-            line.push_line(&row.line);
-            line
-        };
-        rows.iter().enumerate().map(whole).collect()
+        let mut rows: Vec<_> = self.words.rows(width).into_iter().map(|row| row.line).collect();
+        choices::number(&mut rows, self.modes.len(), armed && is_writing);
+        rows
     }
 }
 
