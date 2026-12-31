@@ -484,6 +484,7 @@ impl App {
                 reason,
                 suggested_rule,
                 destructive,
+                leaves_sandbox,
                 secret: _,
             } => {
                 let agent = self.asker(event.agent_id);
@@ -496,6 +497,7 @@ impl App {
                     reason,
                     rule: suggested_rule,
                     destructive,
+                    leaves_sandbox,
                     may_free_edits: self.mode == PermissionMode::Default,
                     preview: None,
                 });

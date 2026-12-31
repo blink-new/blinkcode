@@ -16,14 +16,13 @@ use crate::{
     paths::{self, Repository, Text},
     project::{self, Setting, path_in_settings, shown},
     table::{Starts, table},
-    ways::Outside,
 };
 
 /// What it starts, as a sentence that begins with "it" and has no end yet.
 pub(crate) fn starts(part: &Judged, places: &Places) -> Option<String> {
     let path: Vec<&str> = part.path.iter().map(String::as_str).collect();
     let found = match table().starts(&path) {
-        Starts::This(_) if is_for_a_package(part) => None,
+        Starts::This(_) if installs_a_package(part) => None,
         Starts::This(what) => Some(format!("it would also run {what} out there")),
         Starts::Hooks(command) => Git { command, part, places }.starts(),
         Starts::Nothing if path.first() == Some(&"git") => {
@@ -31,14 +30,20 @@ pub(crate) fn starts(part: &Judged, places: &Places) -> Option<String> {
         }
         Starts::Nothing => None,
     };
-    found.or_else(|| project::named(part, places))
+    found.or_else(|| project::named(part, places).filter(|_| path.first() != Some(&"git")))
 }
 
 /// `npm install -g typescript` starts nothing of the project, but `npm link` and `npm install -g .` do.
-fn is_for_a_package(part: &Judged) -> bool {
+fn installs_a_package(part: &Judged) -> bool {
+    const INSTALL: [&str; 7] = ["install", "i", "add", "reinstall", "link", "global", "tool"];
     let is_ours = |name: &String| name.starts_with(['.', '/', '~']) || name.starts_with("file:");
     let mut packages = part.path.iter().skip(2).peekable();
-    part.needs.outside == Some(Outside::Wide) && packages.peek().is_some() && !packages.any(is_ours)
+    let from_a_folder = part.words.iter().filter_map(Word::literal).any(|word| word.starts_with("--path"));
+    part.needs.outside.is_some()
+        && part.path.get(1).is_some_and(|command| INSTALL.contains(&command.as_str()))
+        && packages.peek().is_some()
+        && !packages.any(is_ours)
+        && !from_a_folder
 }
 
 const UNCLEAR: &str =
@@ -526,6 +531,7 @@ mod tests {
             "cargo publish",
             "npm link",
             "npm install -g .",
+            "cargo install --path .",
             "vercel --prod",
             "netlify deploy --prod",
             "wrangler deploy",
@@ -550,6 +556,8 @@ mod tests {
             "fly logs",
             "docker ps",
             "brew install jq",
+            "cargo install ripgrep",
+            "uv tool install ruff",
             "aws s3 ls",
         ] {
             assert_eq!(world.starts(line), None, "{line}");

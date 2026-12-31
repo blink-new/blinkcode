@@ -114,6 +114,7 @@ impl Plain {
                 reason,
                 suggested_rule,
                 destructive,
+                leaves_sandbox,
                 secret: _,
             } => {
                 let permission = Permission {
@@ -124,6 +125,7 @@ impl Plain {
                     reason: reason.clone(),
                     rule: suggested_rule.clone(),
                     destructive: *destructive,
+                    leaves_sandbox: *leaves_sandbox,
                     may_free_edits: false,
                     preview: None,
                 };
@@ -457,9 +459,10 @@ impl Permission {
     fn how_to_answer(&self) -> String {
         match self.lasting_rule() {
             // One letter isn't enough for what can do harm.
-            _ if self.is_risky() => "Type yes in full to allow it once, or no.".to_owned(),
+            None if self.is_risky() => "Type yes in full to allow it once, or no.".to_owned(),
             Some(rule) => {
-                format!("Type yes to allow it once, always to allow {rule} in this project, or no.")
+                let yes = if self.is_risky() { "yes in full" } else { "yes" };
+                format!("Type {yes} to allow it once, always to allow {rule} in this project, or no.")
             }
             None => "Type yes to allow it once, or no.".to_owned(),
         }

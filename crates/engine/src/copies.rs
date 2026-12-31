@@ -181,10 +181,23 @@ impl InCopy {
         let held = |confinement| held_to_copy(confinement, &self.copy, &self.project, &self.ours);
         match verdict {
             Verdict::Allow { by, confinement } => Verdict::Allow { by, confinement: held(confinement) },
-            Verdict::Ask { reason, suggested_rule, destructive, answered_by, facts, confinement } => {
-                let confinement = held(confinement);
-                Verdict::Ask { reason, suggested_rule, destructive, answered_by, facts, confinement }
-            }
+            Verdict::Ask {
+                reason,
+                suggested_rule,
+                destructive,
+                leaves_sandbox,
+                answered_by,
+                facts,
+                confinement,
+            } => Verdict::Ask {
+                reason,
+                suggested_rule,
+                destructive,
+                leaves_sandbox,
+                answered_by,
+                facts,
+                confinement: held(confinement),
+            },
             deny @ Verdict::Deny { .. } => deny,
         }
     }
@@ -195,11 +208,12 @@ impl InCopy {
 fn stricter(mut one: Verdict, other: Verdict) -> Verdict {
     match (&mut one, &other) {
         (
-            Verdict::Ask { answered_by, destructive, .. },
-            Verdict::Ask { answered_by: there, destructive: destroys, .. },
+            Verdict::Ask { answered_by, destructive, leaves_sandbox, .. },
+            Verdict::Ask { answered_by: there, destructive: destroys, leaves_sandbox: leaves, .. },
         ) => {
             *answered_by = (*answered_by).max(*there);
             *destructive |= destroys;
+            *leaves_sandbox |= leaves;
             one
         }
         (Verdict::Deny { .. }, _) | (Verdict::Ask { .. }, Verdict::Allow { .. }) => one,
@@ -306,6 +320,7 @@ mod tests {
             reason: format!("{answered_by:?}"),
             suggested_rule: None,
             destructive,
+            leaves_sandbox: destructive,
             answered_by,
             facts: json!({"for": "a judge"}),
             confinement: Confinement::None,
@@ -313,8 +328,11 @@ mod tests {
         let (easy, hard) = (AnsweredBy::Judge, AnsweredBy::Person);
         for (one, other) in [((easy, false), (hard, true)), ((hard, true), (easy, false))] {
             let both = stricter(ask(one.0, one.1), ask(other.0, other.1));
-            let Verdict::Ask { reason, answered_by, destructive, .. } = both else { panic!() };
+            let Verdict::Ask { reason, answered_by, destructive, leaves_sandbox, .. } = both else {
+                panic!()
+            };
             assert_eq!((answered_by, destructive, reason), (hard, true, format!("{:?}", one.0)));
+            assert!(leaves_sandbox, "one of them runs outside");
         }
         let no = || Verdict::Deny { reason: "no".into() };
         assert!(matches!(stricter(ask(hard, false), no()), Verdict::Deny { .. }));
@@ -368,6 +386,7 @@ mod tests {
                 reason: "It is not allowed yet.".into(),
                 suggested_rule: None,
                 destructive: false,
+                leaves_sandbox: false,
                 answered_by: AnsweredBy::Hook,
                 facts: serde_json::Value::Null,
                 confinement,

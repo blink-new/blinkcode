@@ -75,6 +75,7 @@ impl Permissions for Walls {
             reason: format!("It asked for {}.", hosts.join(" and ")),
             suggested_rule: None,
             destructive: false,
+            leaves_sandbox: false,
             answered_by: AnsweredBy::Person,
             facts: Value::Null,
             confinement,

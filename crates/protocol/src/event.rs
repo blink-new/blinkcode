@@ -92,6 +92,9 @@ pub enum EventBody {
         /// It can destroy something. A front end must not let one careless key say yes.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         destructive: bool,
+        /// It would run outside the sandbox that is there. A yes takes as much as one to destruction.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        leaves_sandbox: bool,
         /// The command gets secrets of the person.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         secret: Option<SecretUse>,

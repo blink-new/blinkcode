@@ -134,6 +134,7 @@ fn an_open_permission_question_survives() {
         reason: "it deletes".into(),
         suggested_rule: None,
         destructive: true,
+        leaves_sandbox: false,
         secret: None,
     };
     add(&session, ask("p1"));

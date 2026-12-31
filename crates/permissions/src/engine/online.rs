@@ -72,13 +72,13 @@ pub enum Listener {
     Nobody,
 }
 
-/// Asked right before a decision, so it must answer at once.
+/// Asked right before a decision, for a command in this mode. It must answer at once.
 #[derive(Clone)]
-pub struct Listeners(pub Arc<dyn Fn(u16) -> Listener + Send + Sync>);
+pub struct Listeners(pub Arc<dyn Fn(PermissionMode, u16) -> Listener + Send + Sync>);
 
 impl Default for Listeners {
     fn default() -> Self {
-        Self(Arc::new(|_| Listener::Nobody))
+        Self(Arc::new(|_, _| Listener::Nobody))
     }
 }
 
@@ -130,7 +130,7 @@ impl<'e> View<'e> {
     /// All that a command goes to and that is known: hosts, and ports that a program outside listens on.
     /// What a command of this session listens on, every command reaches.
     pub(super) fn goes_to(self, part: &Judged) -> Opens {
-        let is_outside = |port: &u16| (self.engine.listeners.0)(*port) == Listener::Outside;
+        let is_outside = |port: &u16| (self.engine.listeners.0)(self.mode, *port) == Listener::Outside;
         Opens {
             hosts: part.needs.hosts.clone(),
             ports: part.needs.ports.iter().copied().filter(is_outside).collect(),

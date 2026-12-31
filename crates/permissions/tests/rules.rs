@@ -548,6 +548,14 @@ fn what_dont_ask_again_offers() {
         ("rm README.md", Some("Bash(rm README.md)")),
         ("cat OUT/secret.txt", Some("Read(/OUT/secret.txt)")),
         ("echo x > notes.txt", Some("Edit(/ROOT/notes.txt)")),
+        // A folder of the project, and never the whole project or a folder with settings.
+        ("echo x > src/new.txt", Some("Edit(/ROOT/src/**)")),
+        ("touch docs/deep/a", Some("Edit(/ROOT/docs/deep/**)")),
+        ("echo x > .cache/new.txt", Some("Edit(/ROOT/.cache/new.txt)")),
+        // The tool of a package, by its name.
+        ("npx tsc --noEmit", Some("Bash(npx tsc:*)")),
+        ("npx @biomejs/biome check .", Some("Bash(npx @biomejs/biome:*)")),
+        ("pnpm exec eslint .", Some("Bash(pnpm exec eslint:*)")),
         // A star in the command is only a star in the rule.
         ("'*'", Some("Bash(\\*)")),
         ("mytool '*'", Some("Bash(mytool \\*)")),
@@ -559,7 +567,10 @@ fn what_dont_ask_again_offers() {
         ("python3 x.py", None),
         ("node x.js", None),
         ("bash scripts/x.sh", None),
-        ("npx prettier .", None),
+        ("npx tsx x.ts", None),
+        ("npx cross-env A=1 evil", None),
+        ("npx --yes prettier .", None),
+        ("npx ./evil", None),
         ("sudo ls", None),
         ("find . -exec evil {} +", None),
         ("ssh host ls", None),
@@ -857,6 +868,8 @@ fn an_offer_says_in_words_what_it_allows() {
         ("cat OUT/*", "reading OUT/secret.txt"),
         ("ls OUT", "exactly ls OUT"),
         ("echo x > new.txt", "changing ROOT/new.txt"),
+        ("touch src/new.txt", "changing files in ROOT/src"),
+        ("npx tsc --noEmit", "commands that start with npx tsc"),
     ] {
         let offer = world.run(&engine, Default, &world.fill(command)).offer.unwrap();
         assert_eq!(offer.covers, world.fill(covers), "{command}");

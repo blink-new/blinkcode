@@ -10,7 +10,9 @@ use std::{
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
-use blinkcode_permissions::{Action, Call, Evaluation, Hold, Made, PermissionEngine, Places, RuleSet};
+use blinkcode_permissions::{
+    Action, Call, Evaluation, Hold, Listeners, Made, PermissionEngine, Places, RuleSet,
+};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
@@ -146,6 +148,10 @@ impl Rules {
             // It was read when it was given.
             let _ = engine.allow(rule, Origin::default());
         }
+        let (theirs, before) = (walls.clone(), engine.clone());
+        let engine = engine.with_listeners(Listeners(Arc::new(move |mode, port| {
+            theirs.listener(mode, port, &closed(&before))
+        })));
         let engine = Arc::new(engine);
         now.made_from = Some((config, is_broken, is_careful));
         now.engine = Some(Arc::clone(&engine));
@@ -289,6 +295,7 @@ fn verdict(
         Some(hold @ Hold::Outside) => walls.confinement(mode, hold, &Closed::default()),
         Some(hold) => walls.confinement(mode, hold, &closed(engine)),
     };
+    let leaves_sandbox = engine.has_sandbox() && found.hold == Some(Hold::Outside);
     let facts = found.facts.map(|facts| json!(facts)).unwrap_or_default();
     match (held, found.action) {
         (Ok(confinement), Action::Allow) => {
@@ -299,6 +306,7 @@ fn verdict(
             reason,
             suggested_rule: found.offer.map(|offer| offer.rule),
             destructive: found.destructive,
+            leaves_sandbox,
             answered_by: found.answered_by,
             facts,
             confinement,
@@ -309,6 +317,7 @@ fn verdict(
             reason,
             suggested_rule: None,
             destructive: found.destructive,
+            leaves_sandbox: false,
             answered_by: found.answered_by,
             facts,
             confinement: Confinement::None,

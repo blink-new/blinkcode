@@ -292,7 +292,7 @@ fn crates_are_fetched_with_one_yes_at_a_time() {
 #[test]
 fn servers_on_this_computer() {
     let world = World::new();
-    let listeners = Listeners(Arc::new(|port| match port {
+    let listeners = Listeners(Arc::new(|_, port| match port {
         7802 => Listener::Inside,
         5432 | 3000 => Listener::Outside,
         _ => Listener::Nobody,

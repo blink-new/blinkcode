@@ -22,6 +22,7 @@ use crate::{
     glob::Pattern,
     judge::{
         Effect, FileUse, GOES_ONLINE, Judged, Via, Where, judge, runs_anything, shown_word, starts_anything,
+        tool_of_a_package,
     },
     made::clock,
     paths::{self, Device, Guard, Spot},
@@ -387,6 +388,11 @@ impl PermissionEngine {
         self
     }
 
+    /// Whether commands run in a sandbox here, unless one is let out.
+    pub fn has_sandbox(&self) -> bool {
+        self.sandbox.works
+    }
+
     /// The same rules for an agent that works in a folder of its own, such as a worktree.
     #[must_use]
     pub fn in_folder(&self, folder: impl Into<PathBuf>) -> Self {
@@ -489,7 +495,7 @@ impl PermissionEngine {
     }
 
     fn view<'e>(&'e self, extra: Option<&'e Ready>) -> View<'e> {
-        View { engine: self, extra, leaves: false, is_auto: false }
+        View { engine: self, extra, leaves: false, mode: PermissionMode::Default }
     }
 
     fn refusal(&self, spot: &Spot, writes: bool) -> Option<&Rule> {
@@ -599,19 +605,20 @@ struct View<'e> {
     extra: Option<&'e Ready>,
     /// The line gives a reason to run outside the sandbox.
     leaves: bool,
-    /// In `auto` the judge stands where a person would be asked, and a rule that lets anything run
-    /// would leave it nothing to judge.
-    is_auto: bool,
+    mode: PermissionMode,
 }
 
 impl<'e> View<'e> {
+    /// In `auto` the judge stands where a person would be asked, and a rule that lets anything run would leave it
+    /// nothing to judge.
     fn rules(self, behavior: Behavior) -> impl Iterator<Item = &'e Ready> {
+        let is_auto = self.mode == PermissionMode::Auto;
         let all = self.engine.rules.iter().chain(self.extra);
-        all.filter(move |ready| ready.rule.behavior == behavior && !(self.is_auto && ready.broad))
+        all.filter(move |ready| ready.rule.behavior == behavior && !(is_auto && ready.broad))
     }
 
     fn decide(self, call: &Call<'_>) -> Evaluation {
-        let evaluation = Self { is_auto: call.mode == PermissionMode::Auto, ..self }.answer(call);
+        let evaluation = Self { mode: call.mode, ..self }.answer(call);
         if evaluation.action != Action::Ask || call.mode != PermissionMode::DontAsk {
             return evaluation;
         }
@@ -1783,7 +1790,7 @@ impl<'e> View<'e> {
             Access::Mcp { server, tool } => {
                 Offer { rule: format!("mcp__{server}__{tool}"), covers: format!("{tool} of {server}") }
             }
-            Access::Read { .. } | Access::Write { .. } => for_file(finding.file.as_ref()?)?,
+            Access::Read { .. } | Access::Write { .. } => self.for_file(finding.file.as_ref()?)?,
             Access::None | Access::Execute { .. } => return None,
         };
         let ready = self.try_out(&offer.rule)?;
@@ -1798,17 +1805,19 @@ impl<'e> View<'e> {
             (needed.level == Answer::Ask).then_some((part, needed))
         })?;
         let hosts = needed.opens.rule().map(|rule| Offer { rule, covers: needed.opens.shown() });
-        let files = needed.file.iter().filter(|file| !file.names).filter_map(for_file);
+        let files = needed.file.iter().filter(|file| !file.names).filter_map(|file| self.for_file(file));
         let mut offers: Vec<Offer> = hosts.into_iter().chain(files).collect();
         let words: Option<Vec<&Word>> = part.words.iter().map(|word| word.literal().map(|_| word)).collect();
-        if let (Some(count), Some(words), false) = (part.named_by, words, runs_anything(&part.path)) {
+        let is_tool = words.as_deref().and_then(tool_of_a_package);
+        let named_by = part.named_by.filter(|_| !runs_anything(&part.path)).or(is_tool);
+        if let (Some(count), Some(words)) = (named_by, words) {
             // A star in a word stands for itself. Bare it would open the rule to everything.
             let one = |word: &&Word| shown_word(word).replace('*', "\\*");
             let text = |words: &[&Word]| words.iter().map(one).collect::<Vec<_>>().join(" ");
             let where_to = if self.leaves(part) { ", outside the sandbox" } else { "" };
             // `npm run build` says what happens; `rm` alone doesn't.
             let known = part.path.first().is_some_and(|name| table().command(name).is_some());
-            if (2..=3).contains(&count) && words.len() >= count && known {
+            if ((2..=3).contains(&count) && known || is_tool.is_some()) && words.len() >= count {
                 let start = text(&words[..count]);
                 offers.push(Offer {
                     rule: format!("Bash({start}:*)"),
@@ -1827,6 +1836,38 @@ impl<'e> View<'e> {
                     let view = View { extra: Some(&ready), ..self };
                     view.line(mode, line, judged, None).level == Answer::Fine
                 })
+        })
+    }
+
+    /// The rule for one file, by its full path. Whoever says yes to a change in a folder of the project means the
+    /// next one there too.
+    fn for_file(self, file: &FileUse) -> Option<Offer> {
+        let Where::At(spots) = &file.place else { return None };
+        let [spot] = spots.as_slice() else { return None };
+        let rule_for = |path: &Path| {
+            let path = path.to_string_lossy().replace('\\', "/");
+            let is_plain = !path.contains(['*', '?', '[', ']', '(', ')', '\\', '!']);
+            is_plain.then(|| (if path.starts_with('/') { format!("/{path}") } else { path.clone() }, path))
+        };
+        let folder = spot.real.parent().filter(|folder| file.writes && self.is_plain_folder(folder));
+        if let Some(folder) = folder {
+            let (rule, path) = rule_for(folder)?;
+            return Some(Offer {
+                rule: format!("Edit({rule}/**)"),
+                covers: format!("changing files in {path}"),
+            });
+        }
+        let (rule, path) = rule_for(&spot.real)?;
+        let (tool, does) = if file.writes { ("Edit", "changing") } else { ("Read", "reading") };
+        let rest = if spot.real.is_dir() { " and everything in it" } else { "" };
+        Some(Offer { rule: format!("{tool}({rule})"), covers: format!("{does} {path}{rest}") })
+    }
+
+    /// `build` in a project, but not the project itself, and nothing with a dot in front, where settings are.
+    fn is_plain_folder(self, folder: &Path) -> bool {
+        let of_project = self.engine.places.roots.iter().find_map(|root| folder.strip_prefix(root).ok());
+        of_project.is_some_and(|rest| {
+            rest != Path::new("") && rest.iter().all(|name| !name.to_string_lossy().starts_with('.'))
         })
     }
 
@@ -1851,20 +1892,6 @@ fn with_more(why: String, more: Option<&str>) -> String {
     let Some(more) = more else { return why };
     let end = if why.ends_with(['.', '”', '!', '?']) { "" } else { "." };
     format!("{why}{end} {}", sentence(more).trim_end_matches('.'))
-}
-
-/// The rule for one file, by its full path.
-fn for_file(file: &FileUse) -> Option<Offer> {
-    let Where::At(spots) = &file.place else { return None };
-    let [spot] = spots.as_slice() else { return None };
-    let path = spot.real.to_string_lossy().replace('\\', "/");
-    if path.contains(['*', '?', '[', ']', '(', ')', '\\', '!']) {
-        return None;
-    }
-    let (tool, does) = if file.writes { ("Edit", "changing") } else { ("Read", "reading") };
-    let rest = if spot.real.is_dir() { " and everything in it" } else { "" };
-    let rule = if path.starts_with('/') { format!("{tool}(/{path})") } else { format!("{tool}({path})") };
-    Some(Offer { rule, covers: format!("{does} {path}{rest}") })
 }
 
 /// `Bash(git push --force:*)` names what it destroys, and `Bash(git:*)` doesn't.

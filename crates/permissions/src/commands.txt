@@ -429,7 +429,7 @@ psql, pg_dump, pg_restore, pg_isready, createdb, dropdb, vacuumdb, mysql, mysqld
 
 # They ask the compiler for its version, and a helper for the password of an index. `cargo-fmt` is
 # a program of its own, so a name in the settings can take its place.
-< cargo metadata, cargo tree, cargo fetch, cargo add, cargo remove, cargo update, cargo generate-lockfile, cargo vendor, cargo search, cargo publish, cargo yank, cargo owner, cargo login, cargo logout, cargo install | .cargo/config.toml .cargo/config | rustc rustc-wrapper rustc-workspace-wrapper include credential-provider global-credential-providers credential-alias credential-process
+< cargo metadata, cargo tree, cargo fetch, cargo add, cargo remove, cargo update, cargo generate-lockfile, cargo vendor, cargo search, cargo publish, cargo yank, cargo owner, cargo login, cargo install | .cargo/config.toml .cargo/config | rustc rustc-wrapper rustc-workspace-wrapper include credential-provider global-credential-providers credential-alias credential-process
 < cargo fmt | .cargo/config.toml .cargo/config | fmt include
 # Each of these is `rustup`, which starts the one the project wants.
 < cargo, rustc, clippy-driver, rustfmt, rustup | rust-toolchain.toml rust-toolchain | path /

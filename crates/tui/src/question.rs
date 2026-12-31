@@ -48,6 +48,8 @@ pub struct Permission {
     pub rule: Option<String>,
     /// The permission engine says that this can destroy something.
     pub destructive: bool,
+    /// It only works outside the sandbox, whatever the agent says.
+    pub leaves_sandbox: bool,
     /// The mode asks about every edit, and another one wouldn't.
     pub may_free_edits: bool,
     /// The whole change with its place in the file, when somebody could work it out.
@@ -490,7 +492,7 @@ impl Questions {
 fn covers(rule: &str, access: &Access) -> bool {
     let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
     match access {
-        Access::Execute { command, .. } => {
+        Access::Execute { command, cwd, .. } => {
             // Every part of a chain, pipe or substitution needs a rule of its own.
             let is_one_command =
                 !command.trim().contains(['|', '&', ';', '\n', '<', '>', '(', ')', '$', '`']);
@@ -505,9 +507,12 @@ fn covers(rule: &str, access: &Access) -> bool {
                     None => rule == command,
                 })
                 || ["Edit", "Read"].iter().any(|name| {
-                    // `mkdir made` is allowed with the one file it changes.
-                    let file = inside(name).and_then(|path| path.rsplit('/').next());
-                    file.is_some_and(|file| !file.is_empty() && !file.contains('*') && command.contains(file))
+                    // `mkdir made` is allowed with the one file it changes, and `touch build/a` with its folder.
+                    let Some(path) = inside(name) else { return false };
+                    let folder = path.strip_suffix("/**");
+                    let named = folder.unwrap_or(path).rsplit('/').next().unwrap_or_default();
+                    folder.is_some_and(|folder| cwd.starts_with(place_of(folder)))
+                        || !named.is_empty() && !named.contains('*') && command.contains(named)
                 })
         }
         Access::Network { url } => {
@@ -549,16 +554,21 @@ fn in_words(rule: &str) -> String {
     if let Some(domain) = inside("WebFetch").and_then(|rule| rule.strip_prefix("domain:")) {
         return format!("pages on {domain}");
     }
-    // `//x` starts at the root of the disk, `/x` in the project.
-    let place =
-        |path: &str| path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path).to_owned();
     if let Some(path) = inside("Edit") {
-        return format!("changes to {}", place(path));
+        return match path.strip_suffix("/**").filter(|folder| !folder.contains('*')) {
+            Some(folder) => format!("changes in {}", place_of(folder)),
+            None => format!("changes to {}", place_of(path)),
+        };
     }
     if let Some(path) = inside("Read") {
-        return format!("reading {}", place(path));
+        return format!("reading {}", place_of(path));
     }
     rule.to_owned()
+}
+
+/// `//x` in a rule starts at the root of the disk, `/x` in the project.
+fn place_of(path: &str) -> &str {
+    path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path)
 }
 
 /// The hosts that `Bash(network:a b)` opens for commands.
@@ -605,13 +615,19 @@ pub fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Li
 impl Permission {
     /// Leaving the sandbox and destroying things take more than Enter.
     pub fn is_risky(&self) -> bool {
-        self.destructive || matches!(self.access, Access::Execute { unconfined_reason: Some(_), .. })
+        self.destructive || self.leaves_sandbox || self.wants_out()
+    }
+
+    /// The agent asks to run it outside the sandbox, though it could work inside.
+    fn wants_out(&self) -> bool {
+        matches!(self.access, Access::Execute { unconfined_reason: Some(_), .. })
     }
 
     /// The rule that "don't ask again" would add. Only one that would have allowed this very
     /// call: anything else promises what it can't keep.
     pub fn lasting_rule(&self) -> Option<&str> {
-        self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
+        let may_last = !self.destructive && !self.wants_out();
+        self.rule.as_deref().filter(|rule| may_last && covers(rule, &self.access))
     }
 
     /// The files the call names, and the places that some of them lead to, because they are links or lie
@@ -640,7 +656,9 @@ impl Permission {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
             Access::Read { paths } => format!("Read {}?", name_files(self.named(paths).0)),
             Access::Write { paths } => format!("Change {}?", name_files(self.named(paths).0)),
-            Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
+            Access::Execute { .. } if self.leaves_sandbox || self.wants_out() => {
+                "Run this outside the sandbox?".to_owned()
+            }
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
             Access::Mcp { server, tool } => {
@@ -795,6 +813,7 @@ mod tests {
             reason: "no rule allows it".into(),
             rule: Some("Bash(make:*)".into()),
             destructive: false,
+            leaves_sandbox: false,
             may_free_edits: false,
             preview: None,
         }
@@ -1034,7 +1053,8 @@ mod tests {
             hosts: Vec::new(),
         };
         let destructive = Permission { destructive: true, ..run("2", "make clean") };
-        for risky in [outside, destructive] {
+        let leaves = Permission { leaves_sandbox: true, ..run("3", "gh pr list") };
+        for risky in [outside, destructive, leaves] {
             let mut questions = Questions::default();
             questions.ask(risky.clone());
             shown_until(&mut questions, 1_000);
@@ -1045,6 +1065,17 @@ mod tests {
             let denied = Decision::Deny { feedback: None };
             assert_eq!(questions.choose(), answered(&risky.request_id, denied));
         }
+        // One that can't work inside is a question for good, too, when a rule was offered for it.
+        let rule = Some("Bash(gh pr list:*)".to_owned());
+        let mut questions = Questions::default();
+        questions.ask(Permission { leaves_sandbox: true, rule, ..run("3", "gh pr list") });
+        shown_until(&mut questions, 1_000);
+        let shown = text(&questions.rows(80, 30));
+        assert!(
+            shown.contains("Run this outside the sandbox?") && shown.contains("don't ask again"),
+            "{shown}"
+        );
+        assert_eq!(questions.choose(), answered("3", Decision::Deny { feedback: None }));
         // Also when it only comes to the front later.
         let mut questions = Questions::default();
         questions.ask(run("1", "make"));
@@ -1098,6 +1129,9 @@ mod tests {
             ("Edit(src/**)", run("make"), false),
             ("Edit(//work/made)", run("mkdir made"), true),
             ("Edit(//work/other)", run("mkdir made"), false),
+            ("Edit(//work/build/**)", run("touch build/a"), true),
+            ("Edit(//work/**)", run("touch a"), true),
+            ("Edit(//work/other/**)", run("touch build/a"), false),
         ] {
             assert_eq!(covers(rule, &access), covered, "{rule} for {access:?}");
         }

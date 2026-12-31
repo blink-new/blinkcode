@@ -8,6 +8,7 @@ use std::{
 };
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
+use blinkcode_permissions::open_hosts;
 use blinkcode_protocol::Secret;
 use blinkcode_sandbox::{NetworkPolicy, SandboxRunner};
 
@@ -41,7 +42,7 @@ impl Runner {
         if let Confinement::Sandbox { network: true, only_hosts: Some(hosts), .. } = confinement {
             known.opened.extend(hosts.iter().cloned());
         }
-        let policy = policy(&network.allowed_domains, &known.opened, &network.denied_domains);
+        let policy = policy(&open_hosts(&config), &known.opened, &network.denied_domains);
         if policy != known.policy {
             self.sandbox.set_network_policy(policy.clone());
             known.policy = policy;

@@ -182,6 +182,7 @@ impl Shared {
                 reason: question.reason,
                 suggested_rule: question.suggested_rule,
                 destructive: question.destructive,
+                leaves_sandbox: question.leaves_sandbox,
                 secret: question.secret,
             },
         );
@@ -321,6 +322,7 @@ pub(crate) struct PermissionQuestion<'a> {
     pub reason: String,
     pub suggested_rule: Option<String>,
     pub destructive: bool,
+    pub leaves_sandbox: bool,
     pub secret: Option<SecretUse>,
 }
 

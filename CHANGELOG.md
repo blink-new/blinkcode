@@ -4,13 +4,27 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+### Security
+
+- **A yes to the network opens the host a command needs, and nothing else.** Before, `npm install` ran outside the sandbox after your yes, so the script of a package could read your keys. Now it stays inside, and only its registry opens. Rules you have saved, such as `Bash(npm install:*)`, keep working and now mean the same.
+- What only works outside the sandbox and would start code of the project there, such as `git push` with a `pre-push` hook, `npm publish` or `docker compose up`, asks you each time. The question names the hook, and Enter means no.
+- `sandbox.network.allowedDomains` in a file of a project opens nothing any more. It counts in your own settings.
+- A saved `Bash(curl:*)` no longer reaches devices in your own network without a question.
+
 ### Added
 
+- `Bash(network:example.com)` in your rules opens a host for every command, and `Bash(network:localhost:5432)` a port of this computer.
 - `--secret-env NAME` lends one command a key that the agent never sees: `STRIPE_KEY=… blinkcode -p "list our Stripe plans" --secret-env STRIPE_KEY`.
 - `!` in an empty prompt runs a command of your own. The agent sees the command and its output with your next prompt. Tab completes it, and Ctrl+B lets it go on in the background.
 - Several questions of the agent are one form: go back and forth, choose or write, and send all answers together.
 - The mouse: click whatever a key can choose, and mark text to copy it as it was written. `screen.mouse: false` leaves the mouse to the terminal.
 - What you paste is marked as somebody else's words, so nothing in it can count as your yes.
+
+### Changed
+
+- A server that the agent has started is reached without a question.
+- "Don't ask again" covers a folder of the project after a change in it, and `npx tsc` with any words after it.
+- When a command fails because a host was closed, the question names that host, and after a yes the command starts again.
 
 ### Fixed
 

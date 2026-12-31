@@ -344,6 +344,8 @@ pub enum Verdict {
         suggested_rule: Option<String>,
         /// It can destroy something, so a yes should take more than one careless key.
         destructive: bool,
+        /// It would run outside the sandbox that is there, so a yes takes as much.
+        leaves_sandbox: bool,
         /// Who may say yes, at the least.
         answered_by: AnsweredBy,
         /// What the call does, worked out by whoever asks, for a judge. Only in the mode `auto`.
@@ -363,18 +365,27 @@ impl Verdict {
     pub(crate) fn asks_the_same(&self, other: &Self) -> bool {
         match (self, other) {
             (
-                Self::Ask { reason, destructive, answered_by, facts, confinement, suggested_rule: _ },
+                Self::Ask {
+                    reason,
+                    destructive,
+                    leaves_sandbox,
+                    answered_by,
+                    facts,
+                    confinement,
+                    suggested_rule: _,
+                },
                 Self::Ask {
                     reason: other_reason,
                     destructive: other_destructive,
+                    leaves_sandbox: other_leaves,
                     answered_by: other_answered_by,
                     facts: other_facts,
                     confinement: other_confinement,
                     suggested_rule: _,
                 },
             ) => {
-                (reason, destructive, answered_by, facts)
-                    == (other_reason, other_destructive, other_answered_by, other_facts)
+                (reason, destructive, leaves_sandbox, answered_by, facts)
+                    == (other_reason, other_destructive, other_leaves, other_answered_by, other_facts)
                     && opens_no_more(confinement, other_confinement)
             }
             _ => false,

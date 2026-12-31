@@ -652,11 +652,13 @@ impl AgentHost {
         let same = format!("{} {} {}", ready.call.name, ready.call.arguments, hosts.join(" "));
         let was_refused = lock(&self.shared.refused).contains(&same);
         let Open { verdict, may_run, secret } = open;
-        let (reason, mut suggested_rule, destructive, mut answered_by) = match (*verdict).clone() {
-            Verdict::Ask { reason, suggested_rule, destructive, answered_by, .. } => {
-                (reason, suggested_rule, destructive, answered_by)
-            }
-            _ => ("A hook wants you to decide.".into(), None, false, AnsweredBy::Hook),
+        let (reason, mut suggested_rule, mut answered_by) = match (*verdict).clone() {
+            Verdict::Ask { reason, suggested_rule, answered_by, .. } => (reason, suggested_rule, answered_by),
+            _ => ("A hook wants you to decide.".into(), None, AnsweredBy::Hook),
+        };
+        let (destructive, leaves_sandbox) = match verdict {
+            Verdict::Ask { destructive, leaves_sandbox, .. } => (*destructive, *leaves_sandbox),
+            _ => (false, false),
         };
         let mut reason = if *may_run { String::new() } else { reason };
         if let Some(secret) = secret {
@@ -692,6 +694,7 @@ impl AgentHost {
             reason,
             suggested_rule,
             destructive,
+            leaves_sandbox,
             secret: secret.clone(),
         };
         let answered = self.shared.ask_permission(self, question, cancel).await;

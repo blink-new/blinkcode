@@ -642,8 +642,8 @@ impl Judge<'_> {
             let Some(next) = word.literal() else {
                 return unsure(judged, not_known(word), true);
             };
-            path.push(next.to_owned());
             if table().command(&format!("{key} {next}")).is_none() {
+                path.push(next.to_owned());
                 judged.named_by = Some(at + 1);
                 if key == "git" {
                     let alias = judged.cwds.0.iter().flatten().find_map(|cwd| project::alias(next, cwd));
@@ -2414,6 +2414,69 @@ pub(crate) fn runs_anything(path: &[String]) -> bool {
     ANYTHING.iter().any(|known| {
         known.split(' ').enumerate().all(|(index, word)| path.get(index).is_some_and(|given| given == word))
     })
+}
+
+/// How many words name the tool in `npx tsc --noEmit`. `None` for one that runs what it is given, such as
+/// `npx tsx`, and for one that isn't named by the first word.
+pub(crate) fn tool_of_a_package(words: &[&Word]) -> Option<usize> {
+    const STARTERS: [&str; 14] = [
+        "npx",
+        "bunx",
+        "pnpx",
+        "uvx",
+        "npm exec",
+        "npm x",
+        "pnpm exec",
+        "pnpm dlx",
+        "yarn exec",
+        "yarn dlx",
+        "bun x",
+        "pipx run",
+        "uv run",
+        "uv tool run",
+    ];
+    const RUN_WHAT_THEY_ARE_GIVEN: [&str; 28] = [
+        "npm",
+        "yarn",
+        "pnpm",
+        "bun",
+        "deno",
+        "uv",
+        "poetry",
+        "cross-env",
+        "cross-env-shell",
+        "dotenv",
+        "dotenvx",
+        "env-cmd",
+        "concurrently",
+        "nodemon",
+        "onchange",
+        "chokidar",
+        "npm-run-all",
+        "npm-run-all2",
+        "run-s",
+        "run-p",
+        "zx",
+        "esno",
+        "jiti",
+        "vite-node",
+        "babel-node",
+        "ts-node-dev",
+        "nx",
+        "lerna",
+    ];
+    let texts: Vec<&str> = words.iter().map(|word| word.literal()).collect::<Option<_>>()?;
+    let starter = STARTERS.iter().map(|starter| starter.split(' ').count()).zip(STARTERS);
+    let count = starter
+        .filter(|(count, starter)| texts.get(..*count).is_some_and(|start| start.join(" ") == *starter));
+    let at = count.map(|(count, _)| count).max()?;
+    let tool = texts.get(at)?;
+    // `@biomejs/biome@2`, but neither a folder nor `x.py`.
+    let (scope, name) = tool.strip_prefix('@').and_then(|tool| tool.split_once('/')).unwrap_or(("", tool));
+    let name = name.split('@').next().unwrap_or_default();
+    let is_plain = |text: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    let is_tool = is_plain(scope) && is_plain(name) && !name.is_empty() && !name.starts_with('-');
+    (is_tool && !starts_anything(name) && !RUN_WHAT_THEY_ARE_GIVEN.contains(&name)).then_some(at + 1)
 }
 
 pub(crate) fn shown_word(word: &Word) -> String {

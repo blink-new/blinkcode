@@ -559,6 +559,7 @@ impl Permissions for Strict {
         Verdict::Ask {
             reason: reason.into(),
             destructive: command.starts_with("rm"),
+            leaves_sandbox: false,
             answered_by: AnsweredBy::Person,
             facts: Value::Null,
             suggested_rule: None,

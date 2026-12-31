@@ -438,6 +438,7 @@ impl Permissions for Rules {
             return Verdict::Ask {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
+                leaves_sandbox: false,
                 answered_by: if tool == "Delete" { AnsweredBy::Person } else { AnsweredBy::Judge },
                 facts: Value::Null,
                 suggested_rule: Some(tool),

@@ -57,6 +57,7 @@ impl AgentHost {
             reason: format!("The result of the swarm changes this. {}", reasons(&asked)),
             suggested_rule: None,
             destructive,
+            leaves_sandbox: false,
             secret: None,
         };
         // It has no turn that could be interrupted. A no ends it.

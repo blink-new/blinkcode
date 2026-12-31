@@ -8,7 +8,7 @@ use std::{
 
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Level, ProjectFiles};
-use blinkcode_permissions::Hold;
+use blinkcode_permissions::{Hold, Listener};
 use blinkcode_protocol::PermissionMode;
 use blinkcode_tools::{Formatters, Helper, lsp::Servers};
 
@@ -189,6 +189,22 @@ impl Walls {
         }
     }
 
+    /// Who answers a command of this mode on that port of this computer.
+    pub fn listener(&self, mode: PermissionMode, port: u16, closed: &Closed) -> Listener {
+        let Ok(confinement) = self.confinement(mode, &Hold::sandbox(), closed) else {
+            return Listener::Nobody;
+        };
+        match &self.sandbox {
+            Sandbox::Ours(trial) => match trial.runner().listener(port, &confinement) {
+                blinkcode_sandbox::Listener::Inside => Listener::Inside,
+                blinkcode_sandbox::Listener::Outside => Listener::Outside,
+                blinkcode_sandbox::Listener::Nobody => Listener::Nobody,
+            },
+            #[cfg(test)]
+            Sandbox::Known(_) => Listener::Nobody,
+        }
+    }
+
     /// Waits for the trial of the sandbox.
     pub fn held(&self, mode: PermissionMode, attended: bool) -> Held {
         let why = match self.confinement(mode, &Hold::sandbox(), &Closed::default()) {
@@ -307,7 +323,7 @@ pub fn without_effect(config: &Config) -> Vec<String> {
     if config.settings().sandbox.network.local.is_some() {
         told.push("sandbox.network.local has no effect in this version.".to_owned());
     }
-    for name in ["readable", "network.unixSockets"] {
+    for name in ["readable", "network.unixSockets", "network.allowedDomains"] {
         let of_project = places_of(config, name, |level| !is_own(level), &|text| text.into());
         if !of_project.is_empty() {
             told.push(format!(
