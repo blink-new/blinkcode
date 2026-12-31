@@ -62,7 +62,9 @@ async fn without_a_person_only_looking_is_free() {
     for (command, runs) in [("cat a.txt", true), ("echo x > made.txt", false)] {
         stage.model.push(run(command));
         stage.model.push(Reply::text("Done."));
-        stage.run(&["-p", "go", "--permission-mode", "default"]).await;
+        let ended =
+            stage.run(&["-p", "go", "--permission-mode", "default", "--output-format", "stream-json"]).await;
+        assert_eq!(ended.lines()[0]["commands"], "outside", "{}", ended.lines()[0]);
         let got = last_text(stage.asked().last().unwrap()).to_owned();
         assert_eq!(got.contains("what is in it"), runs, "{command}: {got}");
     }
