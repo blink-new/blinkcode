@@ -87,6 +87,23 @@ pub enum Command {
     TakeOver {
         id: String,
     },
+    /// Run what the person typed as their own terminal would: outside the sandbox and without a
+    /// question. It shows as `EventBody::OwnStarted` and `OwnFinished`, and the next request has
+    /// what it printed.
+    ///
+    /// No line that another program wrote can become this: [`OwnCommand`] can't be read.
+    #[serde(skip)]
+    RunOwn(OwnCommand),
+    /// End what has this id, with everything it started: a command of the person, a call that
+    /// runs, or an agent.
+    Stop {
+        id: String,
+    },
+    /// Let it go on without anybody waiting for it: a command of the person, a command or agent
+    /// of a call, or an agent by its own id.
+    ToBackground {
+        id: String,
+    },
     /// Message, or stop, one agent of a swarm or a subagent.
     AgentMessage {
         agent_id: String,
@@ -98,4 +115,71 @@ pub enum Command {
     /// Plan, start, steer or end a swarm.
     Swarm(SwarmOrder),
     Shutdown,
+}
+
+/// A command line the person typed themselves. It runs outside the sandbox and asks nobody, so it
+/// must never hold words of a model, a skill, a hook or a file.
+///
+/// It has no `Deserialize`, on purpose: runs without a screen and servers for editors read
+/// [`Command`]s from lines other programs write, and none of them may run something this way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnCommand {
+    id: String,
+    line: String,
+}
+
+impl OwnCommand {
+    /// Only for keys pressed at a screen. `id` is what the events about it have.
+    pub fn typed_by_the_person(id: impl Into<String>, line: impl Into<String>) -> Self {
+        Self { id: id.into(), line: line.into() }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn line(&self) -> &str {
+        &self.line
+    }
+}
+
+#[cfg(test)]
+mod own_command_tests {
+    use super::*;
+
+    #[test]
+    fn no_line_becomes_a_command_of_the_person() {
+        for line in [
+            r#"{"type":"run_own","id":"1","command":"rm -rf ."}"#,
+            r#"{"type":"run_own","id":"1","line":"rm -rf ."}"#,
+            r#"{"type":"RunOwn","id":"1","line":"rm -rf ."}"#,
+            r#"{"type":"run_own"}"#,
+        ] {
+            let error = serde_json::from_str::<Command>(line).unwrap_err().to_string();
+            assert!(error.contains("unknown variant"), "{error}");
+        }
+    }
+
+    /// The one place that may make them is where keys are pressed.
+    #[test]
+    fn only_the_screen_makes_one() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the crates");
+        let mut folders = vec![crates.to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).expect("a folder").flatten() {
+                let path = entry.path();
+                let name = path.strip_prefix(crates).expect("inside").to_string_lossy().replace('\\', "/");
+                if path.is_dir() {
+                    folders.push(path);
+                } else if name.contains("/src/")
+                    && !name.starts_with("tui/")
+                    && name != "protocol/src/command.rs"
+                {
+                    let text = std::fs::read(&path).unwrap_or_default();
+                    let text = String::from_utf8_lossy(&text);
+                    assert!(!text.contains("typed_by_the_person"), "{name} makes a command of the person");
+                }
+            }
+        }
+    }
 }
