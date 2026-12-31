@@ -7,7 +7,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Part};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::Code;
+use blinkcode_tui::{Choice, Code, Effect, SessionWish};
 use serde_json::json;
 use support::*;
 
@@ -152,5 +152,80 @@ fn a_draft_comes_back_from_the_history() {
     person.ctrl('r');
     person.types("earl");
     assert!(person.ctrl('c').marks("half a tho"), "{}", person.screen());
+    assert_eq!(person.sent(), []);
+}
+
+/// The number of the newest question that a list has asked.
+fn asked(person: &mut Person) -> u64 {
+    let number = |effect| match effect {
+        Effect::FindSessions { asked, .. } | Effect::FindFiles { asked, .. } => Some(asked),
+        _ => None,
+    };
+    person.app.take_effects().into_iter().rev().find_map(number).unwrap()
+}
+
+fn session(id: &str, title: &str) -> Choice {
+    Choice { value: id.into(), label: Some(title.into()), ..Choice::default() }
+}
+
+/// The sessions that were opened.
+fn opened(person: &mut Person) -> Vec<SessionWish> {
+    let wish = |effect| if let Effect::Session(wish) = effect { Some(wish) } else { None };
+    person.app.take_effects().into_iter().filter_map(wish).collect()
+}
+
+/// Enter right behind the last letter: what the list still shows was found for other words. It waits for those
+/// that fit, and another key takes it back.
+#[test]
+fn enter_takes_only_what_fits_the_words() {
+    let looks = || {
+        let mut person = Person::new();
+        person.types("/resume ");
+        let first = asked(&mut person);
+        person.app.found_sessions(first, vec![session("ses_a", "alpha"), session("ses_b", "beta")]);
+        person.types("bet");
+        let second = asked(&mut person);
+        (person, second)
+    };
+    for key in [Code::Enter, Code::Tab] {
+        let (mut person, second) = looks();
+        person.press(key);
+        assert_eq!(opened(&mut person), [], "{key:?}");
+        person.app.found_sessions(second, vec![session("ses_b", "beta")]);
+        if key == Code::Tab {
+            assert!(person.screen().marks("/resume ses_b"), "{}", person.screen());
+            person.press(Code::Enter);
+        }
+        assert_eq!(opened(&mut person), [SessionWish::Open("ses_b".into())], "{key:?}");
+    }
+    // Marked by hand in the old list, and gone from the new one.
+    let (mut person, second) = looks();
+    for key in [Code::Down, Code::Up, Code::Enter] {
+        person.press(key);
+    }
+    person.app.found_sessions(second, vec![session("ses_b", "beta")]);
+    assert_eq!(opened(&mut person), []);
+    let (mut person, second) = looks();
+    person.press(Code::Enter);
+    person.types("x");
+    person.app.found_sessions(second, vec![session("ses_b", "beta")]);
+    let third = asked(&mut person);
+    person.app.found_sessions(third, Vec::new());
+    assert_eq!(opened(&mut person), []);
+}
+
+/// The same for the files behind an `@`.
+#[test]
+fn enter_takes_only_the_file_that_was_looked_for() {
+    let mut person = Person::new();
+    person.types("read @ma");
+    let first = asked(&mut person);
+    person.app.found(first, vec!["map.txt".into(), "main.rs".into()], true);
+    person.types("i");
+    let second = asked(&mut person);
+    let screen = person.press(Code::Enter);
+    assert!(screen.marks("read @mai") && person.sent().is_empty(), "{screen}");
+    person.app.found(second, vec!["main.rs".into()], true);
+    assert!(person.screen().marks("read @main.rs"), "{}", person.screen());
     assert_eq!(person.sent(), []);
 }
