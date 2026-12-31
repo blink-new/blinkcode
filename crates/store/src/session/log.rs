@@ -182,7 +182,8 @@ pub(crate) fn recovery(entries: &[Entry], mut broken: Vec<BrokenLine>) -> Recove
     Recovery { broken, missing }
 }
 
-const INDEX_MAGIC: &[u8; 8] = b"BCIDX\0\0\x02";
+/// The last byte goes up when the kind of an event changes, because the kinds are in this file.
+const INDEX_MAGIC: &[u8; 8] = b"BCIDX\0\0\x03";
 const INDEX_HEAD: usize = 24;
 const INDEX_ENTRY: usize = 24;
 
