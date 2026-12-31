@@ -676,6 +676,9 @@ impl AgentHost {
 
     /// Every call ends here, once, whether it ran or not.
     fn finish(&self, id: &str, mut result: ToolResult, took: Duration, display: Option<Value>) -> ToolResult {
+        // Esc came before it, and the screen says that in its own words.
+        let is_stopped = display.is_none() && result == not_run(id);
+        let display = display.or_else(|| is_stopped.then(|| json!({"stopped": true, "words": ""})));
         clean(&mut result, &self.shared.masker);
         self.emit(EventBody::ToolFinished {
             call_id: id.to_owned(),
@@ -763,10 +766,17 @@ fn to_result(
             (ToolResult { call_id: id.into(), content, is_error: output.is_error }, output.display)
         }
         Err(ToolError::Failed(text)) => (ToolResult::error(id, text), None),
-        Err(ToolError::Interrupted(text)) => {
-            (ToolResult::error(id, format!("Interrupted by the user; it may have partly run: {text}")), None)
+        Err(ToolError::Interrupted(text)) => stopped(id, &text, json!({"words": text})),
+        Err(ToolError::Stopped(output)) => {
+            stopped(id, &text_in(&output.content), output.display.unwrap_or_else(|| json!({})))
         }
     }
+}
+
+/// To the model it is an error. The screen doesn't call it one, because somebody wanted it.
+fn stopped(id: &str, text: &str, mut display: Value) -> (ToolResult, Option<Value>) {
+    display["stopped"] = true.into();
+    (ToolResult::error(id, format!("Interrupted by the user; it may have partly run: {text}")), Some(display))
 }
 
 /// Makes a result fit for the model, the screen and the disk.

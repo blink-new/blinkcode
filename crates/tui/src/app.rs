@@ -27,7 +27,7 @@ mod waiting;
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
 use reading::Reading;
-pub use reading_page::Call;
+pub use reading_page::{Call, Rest};
 
 use crate::{
     agents::{Agent, AgentList, Agents},
@@ -406,6 +406,11 @@ pub enum Effect {
     Save {
         key: &'static str,
         value: String,
+    },
+    /// Read all that this call printed from its file; answer with [`App::output_is_read`].
+    ReadOutput {
+        call: String,
+        file: String,
     },
     /// Find out what changed in the folder; answer with [`App::show_changes`].
     Changes(Since),
@@ -823,6 +828,7 @@ impl App {
             body if is_main => self.in_main_prompt(|app| app.main_event(body)),
             body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
         }
+        self.ask_for_the_rest();
     }
 
     /// The whole reason, once, where it stays.

@@ -790,7 +790,8 @@ impl App {
         let mut line = Line::new(&text::shorten(&what, place.width), ACCENT.bold());
         line.push_line(&command);
         if let Some(since) = since {
-            line.push(&format!("    {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
+            let gap = if what.ends_with(" for") { " " } else { "    " };
+            line.push(&format!("{gap}{}", format::elapsed(self.now.saturating_sub(since))), SOFT);
         }
         let mut end = screen.put_line(place.left, row, place.right, &line);
         let back = Key { ctrl: true, ..Key::new(Code::Char('b')) };
