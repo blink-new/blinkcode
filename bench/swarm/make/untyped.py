@@ -1,9 +1,9 @@
-"""Writes the job `untyped-package`: twenty-four modules without a single type hint get theirs.
+"""Writes the job `untyped-house`: seventy-two modules without a single type hint get theirs.
 
     python bench/swarm/make/untyped.py
 
 The modules, what is written about them and their tests come from the smaller jobs beside it. The hints of the
-solution stand below, with uses that have to pass and wrong ones that have to be noticed.
+solution stand below and in `more_hints.py`, with uses that have to pass and wrong ones that have to be noticed.
 """
 
 from __future__ import annotations
@@ -12,10 +12,11 @@ import json
 import re
 from pathlib import Path
 
+import more_hints
 from around import LARGE, MARK, around, write
 
 TASKS = Path(__file__).resolve().parents[1] / "tasks"
-JOB = LARGE / "untyped-package"
+JOB = LARGE / "untyped-house"
 
 POINT = "Point = tuple[float, float]"
 FROM = {
@@ -773,18 +774,19 @@ with_people({"a": (1, [])})
 }
 
 
-def original(job: str, name: str) -> tuple[str, str, str]:
+def original(job: str, folder_in_it: str, name: str) -> tuple[str, str, str]:
     """The code of a module, what is written about it, and its tests."""
     folder = TASKS / job
     solution = (folder / "solution" / "solve.sh").read_text(encoding="utf-8")
-    code = re.search(rf"cat > /app/{job}/{name}\.py <<'END_OF_FILE'\n(.*?)END_OF_FILE", solution, re.S)
+    code = re.search(rf"cat > /app/{folder_in_it}/{name}\.py <<'END_OF_FILE'\n(.*?)END_OF_FILE", solution, re.S)
     words = (folder / "instruction.md").read_text(encoding="utf-8")
-    section = re.search(rf"## `{job}/{name}\.py`\n\n(.*?)\n\n(?:## |`commands` |Run all tests)", words, re.S)
+    section = re.search(rf"## `{folder_in_it}/{name}\.py`\n\n(.*?)\n\n(?:## |`commands` |Run all tests)", words, re.S)
     assert code and section, name
+    about = more_hints.WORDS.get(name, section[1].strip())
     tests = (folder / "tests" / f"test_hidden_{name}.py").read_text(encoding="utf-8")
     tests = "\n".join(line for line in tests.split("\n") if MARK not in line).strip() + "\n"
-    tests = tests.replace(f"from {job}.{name} import", f"from workshop.{name} import").replace("test_hidden", f"test_{name}")
-    return code[1], section[1].strip(), tests
+    tests = tests.replace(f"from {folder_in_it}.{name} import", f"from workshop.{name} import").replace("test_hidden", f"test_{name}")
+    return code[1], about, tests
 
 
 def typed(name: str, code: str) -> str:
@@ -803,7 +805,7 @@ def typed(name: str, code: str) -> str:
     imports = re.match(r"((?:(?:import|from) .*\n)*)", code)
     assert imports
     first = [line for line in before.split("\n") if line.startswith("from __future__")]
-    own = [line for line in before.split("\n") if line.startswith("from collections")]
+    own = [line for line in before.split("\n") if line.startswith("from ") and line not in first]
     aliases = [line for line in before.split("\n") if " = " in line]
     lines = sorted([*imports[1].strip().split("\n"), *own], key=lambda line: (line.startswith("from"), line.split()[1:2]))
     top = "\n".join(filter(None, [*first, "" if first else None, *lines])) if not first else first[0] + "\n\n" + "\n".join(filter(None, lines))
@@ -853,8 +855,8 @@ def problem_of(name, right, wrong):
             return "it does something else than before: " + said[-300:]
         head = f"from workshop.{{name}} import *\\n"
         (root / "right.py").write_text(head + right, encoding="utf-8")
-        if "datetime" in wrong:
-            head += "from datetime import datetime\\n"
+        if "date" in wrong:
+            head += "from datetime import date, datetime\\n"
         (root / "wrong.py").write_text(head + wrong, encoding="utf-8")
         mypy = [sys.executable, "-m", "mypy", "--strict", "--no-error-summary", "--hide-error-context", "--no-pretty"]
         code, said = run([*mypy, f"workshop/{{name}}.py", "right.py"], root)
@@ -894,23 +896,25 @@ Each module stands by itself: none uses another one. Run all tests with `python 
 
 
 def main() -> None:
-    names = [(job, name) for job, own in FROM.items() for name in own]
-    assert [name for _, name in names] == list(HINTS)
+    names = [(job, job, name) for job, own in FROM.items() for name in own]
+    names += [(job, folder, name) for job, (folder, own) in more_hints.FROM.items() for name in own]
+    HINTS.update(more_hints.HINTS)
+    assert sorted(name for *_, name in names) == sorted(HINTS) and len(names) == 72
     project, solution = JOB / "environment" / "project", ["#!/bin/sh", f"# {MARK}"]
-    for job, name in names:
-        code, words, tests = original(job, name)
+    for job, folder, name in names:
+        code, words, tests = original(job, folder, name)
         write(project / "workshop" / f"{name}.py", code)
         write(project / "docs" / f"{name}.md", f"# `workshop.{name}`\n\n{words}\n\n{HINTS[name][0]}\n")
         write(project / "tests" / f"test_{name}.py", tests)
         write(JOB / "tests" / "behaviour" / f"test_{name}.py", tests)
         solution.append(f"cat > /app/workshop/{name}.py <<'END_OF_FILE'\n{typed(name, code)}END_OF_FILE")
-    write(project / "workshop" / "__init__.py", '"""Tools for shapes, graphs, numbers and plans."""\n')
+    write(project / "workshop" / "__init__.py", '"""Tools for shapes, graphs, numbers, plans, days, games, money and texts."""\n')
     uses = {name: (right.strip() + "\n", wrong.strip() + "\n") for name, (*_, right, wrong) in HINTS.items()}
     write(JOB / "tests" / "uses.json", json.dumps(uses, indent=1, ensure_ascii=False) + "\n")
     write(JOB / "tests" / "check.py", CHECK)
     write(JOB / "solution" / "solve.sh", "\n".join(solution) + "\n")
     write(JOB / "instruction.md", INSTRUCTION.format(count=len(names)))
-    around("untyped-package", "A package of twenty-four modules gets its type hints", more="mypy==1.18.2")
+    around("untyped-house", "A package of seventy-two modules gets its type hints", more="mypy==1.18.2")
 
 
 if __name__ == "__main__":

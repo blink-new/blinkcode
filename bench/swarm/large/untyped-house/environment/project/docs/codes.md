@@ -1,0 +1,5 @@
+# `workshop.codes`
+
+`judge(secret, guess)` of Mastermind gives `(right, near)`: letters at the right place, and letters that are in the secret at another place, each letter of the secret counted once; different lengths are an error. `possible(colors, length, guesses)` lists all codes, sorted, that fit every `(guess, (right, near))` so far; `colors` is a text of different letters, and each may come several times. `next_guess(colors, length, guesses)` gives the first of the possible codes whose answer leaves the fewest codes in the worst case (looked at over all possible codes, and choosing only among them); when none fits, it is an error. For 6 colors and 4 places after one guess it takes less than ten seconds. `play(colors, secret)` lets it guess, beginning with the first half of the places in the first color and the rest in the second (`AABB`; with an odd length the second gets the extra place, with one color all in it), and gives the list of guesses up to the secret.
+
+Colors are a text with one sign for each, and a code is such a text too. An answer is a tuple of two whole numbers. Guesses are a sequence of tuples of a code and its answer.

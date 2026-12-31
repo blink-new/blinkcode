@@ -1,0 +1,290 @@
+{
+ "segments": [
+  "far: float = length((0, 0), (3, 4.5)) + distance_to((1, 1), (0, 0), (2, 0))\nplace = crossing((0, 0), (2, 2), (0, 2), (2, 0))\nif place is not None:\n    x: float = place[0] + place[1]\n",
+  "length((0, 0), (1, 2, 3))\nlength(\"a\", (0, 0))\nnear: int = length((0, 0), (1, 1))\ncrossing((0, 0), (1, 1), (0, 1), (1, 0))[0]\n"
+ ],
+ "polygons": [
+  "square: list[tuple[int, int]] = [(0, 0), (2, 0), (2, 2), (0, 2)]\nsize: float = area(square) + perimeter(((0, 0), (1, 0), (0, 1)))\nmiddle: tuple[float, float] = centroid(square)\nfine: bool = contains(square, (1, 0.5)) and is_convex(square)\n",
+  "area([1, 2, 3])\ncontains([(0, 0), (1, 0), (0, 1)], 1)\nflag: str = is_convex([(0, 0), (1, 0), (0, 1)])\ncentroid([(0, 0), (1, 0), (0, 1)]).x\n"
+ ],
+ "hulls": [
+  "dots: set[tuple[int, int]] = {(0, 0), (1, 5), (3, 3)}\nfirst: tuple[float, float] = hull((x, x * x) for x in range(5))[0]\nwide: float = diameter(dots)\nleft, low, right, high = smallest_box(dots)\nspan: float = right - left + high - low\n",
+  "hull([1, 2])\nhull([(0, 0)]).add((1, 1))\na, b = smallest_box([(0, 0)])\nname: str = diameter([(0, 0)])\n"
+ ],
+ "circles": [
+  "shared: float = overlap((0, 0, 1), (1, 0, 1.5))\npoints: list[tuple[float, float]] = meet((0, 0, 1), (1, 0, 1)) + tangents((5, 5), (0, 0, 1))\nx, y, r = around((0, 0), (1, 0), (0, 1))\nsum_of_all: float = x + y + r\n",
+  "overlap((0, 0), (1, 1))\nmeet((0, 0, 1), (1, 0, 1)).x\naround((0, 0, 1), (1, 0, 1), (0, 1, 1))\np, q = around((0, 0), (1, 0), (0, 1))\n"
+ ],
+ "transforms": [
+  "both: tuple[float, float, float, float, float, float] = chain(move(1, 2.5), scale(2), rotate(45, (1, 1)))\nthere: list[tuple[float, float]] = apply(inverse(both), ((x, 0) for x in range(3)))\na, b, c, d, e, f = parse(\"translate(10,20) scale(2)\")\ntotal: float = a + b + c + d + e + f\n",
+  "move(1)\nscale(\"2\")\nchain([move(1, 2)])\napply(move(1, 2), (0, 0))\ng, h = parse(\"scale(2)\")\n"
+ ],
+ "order": [
+  "needs: dict[str, set[str]] = {\"bake\": {\"mix\"}, \"mix\": set()}\nlast: str = order(needs)[-1]\nearly: str = stages({\"a\": [\"b\"], \"b\": ()})[0][0]\ntry:\n    order({\"a\": [\"a\"]})\nexcept CircleError as error:\n    start: str = error.circle[0]\n",
+  "order([\"a\"])\nstages({\"a\": []})[0].upper()\nnumber: int = order({\"a\": []})[0]\nCircleError(5)\n"
+ ],
+ "paths": [
+  "roads: dict[str, dict[str, int]] = {\"a\": {\"b\": 2}, \"b\": {}}\nway = shortest(roads, \"a\", \"b\")\nif way is not None:\n    far: float = way[0]\n    first: str = way[1][0]\nmost: float = max(distances({\"a\": {\"b\": 0.5}}, \"a\").values())\ncount: int = steps(roads, \"a\")[\"b\"]\n",
+  "shortest({\"a\": {\"b\": 1}}, \"a\", \"b\")[0]\ndistances({\"a\": {\"b\": 1}}, 1)\ndistances({\"a\": [\"b\"]}, \"a\")\nname: str = steps({\"a\": {\"b\": 1}}, \"a\")[\"b\"]\n"
+ ],
+ "groups": [
+  "pairs: list[tuple[str, str]] = [(\"a\", \"b\"), (\"b\", \"c\")]\nbiggest: list[str] = components((pair for pair in pairs), nodes={\"z\"})[0]\nrounds: list[list[str]] = strong({\"a\": (\"b\",), \"b\": [\"a\"]})\nleft, right = bridges(pairs)[0]\nword: str = left + right\n",
+  "components([(\"a\", \"b\", \"c\")])\ncomponents([], nodes=[1])\nstrong([(\"a\", \"b\")])\nbridges([(\"a\", \"b\")])[0].upper()\n"
+ ],
+ "trees": [
+  "cost, kept = cheapest_tree([(\"a\", \"b\", 2), (\"b\", \"c\", 0.5)])\nhalf: float = cost / 2 + kept[0][2]\nfamily: dict[str, list[str]] = {\"a\": [\"b\", \"c\"]}\nabove = parents(family, \"a\")[\"b\"]\nif above is not None:\n    word: str = above\ndeep: int = depths(family, \"a\")[\"b\"]\nshared: str = common({\"a\": (\"b\", \"c\")}, \"a\", \"b\", \"c\")\n",
+  "cheapest_tree([(\"a\", \"b\")])\nparents({\"a\": [\"b\"]}, \"a\")[\"b\"].upper()\ncommon({\"a\": []}, \"a\", \"a\")\nname: str = depths({\"a\": []}, \"a\")[\"a\"]\n"
+ ],
+ "matching": [
+  "gifts: dict[str, set[str]] = {\"ann\": {\"hat\"}, \"bo\": {\"hat\", \"pen\"}}\nthing: str = pair(gifts)[\"ann\"]\nsides = two_sides([(\"a\", \"b\")])\nif sides is not None:\n    left, right = sides\n    names: list[str] = left + right\nmost: int = flow((edge for edge in [(\"a\", \"b\", 3)]), \"a\", \"b\")\n",
+  "pair({\"a\": 1})\ntwo_sides([(\"a\", \"b\")])[0]\nflow([(\"a\", \"b\", 1.5)], \"a\", \"b\")\nflow([(\"a\", \"b\", 1)], \"a\")\n"
+ ],
+ "ranking": [
+  "pages: dict[str, tuple[str, ...]] = {\"a\": (\"b\",), \"b\": ()}\nshare: float = rank(pages, damping=0.5, rounds=3)[\"a\"]\nnear: set[str] = reach({\"a\": {\"b\"}}, \"a\", most=2) | reach(pages, \"b\")\nmiddle: float = sum(between([(\"a\", \"b\"), (\"b\", \"c\")]).values())\n",
+  "rank({\"a\": [\"b\"]}, rounds=1.5)\nreach({\"a\": [\"b\"]}, \"a\")[0]\nreach({\"a\": [\"b\"]}, \"a\", \"2\")\nbetween([(\"a\",)])\n"
+ ],
+ "basics": [
+  "rows: tuple[tuple[int, int], ...] = ((1, 2), (3, 4))\none: int = multiply(rows, identity(2))[0][0] + spiral(rows)[0]\ngrown: list[list[int]] = add(power(rows, 3), turn(transpose(rows), times=-1))\ngrown[0].append(5)\n",
+  "multiply([1], [[1]])\nidentity(2.5)\npower([[1]], 2)[0] + 1\nspiral([[1]])[0][0]\n"
+ ],
+ "solving": [
+  "from fractions import Fraction\n\nwhole: list[list[int]] = [[2, 1], [1, 3]]\nx: Fraction = solve(whole, (1, Fraction(1, 2)))[0]\nsize: int | Fraction = determinant([[Fraction(1, 2)]])\nback: Fraction = inverse(whole)[1][0]\ncount: int = rank(whole)\n",
+  "solve([[1.5]], [1])\nsolve([[1]], 1)\ndeterminant([[1]]).upper()\nfirst: int = inverse([[1]])[0][0]\n"
+ ],
+ "grids": [
+  "sea: tuple[str, ...] = (\"#.\", \".#\")\nlargest: int = islands(sea, land=\"#\")[0]\nfar = path_length([\"S.E\"])\nif far is not None:\n    more: int = far + 1\nlater: list[str] = life(sea, rounds=2) + fill(sea, 0, 1, \"~\")\n",
+  "path_length([\"SE\"]) + 1\nlife([1, 2])\nfill([\"a\"], 0, 0)\nislands([\"#\"])[0].upper()\n"
+ ],
+ "sums": [
+  "whole: list[list[int]] = [[1, 2], [3, 4]]\npart: float = Sums(whole).total(0, 0, 1, 1)\nbest, (top, left, bottom, right) = largest(((1.5, -2),))\nplace: int = top + left + bottom + right + row_with_most(whole)\nhalf: float = best / 2\n",
+  "Sums([1, 2])\nSums([[1]]).total(0, 0, 0)\na, b, c = largest([[1]])\nrow_with_most([[\"a\"]])\n"
+ ],
+ "squares": [
+  "letters: list[list[str]] = [[\"a\", \"b\"], [\"b\", \"a\"]]\nfine: bool = is_magic(magic(3)) and is_latin(letters) and is_latin(((1, 2), (2, 1)))\nsolved = solve_sudoku((\".\" * 9,) * 9)\nif solved is not None:\n    first: str = solved[0]\n",
+  "magic(\"3\")\nis_magic([[\"a\"]])\nsolve_sudoku([\".\" * 9] * 9)[0]\nnumber: int = magic(3)[0]\n"
+ ],
+ "units": [
+  "from fractions import Fraction\n\nshort: Fraction = convert(\"1.5\", \"m\", \"cm\") + convert(2, \"km\", \"m\") + convert(Fraction(1, 3), \"h\", \"min\")\namount, unit = simplest(1500, \"g\")\nword: str = unit.upper()\ntwice: Fraction = amount * 2\n",
+  "convert(1.5, \"m\", \"km\")\nconvert(1, \"m\")\nwhole: int = convert(1, \"m\", \"cm\")\nsimplest(1, \"m\").value\n"
+ ],
+ "amounts": [
+  "from fractions import Fraction\n\nlow, high, rest = parse(\"2-3 eggs\")\nif low is not None:\n    twice: Fraction = low * 2\nwhat: str = rest + show(3) + show_range(Fraction(1, 2), 2)\n",
+  "parse(\"2 eggs\")[0] + 1\nshow(1.5)\nshow_range(1)\nfirst, last = parse(\"2\")\n"
+ ],
+ "scaling": [
+  "from fractions import Fraction\n\nsoup = Recipe(\"Soup\", 2, [(1, \"l\", \"water\"), (None, None, \"salt\"), (Fraction(1, 2), \"kg\", \"leeks\")])\nboth: Recipe = soup.scale(4).add(Recipe(\"Bread\", 4, iter([(500, \"g\", \"flour\")])))\nwater: Fraction = both.total(\"water\")[\"l\"]\namount, unit, name = shopping(recipe for recipe in (soup, both))[0]\ntitle: str = both.title + name\npeople: int = both.serves\n",
+  "Recipe(\"a\", \"2\", [])\nRecipe(\"a\", 2, [(\"g\", 1, \"salt\")])\nRecipe(\"a\", 2, []).add([])\nRecipe(\"a\", 2, [(1, None, \"egg\")]).lines[0][0] + 1\n"
+ ],
+ "nutrition": [
+  "from fractions import Fraction\n\nfoods: dict[str, dict[str, int]] = {\"apple\": {\"kcal\": 52}}\neaten: dict[str, int] = {\"apple\": 150}\nsums = nutrition(eaten, foods)\neach: Fraction = per_portion(sums, 2)[\"kcal\"] + nutrition(eaten, {\"apple\": {\"fat\": \"0.2\"}})[\"fat\"]\nlines: list[str] = label(sums) + fits(sums, {\"kcal\": (None, 100), \"fat\": (\"0.5\", Fraction(3))})\nburnt: int | Fraction = energy({\"protein\": 10})\n",
+  "nutrition([\"apple\"], {})\nlabel({\"fat\": \"1\"})\nfits({}, {\"fat\": 5})\nper_portion({\"fat\": 1}, 2)[\"fat\"].upper()\n"
+ ],
+ "timers": [
+  "from fractions import Fraction\n\nlow, high = parse_times(\"25 to 30 minutes\")[0]\nmiddle: Fraction = (low + high) / 2\ndinner: dict[str, list[tuple[str, int, bool]]] = {\"roast\": [(\"season\", 600, True), (\"roast\", 3600, False)]}\nname, start, end = schedule(dinner, 0)[\"roast\"][0]\ntook: int = end - start\n",
+  "parse_times(5)\nparse_times(\"1 h\")[0] + 1\nschedule({\"a\": [(\"cook\", 10)]}, 0)\nschedule({\"a\": []}, 0)[\"a\"].name\n"
+ ],
+ "rooms": [
+  "meetings: dict[str, tuple[int, int]] = {\"standup\": (9, 10), \"lunch\": (12, 13)}\nfine: bool = fits(span for span in meetings.values())\nnumber: int = rooms(meetings)[\"lunch\"]\nfirst: str = most_meetings(meetings)[0]\nstart, end = free({\"ann\": {(9, 10)}, \"bo\": [(10, 11)]}, (8, 18), 1)[0]\nlong: int = end - start\n",
+  "fits([(1, 2, 3)])\nrooms([(\"a\", (1, 2))])\nrooms({\"a\": (1, 2)})[\"a\"].upper()\nfree({}, (0, 10))\n"
+ ],
+ "cron": [
+  "from datetime import datetime\n\nminutes, hours, days, months, weekdays = parse_cron(\"*/15 9-17 * * mon-fri\")\nfirst: int = minutes[0] + weekdays[-1]\nsoon = next_time(\"@daily\", datetime(2024, 5, 1))\nif soon is not None:\n    year: int = soon.year\n",
+  "parse_cron(5)\na, b = parse_cron(\"* * * * *\")\nnext_time(\"@daily\", \"now\")\nnext_time(\"@daily\", datetime.now()).year\n"
+ ],
+ "projects": [
+  "house: dict[str, tuple[int, list[str]]] = {\"base\": (2, []), \"walls\": (4, [\"base\"])}\nstart, end, slack = plan(house)[\"walls\"]\nlate: int = start + slack\nfirst: str = critical({\"base\": (2, ())})[0]\nwho: int = with_people(house, 2)[\"base\"][2]\n",
+  "plan({\"a\": 1})\nplan({\"a\": (1, [])})[\"a\"].slack\ncritical({\"a\": (1, [])})[0] + 1\nwith_people({\"a\": (1, [])})\n"
+ ],
+ "sheets": [
+  "from datetime import date\nsheet: str = month_sheet(2024, 2, first=6)\nyear, week = week_number(date(2024, 1, 1))\nmonday: date = week_days(year, week)[0]\nends, part = quarter(monday, 4)\ntotal: int = year + week + ends + part\n",
+  "month_sheet(2024)\nweek_number(\"2024-01-01\")\ndays: list[str] = week_days(2024, 1)\nquarter(date(2024, 1, 1)).year\n"
+ ],
+ "spans": [
+  "from datetime import date\nyears: int = age(date(2000, 1, 1), date(2024, 5, 5)) + months_between(date(2024, 1, 1), date(2024, 3, 1))\nlater: date = add_months(date(2024, 1, 31), -1)\nwords: str = describe(later, date(2024, 1, 1))\n",
+  "age(date(2000, 1, 1))\nadd_months(\"2024-01-01\", 1)\ntext: str = months_between(date(2024, 1, 1), date(2024, 2, 1))\ndescribe(date(2024, 1, 1), date(2024, 2, 1)).days\n"
+ ],
+ "feasts": [
+  "from datetime import date\nsunday: date = easter(2024)\nlast: date = nth_weekday(2024, 1, 0, -1)\nname: str = us_holidays(2024)[date(2024, 7, 4)]\n",
+  "easter(\"2024\")\nnth_weekday(2024, 1, 0)\nus_holidays(2024)[\"Christmas Day\"]\ncount: int = us_holidays(2024)[date(2024, 7, 4)]\n"
+ ],
+ "workdays": [
+  "from datetime import date\nday = date(2024, 1, 1)\nfine: bool = is_workday(day, {day: \"New Year\"})\nlater: date = add_workdays(day, 5, (date(2024, 1, at) for at in (2, 3)))\ncount: int = workdays_between(day, later, [day])\n",
+  "is_workday(\"monday\")\nadd_workdays(date(2024, 1, 1), 2, [1])\nworkdays_between(date(2024, 1, 1))\nflag: str = is_workday(date(2024, 1, 1))\n"
+ ],
+ "prefix": [
+  "from collections import Counter\nfrom types import MappingProxyType\nsizes: dict[str, int] = lengths(Counter(\"hello\"))\none: str = codes(MappingProxyType({\"a\": 1, \"b\": 1}))[\"a\"]\nfound, bits = encode(\"hello\")\nback: str = decode(found, bits) + bits + one\n",
+  "lengths([\"a\"])\ncodes({\"a\": \"1\"})\nencode(b\"abc\")\ndecode({\"a\": 1}, 101)\nencode(\"abc\").bits\n"
+ ],
+ "ciphers": [
+  "secret: str = vigenere(\"abc\", \"key\", back=True) + shift(\"a\", 3) + rail(\"abc\", 2)\nplain: str = unmorse(morse(\"sos\")) + unrail(\"abc\", 2)\n",
+  "shift(\"abc\", \"3\")\nrail(\"abc\")\nmorse(b\"sos\")\nnumber: int = unmorse(\"...\")\nvigenere(\"abc\", 5)\n"
+ ],
+ "numbers": [
+  "data: bytes = pack_list(n * 2 for n in range(3)) + write_int(-5) + write_uint(3)\nnumber, at = read_uint(data)\ntotal: int = number + at + sum(unpack_list(data)) + read_int(data, 1)[0]\n",
+  "write_uint(\"5\")\nread_uint(\"5\")\nunpack_list([1, 2])\nread_int(b\"5\").value\npack_list(5)\n"
+ ],
+ "dumps": [
+  "text: str = dump(b\"hello\", width=8)\nback: bytes = undump(text)\n",
+  "dump(\"hello\")\nundump(b\"00000000\")\ndump(b\"hello\", \"8\")\nagain: str = undump(\"\")\n"
+ ],
+ "runs": [
+  "small: bytes = pack(b\"aaab\") + unpack(b\"0a\")\ntext: str = encode_runs(\"aaab\") + decode_runs(\"3ab\")\n",
+  "pack(\"aaab\")\nunpack(\"0a\")\nencode_runs(b\"aaab\")\ndecode_runs(3)\nwide: str = pack(b\"aaab\")\n"
+ ],
+ "bases": [
+  "word: str = encode58(b\"abc\") + encode32(b\"abc\")\ndata: bytes = decode58(word) + decode32(\"AB\")\n",
+  "encode58(\"abc\")\ndecode58(b\"abc\")\nencode32([1, 2])\ntext: str = decode32(\"AB\")\n"
+ ],
+ "bowling": [
+  "game = Bowling()\ngame.roll(5)\npoints: int = game.score() + game.best_possible() + sum(game.frames())\nnow = game.frame\nif now is not None:\n    later: int = now + 1\ndone: bool = game.is_over\n",
+  "Bowling(3)\nBowling().roll(\"5\")\nBowling().frame + 1\nBowling().is_over()\nname: str = Bowling().score()\n"
+ ],
+ "fleet": [
+  "from types import MappingProxyType\nboard = Fleet(10, MappingProxyType({\"boat\": (\"A1\", 2, \"right\")}))\nsaid: str = board.shoot(\"A1\")\nfirst: str = board.sea(hidden=False)[0]\n",
+  "Fleet(10)\nFleet(10, {\"boat\": (\"A1\", 2)})\nFleet(10, {}).shoot(1)\nFleet(10, {}).sea().upper()\n"
+ ],
+ "codes": [
+  "black, white = judge(\"abcd\", \"abdc\")\nleft: list[str] = possible(\"abc\", 2, [(\"ab\", (1, 0))])\nmore: str = next_guess(\"abc\", 2, ((\"ab\", (1, 0)),)) + play(\"abc\", \"ab\")[-1]\nboth: int = black + white\n",
+  "judge(\"ab\")\npossible(\"abc\", 2, [\"ab\"])\nplay(\"abc\", 12)\nnumber: int = next_guess(\"abc\", 2, [])\n"
+ ],
+ "poker": [
+  "cards = [\"2C\", \"3C\", \"4C\", \"5C\", \"6C\"]\nkind: str = name(card for card in cards)\nhand: list[str] = best(set(cards))\nwho: str = winners({\"ann\": cards, \"ben\": (\"2D\", \"3D\", \"4D\", \"5D\", \"6D\")})[0]\n",
+  "name(5)\nbest([1, 2, 3, 4, 5])\nwinners([[\"2C\"]])\nname([\"2C\"]).value\n"
+ ],
+ "words": [
+  "board = Board(word for word in [\"CAT\"])\npoints: int = board.play(\"cat\", 0, 0, \"right\")\nline: str = board.rows()[0]\n",
+  "Board([1])\nBoard([]).play(\"cat\", 0, 0)\nBoard([]).rows().upper()\nname: str = Board([]).play(\"cat\", 0, 0, \"right\")\n"
+ ],
+ "rows": [
+  "game = Rows(7, 6, 4, drops=True)\nsaid = game.play(3)\nif said is not None:\n    word: str = said\nwho = game.turn\nif who is not None:\n    sign: str = who\nline: str = game.board()[0]\nx, y = game.winning_moves()[0]\nplace: int = x + y\n",
+  "Rows(7, 6)\nRows(3, 3, 3).play(\"1\")\nRows(3, 3, 3).turn.lower()\nRows(3, 3, 3).play(1, 1).upper()\nRows(3, 3, 3).winning_moves()[0].x\n"
+ ],
+ "elevator": [
+  "lift = Elevator(5, start=1)\nlift.call(2, \"up\")\nlift.go(3)\nsaid: str = lift.step()\nat: int = lift.floor\nwhere = lift.way\nif where is not None:\n    way: str = where.upper()\n",
+  "Elevator()\nElevator(5).call(2)\nElevator(5).go(\"2\")\nElevator(5).way.upper()\nElevator(5).step().floor\n"
+ ],
+ "vending": [
+  "from types import MappingProxyType\nshop = Vending(MappingProxyType({\"a1\": (\"Tea\", 120, 3)}), MappingProxyType({10: 5, 100: 2}))\nshop.insert(200)\nshop.refill(\"a1\", 2)\nname, change = shop.buy(\"a1\")\ncents: int = sum(change) + sum(shop.cancel()) + shop.credit + shop.takings()\nword: str = name.upper()\ntry:\n    shop.buy(\"x\")\nexcept Refused as no:\n    why: str = no.reason\n",
+  "Vending({\"a1\": (\"Tea\", 120)}, {})\nVending({}, {}).insert(\"10\")\nVending({}, {}).buy(\"a1\").name\nVending({}, {}).credit()\nVending({\"a1\": (\"Tea\", 120, 3)})\n"
+ ],
+ "heating": [
+  "plan: dict[int, list[tuple[int, int]]] = {0: [(360, 20)]}\nhome = Heating(plan, low=5)\nhome.boost(22, 0, 600)\nhome.away(100.5)\non: bool = home.update(0, 0, 360, None) or home.update(1.5, 0, 361, 19.5)\nwarm: float = home.wanted(0, 400)\n",
+  "Heating()\nHeating({0: [360]})\nHeating({}).update(0, 0, 360)\nHeating({}).wanted(\"0\", 5)\nHeating({}).boost(22, 0)\n"
+ ],
+ "alarmsystem": [
+  "house = AlarmSystem(\"1234\", {\"front\": \"door\"}, exit_time=10.5)\nfine: bool = house.arm(0, \"1234\", stay=True) and house.disarm(1.5, \"1234\")\nhouse.trigger(2, \"front\")\nhouse.close(3, \"front\")\nnow: str = house.at(4) + house.state\nwhen: float = house.log[0][0]\n",
+  "AlarmSystem(\"1234\")\nAlarmSystem(\"1234\", {\"front\": 1})\nAlarmSystem(\"1234\", {}).arm(\"1234\")\nAlarmSystem(\"1234\", {}).log[0].state\nAlarmSystem(1234, {})\n"
+ ],
+ "splitting": [
+  "three: list[int] = split(100, 3)\nsome: int = by_weight(100, (weight for weight in (1, 2)))[0]\n",
+  "split(100)\nsplit(\"100\", 3)\nby_weight(100, 3)\nby_weight(100, [1, 2]).first\n"
+ ],
+ "writing": [
+  "text: str = format_money(1250, locale=\"de\")\ncents: int = parse_money(text)\n",
+  "format_money(\"12\")\nparse_money(12.5)\nformat_money(1, 2)\nword: str = parse_money(\"1\")\n"
+ ],
+ "loans": [
+  "from decimal import Decimal\neach: int = payment(100000, \"5.5\", 12) + payment(100000, 5, 12) + payment(100000, Decimal(\"1.5\"), 2)\nleft: int = schedule(100000, 5, 12)[0][\"left\"]\n",
+  "payment(100000, 5.5, 12)\npayment(100000, 5)\nschedule(100000, 5, 12)[0].left\nschedule(\"100000\", 5, 12)\n"
+ ],
+ "taxes": [
+  "due: int = income_tax(5000000, [(0, 0), (1000000, \"14.5\"), (2000000, 20.5)])\nnet, tax, whole = sales_tax((cents for cents in (100, 250)), 19, included=True)\nfirst: int = per_line({100, 200}, 7.5)[0] + net + tax + whole\n",
+  "income_tax(100, [0, 10])\nsales_tax(100, 19)\nsales_tax([100], 19).net\nper_line([\"1\"], 19)\nper_line([1])\n"
+ ],
+ "ledger": [
+  "book = Ledger()\nnumber: int = book.post(\"2024-01-01\", ((account, cents) for account, cents in [(\"cash\", 5), (\"sales\", -5)]))\nback: int = book.reverse(number, \"2024-01-02\")\ncash: int = book.trial(until=\"2024-02-01\")[\"cash\"] + book.balance(\"cash\")\nday, entry, cents, left = book.statement(\"cash\")[0]\nword: str = day.upper()\ntotal: int = entry + cents + left\n",
+  "Ledger().post(\"2024-01-01\")\nLedger().post(\"2024-01-01\", [(\"cash\", \"5\"), (\"sales\", \"-5\")])\nLedger().balance(5)\nLedger().statement(\"cash\")[0].left\nLedger().reverse(\"1\", \"2024-01-01\")\n"
+ ],
+ "texts": [
+  "tags: list[str] = tags_of(\"#a\")\nnumber: int = links_of(\"[[3]]\")[0]\nword: str = title_of(\"x\") + rename_tag(\"#a\", \"a\", \"b\")\n",
+  "tags_of([\"#a\"])\nrename_tag(\"#a\", \"a\")\nlinks_of(\"[[3]]\")[0].upper()\ntitle_of(b\"x\")\n"
+ ],
+ "rendering": [
+  "notes: list[tuple[int, str, set[str], str]] = [(1, \"Milk\", {\"home\"}, \"today\")]\nline: str = table(notes, width=60)[0] + table((1, \"Tea\", (tag for tag in \"ab\"), \"\") for _ in range(2))[0]\ntext: str = ago(\"2024-01-01T10:00\", \"2024-01-02T10:00\") + highlight(\"abc\", (word for word in [\"a\"]))\n",
+  "ago(\"2024-01-01T10:00\")\ntable([(\"1\", \"Milk\", [], \"\")])\nhighlight(\"abc\", [\"a\"], 1)\ntable([]).lines\n"
+ ],
+ "ini": [
+  "value: str = parse(\"b=1\")[\"\"][\"b\"]\nnames: list[str] = [name.upper() for name in parse(\"[a]\")]\n",
+  "parse(b\"a=1\")\nparse()\nparse(\"a=1\")[\"a\"].b\nnumber: int = parse(\"a=1\")[\"\"][\"a\"]\n"
+ ],
+ "durations": [
+  "half: float = parse_duration(\"1h 5m\") / 2\ntext: str = format_duration(90) + format_duration(half)\n",
+  "parse_duration(90)\nformat_duration(\"90\")\nword: str = parse_duration(\"1h\")\nformat_duration(5).seconds\n"
+ ],
+ "versions": [
+  "major, minor, patch, before, build = parse_version(\"1.2.3-a.1\")\ntotal: int = major + minor + patch + compare(\"1.0.0\", \"2.0.0\")\nword: str = build.upper()\nparts: tuple[int | str, ...] = before\nfine: bool = satisfies(\"1.2.3\", \"^1.0.0\")\n",
+  "parse_version(1.2)\ncompare(\"1.0.0\")\nsatisfies(\"1.0.0\", [\">=1.0.0\"])\nparse_version(\"1.0.0\")[3][0].upper()\nparse_version(\"1.0.0\").major\n"
+ ],
+ "slugs": [
+  "slug: str = slugify(\"A b\", max_length=5) + slugify(\"A b\", None)\nmore: str = unique_slug(\"a\", {\"a\"}) + unique_slug(\"a\", [\"a\"]) + unique_slug(\"a\", {\"a\": 1}.keys())\n",
+  "slugify(5)\nslugify(\"a\", \"5\")\nunique_slug(\"a\")\nunique_slug(\"a\", 5)\n"
+ ],
+ "wrapping": [
+  "line: str = wrap(\"a b\", 5)[0] + justify(\"a b\", 5)[-1]\n",
+  "wrap(\"a\")\nwrap(\"a\", \"5\")\njustify(\"a\", 5).upper()\nwrap([\"a\"], 5)\n"
+ ],
+ "distance": [
+  "far: int = distance(\"ab\", \"ba\")\nnear: str = closest(\"ab\", (word for word in [\"abc\"]), most=1)[0]\n",
+  "distance(\"a\")\ndistance(1, 2)\nclosest(\"a\", [1])\nnumber: int = closest(\"a\", [\"b\"])[0]\n"
+ ],
+ "roman": [
+  "number: int = from_roman(to_roman(5))\ntext: str = to_roman(number)\n",
+  "to_roman(\"5\")\nfrom_roman(5)\nto_roman(5) + 1\ntext: str = from_roman(\"V\")\n"
+ ],
+ "tables": [
+  "mixed: list[list[int]] = [[1, 2], [3]]\ntext: str = render(mixed) + render([[1, None, \"a\"], (2.5,)], header=(\"A\", 1), align=\"lr\")\nmore: str = render((sign for sign in \"ab\") for _ in range(2))\n",
+  "render(5)\nrender([1, 2])\nrender([[1]], align=5)\nrender([[1]]).rows\n"
+ ],
+ "cards": [
+  "fine: bool = is_card(\"4111 1111 1111 1111\")\nkind = brand(\"4111 1111 1111 1111\")\nif kind is not None:\n    word: str = kind.upper()\nshown: str = mask(\"4111 1111 1111 1111\")\n",
+  "is_card(4111)\nbrand(\"4111\").upper()\nmask()\nnumber: int = mask(\"4111 1111 1111 1111\")\n"
+ ],
+ "books": [
+  "fine: bool = is_isbn(\"9783161484100\")\nboth: str = to_isbn13(\"9783161484100\") + to_isbn10(\"9783161484100\")\n",
+  "is_isbn(9783161484100)\nto_isbn13()\nto_isbn10(\"316148410X\").number\nflag: str = is_isbn(\"316148410X\")\n"
+ ],
+ "accounts": [
+  "made: str = format_iban(make_iban(\"DE\", \"370400440532013000\"))\nfine: bool = is_iban(made)\n",
+  "make_iban(\"DE\")\nmake_iban(\"DE\", 370400440532013000)\nis_iban(5)\nnumber: int = format_iban(\"DE89370400440532013000\")\n"
+ ],
+ "addresses": [
+  "number: int = parse_ipv4(\"1.2.3.4\")\ntext: str = format_ipv4(number)\nfine: bool = in_network(text, \"1.2.0.0/16\")\nnet: str = merge({\"10.0.0.0/8\"})[0] + merge(name for name in [\"10.0.0.0/8\"])[0]\n",
+  "parse_ipv4(5)\nformat_ipv4(\"5\")\nin_network(\"1.2.3.4\")\nmerge([1])\nmerge([])[0].length\n"
+ ],
+ "passwords": [
+  "first: str = problems(\"x\", forbidden={\"y\"})[0]\nmore: list[str] = problems(\"x\", \"me\", (word for word in [\"y\"]))\n",
+  "problems()\nproblems(\"x\", 5)\nproblems(\"x\", \"y\", 5)\nproblems(\"x\", forbidden=[1])\nproblems(\"x\").short\n"
+ ],
+ "names": [
+  "before, domain = split_host(\"a.b.com\")\nfine: bool = is_host(\"a\") and is_email(\"a@b.com\")\ntext: str = before + domain\n",
+  "is_host(5)\nsplit_host(\"a.b.com\").domain\none, two, three = split_host(\"a.b.com\")\ntext: str = is_email(\"a@b.com\")\n"
+ ],
+ "limits": [
+  "def clock() -> float:\n    return 0.5\nbucket = Bucket(2, 5.5, clock)\nfine: bool = bucket.take(0.5) and Window(3, 60, clock).take()\nleft = bucket.wait(2)\nif left is not None:\n    more: float = left / 2\npause: float = backoff(3, random=lambda: 0.5)\n",
+  "Bucket(1, 5)\nBucket(1, 5, 3.0)\nBucket(1, 5, lambda: 0.0).wait() + 1\nbackoff(\"1\")\nWindow(3, 60)\n"
+ ],
+ "joining": [
+  "one: list[tuple[int, str]] = [(1, \"a\")]\nfor time, text in merge_logs(one, ((2.5, \"b\"),)):\n    line: str = text.upper()\n    half: float = time / 2\nfirst: str = next(join_lines({\"a\"})) + next(shorten((word for word in \"ab\"), most=1))\n",
+  "merge_logs([1])\nnext(join_lines([1]))\nshorten([\"a\"], \"3\")\njoin_lines([\"a\"])[0]\n"
+ ],
+ "coupons": [
+  "from types import MappingProxyType\nsome = Coupons(MappingProxyType({\"SAVE\": (\"percent\", 10)}))\noff: int = some.discount(\"ann\", 1000, {\"SAVE\"}) + some.discount(\"ben\", 1000, (code for code in [\"SAVE\"]))\n",
+  "Coupons([\"SAVE\"])\nCoupons({\"SAVE\": 10})\nCoupons({}).discount(\"ann\", \"1000\", [])\nCoupons({}).discount(\"ann\", 1000)\n"
+ ],
+ "stock": [
+  "from types import MappingProxyType\nshelf = Stock(MappingProxyType({\"tea\": 3}))\nshelf.reserve(\"o1\", MappingProxyType({\"tea\": 1}))\ncount: int = shelf.free(\"tea\", but=\"o1\") + shelf.free(\"tea\")\nshelf.release(\"o1\")\nshelf.ship(\"o2\")\n",
+  "Stock([\"tea\"])\nStock({\"tea\": \"3\"})\nStock({}).reserve(\"o1\")\nStock({}).free(\"tea\").left\nStock({}).release(1)\n"
+ ],
+ "shipping": [
+  "cents: int = price(\"home\", 800, total=10) + price(\"world\", 100)\n",
+  "price(\"home\")\nprice(\"home\", \"800\")\nprice(5, 800)\ntext: str = price(\"home\", 1)\n"
+ ],
+ "reviews": [
+  "every = Reviews()\nevery.rate(\"tea\", \"ann\", 5)\nmean = every.average(\"tea\")\nif mean is not None:\n    half: float = mean / 2\ntop: str = every.best(3)[0]\n",
+  "Reviews().rate(\"tea\", \"ann\")\nReviews().rate(\"tea\", \"ann\", \"5\")\nReviews().average(\"tea\") + 1\nReviews().best(\"3\")\n"
+ ],
+ "invoices": [
+  "from datetime import date\nbook = Invoices()\nnumber: str = book.create(date(2024, 1, 1), ((cents, 1, 19) for cents in (100, 200)))\nfirst: str = book.listing(2024)[0]\ncents: int = book.total(number)\n",
+  "Invoices().create(\"2024-01-01\", [(1, 1, 1)])\nInvoices().create(date(2024, 1, 1))\nInvoices().total(5)\nInvoices().listing(\"2024\")\nInvoices().create(date(2024, 1, 1), [(1, 1)])\n"
+ ]
+}

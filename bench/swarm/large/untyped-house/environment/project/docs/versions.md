@@ -1,0 +1,5 @@
+# `workshop.versions`
+
+Semantic versions. `parse_version(text)` gives a tuple `(major, minor, patch, pre, build)`: three numbers without needless zeros, `pre` a tuple of the parts after `-` (parts of digits only as `int`, without needless zeros, others as text), `build` the text after `+` or `""`. A `v` at the front is allowed. `compare(a, b)` gives -1, 0 or 1 by the rules of semver.org: a version with `pre` comes before the same without; numbers are compared as numbers and come before texts; more parts win when all before are equal; `build` doesn't count. `satisfies(version, wanted)` tells whether a version fits a list of conditions separated by spaces, all of which must hold (none at all is a `ValueError`): `>=1.2.3`, `>`, `<`, `<=`, `=` or nothing for equal, `^1.2.3` (up to the next change of the first number that is not zero) and `~1.2.3` (up to the next minor version). `*` fits every version without `pre`. A version with `pre` fits only if one of the conditions names the same three numbers with a `pre`.
+
+A version that was read is a tuple of three whole numbers, a tuple of the parts before the release, each a whole number or a text, and the build, a text.

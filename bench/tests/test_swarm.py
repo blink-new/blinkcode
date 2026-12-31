@@ -112,9 +112,9 @@ def test_every_job_has_a_plan_whose_parts_share_no_file():
 
 def test_a_large_job_has_many_parts_and_the_order_they_need():
     by_name = {task.name: swarm.parts_of(task) for task in TASKS if swarm_tasks.is_large(task)}
-    assert sorted(by_name) == ["desk-workspaces", "untested-package", "untyped-package"]
-    for name in ("untested-package", "untyped-package"):
-        assert len(by_name[name]) == 24 and not any(part.after for part in by_name[name])
+    assert sorted(by_name) == ["desk-workspaces", "untested-package", "untyped-house"]
+    for name, count in (("untested-package", 24), ("untyped-house", 72)):
+        assert len(by_name[name]) == count and not any(part.after for part in by_name[name])
     desk = {part.name: part for part in by_name["desk-workspaces"]}
     assert len(desk) == 22 and sorted(desk["shared"].files) == [
         "desk/access.py",

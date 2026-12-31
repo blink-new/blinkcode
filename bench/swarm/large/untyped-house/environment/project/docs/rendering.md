@@ -1,0 +1,5 @@
+# `workshop.rendering`
+
+`ago(then, now)` says how long ago a time was (both texts such as `2024-05-01T10:00:00`): `just now` below a minute (and for the future), `5 min ago`, `3 h ago`, `yesterday` (the day before, by the calendar, from 24 hours on or when the day changed at least 12 hours ago), `4 days ago` up to 6 by the calendar, then the day `2024-05-01`. `table(rows, width=80)` takes `(number, title, tags, when)` rows and gives lines: the number right-aligned to the widest, two spaces, the title, two spaces, the tags as `#a #b`, two spaces and `when`, right-aligned at the end of the line; the title takes what is left (at least 10) and is cut with `…`; without tags, and without `when`, the gap for them is left out in that line. `highlight(text, words, start="[", end="]")` puts signs around every place where one of the words stands, whatever the case; places that overlap or touch become one.
+
+A moment is a text. A row is a tuple of a number, a title, its tags and when it was. Rows, tags and words can be anything that can be gone through once.

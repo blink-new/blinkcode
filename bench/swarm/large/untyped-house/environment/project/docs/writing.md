@@ -1,0 +1,5 @@
+# `workshop.writing`
+
+`format_money(cents, currency="USD", locale="en")` writes an amount. Signs: USD `$`, EUR `€`, GBP `£`, JPY `¥`, CHF `CHF`; the yen has no smaller unit, so there `cents` are whole yen. Locales: `en` writes `-$1,234.50` (the sign of the currency in front without a space, but `CHF 5.00` with one; minus before all), `de` writes `-1.234,50 €`, `fr` writes `-1\u202f234,50\u00a0€` (narrow no-break space between thousands, no-break space before the sign), `de` uses a plain no-break space `\u00a0` before the sign too. An unknown currency or locale is a `ValueError`. `parse_money(text)` gives the cents of an amount as people write it: `1,234.50`, `1.234,50`, `$5`, `5 €`, `-3.5`, `(12.00)` for a negative one; the last `.` or `,` begins the fraction if one or two digits follow it, otherwise it separates thousands, which must be groups of three; signs of the five currencies and spaces around are skipped. Anything else is a `ValueError`.
+
+Cents are whole numbers, everything else is a text.

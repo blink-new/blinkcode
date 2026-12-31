@@ -1,0 +1,5 @@
+# `workshop.elevator`
+
+`Elevator(floors, start=0)` serves the floors `0` to `floors - 1`. `call(floor, way)` is somebody who waits and wants `"up"` or `"down"`, `go(floor)` somebody inside; a floor or a way that doesn't exist is an error, and so are `"down"` at the lowest and `"up"` at the highest floor. `step()` does one thing and gives it as text: `"open 3"` when it stands where it has to open, `"up"` or `"down"` (it moves by one floor), or `"wait"`. It goes on in its direction as long as there is something to do further that way, and opens at a floor for those inside, for those who want to go its way, and for all who wait there if there is nothing further that way; then it turns. Standing still, it goes to the nearest floor with something to do, the lower one of two. Opening does everything at that floor that it opened for: calls for the other way stay if it goes on in its direction. `floor` and `way` (`"up"`, `"down"` or `None`) can be read; without anything to do, `way` is `None`.
+
+A floor is a whole number. A way is a text, and there is none while the elevator rests.

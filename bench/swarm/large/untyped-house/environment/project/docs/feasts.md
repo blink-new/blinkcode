@@ -1,0 +1,5 @@
+# `workshop.feasts`
+
+`easter(year)` is Easter Sunday of the Gregorian calendar, for 1583 and later (earlier is a `ValueError`). `nth_weekday(year, month, weekday, nth)` is a day such as the third Friday: `weekday` 0 is Monday, `nth` counts from 1, or from the end with -1; a day that isn't there is a `ValueError`. `us_holidays(year)` is a dict from day to name for the year: New Year's Day, Martin Luther King Jr. Day (third Monday of January), Presidents' Day (third Monday of February), Memorial Day (last Monday of May), Juneteenth (June 19, since 2021), Independence Day, Labor Day (first Monday of September), Columbus Day (second Monday of October), Veterans Day (November 11), Thanksgiving (fourth Thursday of November), Christmas Day; the ones with a fixed day are also there as `"<name> (observed)"` on the Friday before when they fall on a Saturday, and on the Monday after for a Sunday. Only days inside the year are in the dict.
+
+A day that comes back is a `date`, everything that is given is a whole number.
