@@ -138,7 +138,7 @@ Workers share one board: short facts, and ways that lead nowhere. Each reads wha
 
 A swarm has one limit, $3 unless the person says otherwise, for planning, workers, retries and review together. From 80% on no task starts for the first time; at 100% the swarm pauses with everything kept. Every step is an event of the session, so after a crash it goes on where it was, and nothing that landed runs again.
 
-**Not proved yet:** whether a swarm is faster or better than one agent. Until there are measurements, nothing here says so.
+**Not proved yet:** that a swarm is faster or better than one agent. On small jobs it isn't: in a first look at three of them, one agent was faster and cheaper each time, so the program leaves such jobs to one.
 
 **Limits** count model calls for one prompt, and dollars and tokens for the whole session. The least a call will cost is set aside before it is sent, so agents that work side by side can't cross a limit together. Without a known price a limit in dollars refuses to start. `/usage` says which agent and model spent what, and what of it was there because of a skill or an MCP server. It is made from the events of the session, so it still adds up after a resume.
 
