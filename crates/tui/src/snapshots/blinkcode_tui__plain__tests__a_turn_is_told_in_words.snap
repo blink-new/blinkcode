@@ -20,4 +20,4 @@ No wait is longer than `self.longest`.
 Proved: cargo test retry, exit 0
 Proved: cargo clippy --all-targets, exit 0
 Not proved: Dates with a time zone other than GMT
-Finished after 1m 12s. $0.006 so far. Your turn.
+Finished after 1m 12s. Your turn.

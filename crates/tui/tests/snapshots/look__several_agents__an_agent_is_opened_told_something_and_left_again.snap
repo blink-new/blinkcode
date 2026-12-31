@@ -9,11 +9,11 @@ expression: "press(&mut app, Code::Char('t'), true)"
           3 agents   2 working   1 done
 
           Working
-      ▸   orders      I read orders.rs                                     7s    $0.00
-      ▸   invoices    I read invoices.rs                                   5s    $0.00
+      ▸   orders      I read orders.rs                                              7s
+      ▸   invoices    I read invoices.rs                                            5s
 
           Done
-      ✓   users       Moved it                                             2s    $0.00
+      ✓   users       Moved it                                                      2s
 
 
 
@@ -24,4 +24,4 @@ expression: "press(&mut app, Code::Char('t'), true)"
       ›    Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back
 
 
-          Asks first    2 agents                                                 $0.00
+          Ask first    2 agents

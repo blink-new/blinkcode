@@ -38,10 +38,10 @@ expression: "screen(\"working-turn\", 110, 44)"
                       running 4 tests
 
 
-     ▂▄▆  Working    18s    1.4k tokens written    esc to stop
+     ▂▄▆  Working    18s    esc to stop
 
 
       ›    Say more while it works                                       @ files    / commands    ? help
 
 
-          deepseek-v4.1-flash  high    Asks first                      39k / 1M context    $0.004 of $2.00
+          deepseek-v4.1-flash  high    Ask first                                             4% of context

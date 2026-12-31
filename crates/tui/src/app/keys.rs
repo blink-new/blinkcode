@@ -45,6 +45,7 @@ impl App {
     }
 
     fn key(&mut self, key: Key) {
+        self.may_move = false;
         (self.pointer, self.clicked) = (None, None);
         if let Some(action) = self.rekeying.take() {
             return self.new_key(action, key);
@@ -137,6 +138,7 @@ impl App {
 
     /// A paste is always text. It opens no list, runs no command and answers nothing.
     fn paste(&mut self, text: &str) {
+        self.may_move = false;
         if self.questions.is_armed()
             && let Some(ask) = self.questions.asked()
         {

@@ -216,7 +216,7 @@ fn a_server_is_looked_at_and_started_again() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/mcp").unwrap();
     terminal.wait_for_marked("/mcp").unwrap();
-    terminal.press(Key::Enter).unwrap();
+    terminal.press(Key::Tab).unwrap();
     for state in ["needs a sign-in", "works, 3 tools", "doesn't work"] {
         terminal.wait_for(state).unwrap();
     }
@@ -473,9 +473,7 @@ fn any_size_ends_in_the_same_screen_as_a_fresh_start() {
     for (rows, cols) in [(1, 1), (5, 20), (100, 300), (1, 200), (200, 1), (24, 80), (60, 130), (30, 100)] {
         played.terminal.resize(rows, cols).unwrap();
     }
-    let fresh = |screen: &str| {
-        screen.contains("esc to stop") && screen.contains("38k / 1M") | screen.contains("39k / 1M")
-    };
+    let fresh = |screen: &str| screen.contains("esc to stop") && screen.contains("4% context");
     let rows = played.terminal.wait_until("the last size", fresh).unwrap().lines().count();
     assert!(rows <= 30, "{rows}");
 }

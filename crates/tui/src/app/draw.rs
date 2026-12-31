@@ -12,7 +12,8 @@ use crate::{
         frame::{self, ledger, put_row, put_sign},
         rows::step_rows,
         signs::{GAP, NARROW, VERBS},
-        start::{self, Start},
+        start::{self, Head, Start},
+        wordmark,
     },
     quiet::QUIET_MS,
     receipt,
@@ -26,9 +27,8 @@ const LOW: usize = 20;
 pub const HIGH: usize = 24;
 /// Shows what the numbers at the top of the window count.
 const DIFF: &str = "/diff turn";
-/// The first screen needs this many rows, and is never wider than this.
+/// The first screen needs this many rows.
 const START: usize = 14;
-const START_TEXT: usize = 82;
 /// More that the program has to say about the start goes before it.
 const MOST_NOTES: usize = 6;
 
@@ -158,9 +158,8 @@ impl App {
         if self.is_inline || !is_quiet || floor < START || !self.transcript.has_not_begun() {
             return false;
         }
-        let widest = self.look.text_width.unwrap_or(START_TEXT).clamp(20, START_TEXT);
-        let place = Place::new(screen.cols(), widest);
-        let is_large = Start::is_large(screen.cols(), screen.rows());
+        let place = start::place(screen.cols(), self.look.text_width.unwrap_or(usize::MAX));
+        let head = Head::largest(&place, screen.rows());
         let notes: Vec<Line> = if self.transcript.is_empty() {
             Vec::new()
         } else {
@@ -170,12 +169,14 @@ impl App {
             // They matter more than a name in large letters.
             return false;
         }
-        let floor = self.draw_meter(screen, &place, floor);
-        let arranged = self.start(notes).arrange(&place, is_large, floor);
+        let floor = self.draw_foot(screen, &place, floor, !head.has_model());
+        let model = if self.model.is_empty() { String::new() } else { self.model_title(&self.model) };
+        let arranged = Start { model: &model, ..self.start(notes) }.arrange(&place, head, floor);
+        let since = self.name_moves();
         let usual = arranged.field_end - 3;
         let rows = self.draft.rows(place.width).len().min((screen.rows() / 3).max(1));
         let field_end = usual + rows + 2;
-        arranged.draw(screen, &place, rows - 1, floor);
+        arranged.draw(screen, &place, rows - 1, floor, since);
         self.draw_prompt(screen, &place, field_end, true);
         if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
             // For as long as it is there, it covers what stands below the field.
@@ -204,6 +205,10 @@ impl App {
             pull_request: self.pull_request.as_ref(),
             held: is_held.then(|| trust::notice(&self.held)),
             notes,
+            model: "",
+            payer: &self.payer,
+            is_signed_out: self.is_signed_out,
+            news: &self.news,
         }
     }
 
@@ -275,11 +280,25 @@ impl App {
         top + 1
     }
 
+    /// How long the large name has been moving: once, right after the start, until somebody presses a key.
+    fn name_moves(&mut self) -> Option<u64> {
+        if self.options.still || !self.may_move {
+            return None;
+        }
+        let since = self.now.saturating_sub(*self.began_to_move.get_or_insert(self.now));
+        self.may_move = since < wordmark::MOVES_MS;
+        self.may_move.then_some(since)
+    }
+
     pub(super) fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        self.draw_foot(screen, place, bottom, true)
+    }
+
+    fn draw_foot(&self, screen: &mut Screen, place: &Place, bottom: usize, has_model: bool) -> usize {
         // A blank row at the edge of the window, where there is room for one.
         let air = usize::from(screen.rows() >= HIGH);
         let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
-        self.foot().draw(screen, place, row);
+        Foot { has_model, ..self.foot() }.draw(screen, place, row);
         row
     }
 
@@ -292,12 +311,13 @@ impl App {
             mode: self.mode_is_known.then_some(self.mode),
             model: self.model_title(model),
             effort: self.effort.filter(|_| agent.is_none()),
-            // Without any question a command may leave it, so nothing is promised.
-            sandbox: self.sandbox.filter(|holds| !holds || self.mode != PermissionMode::Bypass),
+            has_no_walls: self.sandbox == Some(false),
             agents: self.agents.running(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
             meter,
             has_cost: self.look.cost,
+            has_model: true,
+            is_start: self.transcript.has_not_begun() && agent.is_none(),
             can_change: agent.is_none(),
         }
     }
@@ -453,7 +473,7 @@ impl App {
         } else if self.turn.is_some() {
             "Say more while it works"
         } else if is_start || self.transcript.has_not_begun() {
-            "What should we work on?"
+            self.idea.as_deref().unwrap_or("What should we work on?")
         } else {
             "Ask a follow-up"
         };
