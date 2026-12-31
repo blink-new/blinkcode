@@ -79,21 +79,26 @@ async fn an_agent_that_goes_in_circles_is_told_and_ends_at_a_limit() {
 
 /// AGENT-036
 #[tokio::test]
-async fn an_agent_whose_summaries_fail_ends_and_says_so() {
+async fn an_agent_whose_summaries_fail_goes_on_without_paying_for_more() {
     let too_long = || refuse(ModelError::ContextTooLong { message: "prompt is too long".into() });
-    let mut stage = stage([tasks(&["read all".into()]), say("It did not work.")])
+    let mut stage = stage([tasks(&["read all".into()]), say("It is done.")])
         .summarises((0..50).map(|_| too_long()))
         .with(FakeTool::new("Write", |_, _| Ok(ToolOutput::text("ok"))));
     stage.info.context_window = 20_000;
     let long = json!({"text": "word ".repeat(2_500)}).to_string();
-    when(&stage, "read all", (0..60).map(|_| call(&[("w", "Write", &long)]).counts(0)));
+    let steps = (0..60).map(|_| call(&[("w", "Write", &long)]).counts(0));
+    when(&stage, "read all", steps.chain([say("All is written.").counts(0)]));
     let events = stage.play("go").await;
     assert_eq!(outcome(&events), TurnOutcome::Done, "the main agent goes on");
     let main = requests_with(&stage, "go");
     let report = &results(main.last().unwrap())[0];
-    assert!(report.is_error && text_of(report).contains("failed"), "{report:?}");
+    assert!(!report.is_error && text_of(report).contains("All is written."), "{report:?}");
+    let last = requests_with(&stage, "read all").pop().unwrap();
+    let record = last.messages[0].plain_text();
+    assert!(record.contains("read all") && record.contains("- Write"), "its task and its steps: {record}");
     let tried = stage.model.summary_requests.lock().unwrap().len();
-    assert!((1..=9).contains(&tried), "{tried} tries");
+    // Three of them, and each is asked for once more when it is a call and no summary.
+    assert!((1..=6).contains(&tried), "{tried} tries");
 }
 
 /// Asks the person, as the real tool does.

@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod command;
+pub mod cut;
 pub mod event;
 pub mod goal;
 pub mod message;

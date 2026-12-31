@@ -350,6 +350,7 @@ fn run_locked(runner: &SandboxRunner, command: &str, copy: &Path) -> Result<i32,
             readable: Vec::new(),
             unix_sockets: Vec::new(),
             network: false,
+            only_hosts: None,
         },
         terminal: None,
     };

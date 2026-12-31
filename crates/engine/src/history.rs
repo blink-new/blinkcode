@@ -7,10 +7,15 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use blinkcode_models::estimate_message;
+use blinkcode_models::estimate::{estimate_message, estimate_part};
 use blinkcode_protocol::{Message, Part, Role, ToolCall, ToolContent, Usage, report::ContextKind};
 
-use crate::record::extras_in;
+use crate::{
+    SessionLog,
+    compaction::Fit,
+    fit::fit_message,
+    record::{extras_in, summary_in},
+};
 
 #[derive(Debug, Default)]
 pub(crate) struct History {
@@ -67,6 +72,10 @@ impl History {
             return;
         }
         let guess = fixed + self.guess(0);
+        // Our guess is high, but never this much: such a number counts something else.
+        if usage.context() * 3 < guess {
+            return;
+        }
         // A server that counts nonsense must not turn our guess into nonsense.
         self.scale = Some((usage.context() as f64 / guess.max(1) as f64).clamp(0.5, 2.0));
         self.counted = Some((self.entries.len(), usage.context()));
@@ -90,7 +99,11 @@ impl History {
 
     /// Nothing but messages of the person, so there is nothing that could be summarised.
     pub fn is_only_the_person(&self) -> bool {
-        self.entries.iter().all(|entry| entry.message.role == Role::User)
+        self.is_only_the_person_upto(self.entries.len())
+    }
+
+    pub fn is_only_the_person_upto(&self, upto: usize) -> bool {
+        self.entries[..upto].iter().all(|entry| entry.message.role == Role::User)
     }
 
     /// The model said its last word and waits for the person.
@@ -123,14 +136,20 @@ impl History {
         let freed: u64 = self.entries[..upto]
             .iter()
             .filter(|entry| entry.message.role == Role::Tool)
-            .map(|entry| entry.tokens.saturating_sub(estimate_message(&cleared(&entry.message))))
+            .map(|entry| entry.tokens.saturating_sub(size_when_cleared(&entry.message)))
             .sum();
         self.scaled(freed)
     }
 
-    pub fn clear_before(&mut self, upto: usize) {
-        for entry in self.entries[..upto].iter_mut().filter(|entry| entry.message.role == Role::Tool) {
-            entry.message = Arc::new(cleared(&entry.message));
+    pub fn clear_before(&mut self, upto: usize, log: &dyn SessionLog) {
+        for at in 0..upto {
+            if self.entries[at].message.role != Role::Tool {
+                continue;
+            }
+            let calls = at.checked_sub(1).map(|before| Arc::clone(&self.entries[before].message));
+            let entry = &mut self.entries[at];
+            let mut keep = |text: &str| log.keep(text).map(|path| path.display().to_string());
+            Arc::make_mut(&mut entry.message).clear_results(calls.as_deref(), &mut keep);
             entry.tokens = estimate_message(&entry.message);
         }
         self.counted = None;
@@ -170,6 +189,59 @@ impl History {
     /// The number of the event of the first message from `place` on.
     pub fn number_from(&self, place: usize) -> Option<u64> {
         self.entries.get(place..)?.iter().find_map(|entry| entry.number)
+    }
+
+    /// Where the part begins that the model has not answered yet. Results stay with their calls.
+    pub fn unread_from(&self) -> usize {
+        let last = self.entries.iter().rposition(|entry| entry.message.role == Role::Assistant);
+        let Some(last) = last else { return 0 };
+        let has_results = self.entries.get(last + 1).is_some_and(|entry| entry.message.role == Role::Tool);
+        if has_results { last } else { last + 1 }
+    }
+
+    /// Tokens of the provider as we would guess them.
+    pub fn in_our_count(&self, tokens: u64) -> u64 {
+        (tokens as f64 / self.scale.unwrap_or(1.0)) as u64
+    }
+
+    /// The size of the messages from `place` on.
+    pub fn tokens_from(&self, place: usize) -> u64 {
+        self.scaled(self.guess(place))
+    }
+
+    /// Makes what the model has not read yet fit into `room` tokens. Says how many texts lost
+    /// something.
+    pub fn fit_unread(&mut self, room: u64, opening: Option<&str>, log: &dyn SessionLog) -> usize {
+        let from = self.unread_from();
+        // The room is in the tokens of the provider, and our guess can be off.
+        let mut left = self.in_our_count(room);
+        let mut lost = 0;
+        for at in (from..self.entries.len()).rev() {
+            if self.entries[at].tokens > left {
+                let message = Arc::make_mut(&mut self.entries[at].message);
+                // The instructions in front of the first prompt have a limit of their own.
+                let is_ours =
+                    |part: &&Part| matches!(part, Part::Text { text } if Some(text.as_str()) == opening);
+                let ours = message.parts.first().filter(is_ours).map_or(0, estimate_part);
+                let room = left.saturating_sub(ours);
+                let fit = Fit { whole: room, shortened: room };
+                lost += fit_message(message, usize::from(ours > 0), fit, log);
+                self.entries[at].tokens = estimate_message(&self.entries[at].message);
+                // What the provider counted ends before it, so the count still holds.
+                self.counted = self.counted.filter(|(counted, _)| *counted <= at);
+            }
+            left = left.saturating_sub(self.entries[at].tokens);
+        }
+        lost
+    }
+
+    /// What the last summary said, when the conversation begins with one.
+    pub fn earlier_summary(&self) -> Option<String> {
+        let first = self.entries.first()?;
+        first.message.parts.iter().find_map(|part| match part {
+            Part::Text { text } => summary_in(text).map(str::to_owned),
+            _ => None,
+        })
     }
 
     /// Puts one message in place of the first `upto`.
@@ -239,10 +311,11 @@ fn has_picture(message: &Message) -> bool {
     })
 }
 
-fn cleared(message: &Message) -> Message {
+/// The size of a message once its results are cleared. The name of a file takes some room.
+fn size_when_cleared(message: &Message) -> u64 {
     let mut message = message.clone();
-    message.clear_results();
-    message
+    message.clear_results(None, &mut |_| Some("x/".repeat(60)));
+    estimate_message(&message)
 }
 
 #[cfg(test)]
