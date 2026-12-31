@@ -30,13 +30,13 @@ impl KeyKind {
 /// Why a pasted text can't be used as a key. The text itself is never repeated.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PastedKeyProblem {
-    #[error("Nothing was pasted.")]
+    #[error("No key pasted")]
     Empty,
-    #[error("That is not a Blink key. A key begins with blnk_ak_.")]
+    #[error("That isn't a Blink key. Paste a key that starts with blnk_ak_.")]
     NotAKey,
-    #[error("That is {0}. It can't run models. Paste a key that begins with blnk_ak_.")]
+    #[error("That's {0} and can't run models. Paste a key that starts with blnk_ak_.")]
     WrongKind(&'static str),
-    #[error("The key is not complete, or something else was pasted with it. Copy it again.")]
+    #[error("The key is incomplete or includes extra text. Copy it again.")]
     Damaged,
 }
 
@@ -65,7 +65,7 @@ pub fn clean_pasted_key(pasted: &str) -> Result<Secret, PastedKeyProblem> {
         Some("sk_") => return Err(PastedKeyProblem::WrongKind("a project's secret key")),
         Some("pk_") => return Err(PastedKeyProblem::WrongKind("a project's public key")),
         Some("tk_" | "rk_") => {
-            return Err(PastedKeyProblem::WrongKind("the key of a project without an account"));
+            return Err(PastedKeyProblem::WrongKind("a key for a project without an account"));
         }
         Some("bk_" | "pg_" | "wt_") => return Err(PastedKeyProblem::WrongKind("a key of a running project")),
         _ => return Err(PastedKeyProblem::NotAKey),

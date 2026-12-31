@@ -216,7 +216,12 @@ async fn another_page_in_the_way_is_named_and_gets_no_key() {
     let server = FakeModel::start([away.clone(), away]).await.unwrap();
     let error = account(&server).key_info(&Secret::new(KEY)).await.unwrap_err();
     assert!(matches!(error, AccountError::NotTheService { status: 302, .. }), "{error:?}");
-    assert!(error.to_string().starts_with("127.0.0.1 did not answer; a proxy, a firewall"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("A proxy, firewall or network sign-in page responded instead of 127.0.0.1"),
+        "{error}"
+    );
     assert!(portal.requests().is_empty());
 }
 

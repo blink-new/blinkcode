@@ -263,25 +263,25 @@ impl NextStep {
 impl fmt::Display for NextStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SignIn => f.write_str("Sign in again: /login, or `blinkcode login`."),
+            Self::SignIn => f.write_str("Sign in again with /login or `blinkcode login`"),
             Self::ChoosePlan { page } => {
                 write!(f, "The Free plan can't run models here. Choose a plan: {page}")
             }
             Self::OtherModel { page } => {
-                write!(f, "Pick another model with /model, or choose a bigger plan: {page}")
+                write!(f, "Choose another model with /model or upgrade your plan: {page}")
             }
             Self::AddMoney { page } => write!(f, "Add money to your AI balance: {page}"),
-            Self::AskOwner { again_at: None } => f.write_str("An owner of the workspace can change this."),
+            Self::AskOwner { again_at: None } => f.write_str("A workspace owner can change this"),
             Self::AskOwner { again_at: Some(when) } => {
                 write!(
                     f,
-                    "The limit of this key is used up. It starts again at {when}, or an owner can raise it."
+                    "This key has reached its limit. It resets at {when}, or a workspace owner can raise it."
                 )
             }
             Self::ApproveKey => f.write_str(
-                "Allow this key on this network, by the email you got or in the console. Then try again.",
+                "Approve this key for this network from the email or in the console. Then try again.",
             ),
-            Self::TryAgain => f.write_str("Try again in a moment."),
+            Self::TryAgain => f.write_str("Try again in a moment"),
         }
     }
 }

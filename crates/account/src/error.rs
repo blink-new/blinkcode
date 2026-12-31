@@ -9,29 +9,29 @@ use crate::{Hosts, NextStep};
 /// What can go wrong with the account. The message is for the person and never holds a key.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum AccountError {
-    #[error("{variable} must be an https address, or one on this computer. It is: {value}")]
+    #[error("Invalid URL for {variable}: {value}. Use HTTPS or an address on this computer.")]
     Address { variable: String, value: String },
-    #[error("Your home folder can't be found. Set HOME, or set BLINK_API_KEY.")]
+    #[error("Can't find your home folder. Set HOME or BLINK_API_KEY.")]
     NoHome,
-    #[error("Could not use {}: {reason}", path.display())]
+    #[error("Couldn't use {}: {reason}", path.display())]
     File { path: PathBuf, reason: String },
     #[error("\"{0}\" can't be the name of a sign-in. Use letters, digits, - and _.")]
     ProfileName(String),
     #[error(
-        "A key that only runs AI can't be the sign-in the blink CLI shares. Save it under another name, such as \"ai\"."
+        "The sign-in shared with the blink CLI can't use an AI-only key. Save it under another name, such as \"ai\"."
     )]
     NotForTheSharedProfile,
     #[error(transparent)]
     Network(#[from] NetError),
     /// A page came where the service should have answered.
     #[error(
-        "{host} did not answer; a proxy, a firewall or this network's sign-in page did (status {status}). \
+        "A proxy, firewall or network sign-in page responded instead of {host} (status {status}). \
          Open a web page to check the network, then try again.{}", request(.request_id)
     )]
     NotTheService { host: String, status: u16, request_id: Option<String> },
     #[error("{0}")]
     Refused(Refusal),
-    #[error("Nothing has changed yet. If you have finished in the browser, try again.")]
+    #[error("No changes yet. If you've finished in the browser, try again.")]
     StillWaiting,
 }
 
