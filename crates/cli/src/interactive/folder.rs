@@ -145,7 +145,8 @@ impl Host for Folder {
         models.sort_by_key(|model| std::cmp::Reverse(model.released));
         let short = short_names().map(|(short, full)| {
             let Choice { detail, .. } = choice(&catalog.get(full));
-            Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") }
+            let detail = format!("{full}   {detail}");
+            Choice { value: short.to_owned(), label: None, detail, is_blind: false }
         });
         let all = models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model));
         short.chain(all).collect()

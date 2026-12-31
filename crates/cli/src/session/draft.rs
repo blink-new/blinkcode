@@ -111,7 +111,7 @@ impl Draft {
             options,
             tools: ToolOptions::new(&ground.outputs),
             start: json!({}),
-            handles: Handles { client, effort, servers: None },
+            handles: Handles { client, effort, servers: None, held_by: None },
         })
     }
 }
