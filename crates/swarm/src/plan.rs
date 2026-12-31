@@ -14,7 +14,7 @@ pub const MOST_AT_ONCE: u32 = 64;
 /// What a name may be long.
 const LONGEST_NAME: usize = 32;
 /// Words that mean something else where a task can be named.
-const TAKEN: [&str; 6] = ["all", "lead", "result", "review", "swarm", "you"];
+const TAKEN: [&str; 8] = ["all", "lead", "readers", "repairs", "result", "review", "swarm", "you"];
 
 /// What came of looking at a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
