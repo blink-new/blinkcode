@@ -174,12 +174,12 @@ fn change(notebook: &mut Value, args: &Args) -> Result<String, ToolError> {
     let minor = notebook["nbformat_minor"].as_u64().unwrap_or(0);
     let has_ids = minor >= 5 || notebook["nbformat"].as_u64().unwrap_or(4) > 4;
     let Some(cells) = notebook["cells"].as_array_mut() else {
-        return Err(ToolError::Failed("this file has no list of cells".into()));
+        return Err(ToolError::Failed("This notebook is missing its list of cells".into()));
     };
     let ids: Vec<String> = cells.iter().enumerate().map(|(index, cell)| id(cell, index)).collect();
     let place = match &args.cell_id {
         Some(wanted) => Some(ids.iter().position(|id| id == wanted).ok_or_else(|| {
-            ToolError::Failed(format!("there is no cell `{wanted}`. The cells are: {}", ids.join(", ")))
+            ToolError::Failed(format!("No cell named `{wanted}`. Available cells: {}.", ids.join(", ")))
         })?),
         None => None,
     };
@@ -202,7 +202,7 @@ fn change(notebook: &mut Value, args: &Args) -> Result<String, ToolError> {
             Ok(format!("Inserted cell {id} at place {}.", at + 1))
         }
         (_, None) => {
-            Err(ToolError::Failed(format!("`cell_id` is missing. The cells are: {}", ids.join(", "))))
+            Err(ToolError::Failed(format!("`cell_id` is missing. Available cells: {}.", ids.join(", "))))
         }
         ("delete", Some(index)) => {
             cells.remove(index);

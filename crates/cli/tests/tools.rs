@@ -399,7 +399,7 @@ async fn a_web_page_is_read_as_clean_text() {
     assert!(!got[0].contains("Menu") && !got[0].contains("track"));
     assert_eq!(got[0], got[1]);
     assert_eq!(*asked.lock().unwrap(), ["http://shop.invalid/prices"], "the second look asks nobody");
-    assert!(got[2].contains("this machine or a private network"), "{}", got[2]);
+    assert!(got[2].contains("this computer or a private network"), "{}", got[2]);
 }
 
 /// F-0573: nobody gets an answer before all three have asked, so one after the other never ends.

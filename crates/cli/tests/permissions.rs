@@ -127,7 +127,10 @@ async fn a_run_without_questions() {
         let before = stage.asked().len();
         let ended = stage.end(as_root(&args), None).await;
         assert!(
-            ended.code == Some(2) && ended.stderr.contains("As root"),
+            ended.code == Some(2)
+                && ended
+                    .stderr
+                    .contains("Running commands as root without approval requires a sandbox or container"),
             "{:?} {}",
             ended.code,
             ended.stderr

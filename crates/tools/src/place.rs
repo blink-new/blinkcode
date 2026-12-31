@@ -163,7 +163,7 @@ mod system {
     impl Folder {
         pub fn open(real: &Path) -> io::Result<Self> {
             if crate::paths::real(real) != crate::paths::plain(real.to_owned()) {
-                return Err(io::Error::other("it leads somewhere else by now"));
+                return Err(io::Error::other("the path now points to a different location"));
             }
             Ok(Self { path: real.to_owned() })
         }

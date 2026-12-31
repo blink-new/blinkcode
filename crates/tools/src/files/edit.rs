@@ -221,8 +221,8 @@ pub fn current(
     let bytes = context.files.read(path.real(), &opened.file)?;
     let text = open::decode(&bytes, encoding).ok_or_else(|| {
         ToolError::Failed(format!(
-            "{name} is not UTF-8 text, and an edit would damage its other characters. It was not \
-             changed. Change it with a command that knows its encoding."
+            "{name} was left unchanged because it's not UTF-8 and editing it would damage some characters. \
+             Use a command that supports its encoding."
         ))
     })?;
     Ok((encoding, text))
@@ -372,7 +372,7 @@ fn line(given: &str, lines: &[&str], may_be_zero: bool) -> Result<usize, String>
         return Ok(0);
     }
     if number == 0 || number > lines.len() {
-        return Err(format!("there is no line {number}; the file has {}", lines.len()));
+        return Err(format!("line {number} is out of range for a file with {} lines", lines.len()));
     }
     if named(number, lines[number - 1]) == wanted {
         return Ok(number);
