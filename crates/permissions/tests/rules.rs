@@ -8,7 +8,7 @@ use std::path::Path;
 use blinkcode_config::{Behavior, Level, Origin};
 use blinkcode_permissions::{
     Action::{self, Allow, Ask, Deny},
-    Call, Evaluation, Hold, PermissionEngine, PolicyFile, RuleSet, Sandbox, Shell,
+    Call, Evaluation, Hold, Opens, PermissionEngine, PolicyFile, RuleSet, Sandbox, Shell,
 };
 use blinkcode_protocol::{
     Access, AnsweredBy,
@@ -312,7 +312,7 @@ fn a_refused_file_in_a_folder_that_is_searched() {
     assert_eq!(world.run(&one, Default, "find . -name '.e*' | xargs grep needle").action, Ask);
     let held = world.run(&world.engine(set(), true), Default, "grep -r needle .");
     assert_eq!(held.action, Allow);
-    assert_eq!(held.hold, Some(Hold::Sandbox { also_writable: Vec::new() }));
+    assert_eq!(held.hold, Some(Hold::sandbox()));
     assert_eq!(
         world.engine(set(), true).refused_files().files,
         [world.root.join("docs")],
@@ -632,7 +632,11 @@ fn the_sandbox_and_the_way_out_of_it() {
     };
     let with = |rules: &[&str], sandbox| world.engine(allow(rules), true).with_sandbox(sandbox);
     let on = || Sandbox { works: true, ..Sandbox::default() };
-    let inside = || Some(Hold::Sandbox { also_writable: Vec::new() });
+    let inside = || Some(Hold::sandbox());
+    let reaching = |hosts: &[&str]| {
+        let hosts = hosts.iter().map(|host| (*host).to_owned()).collect();
+        Some(Hold::Sandbox { also_writable: Vec::new(), opens: Opens { hosts, ports: Vec::new() } })
+    };
     let got = |engine: &PermissionEngine, mode, command: &str| {
         let got = world.run(engine, mode, &world.fill(command));
         (got.action, got.hold)
@@ -649,7 +653,7 @@ fn the_sandbox_and_the_way_out_of_it() {
     assert_eq!(leave(&engine, DontAsk, "npm test").action, Deny);
     let bypassed = leave(&engine, Bypass, "npm test");
     assert_eq!((bypassed.action, bypassed.hold), (Allow, Some(Hold::Outside)));
-    assert_eq!(got(&engine, Bypass, "./evil"), (Allow, inside()), "`bypass` leaves the sandbox on");
+    assert_eq!(got(&engine, Bypass, "./evil"), (Allow, reaching(&["*"])), "`bypass` leaves the sandbox on");
     let refusing = world.engine(RuleSet::new().with(Behavior::Deny, "Bash(npm test:*)"), true);
     assert_eq!(leave(&refusing, Bypass, "npm test").action, Deny);
 
@@ -657,7 +661,7 @@ fn the_sandbox_and_the_way_out_of_it() {
     let engine = with(&["Bash(docker ps:*)", "Bash(git:*)", "Bash(git fetch:*)"], on());
     assert_eq!(got(&engine, Default, "docker ps -a"), (Allow, Some(Hold::Outside)));
     assert_eq!(got(&engine, Default, "docker images"), (Ask, Some(Hold::Outside)));
-    assert_eq!(got(&engine, Default, "git fetch"), (Allow, Some(Hold::Outside)));
+    assert_eq!(got(&engine, Default, "git fetch"), (Allow, reaching(&["code.example"])));
     assert_eq!(got(&engine, Default, "git push"), (Ask, Some(Hold::Outside)), "`git:*` doesn't say so");
     assert_eq!(got(&engine, Default, "docker ps | grep web"), (Allow, Some(Hold::Outside)));
     assert_eq!(got(&engine, Default, "docker ps; ./evil").0, Ask, "the rest would go with it");
@@ -675,8 +679,8 @@ fn the_sandbox_and_the_way_out_of_it() {
     for mode in [Default, AcceptEdits, Plan, Auto, DontAsk, Bypass] {
         assert_eq!(leave(&shut, mode, "npm test").action, Deny, "{mode:?}");
         assert_eq!(got(&shut, mode, "docker ps").0, Deny, "{mode:?}");
-        assert_eq!(got(&shut, mode, "npm install").0, Deny, "{mode:?}");
     }
+    assert_eq!(got(&shut, Default, "npm install"), (Ask, reaching(&["registry.npmjs.org"])));
     let shut = with(&[], Sandbox { may_leave: false, excluded: vec!["mytool".into()], ..on() });
     assert_eq!(got(&shut, Default, "mytool x").0, Deny, "an exception is a way out too");
     let none = with(&[], Sandbox { required: true, ..Sandbox::default() });
@@ -704,7 +708,7 @@ fn the_sandbox_and_the_way_out_of_it() {
         "docker ps; echo x > a.txt",
         "docker ps; ./evil",
     ] {
-        assert_eq!(got(&engine, Bypass, line), (Allow, inside()), "{line}");
+        assert_eq!(got(&engine, Bypass, line), (Allow, reaching(&["*"])), "{line}");
     }
     assert_eq!(got(&engine, Bypass, "docker ps | grep web"), (Allow, Some(Hold::Outside)));
     assert_eq!(leave(&engine, Bypass, "docker ps; ./evil").hold, Some(Hold::Outside));
@@ -724,7 +728,7 @@ fn the_sandbox_and_the_way_out_of_it() {
     let named = with(&[&world.fill("Bash(cp README.md OUT/x)")], on());
     assert_eq!(
         got(&named, Default, "cp README.md OUT/x"),
-        (Allow, Some(Hold::Sandbox { also_writable: vec![world.out.join("x")] }))
+        (Allow, Some(Hold::Sandbox { also_writable: vec![world.out.join("x")], opens: Opens::default() }))
     );
 
     // A plan changes nothing, so it lets nothing out that could.
@@ -735,7 +739,7 @@ fn the_sandbox_and_the_way_out_of_it() {
 
     // After a yes a file outside is open, and a protected place alone, but never what moves Git.
     let also = |command: &str| match got(&engine, Default, command) {
-        (Ask, Some(Hold::Sandbox { also_writable })) => also_writable,
+        (Ask, Some(Hold::Sandbox { also_writable, .. })) => also_writable,
         other => panic!("{command}: {other:?}"),
     };
     assert_eq!(also("cp README.md OUT/x"), [world.out.join("x")]);
@@ -829,7 +833,10 @@ fn reasons_are_clear() {
     }
     let held = world.engine(RuleSet::new().with(Behavior::Deny, "Bash(git push:*)"), true);
     for (command, reason) in [
-        ("curl https://example.com", "It needs the network, so after a yes it runs outside the sandbox."),
+        (
+            "curl https://example.com",
+            "It wants to reach example.com. Only that opens, and your files stay behind the sandbox.",
+        ),
         ("git fetch && git push", "Your rule `Bash(git push:*)` refuses `git push`."),
     ] {
         assert_eq!(world.run(&held, Default, command).reason, reason, "{command}");

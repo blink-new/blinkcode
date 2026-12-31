@@ -34,6 +34,8 @@ pub(crate) enum Covers {
         changes: bool,
         path: PathRule,
     },
+    /// Other computers that commands may reach, and ports of this one: `Bash(network:example.com)`.
+    Hosts(Vec<String>),
     /// Web pages by domain.
     Site {
         tool: String,
@@ -305,7 +307,39 @@ fn mcp(tool: &str) -> Result<Covers, Wrong> {
     Ok(Covers::Tool(Pattern::read(&whole)))
 }
 
+/// `registry.npmjs.org`, `*.example.com`, `localhost:5432`, or several of them.
+fn hosts(tool: &str, inside: &str) -> Result<Covers, Wrong> {
+    let names: Vec<String> = inside
+        .split([' ', ','])
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let is_right =
+        |name: &String| name == "*" || crate::ways::is_host(name.strip_prefix("*.").unwrap_or(name));
+    if let Some(name) = names.iter().find(|name| !is_right(name)) {
+        let host = name
+            .split_once("://")
+            .map_or(name.as_str(), |(_, rest)| rest)
+            .split('/')
+            .next()
+            .unwrap_or_default();
+        let meant = host.contains('.').then(|| format!("{tool}(network:{host})"));
+        return wrong(
+            "after `network:` comes a host such as `registry.npmjs.org`, or a port as in `localhost:5432`",
+            meant,
+        );
+    }
+    if names.is_empty() {
+        return wrong("after `network:` comes a host such as `registry.npmjs.org`", None);
+    }
+    Ok(Covers::Hosts(names))
+}
+
 fn command(tool: &str, inside: &str) -> Result<Covers, Wrong> {
+    if let Some(names) = inside.strip_prefix("network:") {
+        return hosts(tool, names);
+    }
     if let Some((key, value)) = inside.split_once(':')
         && matches!(
             key,

@@ -528,7 +528,7 @@ fn the_question_names_the_line() {
         // In the sandbox it can do no harm.
         let held = world.run(&world.engine(RuleSet::new(), true), Default, line);
         assert_eq!(held.action, Action::Allow, "{line}: {}", held.reason);
-        assert_eq!(held.hold, Some(Hold::Sandbox { also_writable: Vec::new() }));
+        assert_eq!(held.hold, Some(Hold::sandbox()));
     }
     let rules = ["Bash(git:*)", "Bash(git status)", "Bash(cargo:*)", "Bash(node:*)", "Bash(uv pip list:*)"];
     let set = |level: Level| {

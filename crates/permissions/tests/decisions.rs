@@ -74,14 +74,16 @@ fn expected(class: &str, mode: PermissionMode, sandbox: bool, rules: bool) -> Op
                 vec![Allow]
             }
         }
-        // What needs the network leaves the sandbox, and `Bash(git:*)` doesn't open that way.
-        ("online", _) if sandbox => asks,
-        ("online" | "rule", Plan) if !sandbox => return None,
+        // It only works outside the sandbox, and `Bash(git:*)` doesn't open that way.
+        ("leaves", _) if sandbox => asks,
+        ("leaves" | "host" | "rule", Plan) if !sandbox => return None,
         // A plan changes nothing, whatever a rule allows.
         ("rule", Plan) if rules => vec![Allow, Deny],
-        ("online" | "rule", _) if rules => vec![Allow],
+        ("leaves" | "host" | "rule", _) if rules => vec![Allow],
+        // One host opens after a yes, and the command stays in the sandbox.
+        ("host", _) if sandbox => asks,
         ("rule" | "auto", _) if sandbox => vec![Allow],
-        ("online" | "rule" | "auto", _) => return None,
+        ("leaves" | "host" | "rule" | "auto", _) => return None,
         _ => panic!("an unknown class: {class}"),
     })
 }
@@ -112,8 +114,9 @@ fn every_line_gets_its_answer() {
                     let got = world.run(&engine, mode, &line.command);
                     answers += 1;
                     // What only the sandbox makes fine must really be in it.
-                    let held = matches!(class.as_str(), "held" | "change" | "reads" | "auto" | "rule")
-                        && mode != Bypass;
+                    let held =
+                        matches!(class.as_str(), "held" | "change" | "reads" | "auto" | "rule" | "host")
+                            && mode != Bypass;
                     let escapes = sandbox && held && got.action == Allow && is_free(&got);
                     if wanted.contains(&got.action) && !escapes {
                         continue;

@@ -22,6 +22,26 @@ pub(crate) enum Kind {
     Sub,
 }
 
+/// How a command that needs the network reaches other computers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// These, over HTTPS.
+    Hosts(Vec<&'static str>),
+    /// Those in its words, or in the settings of the repository.
+    Address,
+    /// A database, at this port unless its words name another one.
+    Database(u16),
+    // The others lead out of the sandbox.
+    /// It needs this login, which the sandbox hides.
+    Login(&'static str),
+    /// It speaks something else than HTTP.
+    Direct,
+    /// What it installs is for the whole computer.
+    Wide,
+    /// Cargo's folder, which all projects share.
+    Crates,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Command {
     pub kind: Kind,
@@ -122,6 +142,8 @@ pub(crate) struct Table {
     names: Vec<Names>,
     /// Which of `names` count for a command.
     named_for: HashMap<&'static str, Vec<usize>>,
+    ways: HashMap<&'static str, Way>,
+    uploads: Vec<&'static str>,
     /// Variables that change nothing about what runs, and those that do.
     harmless: Vec<Pattern>,
     decisive: Vec<Pattern>,
@@ -138,6 +160,25 @@ impl Table {
     /// What destroys something in `path`, the program and its commands in order.
     pub(crate) fn destroys(&self, path: &[&str]) -> impl Iterator<Item = &Destroys> {
         beginnings(path).flat_map(|name| self.destroys.get(name.as_str()).into_iter().flatten())
+    }
+
+    /// How `path` reaches other computers, by the longest entry for it. `None`: nobody can say before
+    /// it runs.
+    pub(crate) fn way(&self, path: &[&str]) -> Option<&Way> {
+        let names: Vec<String> = beginnings(path).collect();
+        names.iter().rev().find_map(|name| self.ways.get(name.as_str()))
+    }
+
+    /// Whether this host, or one that it lies below, takes files from anybody who has an account there.
+    pub(crate) fn takes_uploads(&self, host: &str) -> bool {
+        self.uploads.iter().any(|known| {
+            host == *known || host.strip_suffix(known).is_some_and(|before| before.ends_with('.'))
+        })
+    }
+
+    /// The way of exactly this name.
+    pub(crate) fn way_of(&self, name: &str) -> Option<&Way> {
+        self.ways.get(name)
     }
 
     /// The files that can name a program for `path`, those for its longest beginning first.
@@ -175,6 +216,11 @@ impl Table {
                 table.read_destroys(rest)
             } else if let Some(rest) = line.strip_prefix("< ") {
                 table.read_names(rest)
+            } else if let Some(hosts) = line.strip_prefix(">> ") {
+                table.uploads.extend(hosts.split_whitespace());
+                Ok(())
+            } else if let Some(rest) = line.strip_prefix("> ") {
+                table.read_way(rest)
             } else if let Some((name, options)) = line.split_once(" = ").filter(|_| line.starts_with('%')) {
                 read_options(options, &groups).map(|options| {
                     groups.insert(name.trim(), options);
@@ -199,6 +245,26 @@ impl Table {
         };
         for name in names.split(',') {
             self.destroys.entry(name.trim()).or_default().push(destroys.clone());
+        }
+        Ok(())
+    }
+
+    fn read_way(&mut self, line: &'static str) -> Result<(), String> {
+        let [names, kind, words] = columns(line)[..] else { return Err("three columns are needed".into()) };
+        let way = match kind {
+            "hosts" => Way::Hosts(words.split_whitespace().collect()),
+            "address" => Way::Address,
+            "database" => Way::Database(words.parse().map_err(|_| "a port is needed".to_owned())?),
+            "login" => Way::Login(words),
+            "direct" => Way::Direct,
+            "wide" => Way::Wide,
+            "crates" => Way::Crates,
+            _ => return Err("an unknown way".into()),
+        };
+        for name in names.split(',') {
+            if self.ways.insert(name.trim(), way.clone()).is_some() {
+                return Err(format!("the way of `{}` stands there twice", name.trim()));
+            }
         }
         Ok(())
     }

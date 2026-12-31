@@ -471,7 +471,12 @@ impl Questions {
                     choices::Choice::new("Yes, and don't ask again for edits in this session", "")
                 }
                 Choice::Always => {
-                    choices::Choice::new(format!("Yes, and don't ask again for {}", in_words(&rule)), "")
+                    let words = in_words(&rule);
+                    let label = match hosts_of(&rule) {
+                        Some(_) => format!("Yes, and always {words} in this project"),
+                        None => format!("Yes, and don't ask again for {words}"),
+                    };
+                    choices::Choice::new(label, "")
                 }
                 Choice::No => choices::Choice::new("No", "esc"),
             };
@@ -490,17 +495,20 @@ fn covers(rule: &str, access: &Access) -> bool {
             let is_one_command =
                 !command.trim().contains(['|', '&', ';', '\n', '<', '>', '(', ')', '$', '`']);
             let command = command.trim();
-            inside("Bash").is_some_and(|rule| match rule.strip_suffix(":*") {
-                Some(prefix) => {
-                    let rest = command.strip_prefix(prefix);
-                    is_one_command && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-                }
-                None => rule == command,
-            }) || ["Edit", "Read"].iter().any(|name| {
-                // `mkdir made` is allowed with the one file it changes.
-                let file = inside(name).and_then(|path| path.rsplit('/').next());
-                file.is_some_and(|file| !file.is_empty() && !file.contains('*') && command.contains(file))
-            })
+            // Which hosts it goes to, only the permission engine knows, and it offers no others.
+            hosts_of(rule).is_some()
+                || inside("Bash").is_some_and(|rule| match rule.strip_suffix(":*") {
+                    Some(prefix) => {
+                        let rest = command.strip_prefix(prefix);
+                        is_one_command && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+                    }
+                    None => rule == command,
+                })
+                || ["Edit", "Read"].iter().any(|name| {
+                    // `mkdir made` is allowed with the one file it changes.
+                    let file = inside(name).and_then(|path| path.rsplit('/').next());
+                    file.is_some_and(|file| !file.is_empty() && !file.contains('*') && command.contains(file))
+                })
         }
         Access::Network { url } => {
             let host = url.split("://").nth(1).unwrap_or("").split(['/', ':', '?', '#']).next().unwrap_or("");
@@ -524,6 +532,17 @@ fn covers(rule: &str, access: &Access) -> bool {
 /// A rule as a person would say it. What isn't known is shown as it is.
 fn in_words(rule: &str) -> String {
     let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
+    if let Some(hosts) = hosts_of(rule) {
+        let name = |host: &&str| match host.strip_prefix("localhost:") {
+            Some(port) => format!("port {port} on this computer"),
+            None => (*host).to_owned(),
+        };
+        let names: Vec<String> = hosts.iter().map(name).collect();
+        return match names.split_last() {
+            Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+            _ => names.concat(),
+        };
+    }
     if let Some(prefix) = inside("Bash").and_then(|rule| rule.strip_suffix(":*")) {
         return format!("commands that start with {prefix}");
     }
@@ -540,6 +559,12 @@ fn in_words(rule: &str) -> String {
         return format!("reading {}", place(path));
     }
     rule.to_owned()
+}
+
+/// The hosts that `Bash(network:a b)` opens for commands.
+fn hosts_of(rule: &str) -> Option<Vec<&str>> {
+    let names = rule.strip_prefix("Bash(network:")?.strip_suffix(')')?;
+    Some(names.split_whitespace().collect())
 }
 
 #[derive(Debug, Default)]
@@ -1029,6 +1054,22 @@ mod tests {
     }
 
     #[test]
+    fn hosts_are_offered_by_their_names() {
+        for (rule, words) in [
+            ("Bash(network:registry.npmjs.org)", "registry.npmjs.org"),
+            ("Bash(network:pypi.org files.pythonhosted.org)", "pypi.org and files.pythonhosted.org"),
+            ("Bash(network:a.example localhost:5432)", "a.example and port 5432 on this computer"),
+        ] {
+            assert_eq!(in_words(rule), words);
+            let mut questions = Questions::default();
+            questions.ask(Permission { rule: Some(rule.into()), ..run("1", "npm ci") });
+            shown_until(&mut questions, 1_000);
+            let shown = text(&questions.rows(100, 30));
+            assert!(shown.contains(&format!("Yes, and always {words} in this project")), "{shown}");
+        }
+    }
+
+    #[test]
     fn only_a_rule_that_covers_the_call_is_offered() {
         let run = |command: &str| Access::Execute {
             command: command.into(),
@@ -1047,6 +1088,8 @@ mod tests {
             ("Bash(make:*)", run("make $(rm -rf ~)"), false),
             ("Bash(make:*)", run("make\nrm -rf ~"), false),
             ("Bash(npm ci)", run("npm ci"), true),
+            ("Bash(network:registry.npmjs.org)", run("npm ci && npm test"), true),
+            ("Bash(network:docs.rs)", open("https://docs.rs/x"), false),
             ("WebFetch(domain:docs.rs)", open("https://docs.rs/x"), true),
             ("WebFetch(domain:docs.rs)", open("https://docs.rs.evil.example/x"), false),
             ("WebFetch(domain:docs.rs)", open("https://docs.rs@evil.example/x"), false),
