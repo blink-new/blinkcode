@@ -147,8 +147,16 @@ impl Store {
     /// The same by the files alone, for numbers that have to be right. The index may lack a session,
     /// or know only its beginning, when a program was killed or another one was busy with it.
     pub fn latest_file(&self, project: &ProjectId) -> Option<SessionSummary> {
-        let query = ListQuery { project: Some(project.clone()), ..ListQuery::default() };
-        self.index.list_files(&query, 1).sessions.pop()
+        let mut query = ListQuery { project: Some(project.clone()), ..ListQuery::default() };
+        loop {
+            let mut page = self.index.list_files(&query, 1);
+            let last = page.sessions.pop()?;
+            // A list names one that can't be read. Its numbers are not zero but unknown.
+            if !(last.damaged && last.events == 0) {
+                return Some(last);
+            }
+            query.after = Some(page.next?);
+        }
     }
 
     /// Every session whose file changed since then, the archived and deleted ones too. By the files
