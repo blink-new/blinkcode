@@ -181,8 +181,16 @@ enum Frame {
 impl Frame {
     /// How long nothing may come before the frame is shown without its end. Some programs hide the
     /// cursor and never show it again.
+    ///
+    /// On Windows a console stands between the program and this terminal, and passes on only what
+    /// changes. A cursor that stays hidden ends no frame there, so each card without a cursor costs all of
+    /// this time.
     fn patience(self) -> Duration {
-        Duration::from_secs(if self == Self::Marked { 5 } else { 1 })
+        Duration::from_millis(match self {
+            Self::Marked => 5_000,
+            _ if cfg!(windows) => 200,
+            _ => 1_000,
+        })
     }
 }
 
