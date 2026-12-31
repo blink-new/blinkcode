@@ -110,6 +110,11 @@ pub struct Allowed {
 }
 
 impl Allowed {
+    /// Where the secret can go from there, for the list a person looks at.
+    pub fn reach(&self) -> Reach {
+        reach_of(&self.walls)
+    }
+
     fn covers(&self, wanted: &Self) -> bool {
         self.is_for(wanted) && opens_no_more(&self.walls, &wanted.walls)
     }
