@@ -1397,7 +1397,9 @@ impl App {
             _ => false,
         };
         if waits {
-            self.key_waits = Some(key);
+            // A review costs something, so only an Enter that has seen how much there is to read is a yes.
+            let is_a_yes = self.finds(self.command_name());
+            self.key_waits = (!is_a_yes).then_some(key);
             return true;
         }
         let finds = self.finds(self.command_name());
