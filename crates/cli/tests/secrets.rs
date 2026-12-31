@@ -268,21 +268,35 @@ async fn no_list_of_programs_shows_it() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn no_command_in_the_sandbox_can_look_into_it() {
-    let look = "until [ -e started ]; do sleep 0.05; done; \
-                cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' > seen; touch go";
+    // The rules refuse a command that says so, and a shell script too. What another script does, only the
+    // walls can hold.
+    const LOOK: &str = r#"
+import glob, os, time
+while not os.path.exists("started"):
+    time.sleep(0.05)
+with open("seen", "w") as seen:
+    for file in glob.glob("/proc/[0-9]*/environ"):
+        try:
+            seen.write(open(file, errors="replace").read().replace("\0", "\n"))
+        except OSError:
+            pass
+open("go", "w").close()
+"#;
     let wait = "touch started; until [ -e go ]; do sleep 0.05; done; true";
     let beside = |reason: Option<&str>| {
-        let mut call = json!({"command": look, "run_in_background": true});
+        let mut call = json!({"command": "python3 look.py", "run_in_background": true});
         if let Some(reason) = reason {
             call["unconfined_reason"] = json!(reason);
         }
         ("Bash", call)
     };
     let stage = self::stage().await;
+    stage.write("look.py", LOOK);
     play(&stage, &[], &[beside(None), with_secret(wait)]).await;
     assert!(stage.read("seen").contains("HOME=") && !stage.read("seen").contains(VALUE));
 
     let stage = self::stage().await;
+    stage.write("look.py", LOOK);
     let twin = format!("MARK=of_the_twin bash -c '{wait}'");
     let twin = ("Bash", json!({"command": twin, "unconfined_reason": "the test wants it"}));
     play(&stage, &[], &[beside(Some("the test wants it")), twin]).await;
