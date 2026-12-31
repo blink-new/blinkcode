@@ -18,6 +18,8 @@ pub enum Hit {
     Agent(String),
     /// All agents.
     Agents,
+    /// Open this address.
+    Address(String),
     /// Take back the last turn, after a look at what that would do.
     Undo,
     /// What this key does. Every hint that names a key can be clicked instead.

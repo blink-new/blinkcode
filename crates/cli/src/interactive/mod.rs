@@ -13,6 +13,7 @@ mod own_line;
 mod paying;
 mod place;
 mod preview;
+mod pull_request;
 mod servers;
 mod status;
 mod takeover;
@@ -535,6 +536,8 @@ impl Current {
             });
         }
         let (tell, told) = watch::channel(started.facts.clone());
+        let folder = started.facts.folder().to_owned();
+        tokio::spawn(pull_request::keep(folder, told.clone(), inbox.clone()));
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
         Self { started, was_used, tell }
     }

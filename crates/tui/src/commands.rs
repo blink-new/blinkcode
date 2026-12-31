@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{changes::Since, shortcuts, theme};
+use crate::{changes::Since, shortcuts, theme, transcript::View};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,8 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
+    builtin("steps", &["todos", "todo"], "", "The steps of the work above the prompt, or away"),
+    builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
@@ -119,6 +121,11 @@ pub const LINE_PARTS: &[(&str, &str)] = &[
 pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     match find(name).map(|builtin| builtin.name) {
         Some("theme") => theme::THEMES,
+        Some("view") => &[
+            ("normal", "Each call is a row, with changes and failures open"),
+            ("verbose", "The whole output of every call, and what the model thought"),
+            ("focus", "Only prompts and what came of them"),
+        ],
         Some("statusline") => LINE_PARTS,
         Some("diff") => &[
             ("commit", "Since the last commit, with new files"),
@@ -193,6 +200,8 @@ pub enum Asked {
     Rewind,
     Plan,
     Agents,
+    Steps,
+    View(View),
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
@@ -228,6 +237,11 @@ pub fn read(line: &str) -> Asked {
         "rewind" => Asked::Rewind,
         "statusline" => Asked::Line(rest.to_owned()),
         "agents" => Asked::Agents,
+        "steps" => Asked::Steps,
+        // Its other names are the views themselves.
+        "view" => {
+            View::named(if rest.is_empty() { name } else { rest }).map_or_else(|| wrong(builtin), Asked::View)
+        }
         "trust" => Asked::Trust,
         "mcp" => Asked::Server(rest.to_owned()),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {

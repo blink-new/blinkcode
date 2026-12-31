@@ -402,6 +402,8 @@ impl Plain {
                 | Asked::Rewind
                 | Asked::Plan
                 | Asked::Agents
+                | Asked::Steps
+                | Asked::View(_)
                 | Asked::Trust
                 | Asked::New
                 | Asked::Session(_)

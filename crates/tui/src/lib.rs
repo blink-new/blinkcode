@@ -17,6 +17,7 @@ mod code;
 mod commands;
 mod composer;
 mod diff;
+mod drafts;
 #[allow(dead_code, reason = "the views for providers and secrets are its first users")]
 mod field;
 mod foreign_keys;
@@ -54,7 +55,7 @@ mod undo;
 mod whole;
 mod words;
 
-pub use app::{App, Effect, Look, Options, Sight};
+pub use app::{App, Effect, Look, Options, PullRequest, Sight};
 pub use changes::Since;
 pub use commands::{Choice, CustomCommand, SessionReply, SessionWish};
 pub use format::{count, dollars, elapsed};
@@ -67,5 +68,6 @@ pub use screen::{Abilities, Screen};
 pub use servers::{Server, ServerOrder, ServerState, ServerTool};
 pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};
+pub use transcript::View;
 pub use trust::{Held, HeldBack, HeldFile, Trusted};
 pub use words::Words;
