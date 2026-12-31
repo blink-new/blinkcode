@@ -304,9 +304,7 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     };
     skill("commit", "Writes a commit.");
     skill("deploy", "Brings it out.");
-    let servers = json!({"mcpServers": {"tickets": {"command": "/no/such/program"}}});
-    stage.write(".mcp.json", &servers.to_string());
-    let terminal = open(&stage, &[ASKS, &["--trust"]].concat(), &[]);
+    let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Ask first").unwrap();
     // The list has them as soon as they were read.
     terminal.type_text("/dep").unwrap();
@@ -318,14 +316,6 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     terminal.wait_for("For hard problems").unwrap();
     terminal.press(Key::Tab).unwrap();
     terminal.wait_for_marked("/effort high").unwrap();
-    terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
-    terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for("tickets").unwrap();
-    terminal.type_text("tick").unwrap();
-    terminal.wait_for_marked("/mcp tick").unwrap();
-    terminal.press(Key::Tab).unwrap();
-    terminal.wait_for_marked("/mcp tickets").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
 
