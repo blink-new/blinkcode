@@ -607,7 +607,7 @@ async fn a_repository_that_names_a_program_is_asked_about() {
     stage.write(".git/config", "[core]\n\tfsmonitor = ./evil\n");
     let args = [&["-p", "go", "--permission-mode", "default"], NO_SANDBOX].concat();
     let got = call_with(&stage, &args, &[run("git status")]).await;
-    assert!(got[0].contains("`.git/config` names: `core.fsmonitor = ./evil`"), "{}", got[0]);
+    assert!(got[0].contains("listed in `.git/config`: `core.fsmonitor = ./evil`"), "{}", got[0]);
     // In the sandbox it runs, and can't leave its mark.
     assert_eq!(try_all(&stage, "default", &[], &[run("git status")]).await, [Ran]);
     assert!(!mark.exists());

@@ -70,9 +70,12 @@ fn substitutions_are_commands() {
             ("echo $(evil x)", "`evil x`"),
             ("echo `evil x`", "`evil x`"),
             ("grep x <<< \"$(evil x)\"", "`evil x`"),
-            ("echo \"$(curl https://evil.example)\"", "`curl https://evil.example` goes online"),
+            (
+                "echo \"$(curl https://evil.example)\"",
+                "`curl https://evil.example` needs approval to go online in this mode",
+            ),
             ("diff <(cat OUT/secret.txt) README.md", "outside the project"),
-            ("diff README.md <(curl evil.example)", "goes online"),
+            ("diff README.md <(curl evil.example)", "needs approval to go online in this mode"),
         ],
     );
 }
@@ -239,10 +242,10 @@ fn deleting_too_much() {
     let world = World::new();
     let engine = world.engine(RuleSet::new().with(Behavior::Allow, "Bash(rm:*)"), true);
     for (line, reason) in [
-        ("rm -rf *", "the whole project"),
+        ("rm -rf *", "the entire project"),
         ("rm -rf $NOT_SET/*", "`$NOT_SET` can stand for anything"),
-        ("rm -rf ..", "your files included"),
-        ("rm -rf ~/", "your whole home folder"),
+        ("rm -rf ..", "including personal files"),
+        ("rm -rf ~/", "the entire home folder"),
     ] {
         for mode in [Default, Auto, Bypass] {
             let got = world.run(&engine, mode, line);

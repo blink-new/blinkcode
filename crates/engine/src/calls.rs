@@ -563,7 +563,7 @@ impl AgentHost {
             Verdict::Ask { reason, suggested_rule, destructive, answered_by, .. } => {
                 (reason, suggested_rule, destructive, answered_by)
             }
-            _ => ("A hook wants you to decide.".into(), None, false, AnsweredBy::Hook),
+            _ => ("A hook requires approval".into(), None, false, AnsweredBy::Hook),
         };
         if self.shared.hooks.has("PermissionRequest") {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
@@ -576,14 +576,15 @@ impl AgentHost {
             }
         }
         if !self.shared.is_attended() {
-            let reason = format!("This needs approval, and this run can't ask for it. {reason}");
+            let end = if reason.ends_with(['.', '?', '!']) { "" } else { "." };
+            let reason = format!("This needs approval, and this run can't ask for it. {reason}{end}");
             return Err(self.deny(ready, access, reason));
         }
         if self.id.is_some() && was_refused {
-            let reason = "You already declined this call in this session".into();
+            let reason = "This call was already declined in this session".into();
             return Err(self.deny(ready, access, reason));
         }
-        let title = format!("{} needs your permission", ready.call.name);
+        let title = format!("{} needs approval", ready.call.name);
         let fields = json!({"notification_type": "permission_prompt", "message": reason, "title": title});
         self.hooks_aside("Notification", "permission_prompt".into(), fields);
         let question = PermissionQuestion {
