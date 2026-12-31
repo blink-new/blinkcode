@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{
@@ -205,7 +205,7 @@ impl Host for Folder {
         let mut catalog = read();
         if catalog.age().is_none() {
             // In the first session of all, the session fetches them while the person looks around.
-            show(choices(&catalog), true);
+            show(choices(&catalog, &[]), true);
             for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
                 std::thread::sleep(LOOK_AGAIN);
                 catalog = read();
@@ -214,14 +214,41 @@ impl Host for Folder {
                 }
             }
         }
-        show(choices(&catalog), false);
+        // Nobody waits for the sessions to be looked through.
+        show(choices(&catalog, &[]), false);
+        show(choices(&catalog, &used_lately()), false);
     }
 }
 
-fn choices(catalog: &Catalog) -> Vec<Choice> {
+/// The models of the last sessions, the newest first, each once. In every folder.
+fn used_lately() -> Vec<String> {
+    let find = || {
+        let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+        Some(store.list(&ListQuery { limit: SESSIONS_TO_LOOK_AT, ..ListQuery::default() }).ok()?.sessions)
+    };
+    let mut used: Vec<String> = Vec::new();
+    for model in find().unwrap_or_default().into_iter().filter_map(|session| session.model) {
+        if used.len() < MOST_USED && !used.contains(&model) {
+            used.push(model);
+        }
+    }
+    used
+}
+
+const SESSIONS_TO_LOOK_AT: usize = 20;
+const MOST_USED: usize = 3;
+
+/// First those used lately, then the recommended ones, then all others, the newest first in both.
+fn choices(catalog: &Catalog, used: &[String]) -> Vec<Choice> {
     let mut models = catalog.list();
-    // The newest are what people look for.
-    models.sort_by_key(|model| std::cmp::Reverse(model.released));
+    let is_recommended = |id: &str| RECOMMENDED.iter().any(|(known, _)| *known == id);
+    // `:fast` and names that move, such as `~zai/glm-latest`, stand behind the models they stand for.
+    let is_other_name = |id: &str| id.contains(':') || id.starts_with('~');
+    models.sort_by_key(|model| {
+        let lately = used.iter().position(|id| *id == model.id).unwrap_or(usize::MAX);
+        let is_other = is_other_name(&model.id);
+        (lately, !is_recommended(&model.id), is_other, std::cmp::Reverse(model.released))
+    });
     // A route such as `:batch` answers hours later, and nobody means it here.
     models.retain(|model| model.tools != Some(false) && !model.id.ends_with(":batch"));
     // A short name stands there only when its model does.
@@ -230,7 +257,17 @@ fn choices(catalog: &Catalog) -> Vec<Choice> {
         Some(Choice { value: short.to_owned(), detail: format!("{full}   {}", known.detail), ..known })
     });
     let short: Vec<Choice> = short.collect();
-    short.into_iter().chain(models.iter().map(|model| choice(model))).collect()
+    let named =
+        |model: &ModelInfo| short.iter().find(|short| short.model.as_ref().is_some_and(|m| m.id == model.id));
+    // The first of two with the same id is the one that is shown, so it is the short one.
+    let mut all: Vec<Choice> =
+        models.iter().flat_map(|model| named(model).cloned().into_iter().chain([choice(model)])).collect();
+    for model in all.iter_mut().filter_map(|choice| choice.model.as_mut()) {
+        model.is_known = used.contains(&model.id);
+        let good_for = RECOMMENDED.iter().find(|(id, _)| *id == model.id).map(|(_, what)| *what);
+        model.good_for = good_for.unwrap_or_default().into();
+    }
+    all
 }
 
 /// How long the first list of models may take, and how often to look for it. After that, those that
@@ -274,12 +311,12 @@ fn choice(model: &ModelInfo) -> Choice {
         label: None,
         detail: detail.join("   "),
         is_blind: model.images == Some(false),
-        model: Some(facts(model, &Endpoint::blink())),
+        model: Some(facts(model)),
     }
 }
 
 /// What the page to choose a model on says about it.
-fn facts(model: &ModelInfo, endpoint: &Endpoint) -> Model {
+fn facts(model: &ModelInfo) -> Model {
     let word = |word: &String| match word.as_str() {
         "none" => Some(Effort::Off),
         word => serde_json::from_value(word.into()).ok(),
@@ -297,7 +334,6 @@ fn facts(model: &ModelInfo, endpoint: &Endpoint) -> Model {
         (Some(false), _) => "sees no pictures",
         (None, _) => "",
     };
-    let host = endpoint.base_url.split("://").last().and_then(|rest| rest.split('/').next());
     Model {
         name: if model.name.is_empty() { model.id.clone() } else { model.name.clone() },
         id: model.id.clone(),
@@ -305,8 +341,8 @@ fn facts(model: &ModelInfo, endpoint: &Endpoint) -> Model {
         price,
         efforts,
         about: about.into(),
-        host: host.unwrap_or_default().into(),
         unavailable: model.unavailable.clone(),
+        ..Model::default()
     }
 }
 

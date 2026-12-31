@@ -1,0 +1,9 @@
+### Changed
+
+- `/model` shows a short list first: the models you used lately, then eight recommended ones with what each is good for. All others are found by typing, the best known and the newest first.
+- In `/model`, tab changes how long the model thinks, and the arrow keys move in what you type.
+
+### Fixed
+
+- A model that doesn't exist is refused at once with the nearest name, and no longer taken until the next prompt fails.
+- Esc in a list such as `/model`, `/effort`, `/theme` or `/keys` leaves no command in the prompt.

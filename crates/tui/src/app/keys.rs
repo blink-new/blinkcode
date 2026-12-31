@@ -423,6 +423,7 @@ impl App {
             return;
         }
         let was_empty = self.draft.is_empty();
+        let is_model = self.is_choosing_model();
         self.draft.key(key);
         match key.code {
             Code::Char(letter) if !key.ctrl => {
@@ -432,6 +433,7 @@ impl App {
                 self.complete(key);
             }
             Code::Backspace | Code::Delete => self.complete(key),
+            _ if is_model => self.search_model(),
             _ => self.menu = None,
         }
         if self.draft.is_empty() {
@@ -899,7 +901,9 @@ impl App {
                 self.effects.push(Effect::FindThemes);
             }
         }
-        self.search(before[from..].to_owned());
+        // The cursor may stand anywhere in the name of a model.
+        let until = if self.is_choosing_model() { self.draft.text().len() } else { before.len() };
+        self.search(self.draft.text()[from..until].to_owned());
         // It may as well be a path. Then nothing stands in the way.
         if kind == Kind::Skill && self.menu.as_ref().is_some_and(|menu| menu.count() == 0) {
             self.menu = None;
@@ -915,7 +919,9 @@ impl App {
             || (is("mcp", name) && !self.servers.is_empty())
             || is("model", name);
         // Sessions are found by what was said in them, so by any number of words.
-        ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
+        // So are models, by the words of their name.
+        let takes_words = is("resume", name) || (is("model", name) && is_known);
+        ((is_one_word && is_known) || takes_words).then(|| before.len() - rest.len())
     }
 
     fn arguments(&self) -> Vec<Item> {
@@ -1079,7 +1085,7 @@ impl App {
         }
     }
 
-    fn search(&mut self, query: String) {
+    pub(super) fn search(&mut self, query: String) {
         self.look_for(query, true);
     }
 
@@ -1118,20 +1124,23 @@ impl App {
                 self.earlier().iter().rev().map(item).collect()
             }
         };
-        let found = if matches!(kind, Kind::Command | Kind::Skill) {
-            Some(nearest_first(&query, &all))
-        } else {
-            fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false)
+        let is_model = kind == Kind::Argument && is("model", self.command_name());
+        let found = match kind {
+            _ if is_model => Some(self.models_that_fit(&query, &all)),
+            Kind::Command | Kind::Skill => Some(nearest_first(&query, &all)),
+            _ => fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false),
         };
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
-            Some(found) if !query.is_empty() => found,
+            Some(found) if is_model || !query.is_empty() => found,
             _ => (0..all.len().min(if is_choice { usize::MAX } else { RESULTS })).collect(),
         };
         // Enter right away changes nothing.
         let name = self.command_name();
         let in_use = is_choice.then(|| {
-            all.iter().position(|item| self.is_in_use(name, item.value.as_ref().unwrap_or(&item.label)))
+            order
+                .iter()
+                .position(|at| self.is_in_use(name, all[*at].value.as_ref().unwrap_or(&all[*at].label)))
         });
         let more_come = is("model", name) && self.more_models_come;
         if let Some(menu) = &mut self.menu {
@@ -1206,13 +1215,13 @@ impl App {
 
     /// Returns false for keys that go on to the prompt.
     fn menu_key(&mut self, key: Key) -> bool {
-        if matches!(key.code, Code::Left | Code::Right) && self.places.has_models && self.is_choosing_model()
-        {
-            self.next_level(key.code == Code::Right);
+        if key.code == Code::Tab && self.places.has_models && self.is_choosing_model() {
+            self.next_level(!key.shift);
             return true;
         }
         let Some(menu) = &mut self.menu else { return false };
         let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
+        let is_argument = menu.kind == Kind::Argument;
         match key.code {
             Code::Up => menu.go(false),
             Code::Down => menu.go(true),
@@ -1222,6 +1231,10 @@ impl App {
                 self.menu = None;
                 if is_history {
                     self.draft = self.unsent.take().unwrap_or_default();
+                } else if is_argument {
+                    // Nothing was chosen, so nothing stays behind.
+                    self.draft.take();
+                    self.is_command = false;
                 }
                 self.uncover_draft();
             }
@@ -1308,6 +1321,7 @@ impl App {
             }
             Kind::Argument => {
                 let level = self.chosen_level(&item.label);
+                self.draft.hold_behind(usize::MAX);
                 self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
                     self.send();

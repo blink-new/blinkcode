@@ -744,6 +744,7 @@ impl App {
                 (self.folder, self.command_folder) = (cwd, None);
                 self.model = model;
                 (self.mode, self.mode_is_known) = (permission_mode, true);
+                self.models_again();
             }
             EventBody::TurnStarted { .. } => {
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
@@ -815,7 +816,10 @@ impl App {
                 self.transcript_of(None).note(&why, WARN);
             }
             // The effort of the new one is told right after it, if it has such a setting.
-            EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
+            EventBody::ModelChanged { model } => {
+                (self.model, self.effort) = (model, None);
+                self.models_again();
+            }
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
                 if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {

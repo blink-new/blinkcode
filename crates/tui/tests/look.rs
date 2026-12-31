@@ -747,8 +747,8 @@ fn known_models() -> Vec<blinkcode_tui::Choice> {
                 price: Some(Price { read, cached, written }),
                 efforts: efforts.into(),
                 about: "sees pictures".into(),
-                host: "core.blink.new".into(),
                 unavailable: None,
+                ..Model::default()
             }),
             ..Choice::default()
         };
@@ -770,37 +770,129 @@ fn ask_for_a_model(app: &mut App) {
     "/model ".chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
 }
 
-#[test]
-fn a_page_of_models() {
-    insta::assert_snapshot!(screen_after("receipt", (120, 36), ask_for_a_model));
-    insta::assert_snapshot!(screen_after("receipt", (60, 24), ask_for_a_model));
+/// A list as an account has it: two used lately, eight recommended, and many more.
+fn many_models() -> Vec<blinkcode_tui::Choice> {
+    use blinkcode_protocol::Effort::{High, Low, Max, Off};
+    use blinkcode_tui::{Choice, Model, Price};
+    let model = |id: &str, name: &str, good_for: &str, is_known: bool, [read, written]: [f64; 2]| Choice {
+        value: id.into(),
+        model: Some(Model {
+            name: name.into(),
+            id: id.into(),
+            window: Some(1_000_000),
+            price: Some(Price { read, cached: read / 10.0, written }),
+            efforts: vec![Off, Low, High, Max],
+            about: "sees pictures and PDFs".into(),
+            good_for: good_for.into(),
+            is_known,
+            ..Model::default()
+        }),
+        ..Choice::default()
+    };
+    let mut all = vec![
+        model("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "cheap", true, [0.25, 1.0]),
+        model("anthropic/claude-opus-4.8", "Claude Opus 4.8", "", true, [5.0, 25.0]),
+        model("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", "fast, cheap", false, [0.3, 1.2]),
+        model("anthropic/claude-opus-5.6", "Claude Opus 5.6", "long tasks", false, [4.0, 20.0]),
+        model("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6", "everyday work", false, [2.0, 10.0]),
+        model("openai/gpt-6.3-astra", "GPT-6.3 Astra", "hard problems", false, [8.0, 40.0]),
+        model("zai/glm-5.4", "GLM 5.4", "coding", false, [1.4, 4.4]),
+        model("google/gemini-4-neon", "Gemini 4 Neon", "fast answers", false, [3.0, 15.0]),
+        model("openai/gpt-6-luna", "GPT-6 Luna", "small tasks", false, [0.056, 0.2248]),
+        model("anthropic/claude-opus-5.5", "Claude Opus 5.5", "", false, [4.0, 20.0]),
+        model("anthropic/claude-opus-5", "Claude Opus 5", "", false, [5.0, 25.0]),
+    ];
+    all.extend(
+        (0..350).map(|n| model(&format!("a/other-{n}"), &format!("Other {n}"), "", false, [1.0, 2.0])),
+    );
+    all
 }
 
-/// One with a short name stands there once. The arrows choose how long it thinks, and Enter says both.
+fn typed(app: &mut App, text: &str) {
+    use blinkcode_tui::{Code, Input, Key};
+    text.chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
+}
+
+fn press(app: &mut App, code: blinkcode_tui::Code) {
+    app.input(blinkcode_tui::Input::Key(blinkcode_tui::Key::new(code)));
+}
+
+fn shown(app: &mut App, cols: usize, rows: usize) -> String {
+    let mut screen = Screen::new(cols, rows);
+    app.draw(&mut screen);
+    screen.text()
+}
+
+/// F11: a short list first, all others by typing, and enough of it in a small window.
+#[test]
+fn a_page_of_models() {
+    let ask = |app: &mut App| {
+        app.set_models(many_models(), false);
+        typed(app, "/model ");
+    };
+    insta::assert_snapshot!(screen_after("receipt", (120, 36), ask));
+    insta::assert_snapshot!(screen_after("receipt", (80, 24), ask));
+    insta::assert_snapshot!(screen_after("receipt", (50, 24), ask));
+}
+
+/// F11: the best known first, then the newest, whatever is short to write. Words in any order.
+#[test]
+fn a_model_is_found_by_the_words_of_its_name() {
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(many_models(), false);
+    typed(&mut app, "/model opus");
+    let screen = shown(&mut app, 120, 36);
+    let places = ["Claude Opus 4.8", "Claude Opus 5.6", "Claude Opus 5.5", "Claude Opus 5 "]
+        .map(|name| screen.find(name));
+    assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{screen}");
+    assert!(!screen.contains("GLM") && !screen.contains("Recommended"), "{screen}");
+    typed(&mut app, " 5.6 claude");
+    let screen = shown(&mut app, 120, 36);
+    assert!(screen.marks("Claude Opus 5.6") && !screen.contains("Opus 5.5"), "{screen}");
+}
+
+/// F5: Esc leaves nothing behind, and brings back what was being written.
+#[test]
+fn a_list_that_is_left_leaves_no_command() {
+    use blinkcode_tui::{Code, Input, Key};
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(many_models(), false);
+    for command in ["/model opus", "/effort h", "/theme li", "/keys a", "/mode p"] {
+        typed(&mut app, command);
+        press(&mut app, Code::Escape);
+        let screen = shown(&mut app, 120, 36);
+        assert!(!screen.contains(command.split(' ').next().unwrap()), "{command}: {screen}");
+    }
+    typed(&mut app, "my draft");
+    app.input(Input::Key(Key { alt: true, ..Key::new(Code::Char('p')) }));
+    assert!(shown(&mut app, 120, 36).contains("Choose a model"));
+    press(&mut app, Code::Escape);
+    assert!(shown(&mut app, 120, 36).marks("my draft"));
+    assert_eq!(app.take_commands(), []);
+}
+
+/// F10: the arrows move in what is typed, up to its beginning, and tab says how long it thinks.
 #[test]
 fn a_model_is_chosen_with_its_level() {
     use blinkcode_protocol::{Command, Effort};
-    use blinkcode_tui::{Code, Input, Key};
+    use blinkcode_tui::Code;
     let mut app = App::new(blinkcode_tui::Options::default());
     ask_for_a_model(&mut app);
-    let shown = |app: &mut App| {
-        let mut screen = Screen::new(120, 36);
-        app.draw(&mut screen);
-        screen.text()
-    };
-    assert_eq!(shown(&mut app).matches("Kimi K3.2 Flash  ").count(), 2, "in the table, and below it");
-    let press = |app: &mut App, code: Code| app.input(Input::Key(Key::new(code)));
-    // Found by the name of its maker, too.
-    "moonshot".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
-    assert!(!shown(&mut app).contains("GLM"));
-    (0..5).for_each(|_| press(&mut app, Code::Right));
-    shown(&mut app);
-    press(&mut app, Code::Left);
+    assert_eq!(shown(&mut app, 120, 36).matches("Kimi K3.2 Flash").count(), 1, "it is there once");
+    // Found by the name of its maker, too, and a wrong letter in the middle is put right.
+    typed(&mut app, "moonhot");
+    (0..3).for_each(|_| press(&mut app, Code::Left));
+    typed(&mut app, "s");
+    let screen = shown(&mut app, 120, 36);
+    assert!(screen.contains("moonshot") && !screen.contains("GLM"), "{screen}");
+    (0..20).for_each(|_| press(&mut app, Code::Left));
+    assert!(shown(&mut app, 120, 36).contains("Choose a model"), "the cursor stops at the first letter");
+    (0..2).for_each(|_| press(&mut app, Code::Tab));
+    shown(&mut app, 120, 36);
     app.take_commands();
     press(&mut app, Code::Enter);
-    let sent = app.take_commands();
     assert_eq!(
-        sent,
+        app.take_commands(),
         [Command::SetModel { model: "kimi".into() }, Command::SetEffort { effort: Effort::High }]
     );
 }

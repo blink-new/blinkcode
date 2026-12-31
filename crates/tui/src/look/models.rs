@@ -1,5 +1,5 @@
-//! The page to choose a model on: a line to narrow it down, a table, and below it what the marked one is and
-//! what the change costs.
+//! The page to choose a model on: a line to look for one, a short list, and below it what the marked one is
+//! and what the change costs.
 
 use blinkcode_protocol::Effort;
 
@@ -14,7 +14,7 @@ use crate::{
     commands::{Model, Price},
     format,
     screen::Screen,
-    style::{ACCENT, FAINT, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line},
 };
 
@@ -29,218 +29,260 @@ pub struct Page<'a> {
     pub rows: Vec<Row<'a>>,
     pub selected: usize,
     pub filter: &'a str,
+    /// In `filter`, in bytes.
+    pub cursor: usize,
+    /// How many are there only for those who type.
+    pub hidden: usize,
     /// In the conversation. Another model has to read them all.
     pub tokens: u64,
-    /// The level of the marked one.
+    /// The level of the marked one. `None` leaves it to the model.
     pub effort: Option<Effort>,
     pub more_come: bool,
 }
 
-/// With so many rows there is air between the parts.
-const HIGH: usize = 29;
+/// With so many rows there is air between the parts, and a word over each part of the list.
+const HIGH: usize = 24;
 /// With fewer the list stands over the prompt, as others do.
 pub const LEAST: usize = 16;
-/// With so many columns the prices stand in the table.
+/// With so many columns the window has one in the table.
 const WIDE: usize = 90;
+/// With fewer the name is all there is room for beside the price.
+const NARROW: usize = 56;
 
-/// Where a number ends, counted from the right edge of the text.
+/// Where a column ends, counted from the right edge, or begins, counted from the left.
 struct Columns {
-    window: usize,
-    prices: Option<[usize; 3]>,
-    switch: usize,
+    good_for: Option<usize>,
+    window: Option<usize>,
+    prices: [usize; 2],
+}
+
+/// What stands in a row of the list.
+enum Shown<'a> {
+    Head(&'a str),
+    Model(usize),
+    Blank,
 }
 
 impl Page<'_> {
     /// Gives the place of the cursor.
     pub fn draw(&self, screen: &mut Screen, place: &Place, top: usize, bottom: usize) -> (usize, usize) {
         let width = place.width;
-        let has_air = bottom - top >= HIGH;
-        let columns = if width >= WIDE {
-            Columns { window: 66, prices: Some([53, 38, 24]), switch: 2 }
-        } else {
-            Columns { window: 18, prices: None, switch: 0 }
+        let pad = usize::from(bottom - top >= HIGH);
+        let columns = Columns {
+            good_for: (width >= NARROW).then_some(if width >= WIDE { 40 } else { 35 }),
+            window: (width >= WIDE).then_some(30),
+            prices: if width >= WIDE { [14, 0] } else { [10, 0] },
         };
-        let unit = "USD per million tokens";
         let mut title = Line::new("Choose a model", TEXT.bold());
-        if columns.prices.is_some() && !has_air {
-            push_to(&mut title, width, unit, SOFT);
-        }
-        put_row(screen, place, top, &title);
+        push_to(&mut title, width, "$ per million tokens", SOFT);
+        put_row(screen, place, top, &title.slice(0, text::byte_at(&title.text, width)));
 
-        let pad = usize::from(has_air);
-        let field = frame::field(screen, place, top + 3 + 2 * pad, (1, pad), signs::PROMPT) + pad;
+        let field = frame::field(screen, place, top + 2 + pad, (1, 0), signs::PROMPT);
         let filter = text::shorten(self.filter, width.saturating_sub(1));
-        let hint = "Type a model or its maker";
         if filter.is_empty() {
-            screen.put(place.left + 1, field, place.right, hint, SOFT.on(Paper::Field));
+            screen.put(
+                place.left + 1,
+                field,
+                place.right,
+                "Type a model or its maker",
+                SOFT.on(Paper::Field),
+            );
         }
         frame::put_in_field(screen, place, field, &Line::new(&filter, TEXT));
 
-        let mut row = field + pad + 2;
-        if let Some([.., cached, written]) = columns.prices.filter(|_| has_air) {
-            // Over the middle of the three prices.
-            let middle = place.right - (cached + written) / 2 - 7;
-            screen.put(middle - unit.len() / 2, row, place.right, unit, SOFT);
-            row += 1;
-        }
-        put_row(screen, place, row, &self.labels(width, &columns));
-        put_row(screen, place, row + 1, &frame::line(width, FAINT));
-        row += 2 + pad;
+        let labels = field + 1 + pad;
+        put_row(screen, place, labels, &labels_of(width, &columns));
 
-        let panel = self.panel(width, &columns);
         let keys = bottom - 1;
-        let first = keys - (panel.len() * (1 + pad) + 1);
+        let panel = self.panel(width);
+        let first = keys - pad - panel.len();
         for (at, line) in panel.iter().enumerate() {
-            put_row(screen, place, first + at * (1 + pad), line);
+            put_row(screen, place, first + at, line);
         }
-        put_row(screen, place, first - 1 - pad, &frame::line(width, FAINT));
-        put_row(screen, place, keys, &self.keys(width));
+        put_row(screen, place, keys, &choices::keys_of(KEYS, width));
+        self.draw_rows(screen, place, (labels + 1, first - 1 - pad), &columns, pad > 0);
 
-        self.draw_rows(screen, place, (row, first - 2 - pad), &columns);
-        (place.left + text::width(&filter), field)
+        let before = self.filter.get(..self.cursor).unwrap_or(self.filter);
+        (place.left + text::width(before).min(width - 1), field)
     }
 
-    /// The table, with a blank row between two when all of them have that much room.
-    fn draw_rows(&self, screen: &mut Screen, place: &Place, (top, end): (usize, usize), columns: &Columns) {
+    /// The list up to the row `end`, which says what isn't shown.
+    fn draw_rows(
+        &self,
+        screen: &mut Screen,
+        place: &Place,
+        (top, end): (usize, usize),
+        columns: &Columns,
+        has_heads: bool,
+    ) {
+        let shown = self.shown(has_heads && self.filter.is_empty());
+        // All prices of a column have their points below each other.
+        let longest = |price: fn(&Price) -> f64| {
+            let prices = self.rows.iter().filter_map(|row| row.model?.price.as_ref());
+            prices.map(|known| digits_of(price(known))).max().unwrap_or(2)
+        };
+        let digits = [longest(|price| price.read), longest(|price| price.written)];
         let room = end - top;
-        let step = if self.rows.len() * 2 <= room + 1 { 2 } else { 1 };
-        let first = (self.selected + 1).saturating_sub(room);
-        for (at, row) in
-            self.rows.iter().enumerate().skip(first).take(if step == 2 { usize::MAX } else { room })
-        {
-            let is_marked = at == self.selected;
-            let on = top + (at - first) * step;
-            put_row(screen, place, on, &self.row(row, is_marked, place.width, columns));
-            if is_marked {
-                choose(screen, place, on, signs::CHOSEN);
+        let marked = shown.iter().position(|row| matches!(row, Shown::Model(at) if *at == self.selected));
+        let first = (marked.unwrap_or(0) + 1).saturating_sub(room);
+        for (on, row) in (top..end).zip(&shown[first..]) {
+            match row {
+                Shown::Blank => {}
+                Shown::Head(words) => put_row(screen, place, on, &Line::new(words, SOFT)),
+                Shown::Model(at) => {
+                    let is_marked = *at == self.selected;
+                    put_row(
+                        screen,
+                        place,
+                        on,
+                        &row_of(&self.rows[*at], is_marked, (place.width, digits), columns),
+                    );
+                    if is_marked {
+                        choose(screen, place, on, signs::CHOSEN);
+                    }
+                    screen.areas.push(Area::new(on, place.mark..place.right, Hit::Item(*at)));
+                }
             }
-            screen.areas.push(Area::new(on, place.mark..place.right, Hit::Item(at)));
         }
-        let below = self.rows.len().saturating_sub(first + room);
+        let count = |rows: &[Shown<'_>]| rows.iter().filter(|row| matches!(row, Shown::Model(_))).count();
+        let above = count(&shown[..first]);
+        let below = count(shown.get(first + room..).unwrap_or_default());
         let mut foot = Vec::new();
-        foot.extend(
-            (self.rows.is_empty() && !self.more_come)
-                .then(|| "Nothing known fits. Enter takes it as it is typed".to_owned()),
-        );
-        foot.extend((first > 0).then(|| format!("{first} more ↑")));
+        let is_unknown = self.rows.is_empty() && !self.more_come;
+        foot.extend(is_unknown.then(|| "No model fits. enter tries the name as it is".to_owned()));
+        foot.extend((above > 0).then(|| format!("{above} more ↑")));
         foot.extend((below > 0).then(|| format!("{below} more ↓")));
+        foot.extend((self.hidden > 0).then(|| {
+            format!("Type to find {} other{}", self.hidden, if self.hidden == 1 { "" } else { "s" })
+        }));
         foot.extend(self.more_come.then(|| "The models of your account are still coming".to_owned()));
         put_row(screen, place, end, &Line::new(&text::shorten(&foot.join(GAP), place.width), SOFT));
     }
 
-    fn labels(&self, width: usize, columns: &Columns) -> Line {
-        let mut line = Line::new("Model", SOFT);
-        push_to(&mut line, width - columns.window, "Context", SOFT);
-        for (end, label) in columns.prices.iter().flatten().zip(["Input", "Cached", "Output"]) {
-            push_to(&mut line, width - end, label, SOFT);
+    fn shown(&self, has_heads: bool) -> Vec<Shown<'_>> {
+        let is_known = |row: &Row<'_>| row.is_in_use || row.model.is_some_and(|model| model.is_known);
+        let known = self.rows.iter().take_while(|row| is_known(row)).count();
+        let models = |from: usize, to: usize| (from..to).map(Shown::Model);
+        if !has_heads || self.hidden == 0 || known == 0 || known == self.rows.len() {
+            return models(0, self.rows.len()).collect();
         }
-        if self.tokens > 0 {
-            push_to(&mut line, width - columns.switch, "Cost to switch", SOFT);
-        }
-        line
-    }
-
-    fn row(&self, row: &Row<'_>, is_marked: bool, width: usize, columns: &Columns) -> Line {
-        let style = if is_marked { TEXT.bold() } else { TEXT };
-        let window = row.model.and_then(|model| model.window).map(format::count).unwrap_or_default();
-        let current = if row.is_in_use { "  Current" } else { "" };
-        let room = (width - columns.window).saturating_sub(window.len() + 2 + current.len());
-        let name = row.model.map_or(row.value, |model| &model.name);
-        let mut line = Line::new(&text::shorten(&text::exact(name), room), style);
-        line.push(current, ACCENT);
-        push_to(&mut line, width - columns.window, &window, style);
-        let Some(price) = row.model.and_then(|model| model.price) else { return line };
-        for (end, usd) in columns.prices.iter().flatten().zip([price.read, price.cached, price.written]) {
-            push_to(&mut line, width - end, &in_full(usd), style);
-        }
-        if self.tokens > 0 {
-            let usd = if row.is_in_use { 0.0 } else { self.to_switch(&price) };
-            push_to(&mut line, width - columns.switch, &exactly(usd), style);
-        }
-        line
-    }
-
-    /// Another model has read nothing yet, so all of it is new to it.
-    fn to_switch(&self, price: &Price) -> f64 {
-        self.tokens as f64 * price.read / 1_000_000.0
-    }
-
-    /// What the marked one is. Always as many rows, so that nothing jumps while the mark moves.
-    fn panel(&self, width: usize, columns: &Columns) -> Vec<Line> {
-        let row = self.rows.get(self.selected);
-        let model = row.and_then(|row| row.model);
-        let mut name = Line::default();
-        if let Some(row) = row {
-            name.push(&text::exact(model.map_or(row.value, |model| &model.name)), TEXT.bold());
-            let id = model.map_or("", |model| &model.id);
-            for part in [id, model.map_or("", |model| &model.about)] {
-                if !part.is_empty() && name.width() + text::width(part) + 2 * GAP.len() < width {
-                    name.push(&format!("{GAP}·{GAP}"), SOFT);
-                    name.push(&text::exact(part), if part == id { TEXT } else { SOFT });
-                }
-            }
-        }
-        let mut out = vec![name];
-        if columns.prices.is_none() {
-            let price = model.and_then(|model| model.price).map_or_else(String::new, |price| {
-                let [read, cached, written] = [price.read, price.cached, price.written].map(in_full);
-                format!("{read} in   {cached} cached   {written} out, per million")
-            });
-            out.push(Line::new(&text::shorten(&price, width), TEXT));
-        }
-        out.push(row.map_or_else(Line::default, |row| self.change(row, width)));
-        out.push(self.levels(model, width));
+        let mut out = vec![Shown::Head("Used lately")];
+        out.extend(models(0, known));
+        out.extend([Shown::Blank, Shown::Head("Recommended")]);
+        out.extend(models(known, self.rows.len()));
         out
     }
 
-    /// Who gets the conversation with the change, and for how much.
+    /// What the marked one is. Always as many rows, so that nothing jumps while the mark moves.
+    fn panel(&self, width: usize) -> Vec<Line> {
+        let row = self.rows.get(self.selected);
+        let model = row.and_then(|row| row.model);
+        let mut about = Line::default();
+        if let Some(row) = row {
+            let window = model
+                .and_then(|model| model.window)
+                .map(|window| format!("{} context", format::count(window)));
+            about.push(&text::exact(model.map_or(row.value, |model| &model.id)), TEXT);
+            for part in [window.as_deref().unwrap_or(""), model.map_or("", |model| &model.about)] {
+                if !part.is_empty() && about.width() + text::width(part) + GAP.len() <= width {
+                    about.push(&format!("{GAP}{part}"), SOFT);
+                }
+            }
+        }
+        vec![about, row.map_or_else(Line::default, |row| self.change(row, width)), self.levels(model, width)]
+    }
+
+    /// What the change to it costs, and who gets the conversation when that isn't Blink.
     fn change(&self, row: &Row<'_>, width: usize) -> Line {
         let model = row.model;
         if let Some(why) = model.and_then(|model| model.unavailable.as_ref()) {
             return Line::new(&text::shorten(&text::prose(why), width), WARN);
         }
-        if row.is_in_use {
-            return Line::new("This session runs on it", SOFT);
+        if row.is_in_use || self.tokens == 0 {
+            return Line::default();
         }
-        if self.tokens == 0 {
-            return Line::new("Nothing was sent yet, so changing costs nothing", SOFT);
-        }
-        let mut line = Line::new("Switching sends about ", TEXT);
-        line.push(&format!("{} tokens", format::count(self.tokens)), TEXT.bold());
-        if let Some(host) = model.map(|model| &model.host).filter(|host| !host.is_empty()) {
-            line.push(" to ", TEXT);
-            line.push(&text::exact(host), TEXT.bold());
+        let host = model.map_or("", |model| &model.host);
+        let mut line =
+            Line::new(if host.is_empty() { "Switching reads the " } else { "Switching sends the " }, SOFT);
+        line.push(&format!("{} tokens", format::count(self.tokens)), TEXT);
+        line.push(" of this conversation again", SOFT);
+        if !host.is_empty() {
+            line.push(", to ", SOFT);
+            line.push(&text::exact(host), TEXT);
         }
         if let Some(price) = model.and_then(|model| model.price) {
-            let cost = exactly(self.to_switch(&price));
-            let words = ". Reading them again costs about ";
-            if line.width() + words.len() + cost.len() < width {
-                line.push(words, TEXT);
-                line.push(&cost, TEXT.bold());
-            }
+            let usd = self.tokens as f64 * price.read / 1_000_000.0;
+            line.push(": ", SOFT);
+            line.push(
+                &if usd < 0.01 {
+                    "under $0.01".to_owned()
+                } else {
+                    format!("about {}", format::dollars(usd))
+                },
+                TEXT,
+            );
         }
         line.slice(0, text::byte_at(&line.text, width))
     }
 
     fn levels(&self, model: Option<&Model>, width: usize) -> Line {
         let levels = model.map_or(&[][..], |model| &model.efforts);
-        let mut line = Line::new("Thinks", SOFT);
-        if levels.is_empty() {
-            line.push(&format!("{GAP}as it wants"), SOFT);
-            return line;
-        }
+        let mut line = Line::new("Thinking", SOFT);
         line.push("  ", SOFT);
-        for level in levels {
-            let is_chosen = Some(*level) == self.effort;
-            let style = if is_chosen { TEXT.bold().on(Paper::Chosen) } else { SOFT };
-            line.push(&format!(" {} ", effort_name(*level)), style);
+        let mut level = |words: &str, is_chosen: bool| {
+            line.push(&format!(" {words} "), if is_chosen { TEXT.bold().on(Paper::Chosen) } else { SOFT });
+        };
+        // Nobody has chosen one, so the model has its own.
+        if self.effort.is_none() {
+            level("default", model.is_some());
         }
+        levels.iter().for_each(|known| level(effort_name(*known), Some(*known) == self.effort));
         line.slice(0, text::byte_at(&line.text, width))
     }
+}
 
-    fn keys(&self, width: usize) -> Line {
-        choices::keys_of(&[("↑↓", "move"), ("← →", "thinks"), ("enter", "switch"), ("esc", "cancel")], width)
+const KEYS: &[(&str, &str)] = &[("↑↓", "move"), ("tab", "thinking"), ("enter", "switch"), ("esc", "cancel")];
+
+fn labels_of(width: usize, columns: &Columns) -> Line {
+    let mut line = Line::new("Model", SOFT);
+    if let Some(from) = columns.good_for {
+        push_from(&mut line, from, "Good for", SOFT);
     }
+    if let Some(end) = columns.window {
+        push_to(&mut line, width - end, "Context", SOFT);
+    }
+    for (end, label) in columns.prices.iter().zip(["Input", "Output"]) {
+        push_to(&mut line, width - end, label, SOFT);
+    }
+    line
+}
+
+fn row_of(row: &Row<'_>, is_marked: bool, (width, digits): (usize, [usize; 2]), columns: &Columns) -> Line {
+    let style = if is_marked { TEXT.bold() } else { TEXT };
+    let in_use = if row.is_in_use { "  in use" } else { "" };
+    let room = columns.good_for.unwrap_or(width - columns.prices[0] - 7) - 2 - in_use.len();
+    let name = row.model.map_or(row.value, |model| &model.name);
+    let mut line = Line::new(&text::shorten(&text::exact(name), room), style);
+    line.push(in_use, ACCENT);
+    let Some(model) = row.model else { return line };
+    if let Some(from) = columns.good_for.filter(|_| !model.good_for.is_empty()) {
+        push_from(&mut line, from, &model.good_for, SOFT);
+    }
+    if let Some((end, window)) = columns.window.zip(model.window) {
+        push_to(&mut line, width - end, &format::count(window), style);
+    }
+    if let Some(price) = model.price {
+        for ((end, usd), digits) in columns.prices.iter().zip([price.read, price.written]).zip(digits) {
+            push_to(&mut line, width - end - (digits - digits_of(usd)), &in_full(usd), style);
+        }
+    }
+    line
+}
+
+/// Add words that begin at this column.
+fn push_from(line: &mut Line, from: usize, words: &str, style: Style) {
+    line.push(&" ".repeat(from.saturating_sub(line.width())), TEXT);
+    line.push(words, style);
 }
 
 /// Add words that end at this column.
@@ -249,18 +291,17 @@ fn push_to(line: &mut Line, end: usize, words: &str, style: Style) {
     line.push(words, style);
 }
 
-/// A price with as many digits as it has: `$0.30`, `$0.006`.
-fn in_full(usd: f64) -> String {
-    let digits = (2..5).find(|digits| {
+/// How many digits a price has behind the point: `$0.30`, `$0.006`.
+fn digits_of(usd: f64) -> usize {
+    let is_enough = |digits: &i32| {
         let unit = 10f64.powi(*digits);
         ((usd * unit).round() / unit - usd).abs() < 1e-9
-    });
-    format!("${usd:.*}", digits.unwrap_or(5) as usize)
+    };
+    (2..5).find(is_enough).unwrap_or(5) as usize
 }
 
-/// What a change costs is mostly less than a cent.
-fn exactly(usd: f64) -> String {
-    if usd < 1.0 { format!("${usd:.4}") } else { format::dollars(usd) }
+fn in_full(usd: f64) -> String {
+    format!("${usd:.*}", digits_of(usd))
 }
 
 #[cfg(test)]
@@ -272,6 +313,5 @@ mod tests {
         for (usd, words) in [(0.25, "$0.25"), (0.005, "$0.005"), (10.0, "$10.00"), (0.1375, "$0.1375")] {
             assert_eq!(in_full(usd), words);
         }
-        assert_eq!((exactly(0.00114), exactly(3.0)), ("$0.0011".into(), "$3.00".into()));
     }
 }

@@ -1,27 +1,27 @@
 ---
 source: crates/tui/tests/look.rs
-expression: "screen_after(\"receipt\", (60, 24), ask_for_a_model)"
+expression: "screen_after(\"receipt\", (80, 24), ask)"
 ---
 
-    B   orders   on main   2 files changed  +40 −2   /undo
+      B   orders   on main       2 files changed  +40 −2   /diff turn  /undo
 
 
-        Choose a model
+          Choose a model                                $ per million tokens
+      ›    Type a model or its maker
+          Model                              Good for        Input    Output
+      ›   DeepSeek V4.1 Flash  in use        cheap          $0.25    $1.00
+          Claude Opus 4.8                                   $5.00   $25.00
+          Kimi K3.2 Flash                    fast, cheap    $0.30    $1.20
+          Claude Opus 5.6                    long tasks     $4.00   $20.00
+          Claude Sonnet 5.6                  everyday work  $2.00   $10.00
+          GPT-6.3 Astra                      hard problems  $8.00   $40.00
+          GLM 5.4                            coding         $1.40    $4.40
+          Gemini 4 Neon                      fast answers   $3.00   $15.00
+          GPT-6 Luna                         small tasks    $0.056   $0.2248
+          Type to find 352 others
+          deepseek/deepseek-v4.1-flash   1M context   sees pictures and PDFs
 
-    ›    Type a model or its maker
+          Thinking   off  low  high  max
+          ↑↓ move    tab thinking    enter switch    esc cancel
 
-        Model                    Context    Cost to switch
-        ──────────────────────────────────────────────────
-        Kimi K3.2 Flash               1M           $0.0134
-    ›   DeepSeek V4.1 Flash  Current  1M           $0.0000
-        GLM 5.4                       1M           $0.0624
-
-        ──────────────────────────────────────────────────
-        DeepSeek V4.1 Flash   ·   sees pictures
-        $0.25 in   $0.005 cached   $1.00 out, per million
-        This session runs on it
-        Thinks   no thinking  low  high  max
-
-        ← → thinks    enter switch    esc cancel
-
-        V4.1 Flash  high  ▸▸ Ask first on       5% context
+          DeepSeek V4.1 Flash  high    ▸▸ Ask first on            5% context

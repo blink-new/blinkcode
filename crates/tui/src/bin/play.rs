@@ -296,8 +296,8 @@ impl Host for ThisFolder {
                 price: Some(Price { read: price[0], cached: price[1], written: price[2] }),
                 efforts: efforts.into(),
                 about: "sees pictures".into(),
-                host: "core.blink.new".into(),
                 unavailable: None,
+                ..Model::default()
             }),
             ..Choice::default()
         };
