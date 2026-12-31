@@ -211,6 +211,8 @@ impl App {
             model: "",
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
+            is_before: false,
+            has_alt: self.has_alt,
             news: &self.news,
         }
     }
