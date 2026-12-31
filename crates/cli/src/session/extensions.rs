@@ -87,11 +87,11 @@ pub fn hooks(
 ) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
-    env.retain(|(name, _)| !own.iter().any(|(known, _)| known == name));
+    env.retain(|(name, _)| value_of(own, name).is_none());
     env.extend_from_slice(own);
     let project = config.project().root.display().to_string();
     for name in ["CLAUDE_PROJECT_DIR", "BLINKCODE_PROJECT_DIR"] {
-        env.retain(|(known, _)| known != name);
+        env.retain(|(known, _)| !is_same_variable(known, name));
         env.push((name.into(), project.clone()));
     }
     let mut list = Vec::new();
@@ -204,7 +204,7 @@ fn action(from: &HookHandler, environment: &Variables) -> Result<HookAction, Str
     match from.kind {
         HookKind::Http => {
             let url = from.url.clone().ok_or("it has no url.")?;
-            let named = |name: &String| environment.iter().find(|(known, _)| known == name).cloned();
+            let named = |name: &String| Some((name.clone(), value_of(environment, name)?.to_owned()));
             let allowed: Variables = from.allowed_env_vars.iter().filter_map(named).collect();
             let headers = from.headers.iter().map(|(name, value)| (name.clone(), fill_all(value, &allowed)));
             Ok(HookAction::Http { url, headers: headers.collect() })
@@ -218,20 +218,12 @@ fn action(from: &HookHandler, environment: &Variables) -> Result<HookAction, Str
 
 /// Puts values in for `$NAME` and `${NAME}`. Names that aren't there stay as they are written.
 fn fill(text: &str, values: &Variables) -> String {
-    replace(text, |name| values.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone()))
+    replace(text, |name| value_of(values, name).map(str::to_owned))
 }
 
 /// The same for headers: a name nobody allowed becomes nothing, so that it never leaves.
 fn fill_all(text: &str, values: &Variables) -> String {
-    replace(text, |name| {
-        Some(
-            values
-                .iter()
-                .find(|(known, _)| known == name)
-                .map(|(_, value)| value.clone())
-                .unwrap_or_default(),
-        )
-    })
+    replace(text, |name| Some(value_of(values, name).unwrap_or_default().to_owned()))
 }
 
 fn replace(text: &str, value: impl Fn(&str) -> Option<String>) -> String {
@@ -273,13 +265,12 @@ fn is_own(level: Level) -> bool {
 /// that, and no file of the project, trusted or not.
 pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
     let values = without_keys(config, &environment());
-    let value_of = |name: &str| values.iter().find(|(known, _)| known == name).map(|(_, value)| &**value);
     let mut all = CommandVariables::default();
     for (name, value) in &config.settings().env {
         // The project's may stand before the person's, which still counts outside the sandbox.
         let own = config.explain_at(&["env", name]).into_iter().find(|found| is_own(found.origin.level));
         if let Some(own) = own {
-            match filled(own.value.as_str().unwrap_or_default(), value_of) {
+            match filled(own.value.as_str().unwrap_or_default(), |name| value_of(&values, name)) {
                 Ok(value) => all.own.push((name.clone(), value)),
                 Err(missing) => {
                     notes.add(format!("env.{name} is left out, because {missing} isn't set."));
@@ -331,7 +322,21 @@ fn without_keys(config: &Config, environment: &Variables) -> Variables {
         }
     }
     keys.extend(config.settings().providers.values().filter_map(|own| own.api_key_env.as_deref()));
-    environment.iter().filter(|(name, _)| !keys.contains(&name.as_str())).cloned().collect()
+    without(&keys, environment)
+}
+
+fn without(keys: &[&str], environment: &Variables) -> Variables {
+    let is_key = |name: &str| keys.iter().any(|key| is_same_variable(key, name));
+    environment.iter().filter(|(name, _)| !is_key(name)).cloned().collect()
+}
+
+fn value_of<'a>(variables: &'a Variables, name: &str) -> Option<&'a str> {
+    variables.iter().find(|(known, _)| is_same_variable(known, name)).map(|(_, value)| &**value)
+}
+
+/// Windows takes `Path` and `PATH` for one variable, and gives its name as somebody once wrote it.
+fn is_same_variable(one: &str, other: &str) -> bool {
+    if cfg!(windows) { one.eq_ignore_ascii_case(other) } else { one == other }
 }
 
 /// The kinds of agents the model may start.
@@ -471,6 +476,19 @@ mod tests {
     fn names_that_mean_nothing_stay_as_they_are() {
         let places = vec![("CLAUDE_PLUGIN_ROOT".to_owned(), "/p q".to_owned())];
         assert_eq!(fill("${CLAUDE_PLUGIN_ROOT}/run $HOME $", &places), "/p q/run $HOME $");
+    }
+
+    /// A key is found under any spelling on Windows, so it has to be left out under any too. Elsewhere two
+    /// spellings are two variables.
+    #[test]
+    fn a_variable_is_the_same_as_the_system_sees_it() {
+        let environment = ["OPENAI_API_KEY", "OpenAI_Api_Key", "Path"];
+        let environment = environment.map(|name| (name.to_owned(), name.to_owned())).to_vec();
+        let left = without(&["OPENAI_API_KEY"], &environment);
+        let left: Vec<&str> = left.iter().map(|(name, _)| &**name).collect();
+        assert_eq!(left, if cfg!(windows) { &["Path"][..] } else { &["OpenAI_Api_Key", "Path"] });
+        assert_eq!(value_of(&environment, "PATH"), cfg!(windows).then_some("Path"));
+        assert_eq!(value_of(&environment, "Path"), Some("Path"));
     }
 
     /// CC-712
