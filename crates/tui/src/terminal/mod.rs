@@ -61,8 +61,6 @@ pub struct Setup {
     pub links: bool,
     /// Can draw pictures where characters stand for them.
     pub pictures: bool,
-    /// Can draw pictures where characters stand for them.
-    pub pictures: bool,
     /// Where text goes that something prints to standard error meanwhile.
     pub log: Option<PathBuf>,
     /// The file of earlier prompts.
