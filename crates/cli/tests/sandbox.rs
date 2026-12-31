@@ -460,16 +460,15 @@ const GO_ON: &[&str] = &["--dangerously-skip-permissions"];
 async fn a_command_has_a_time_limit_and_is_not_lost_at_its_end() {
     let stage = stage().await;
     let slow = json!({"command": format!("echo early; {}; echo late", until("go")), "timeout": 1000});
-    plan(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow)]);
-    stage.model.push(Reply::text("It has ended."));
+    let wait = ("BashOutput", json!({"shell_id": "shell_2", "timeout": 60000}));
+    plan(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow), wait]);
     let (ended, ()) = tokio::join!(stage.run(GO), make_when_asked(&stage, 3, "go"));
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let got = results(&stage);
     assert_eq!(got[0], "out\nerr\n[exit code 3]");
     assert!(got[1].contains("early\n[It still runs after 1 s"), "{}", got[1]);
-    // The run waits for it, and the end comes by itself.
-    let last = last_text(stage.asked().last().unwrap());
-    assert!(last.contains("shell_2") && last.contains("exit code 0") && last.contains("late"), "{last}");
+    assert!(got[1].contains("It ends with your last answer"), "{}", got[1]);
+    assert!(got[2].contains("late") && got[2].contains("exit code 0"), "{}", got[2]);
 }
 
 /// F-0523
@@ -582,12 +581,14 @@ async fn a_background_command_reports_its_end() {
 async fn a_run_does_not_wait_for_a_command_that_took_too_long() {
     let stage = stage().await;
     let slow = |command: &str| ("Bash", json!({"command": command, "timeout": 1000}));
-    plan(&stage, &[slow("sleep 600; echo never"), run("sleep 601 > /dev/null 2>&1 & echo left")]);
-    let ended = tokio::time::timeout(Duration::from_secs(60), stage.run(GO)).await.expect("the run ends");
-    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
-    assert!(ended.stderr.contains("shell_1 took longer than its time"), "{}", ended.stderr);
-    let got = results(&stage);
-    assert!(got[0].contains("It ends with your last answer"), "{}", got[0]);
+    for call in [slow("sleep 600; echo never"), run("sleep 601 > /dev/null 2>&1 & echo left")] {
+        plan(&stage, std::slice::from_ref(&call));
+        let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(GO)).await;
+        let ended = ended.unwrap_or_else(|_| panic!("the run ends: {call:?}"));
+        assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
+        assert!(ended.stderr.contains("shell_1 took longer than its time"), "{}", ended.stderr);
+    }
+    assert!(results(&stage)[0].contains("goes on as shell_1"), "{:?}", results(&stage));
 
     // One the model waits for comes to its end.
     let stage = self::stage().await;
