@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use blinkcode_protocol::{
-    Access, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
+    Access, GoalMark, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
     message::{OWN_COMMAND, PROGRAM_MARKS},
     report::FileCount,
@@ -90,6 +90,10 @@ pub struct Transcript {
     told_before: Vec<String>,
     /// What a search has opened to show a place in it.
     peeked: Option<Peeked>,
+    /// There is a goal: the line with which an agent ends its answer is for the program.
+    pub hides_mark: bool,
+    /// The begin of a last line that may become one.
+    held: String,
 }
 
 /// How an item was before a search opened it.
@@ -399,6 +403,10 @@ impl Transcript {
 
     pub fn text_delta(&mut self, text: &str, now: u64) {
         self.end_thinking(now);
+        let text = &self.without_mark(text);
+        if text.is_empty() {
+            return;
+        }
         if let Some(Item { body: Body::Answer(document), rows, .. }) = self.live().last_mut() {
             document.push(text);
             *rows = None;
@@ -407,6 +415,18 @@ impl Transcript {
         let mut document = Document::default();
         document.push(text);
         self.push(Body::Answer(document));
+    }
+
+    /// Text that comes, but for a last line that may be a mark. The whole message brings that back if it is none.
+    fn without_mark(&mut self, text: &str) -> String {
+        let mut text = std::mem::take(&mut self.held) + text;
+        if self.hides_mark {
+            let last = text.rfind('\n').map_or(0, |at| at + 1);
+            if GoalMark::may_become(&text[last..]) {
+                self.held = text.split_off(last);
+            }
+        }
+        text
     }
 
     pub fn set_folder(&mut self, folder: &str) {
@@ -621,6 +641,7 @@ impl Transcript {
                 return;
             }
             Role::Assistant => {
+                self.held.clear();
                 self.settle(message, now);
                 if message.plain_text().trim().is_empty() && message.tool_calls().next().is_none() {
                     self.push(Body::Note { text: "The model returned no answer".to_owned(), style: SOFT });
@@ -633,7 +654,7 @@ impl Transcript {
 
     fn settle(&mut self, message: &Message, now: u64) {
         self.end_thinking(now);
-        let seq = self.seq;
+        let (seq, hides_mark) = (self.seq, self.hides_mark);
         let mut live = self.items.split_off(self.live_from);
         let mut take = |matches: &dyn Fn(&Body) -> bool| {
             let at = live.iter().position(|item| matches(&item.body))?;
@@ -643,6 +664,11 @@ impl Transcript {
         for part in &message.parts {
             match part {
                 Part::Text { text } if !text.trim().is_empty() => {
+                    let (mark, words) = GoalMark::split(text);
+                    let text = if hides_mark && mark.is_some() { words } else { text };
+                    if text.is_empty() {
+                        continue;
+                    }
                     let item = take(&|body| matches!(body, Body::Answer(_)));
                     settled.push(match item {
                         Some(Item { body: Body::Answer(mut document), rows, .. })
@@ -1983,6 +2009,33 @@ mod tests {
 
     fn text(transcript: &mut Transcript) -> String {
         transcript.view(60, 100).iter().map(|row| format!("{}\n", row.line.text.trim_end())).collect()
+    }
+
+    /// While there is a goal, the line with which an agent ends its answer never comes to the screen, not even the
+    /// begin of it. Without one everything stands there as it is.
+    #[test]
+    fn the_mark_of_a_goal_is_not_shown() {
+        for (answer, shown, other) in [
+            ("All pass.\n\n**GOAL: reached**", "All pass.", "GOAL"),
+            ("Go on:\nG is the last letter\nG", "G is the last letter", "GOAL"),
+        ] {
+            let mut transcript = Transcript { hides_mark: true, ..Transcript::default() };
+            for letter in answer.chars() {
+                transcript.text_delta(&letter.to_string(), 0);
+                let screen = text(&mut transcript);
+                assert!(!screen.contains("**") && !screen.contains(other), "{screen}");
+            }
+            transcript.message(&Message::assistant(answer), 1);
+            let screen = text(&mut transcript);
+            assert!(screen.contains(shown) && !screen.contains(other), "{screen}");
+            assert_eq!(screen.trim_end().ends_with('G'), answer.ends_with('G'), "{screen}");
+        }
+        let mut transcript = Transcript { hides_mark: true, ..Transcript::default() };
+        transcript.message(&Message::assistant("GOAL: open"), 0);
+        assert_eq!(text(&mut transcript).trim(), "");
+        transcript.hides_mark = false;
+        transcript.message(&Message::assistant("GOAL: open"), 0);
+        assert_eq!(text(&mut transcript).trim(), "GOAL: open");
     }
 
     /// TUI-069

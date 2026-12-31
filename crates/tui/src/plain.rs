@@ -11,8 +11,8 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Event, EventBody, Message, OwnCommand, OwnEnd, Part, PermissionMode, PlanAnswer, Role,
-    Schedule, Takeover,
+    Command, Decision, Event, EventBody, GoalMark, Message, OwnCommand, OwnEnd, Part, PermissionMode,
+    PlanAnswer, Role, Schedule, Takeover,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
@@ -303,7 +303,12 @@ impl Plain {
     }
 
     fn answer(&mut self, who: &str, message: &Message) {
-        let words = message.plain_text();
+        let mut words = message.plain_text();
+        if self.goals.is_set()
+            && let (Some(_), above) = GoalMark::split(&words)
+        {
+            words = above.to_owned();
+        }
         if !words.trim().is_empty() {
             self.say(format!("{who}{}", text::prose(words.trim())));
             self.last_answer = words;

@@ -179,7 +179,8 @@ async fn a_goal_typed_before_the_price_is_known_waits_for_it() {
     assert!(!screen.contains("used up") && !screen.contains("no known price"), "{screen}");
 }
 
-/// F-0269: the last line says whether a command showed it.
+/// F-0269: the last line says whether a command showed it, and one before says why another round comes. What the agent
+/// writes for the program stands nowhere.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_end_of_a_goal_says_what_proves_it() {
@@ -196,7 +197,10 @@ async fn the_end_of_a_goal_says_what_proves_it() {
     let terminal = open(&stage, &MODE, &[]);
     type_command(&terminal, "/goal the text is friendly");
     wait_for_words(&terminal, "The goal is reached: the agent says so, and no command proves it");
-    terminal.wait_until("no row any more", |screen| goal_row(screen).is_none()).unwrap();
+    let screen = terminal.wait_until("no row any more", |screen| goal_row(screen).is_none()).unwrap();
+    wait_for_words(&terminal, "No command has shown that the goal is reached, so the agent looks for one");
+    assert!(screen.contains("It reads well.") && screen.contains("Read it yourself."), "{screen}");
+    assert!(!screen.contains("GOAL:"), "{screen}");
 }
 
 /// With `--help` they say how they are used, and nothing begins.
