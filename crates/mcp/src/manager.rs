@@ -268,7 +268,7 @@ impl Mcp {
         if found.fingerprint != fingerprint {
             return Err(Error::NotAllowed {
                 server: found.entry.name.clone(),
-                reason: "its entry changed while you were reading. Please look at it again".into(),
+                reason: "the server entry changed during review. Review it again in `/mcp`.".into(),
             });
         }
         let name = found.entry.name.clone();
