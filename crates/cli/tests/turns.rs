@@ -261,6 +261,21 @@ async fn a_change_is_reviewed_once_and_repaired() {
     assert!(!look.contains("days() works."));
 }
 
+/// MODEL-123: marks that end a call or a thought somewhere else are text in a file, also when they
+/// arrive in small pieces.
+#[tokio::test]
+async fn marks_of_models_in_a_file_arrive_whole() {
+    let stage = Stage::new([]).await;
+    let content =
+        "a </think> b\n</parameter>\n</invoke></tool_call>\n<｜DSML｜ calls>\n<|tool_calls_section_end|>\n";
+    let write = json!({"file_path": "marks.txt", "content": content});
+    stage.model.push(Reply::tool_calls(&[("w", "Write", write)]).split_every(3));
+    stage.model.push(Reply::text("Written."));
+    let ended = stage.run(&["-p", "Write the marks", "--permission-mode", "bypass"]).await;
+    assert_eq!(ended.stdout, "Written.\n", "{}", ended.stderr);
+    assert_eq!(stage.read("marks.txt"), content);
+}
+
 /// MODEL-160: a file that a provider refuses to read blocks neither this turn nor the session when
 /// it goes on in another program.
 #[tokio::test]

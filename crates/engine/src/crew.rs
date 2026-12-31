@@ -192,6 +192,8 @@ struct Member {
     resting: Option<Agent>,
     /// From the moment it is asked for something until its report.
     busy: bool,
+    /// Nobody waits for it, and how it ended was not told yet.
+    owes_report: bool,
     /// What it was asked, to notice the same request again.
     task: String,
     counted: bool,
@@ -312,7 +314,8 @@ impl Crew {
                 tokio::pin!(rested);
                 rested.as_mut().enable();
                 self.stop("*");
-                if !lock(&self.members).values().any(|member| member.busy) {
+                // One that rests may still have to say how it ended.
+                if !lock(&self.members).values().any(|member| member.busy || member.owes_report) {
                     return;
                 }
                 rested.await;
@@ -461,6 +464,9 @@ impl AgentHost {
         work: impl Future<Output = Report> + Send + 'static,
     ) {
         lock(&self.background).insert(id.to_owned(), format!("agent {id}: {about}"));
+        if let Some(member) = lock(&self.shared.crew.members).get_mut(id) {
+            member.owes_report = true;
+        }
         let (host, id) = (Arc::clone(self), id.to_owned());
         tokio::spawn(async move {
             let report = work.await;
@@ -651,6 +657,7 @@ impl AgentHost {
             host,
             resting: Some(agent),
             busy: true,
+            owes_report: false,
             task,
             counted,
             stop: stop.child_token(),
@@ -837,6 +844,11 @@ impl AgentHost {
         lock(&self.background).remove(id);
         self.deliver(Input::Note(report.text.clone()));
         self.tell_finished(id, &report);
+        let crew = &self.shared.crew;
+        if let Some(member) = lock(&crew.members).get_mut(id) {
+            member.owes_report = false;
+        }
+        crew.rested.notify_waiters();
     }
 
     async fn until_done(

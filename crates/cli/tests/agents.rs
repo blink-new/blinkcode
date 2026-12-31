@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Key, Reply};
 use serde_json::{Value, json};
 use support::*;
 use tokio::sync::Barrier;
@@ -464,9 +464,11 @@ async fn agents_at_work_end_with_the_session_and_the_person_hears_it() {
     person::say(&terminal, "count them");
     terminal.wait_for("They count.").unwrap();
     stage.until_asked(5).await;
-    for _ in 0..2 {
-        terminal.press(blinkcode_testkit::Key::Ctrl('c')).unwrap();
-    }
+    // While a turn runs, the same keys stop it.
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 0);
     let screen = terminal.screen();
     assert!(screen.contains("3 agents were still at work and have been stopped."), "{screen}");
@@ -541,6 +543,56 @@ async fn an_agent_that_goes_on_has_the_rights_of_today() {
     stage.run(&resume).await;
     let refused = last_text(&stage.asked().pop().unwrap());
     assert!(refused.contains("Agent a1 was of the kind maker, which is gone."), "{refused}");
+}
+
+/// AGENT-134: the folder in which an agent works is deleted by another one. Its next command doesn't
+/// run somewhere else.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_whose_folder_is_gone_runs_nowhere_else() {
+    let stage = Stage::new([]).await;
+    std::fs::create_dir(stage.project.path().join("sub")).unwrap();
+    let bash = |id: &str, command: &str| Reply::tool_calls(&[(id, "Bash", json!({"command": command}))]);
+    stage.model.push(start(&[task("c1", json!({"prompt": "Work below."}))]));
+    stage.model.push(bash("b1", "cd sub"));
+    // Here another one deletes it.
+    let deletes = json!({"description": "x", "prompt": "Delete it.", "run_in_background": false});
+    stage.model.push(Reply::tool_calls(&[("c2", "Task", deletes)]));
+    stage.model.push(bash("b2", "rmdir sub"));
+    stage.model.push(Reply::text("Deleted."));
+    stage.model.push(bash("b3", "touch here"));
+    stage.model.push(Reply::text("It is gone."));
+    stage.model.push(Reply::text("Done."));
+    let settings = r#"{"agents": {"depth": 2}}"#;
+    let ended = stage.run(&["-p", "go", "--permission-mode", "bypass", "--settings", settings]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let got = last_text(&stage.asked()[6]);
+    assert!(got.contains("is gone") && got.contains("Nothing was run."), "{got}");
+    assert!(!stage.project.path().join("here").exists());
+}
+
+/// AGENT-037: one result that is larger than all the agent can read. It gets a part, hears how much
+/// is missing and where it is, and the next request fits.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_result_larger_than_the_window_of_an_agent_is_cut() {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 32_000)]);
+    let log: String = (0..200_000).map(|n| format!("{n:06} one more line of it\n")).collect();
+    stage.write("big.log", &log);
+    stage.model.push(start(&[task("c1", json!({"prompt": "Read the log."}))]));
+    let cat = json!({"command": "cat big.log"});
+    stage.model.push(Reply::tool_calls(&[("b1", "Bash", cat)]));
+    stage.model.push(Reply::text("Long."));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let next = stage.asked()[2].clone();
+    let got = last_text(&next);
+    assert!(blinkcode_models::estimate_tokens(&next.to_string()) < 32_000 - 8_000, "{} bytes", got.len());
+    assert!(got.contains("MB left out."), "it says how much is missing");
+    let place = got.split("The whole output is in ").nth(1).unwrap().split_whitespace().next().unwrap();
+    assert_eq!(std::fs::metadata(place).unwrap().len(), log.len() as u64, "the whole is there: {place}");
 }
 
 /// AGENT-157: where a shell is belongs to one agent.

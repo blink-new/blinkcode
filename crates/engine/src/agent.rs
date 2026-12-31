@@ -45,6 +45,9 @@ const EMPTY_AGAIN: u32 = 2;
 const CONTINUE_AGAIN: u32 = 5;
 /// How often the model is told that it wrote a call as text.
 const TEXT_CALL_AGAIN: u32 = 2;
+/// The strictest provider takes a hundred pictures in 32 MB of request. Text needs room too.
+const PICTURES: usize = 80;
+const PICTURE_BYTES: usize = 24 << 20;
 /// For whoever writes a call where none was offered.
 pub(crate) const NO_TOOLS: &str =
     "There are no tools here, so nothing was run. Answer in words, from what you know.";
@@ -739,6 +742,11 @@ impl Agent {
                 return Err(Stop::Failed { kind: ErrorKind::Storage, message, url: None });
             }
             self.wait_for_quiet(cancel).await?;
+            if self.history.limit_pictures(PICTURES, PICTURE_BYTES) > 0 {
+                let text =
+                    "There are more pictures here than a provider reads, so the older ones were left out.";
+                self.host.emit(EventBody::Notice { text: text.into() });
+            }
             let input = self.context_tokens();
             let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
             let reservation = tokio::select! {
@@ -1033,7 +1041,9 @@ impl Agent {
 
     /// The model stopped calling. That is the end, unless its own words say otherwise.
     fn check_last_words(&mut self, text: &str, tries: &mut Tries) -> Step {
-        if writes_a_call(text) {
+        // What a tool had read is a quote, and no try to call something.
+        let is_quote = lines_with_calls(text).all(|line| self.history.is_in_results(line));
+        if !is_quote {
             let has_tools = !self.specs.is_empty();
             if tries.text_calls < TEXT_CALL_AGAIN {
                 tries.text_calls += 1;
@@ -1117,6 +1127,10 @@ pub(crate) fn from_program(note: &str) -> String {
 
 /// Whether the text holds a tool call in a maker's own marks. Marks in code are examples.
 pub(crate) fn writes_a_call(text: &str) -> bool {
+    lines_with_calls(text).next().is_some()
+}
+
+fn lines_with_calls(text: &str) -> impl Iterator<Item = &str> {
     const MARKS: [&str; 7] = [
         "<tool_call>",
         "<invoke name=",
@@ -1127,11 +1141,11 @@ pub(crate) fn writes_a_call(text: &str) -> bool {
         "<｜DSML｜",
     ];
     let mut in_block = false;
-    text.lines().any(|line| {
-        if line.trim_start().starts_with("```") {
+    text.lines().map(str::trim).filter(move |line| {
+        if line.starts_with("```") {
             in_block = !in_block;
         }
-        !in_block && MARKS.iter().any(|mark| line.trim_start().starts_with(mark))
+        !in_block && MARKS.iter().any(|mark| line.starts_with(mark))
     })
 }
 

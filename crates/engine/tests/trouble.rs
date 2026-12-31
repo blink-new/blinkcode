@@ -6,12 +6,22 @@ use std::sync::atomic::Ordering;
 
 use blinkcode_api::{ModelError, ToolOutput};
 use blinkcode_models::estimate_request;
-use blinkcode_protocol::{Command, Decision, EventBody, ModelRequest, Part, PermissionMode, TurnOutcome};
+use blinkcode_protocol::{
+    Command, Decision, EventBody, ModelRequest, Part, PermissionMode, ToolContent, TurnOutcome,
+};
 use support::*;
 
 fn pictures(request: &ModelRequest) -> usize {
     let parts = request.messages.iter().flat_map(|message| &message.parts);
-    parts.filter(|part| matches!(part, Part::Image { .. })).count()
+    parts
+        .map(|part| match part {
+            Part::Image { .. } => 1,
+            Part::ToolResult(result) => {
+                result.content.iter().filter(|content| matches!(content, ToolContent::Image { .. })).count()
+            }
+            _ => 0,
+        })
+        .sum()
 }
 
 fn with_picture(text: &str) -> Command {
@@ -40,6 +50,36 @@ async fn a_picture_that_is_refused_is_left_out() {
     assert_eq!(asked.iter().map(pictures).collect::<Vec<_>>(), [1, 2, 1, 1]);
     assert!(asked[2].messages.last().unwrap().plain_text().contains("The provider could not read it"));
     assert_eq!(asked[1].messages[0], asked[2].messages[0], "what was accepted is sent as it was");
+}
+
+/// MODEL-232: more pictures than a provider reads. The older half goes at once, so that not every
+/// new one changes the start, and the newest is always there.
+#[tokio::test]
+async fn old_pictures_make_room_for_new_ones() {
+    let looks: Vec<Script> = (0..90).map(|n| call(&[("p", "Read", &format!("{{\"n\":{n}}}"))])).collect();
+    let picture = |size: usize| {
+        FakeTool::new("Read", move |_, _| {
+            let image = ToolContent::Image { media_type: "image/png".into(), data: "A".repeat(size) };
+            Ok(ToolOutput { content: vec![image], ..ToolOutput::text("") })
+        })
+        .reads()
+    };
+    let mut stage = Stage::new([looks, vec![say("Seen.")]].concat()).with(picture(100));
+    stage.info.context_window = 10_000_000;
+    let events = stage.play("look at all").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let sent: Vec<usize> = stage.requests().iter().map(pictures).collect();
+    assert_eq!((sent[80], sent[81], sent[90]), (80, 40, 49));
+    let said =
+        |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("more pictures"));
+    assert_eq!(count(&events, said), 1);
+
+    // By their size, too. One that is too large alone is still sent: the provider says so itself.
+    let three = (0..3).map(|n| call(&[("p", "Read", &format!("{{\"n\":{n}}}"))]));
+    let mut stage = Stage::new(three.chain([say("Seen.")])).with(picture(10 << 20));
+    stage.info.context_window = 100_000_000;
+    stage.play("look at all").await;
+    assert_eq!(stage.requests().iter().map(pictures).collect::<Vec<_>>(), [0, 1, 2, 1]);
 }
 
 /// MODEL-160: what a tool read is taken out when a provider refuses it. When that wasn't it, it
