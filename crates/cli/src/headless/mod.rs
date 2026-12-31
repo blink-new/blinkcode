@@ -624,7 +624,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         body @ EventBody::UsageUpdated { .. } => {
             plan_credits::first_time(body, "blinkcode usage").iter().for_each(|text| note(text));
         }
-        EventBody::Goal { goal } if goal.rounds == 0 => {
+        EventBody::Goal { goal, .. } if goal.rounds == 0 => {
             note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));
         }
         EventBody::GoalEnded { end: GoalEnd::Reached, reason, .. } => {

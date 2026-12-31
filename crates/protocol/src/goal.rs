@@ -17,6 +17,14 @@ pub struct Goal {
     pub until: u64,
 }
 
+impl Goal {
+    /// As somebody types it, with the limit in money when they had set one.
+    pub fn as_command(&self) -> String {
+        let limit = if self.own_budget { format!("max ${} ", self.budget_usd) } else { String::new() };
+        format!("/goal {limit}{}", self.text)
+    }
+}
+
 /// Why the work on a goal doesn't go on by itself. All but the first two can go on when the
 /// person says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
