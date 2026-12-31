@@ -37,8 +37,8 @@ impl RealEffort {
     pub fn look_again(&mut self) -> Option<Event> {
         self.looks += 1;
         let before = self.said;
-        let event = Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text: String::new() } };
-        self.now(&event).filter(|_| self.said != before)
+        let body = self.now().filter(|_| self.said != before)?;
+        Some(Event { seq: 0, at: 0, agent_id: None, body })
     }
 
     /// The event for the screen, with the real effort. After another model comes one more.
@@ -48,18 +48,18 @@ impl RealEffort {
             EventBody::ModelChanged { model } => self.model.clone_from(model),
             EventBody::EffortChanged { effort } => {
                 self.chosen = Some(*effort);
-                return [self.now(&event), None];
+                return [self.now().map(|body| Event { body, ..event }), None];
             }
             _ => return [Some(event), None],
         }
-        let effort = self.now(&event);
+        let effort = self.now().map(|body| Event { body, ..event.clone() });
         [Some(event), effort]
     }
 
     /// `None` for a model without such a setting.
-    fn now(&mut self, event: &Event) -> Option<Event> {
+    fn now(&mut self) -> Option<EventBody> {
         self.said = self.client.effort(&self.model, self.chosen).level();
         let effort = self.said?;
-        Some(Event { body: EventBody::EffortChanged { effort }, ..event.clone() })
+        Some(EventBody::EffortChanged { effort })
     }
 }
