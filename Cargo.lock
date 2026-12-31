@@ -428,10 +428,12 @@ version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "blinkcode-account",
  "blinkcode-api",
  "blinkcode-config",
  "blinkcode-net",
  "blinkcode-protocol",
+ "getrandom 0.4.4",
  "blinkcode-testkit",
  "http",
  "process-wrap",

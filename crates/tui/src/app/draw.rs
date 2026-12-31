@@ -37,7 +37,12 @@ impl App {
     /// Draw the state a moment later, when an open question takes answers.
     pub fn settle_for_picture(&mut self, screen: &mut Screen) {
         self.draw(screen);
-        self.shown_at(self.now.saturating_sub(QUIET_MS));
+        let before = self.now.saturating_sub(QUIET_MS);
+        self.shown_at(before);
+        if let Some(page) = &mut self.page {
+            page.quiet = Quiet::default();
+            page.quiet.shown(before);
+        }
         self.set_time(self.now);
         self.draw(screen);
     }
@@ -221,6 +226,7 @@ impl App {
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
             set_up: self.set_up,
+            others_have: self.others_have.as_ref().map(|(what, place)| (&**what, *place)),
             is_before: false,
             has_alt: self.has_alt,
             news: &self.news,

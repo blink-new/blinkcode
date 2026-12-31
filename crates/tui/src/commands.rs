@@ -81,7 +81,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("hooks", &[], "", "Show when hooks run and what they send to the model"),
     builtin("skills", &["skill-doctor"], "", "List skills and commands"),
     builtin("trust", &[], "", "Review project settings that need your trust"),
-    builtin("mcp", &["servers"], "server", "Manage MCP servers and sign in"),
+    builtin("mcp", &["servers"], "", "Manage MCP servers and import them from other tools"),
     builtin("config", &["settings"], "key=value", "Change settings or find the settings file"),
     builtin("theme", &["themes", "colors", "color"], "name", "Change the color theme"),
     builtin("statusline", &["status-line"], "part, or words", "Customize the status line under the prompt"),

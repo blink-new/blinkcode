@@ -21,7 +21,7 @@ use serde_json::json;
 use crate::{
     auth,
     exit::Exit,
-    import, out,
+    import, out, servers,
     session::{self, company},
 };
 
@@ -247,7 +247,17 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     if !config.spending_limits().is_empty() {
         found.add("spending", State::Good, session::spent_in_words(&config));
     }
-    if let Some(says) = import::found(&config) {
+    for open in servers::keys::open(&config) {
+        let says = format!(
+            "A key of the MCP server {} is written out in {}, where every command can read it. Put it in a variable \
+             and write `${{NAME}}`",
+            open.server,
+            open.file.display()
+        );
+        found.add("settings", State::Note, says);
+    }
+    let elsewhere = [import::found(&config), servers::elsewhere(&config).map(|offer| offer.in_words())];
+    for says in elsewhere.into_iter().flatten() {
         found.add("settings", State::Note, says);
     }
     if !config.held_back().is_empty() {

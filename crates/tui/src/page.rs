@@ -9,6 +9,7 @@ use crate::{
     look::context::Context,
     markdown::Document,
     quiet::Quiet,
+    server_page::ServerPage,
     settings::Settings,
     text::Line,
     transcript::{Direction, Tool},
@@ -21,6 +22,8 @@ pub enum About {
     Words(Box<Document>),
     /// Changed files. One that is open shows its lines.
     Changes(Vec<Tool>),
+    /// The servers that bring more tools, and those that could be added.
+    Servers(ServerPage),
     /// The goal, and how far it is.
     Goal,
     /// The prompts that will come by themselves.
@@ -52,6 +55,8 @@ pub struct Sheet {
     /// The first row of each thing that can be chosen. The arrows go from one to the next, and without any they
     /// scroll.
     pub choices: Vec<usize>,
+    /// Rows between the choices that belong to none of them, such as a title. A click there does nothing.
+    pub apart: Vec<usize>,
     /// What Enter does to the chosen one. Empty when it does nothing.
     pub enter: &'static str,
     /// What the arrows to the left and the right lead to, when there is anything.

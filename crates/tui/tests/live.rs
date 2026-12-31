@@ -212,8 +212,8 @@ fn a_theme_is_seen_before_it_is_chosen() {
     assert!(paints_dark(&terminal.raw_output()) > before);
 }
 
-/// The servers are a list with their state. One that is chosen shows its tools and what can be
-/// done, and Esc does nothing to it.
+/// The servers stand on a page with their state. One that is chosen shows its tools and what can be
+/// done. Esc does nothing to it, and goes back to the page.
 #[test]
 fn a_server_is_looked_at_and_started_again() {
     let servers = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions/servers.json");
@@ -222,13 +222,14 @@ fn a_server_is_looked_at_and_started_again() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/mcp").unwrap();
     terminal.wait_for_marked("/mcp").unwrap();
-    terminal.press(Key::Tab).unwrap();
-    for state in ["sign-in required", "connected, 3 tools", "failed"] {
+    terminal.press(Key::Enter).unwrap();
+    for state in ["sign-in required", "connected, 3 tools", "It ended with code 1 right after its start"] {
         terminal.wait_for(state).unwrap();
     }
     let open = |name: &str| {
-        terminal.type_text(name).unwrap();
+        terminal.press(Key::Down).unwrap();
         terminal.wait_for_marked(name).unwrap();
+        terminal.wait_for("enter open").unwrap();
         terminal.press(Key::Enter).unwrap();
         // The key stands on the row once it counts.
         let is_ready = |screen: &str| is_chosen(screen, "1 ");
@@ -237,9 +238,7 @@ fn a_server_is_looked_at_and_started_again() {
     open("linear");
     terminal.wait_for("mcp__linear__create_issue").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
-    terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for_marked("github").unwrap();
+    terminal.wait_for_marked("linear").unwrap();
     open("orders-db");
     terminal.wait_for("DATABASE_URL is not set").unwrap();
     terminal.press(Key::Enter).unwrap();

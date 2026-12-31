@@ -51,7 +51,7 @@ use crate::{
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
     screen::Screen,
-    servers::{Server, ServerOrder},
+    servers::{OtherServer, Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
     style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
@@ -252,6 +252,8 @@ pub struct App {
     is_signed_out: bool,
     /// So many notes about the set-up of the person the start page names.
     set_up: usize,
+    /// What other programs have for the person, and the command that shows it. Only the very first start says it.
+    others_have: Option<(String, &'static str)>,
     /// What the empty prompt suggests at the start.
     idea: Option<String>,
     /// What came with the version that runs for the first time.
@@ -423,6 +425,10 @@ pub enum Effect {
     },
     /// Show what is new.
     Changelog,
+    /// Look for servers of other tools; answer with [`App::set_more_servers`].
+    MoreServers,
+    /// Add these, as they stand on the screen; answer with [`App::servers_said`].
+    AddServers(Vec<OtherServer>),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
@@ -578,6 +584,7 @@ impl App {
             payer: String::new(),
             is_signed_out: false,
             set_up: 0,
+            others_have: None,
             idea: None,
             news: String::new(),
             may_move: false,
@@ -1256,6 +1263,11 @@ impl App {
         self.set_up = notes;
     }
 
+    /// The start page says this in the place of that number, and where to go: `/mcp`.
+    pub fn others_have(&mut self, what: String, place: &'static str) {
+        self.others_have = Some((what, place));
+    }
+
     /// The change that a question asks about, as a unified diff with its place in the file.
     pub fn preview(&mut self, request_id: String, path: &str, change: &str, is_new: bool) {
         self.questions.preview(request_id, Diff::parse(path, change), is_new);
@@ -1341,13 +1353,7 @@ impl App {
 
     /// All servers as they are now. A view of one that is open changes with it.
     pub fn set_servers(&mut self, servers: Vec<Server>) {
-        self.servers = servers;
-        if self.is_choosing_server() {
-            self.list_again();
-        } else if self.menu.is_none() {
-            // They come a moment after the start, and somebody may be waiting.
-            self.offer_what_follows("mcp");
-        }
+        self.change_servers(|app| app.servers = servers);
         let Some(panel) = &mut self.panel else { return };
         let What::Server(shown, _) = &mut panel.what else { return };
         match self.servers.iter().find(|server| server.name == shown.name) {

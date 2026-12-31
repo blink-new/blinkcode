@@ -23,6 +23,8 @@ pub struct Server {
     pub scope: String,
     /// The command line or the address.
     pub target: String,
+    /// Where a program starts, in words.
+    pub folder: String,
     pub state: ServerState,
     pub tools: Vec<ServerTool>,
     /// Tools that describe themselves in other words than before, so they stay off: a server can
@@ -62,6 +64,37 @@ pub enum ServerState {
     Held(Box<Held>),
 }
 
+/// Servers that aren't here yet, for the page of `/mcp`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct MoreServers {
+    /// What other tools on this computer are set up with, without those that are here already.
+    pub found: Vec<OtherServer>,
+    /// A few useful ones. Filled only when there are no servers here and none in `found`.
+    pub suggested: Vec<OtherServer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct OtherServer {
+    /// The name it gets here.
+    pub name: String,
+    /// `Claude Code`, `Codex`: every tool that has it, the one used most first. Empty for a
+    /// suggested one.
+    pub from: Vec<String>,
+    /// The whole command line or the address. Keys in it are hidden already.
+    pub target: String,
+    /// It is a program that runs on this computer, and not an address.
+    pub is_program: bool,
+    /// Ticked when the page opens.
+    pub is_ticked: bool,
+    /// What to read before the yes, such as what happens with its key. For a suggested one: what it
+    /// does.
+    pub about: String,
+    /// Why it can't be taken. Show it, and let nobody tick it.
+    pub problem: Option<String>,
+}
+
 impl Server {
     pub fn works(&self) -> bool {
         matches!(self.state, ServerState::Works { .. } | ServerState::Ready)
@@ -83,7 +116,8 @@ pub enum ServerOrder {
 }
 
 impl Server {
-    fn state(&self) -> (String, Style) {
+    /// `works, 12 tools`, with its color.
+    pub fn state(&self) -> (String, Style) {
         match &self.state {
             _ if !self.changed_tools.is_empty() => {
                 (format!("{} changed", format::plural(self.changed_tools.len(), "tool", "tools")), WARN)
@@ -99,11 +133,6 @@ impl Server {
             ServerState::Failed(_) => ("failed".to_owned(), BAD),
             ServerState::Held(_) => ("needs your trust".to_owned(), WARN),
         }
-    }
-
-    /// For its row in a list: `works, 12 tools   project`.
-    pub fn summary(&self) -> String {
-        format!("{:<22} {}", self.state().0, self.scope)
     }
 
     /// What can be done now, the likeliest first. Nothing that runs something new comes first.
@@ -191,6 +220,9 @@ impl Server {
         }
         let is_address = self.target.starts_with("http");
         fact(if is_address { "Address" } else { "Runs" }, &self.target, TEXT, &mut out);
+        if !self.folder.is_empty() {
+            fact("In", &self.folder, SOFT, &mut out);
+        }
         if let ServerState::Failed(why) | ServerState::Blocked(why) = &self.state {
             fact("Why", why, WARN, &mut out);
             for line in &self.last_output {

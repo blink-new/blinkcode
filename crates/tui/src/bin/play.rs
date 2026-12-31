@@ -46,6 +46,8 @@ struct Arguments {
     changes: Option<String>,
     /// Servers for `/mcp`, from a file.
     servers: Option<String>,
+    /// Those of other tools, from a file.
+    more_servers: Option<String>,
     /// Lines in words instead of a screen.
     plain: bool,
     /// In the terminal's own scrollback.
@@ -97,6 +99,7 @@ fn arguments() -> Result<Arguments, String> {
         held: None,
         changes: None,
         servers: None,
+        more_servers: None,
         plain: false,
         inline: false,
         history: None,
@@ -113,6 +116,7 @@ fn arguments() -> Result<Arguments, String> {
             "--inline" => out.inline = true,
             "--agents" => out.agents = true,
             "--servers" => out.servers = Some(value()?),
+            "--more-servers" => out.more_servers = Some(value()?),
             "--page" => out.page = Some(value()?),
             "--held" => out.held = Some(value()?),
             "--changes" => out.changes = Some(value()?),
@@ -167,12 +171,17 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
     ThisFolder.models(&mut |models, more_come| app.set_models(models, more_come));
+    app.set_payer(Some("Blink Max".to_owned()));
+    app.suggest("how does src/orders.rs work?");
     if let Some(path) = &arguments.changes {
         app.show_changes(&Since::Commit, Ok(read(path)?));
     }
     for letter in arguments.typed.chars() {
         let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
         app.input(Input::Key(Key::new(code)));
+    }
+    if let Some(path) = &arguments.more_servers {
+        app.set_more_servers(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
     }
     let mut screen = Screen::new(arguments.size.0, arguments.size.1);
     app.settle_for_picture(&mut screen);

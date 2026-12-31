@@ -1,15 +1,15 @@
 //! The settings of a session: the files, with what the command line says on top, and everything
 //! they and the folder bring.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::PoisonError};
 
 use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths, PullRequest};
 use serde_json::{Value, json};
 
-use super::{Failure, Notes, company, live, own_models, rules, usage};
+use super::{Failure, Headline, Notes, company, live, own_models, rules, usage};
 use crate::{
     headless::args::{Extra, RunArgs, split_rules},
-    import,
+    import, servers,
 };
 
 /// The text of an option that takes JSON or the name of a file with it.
@@ -86,12 +86,28 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     company::may_start(&config).map_err(usage)?;
     company::not_applied(&config).into_iter().for_each(|text| notes.speak_up(text));
     own_models::check(cli, &config, notes);
-    if !cli.bare
-        && let Some(text) = import::found_new(&config, !cli.no_session_persistence)
-    {
-        notes.set_up(text);
+    if !cli.bare {
+        from_others(&config, !cli.no_session_persistence, notes);
     }
     Ok(config)
+}
+
+/// What other programs have for us. The first start names it, and `/doctor` says what to do.
+fn from_others(config: &Config, may_write: bool, notes: &Notes) {
+    let settings = import::found_new(config, may_write);
+    let is_first = notes.has_screen && may_write && import::is_first_start(config);
+    if is_first {
+        let tools = settings.as_ref().map(|_| import::tools(config)).unwrap_or_default();
+        let servers = servers::elsewhere(config);
+        if let Some(offer) = &servers {
+            notes.set_up(offer.in_words());
+        }
+        *notes.headline.lock().unwrap_or_else(PoisonError::into_inner) =
+            Headline::new(&tools, servers.as_ref());
+    }
+    if let Some(text) = settings {
+        notes.set_up(text);
+    }
 }
 
 /// The settings and everything they and the folder bring.
