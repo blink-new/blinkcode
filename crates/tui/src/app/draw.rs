@@ -570,8 +570,8 @@ impl App {
             &format!("Message {name}    esc back")
         } else if self.panel.is_some() {
             "Or ask for something else"
-        } else if self.turn.is_some() {
-            "Say more while it works"
+        } else if let Some(turn) = &self.turn {
+            if turn.retry.is_some() { "Say more for when it goes on" } else { "Say more while it works" }
         } else if is_start || self.transcript.has_not_begun() {
             self.idea.as_deref().unwrap_or("What should we work on?")
         } else {
