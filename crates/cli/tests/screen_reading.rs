@@ -945,7 +945,10 @@ async fn a_theme_of_ones_own_is_a_file() {
     say(&terminal, "/theme fog");
     terminal.wait_for("some words can't be read on their background: muted text (1.1 : 1)").unwrap();
     say(&terminal, "/theme broken");
-    terminal.wait_for("The theme broken can't be used").unwrap();
+    // The list says it too, so the command has to be gone first.
+    let is_said =
+        |screen: &str| screen.contains("broken can't be used") && !screen.contains("› /theme broken");
+    terminal.wait_until("why it can't be used", is_said).unwrap();
     say(&terminal, "/theme night");
     terminal.wait_for("night, from now on").unwrap();
     assert!(paints("16;26;42"));
@@ -975,7 +978,7 @@ async fn a_line_from_ready_parts_or_written_for_you() {
         terminal.wait_for(&format!("› {part}")).unwrap();
         terminal.press(Key::Enter).unwrap();
     }
-    terminal.wait_for("✓ How many turns there were").unwrap();
+    terminal.wait_for("✓ The folder, short").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     let both = format!("1 turn   {folder}");

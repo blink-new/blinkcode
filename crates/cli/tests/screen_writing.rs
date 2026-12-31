@@ -703,7 +703,7 @@ async fn the_receipt_is_short_and_opens() {
     stage.model.push(run("c", "./mypy ."));
     stage.model.push(run("d", "./pytest -q"));
     stage.model.push(Reply::text("All three are changed."));
-    let args = ["--permission-mode", "default", "--allowed-tools", "Bash"];
+    let args = ["--permission-mode", "accept-edits", "--allowed-tools", "Bash"];
     let terminal = open(&stage, &args, &[]);
     terminal.wait_for("Model    model").unwrap();
     say(&terminal, "go");
