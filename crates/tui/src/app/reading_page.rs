@@ -246,18 +246,14 @@ impl App {
 
     /// The row at the foot of the page while something is looked for.
     pub(super) fn draw_find(&self, screen: &mut Screen, place: &Place, row: usize, find: &mut Find) {
-        let mut foot = Line::new(&find.count(), SOFT);
-        let has_places = foot.text.contains(" of ") && !find.is_typing;
+        let count = find.count();
+        let has_places = count.contains(" of ") && !find.is_typing;
         let keys: &[(&str, &str)] = if has_places {
             &[("n", "next"), ("N", "back"), ("esc", "close search")]
         } else {
             &[("esc", "close search")]
         };
-        let keys = choices::keys_of(keys, place.width.saturating_sub(foot.width() + 4 + LEAST_WORDS));
-        if !foot.is_empty() && !keys.is_empty() {
-            foot.push("    ", TEXT);
-        }
-        foot.push_line(&keys);
+        let foot = foot_of_search(&count, keys, place.width);
         let from = place.right.saturating_sub(foot.width());
         let end = screen.put(place.left, row, from, "/", ACCENT.bold());
         let rows = find.query.rows(from.saturating_sub(end + 2).max(1));
@@ -268,4 +264,15 @@ impl App {
             screen.cursor = Some(((end + col).min(screen.cols() - 1), row));
         }
     }
+}
+
+/// `3 of 17    n next    N back    esc close search`, as much of it as leaves room for the words.
+pub(super) fn foot_of_search(count: &str, keys: &[(&str, &str)], width: usize) -> Line {
+    let mut foot = Line::new(count, SOFT);
+    let keys = choices::keys_of(keys, width.saturating_sub(foot.width() + 4 + LEAST_WORDS));
+    if !foot.is_empty() && !keys.is_empty() {
+        foot.push("    ", TEXT);
+    }
+    foot.push_line(&keys);
+    foot
 }

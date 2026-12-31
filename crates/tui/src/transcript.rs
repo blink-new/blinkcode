@@ -1301,7 +1301,8 @@ impl Transcript {
         self.places(item, wanted) > 0
     }
 
-    /// How often this stands in an item, also where the item doesn't show it.
+    /// How often this stands in an item, also where the item doesn't show it. A thought that is over is no part of the
+    /// conversation, unless the view has it.
     pub fn places(&self, item: usize, wanted: &str) -> usize {
         let count = |text: &str| search::count(text, wanted);
         self.items.get(item).map_or(0, |item| match &item.body {
@@ -1310,6 +1311,7 @@ impl Transcript {
                 let is_shown = self.view == View::Verbose;
                 count(text) + told.iter().filter(|_| is_shown).map(|told| count(told)).sum::<usize>()
             }
+            Body::Thinking { .. } if item.is_hidden && self.view == View::Normal => 0,
             Body::Thinking { text, .. } | Body::Note { text, .. } => count(text),
             Body::Answer(document) => count(document.source()),
             Body::Tool(tool) => {

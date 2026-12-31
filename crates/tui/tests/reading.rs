@@ -325,7 +325,7 @@ fn the_search_in_the_conversation_counts_every_place_and_opens_nothing_for_good(
     assert!(!before.contains("the needle"), "{before}");
     person.types("/search needle");
     let newest = person.press(Code::Enter);
-    assert!(newest.contains("1 of 3   n next   N back"), "{newest}");
+    assert!(newest.contains("1 of 3    n next    N back    c copy    esc close search"), "{newest}");
     let folded = person.types("n");
     assert!(folded.contains("2 of 3") && folded.contains("the needle"), "{folded}");
     person.types("n");
@@ -340,7 +340,30 @@ fn the_search_in_the_conversation_counts_every_place_and_opens_nothing_for_good(
     // Without words it asks for them.
     person.types("/search");
     person.press(Code::Enter);
-    assert!(person.types("hay").contains("1 of 1"));
+    assert!(person.types("hay").contains("1 of 1    ↑↓ move    esc close search"));
+}
+
+/// 2F15: what was thought is no part of the conversation any more, so nobody is told of places that can't be seen.
+#[test]
+fn the_search_counts_no_thought_that_is_over() {
+    let mut person = Person::with_agents(0);
+    person.size = (90, 40);
+    for text in ["The needle may be here", "or the needle is there"] {
+        person.sees(None, json!({"type": "reasoning_delta", "text": text}));
+        calls(&mut person, text, "Read", json!({"file_path": "map.txt"}), "a road", Value::Null);
+    }
+    let parts = json!([{"type": "text", "text": "The needle is in the hay."}]);
+    person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": parts}}));
+    person.turn_ends();
+    person.types("/search needle");
+    let found = person.press(Code::Enter);
+    assert!(found.contains("1 of 1") && !found.contains("may be here"), "{found}");
+    person.press(Code::Escape);
+    person.types("/view verbose");
+    person.press(Code::Enter);
+    person.types("/search needle");
+    let all = person.press(Code::Enter);
+    assert!(all.contains("1 of 3") && all.contains("may be here"), "{all}");
 }
 
 /// Without a call there is nothing cut short, so the same key goes through the conversation.
