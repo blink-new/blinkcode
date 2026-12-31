@@ -201,7 +201,7 @@ async fn a_plan_opens_no_forbidden_mode() {
         let session = stage.start();
         session.send(prompt_of("move it")).await;
         let id = id_of(wait_for(&session, "the plan", is_proposed).await.body);
-        let answer = PlanAnswer::Approve { mode: forbidden };
+        let answer = PlanAnswer::Approve { mode: forbidden, plan: None };
         session.send(Command::AnswerPlan { request_id: id, answer }).await;
         let events = until_turn_ends(&session).await;
         assert_eq!(stage.rules.modes.lock().unwrap().last(), Some(&PermissionMode::Default));
