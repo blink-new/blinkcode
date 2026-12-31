@@ -113,8 +113,8 @@ async fn who_answers(
     let own = format!("{}:", provider.name);
     let others = priced.iter().map(|name| name.strip_prefix(&own).unwrap_or(name));
     let has_price = |name: &str| client.model(name).prices.is_some();
-    let needs_price = settings.budget.session_usd.is_some() || !priced.is_empty();
-    if needs_price && !others.chain([provider.model.as_str()]).all(has_price) {
+    let has_limit = settings.budget.session_usd.is_some() || !config.spending_limits().is_empty();
+    if (has_limit || !priced.is_empty()) && !others.chain([provider.model.as_str()]).all(has_price) {
         // A limit in dollars needs the price. Without it the engine says so and stops.
         client.refresh_models().await.ok();
     } else {
