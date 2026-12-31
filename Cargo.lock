@@ -274,6 +274,7 @@ dependencies = [
  "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
+ "blinkcode-permissions",
  "blinkcode-protocol",
  "blinkcode-sandbox",
  "blinkcode-store",
@@ -502,6 +503,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "blinkcode-api",
+ "blinkcode-config",
  "blinkcode-protocol",
  "libc",
  "tempfile",
