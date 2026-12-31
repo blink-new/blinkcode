@@ -161,7 +161,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         );
     }
     let (mut door, mut known) = (None, None);
-    if confined.network.is_some_and(Hosts::is_for_one) {
+    if confined.alone || confined.network.is_some_and(Hosts::is_for_one) {
         // Another command's server could send on what it is told.
         policy.rules.push_str("(deny network-outbound (remote ip \"localhost:*\"))\n");
     } else {

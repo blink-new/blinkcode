@@ -73,7 +73,20 @@ pub enum Confinement {
         /// no socket of a program outside, which could send things for it.
         #[serde(default)]
         only_hosts: Option<Vec<String>>,
+        /// Nobody shares its network: no other command of the session, no server that one started, and
+        /// no program outside. For a command that holds a secret, because any of them could send on
+        /// what it is told. What was written before this existed counts as alone.
+        #[serde(default = "yes")]
+        alone: bool,
+        /// Ports of programs of the person on this computer that the command may reach, such as a
+        /// database. Never of our own proxies.
+        #[serde(default)]
+        local_ports: Vec<u16>,
     },
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A command and everything it started. Dropping it ends the whole group.
@@ -101,6 +114,19 @@ pub trait RunningCommand: Send {
     /// when it can't live without us, and then it is ended.
     async fn let_go(self: Box<Self>) -> Option<LetGo> {
         None
+    }
+    /// The hosts it asked for and didn't get, as far as a yes could open them: each once, in the order
+    /// it asked, and never more than a few. **The command chooses these names,** so a question that
+    /// shows one says so. Complete once nothing of it runs any
+    /// more.
+    fn refused_hosts(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// What stands in its variables and must not be shown or kept: the password of its way out, in each
+    /// form in which programs print it. Known as soon as it runs. It counts no more once the command
+    /// has ended.
+    fn own_secrets(&self) -> Vec<Secret> {
+        Vec::new()
     }
 }
 

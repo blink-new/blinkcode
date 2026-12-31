@@ -53,6 +53,8 @@ impl Session {
             unix_sockets: vec![],
             network,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         });
         let (command, cwd) = (command.into(), self.project.clone());
         CommandRequest { command, cwd, env: vec![], confinement, terminal: None }

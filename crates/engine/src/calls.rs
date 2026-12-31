@@ -340,6 +340,8 @@ impl AgentHost {
                 unix_sockets: vec![],
                 network: false,
                 only_hosts: None,
+                alone: false,
+                local_ports: vec![],
             },
             files: Arc::clone(&self.place.files),
             session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
