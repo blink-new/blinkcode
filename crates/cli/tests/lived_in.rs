@@ -111,8 +111,8 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
         terminal.wait_for("Ask first").unwrap();
-        // Who is paid for the model comes a moment later.
-        terminal.wait_for("model   Blink").unwrap();
+        // The plan comes a moment later.
+        terminal.wait_for("model   Blink Pro").unwrap();
         terminal
     });
     let [first, terminal] = &terminals;
