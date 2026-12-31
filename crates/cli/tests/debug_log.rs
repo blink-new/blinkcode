@@ -23,6 +23,12 @@ async fn the_log_says_what_happened_and_nothing_private() {
         assert!(text.lines().any(|line| line.contains(part)), "nothing about {part}: {text}");
     }
     assert!(text.contains("tool=\"Read\"") && text.contains("status=200"), "{text}");
+    // Where the time of a request goes: reaching the server, sending, and its first answer.
+    let mut rest = text.as_str();
+    for step in [" asking ", " net     connected to ", " the request is on its way ", " first sign of life "]
+    {
+        rest = rest.split_once(step).unwrap_or_else(|| panic!("no{step}in its place: {text}")).1;
+    }
     for hidden in ["private", KEY, "a-key-of-another-kind"] {
         assert!(!text.contains(hidden), "{hidden} is in it: {text}");
     }

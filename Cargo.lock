@@ -454,6 +454,7 @@ dependencies = [
  "blinkcode-net",
  "blinkcode-protocol",
  "blinkcode-testkit",
+ "flate2",
  "futures-util",
  "memchr",
  "proptest",
@@ -473,6 +474,7 @@ dependencies = [
  "bytes",
  "h2",
  "http",
+ "http-body",
  "openssl-probe",
  "rcgen",
  "reqwest",
@@ -482,6 +484,9 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tokio-rustls",
+ "tower-layer",
+ "tower-service",
+ "tracing",
  "webpki-root-certs",
 ]
 
@@ -573,6 +578,7 @@ name = "blinkcode-testkit"
 version = "0.1.2"
 dependencies = [
  "anyhow",
+ "flate2",
  "portable-pty",
  "serde_json",
  "tokio",

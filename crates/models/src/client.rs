@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io::Write as _,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -10,13 +11,14 @@ use std::{
 
 use blinkcode_api::{ModelClient, ModelError, ModelStream};
 use blinkcode_net::{
-    Net,
+    Net, NetError,
     reqwest::{
         RequestBuilder, Response,
         header::{HeaderName, HeaderValue},
     },
 };
 use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
+use flate2::{Compression, write::GzEncoder};
 use serde_json::{Map, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -39,6 +41,8 @@ use crate::{
 const MOST_CORRECTIONS: usize = 5;
 /// The slowest upload we wait for, in bytes a second.
 const SLOWEST_UPLOAD: u64 = 10_000;
+/// Less than this fits into one packet anyway.
+const SMALLEST_PACKED: usize = 1_400;
 /// The largest page of an error we read.
 const LARGEST_REFUSAL: usize = 1024 * 1024;
 const LARGEST_BODY: usize = crate::sse::MAX_EVENT_BYTES;
@@ -137,6 +141,12 @@ struct Learned {
     reasoning_from: HashMap<String, usize>,
     /// What each conversation was told already. Some notices would come with every call.
     told: HashSet<(Option<String>, String)>,
+}
+
+fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut packed = GzEncoder::new(Vec::with_capacity(body.len() / 4), Compression::fast());
+    packed.write_all(body)?;
+    packed.finish()
 }
 
 /// One request, ready to send.
@@ -343,6 +353,14 @@ impl Client {
         }
     }
 
+    /// Opens the connection in the background, so that the next request finds it ready. For when a
+    /// person comes, and needs a running Tokio runtime. No key is sent.
+    pub fn open_early(&self) {
+        let Ok(url) = self.resolve(&self.0.endpoint.base_url, "") else { return };
+        let net = self.0.net.clone();
+        tokio::spawn(async move { net.open_early(&url).await });
+    }
+
     /// Refreshes the model list in the background when it is older than this. Needs a running
     /// Tokio runtime. If it fails, the old list stays.
     pub fn keep_models_fresh(&self, older_than: Duration) {
@@ -387,7 +405,7 @@ impl Client {
         let http = self.0.net.client(&url).await.map_err(|error| place.unreachable(error))?;
         let request = self.with_headers(http.get(&url), key.as_ref(), Format::Chat)?;
         let request = request.timeout(Duration::from_secs(20));
-        let response = request.send().await.map_err(|e| place.unreachable(self.0.net.explain(&url, &e)))?;
+        let response = self.ask(request, &url).await.map_err(|error| place.unreachable(error))?;
         if let Some(error) = self.0.net.redirected(&response) {
             return Err(place.unreachable(error));
         }
@@ -408,7 +426,7 @@ impl Client {
         let http = self.0.net.client(&url).await.map_err(|error| place.unreachable(error))?;
         let request = http.post(&url).header("content-type", "application/json").body(body.to_string());
         let request = self.with_headers(request, key.as_ref(), Format::Chat)?;
-        let response = request.send().await.map_err(|e| place.unreachable(self.0.net.explain(&url, &e)))?;
+        let response = self.ask(request, &url).await.map_err(|error| place.unreachable(error))?;
         if let Some(error) = self.0.net.redirected(&response) {
             return Err(place.unreachable(error));
         }
@@ -419,6 +437,12 @@ impl Client {
             Ok(value) if ok => Ok(value),
             _ => Err(place.refused(&refusal)),
         }
+    }
+
+    /// All requests here share the connection that was quicker to open.
+    async fn ask(&self, request: RequestBuilder, url: &str) -> Result<Response, NetError> {
+        let request = request.build().map_err(|error| self.0.net.explain(url, &error))?;
+        self.0.net.send(request).await
     }
 
     fn resolve(&self, url: &str, model: &str) -> Result<String, ModelError> {
@@ -656,19 +680,29 @@ impl Client {
             message: format!("The request can't be written: {error}."),
         })?;
         let bytes = body.len();
+        // On a slow line the upload is most of the wait, and a conversation gets five times smaller.
+        let is_packed =
+            endpoint.dialect.gzip_up_to.is_some_and(|most| (SMALLEST_PACKED..=most).contains(&bytes));
+        if is_packed {
+            body = gzip(&body).map_err(|error| ModelError::BadRequest {
+                message: format!("The request can't be packed: {error}."),
+            })?;
+        }
         let patience = Duration::from_secs(endpoint.first_byte_seconds + body.len() as u64 / SLOWEST_UPLOAD);
         let request = http
             .post(&prepared.url)
             .header("content-type", "application/json")
-            .header("accept", "text/event-stream")
-            .body(body);
+            .header("accept", "text/event-stream");
+        let request = if is_packed { request.header("content-encoding", "gzip") } else { request };
+        let sent = body.len();
+        let request = request.body(body);
         let request = self.with_headers(request, key, prepared.format)?;
-        tracing::debug!(target: "model", url = place.url, model = place.model, bytes, "asking");
-        let response = match tokio::time::timeout(patience, request.send()).await {
+        tracing::debug!(target: "model", url = place.url, model = place.model, bytes, sent, "asking");
+        let response = match tokio::time::timeout(patience, self.ask(request, &prepared.url)).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
                 self.0.net.renew().await;
-                let error = place.unreachable(self.0.net.explain(&prepared.url, &error));
+                let error = place.unreachable(error);
                 tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
                 return Err(error.into());
             }

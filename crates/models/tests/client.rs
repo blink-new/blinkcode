@@ -454,6 +454,29 @@ async fn a_field_the_server_refuses_is_left_out_from_then_on() {
     assert_eq!(sent, [(true, true), (false, true), (false, false), (false, false)]);
 }
 
+/// Only a server that says so gets a packed request, and only up to the length it unpacks. The scripted
+/// server reads it like any other, so what arrives is what was meant.
+#[tokio::test]
+async fn a_long_request_goes_packed_where_the_server_takes_it() {
+    let long = |letters: usize| request("m", vec![Message::user("a word ".repeat(letters / 7))]);
+    for (id, letters, is_packed) in [
+        ("blink", 50_000, true),
+        ("blink", 20, false),
+        ("blink", 1_100_000, false),
+        ("openrouter", 50_000, false),
+    ] {
+        let server = FakeModel::start([Reply::text("a")]).await.unwrap();
+        ask(&client(preset(id, server.url())), long(letters)).await;
+        let sent = server.requests().remove(0);
+        let how = (sent.header("content-encoding") == Some("gzip"), sent.body["messages"].to_string().len());
+        assert!(how.0 == is_packed && how.1 > letters - 7, "{id}, {letters}: {how:?}");
+        let size: usize = sent.header("content-length").unwrap().parse().unwrap();
+        assert_eq!(size < letters / 5, is_packed, "{id}, {letters}: {size}");
+    }
+    let company = Endpoint::blink().moved_to("https://gateway.corp/v1");
+    assert_eq!(company.dialect.gzip_up_to, None, "nobody knows what stands there");
+}
+
 /// MODEL-146
 #[tokio::test]
 async fn reasoning_the_server_can_no_longer_read_is_left_out_once() {
