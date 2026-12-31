@@ -249,6 +249,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.wait_for_marked("half a tho").unwrap();
     terminal.press(Key::Ctrl('p')).unwrap();
     terminal.wait_for_marked("/help").unwrap();
+    terminal.wait_for("Your draft waits, esc brings it back").unwrap();
     terminal.type_text("effort").unwrap();
     terminal.wait_for_marked("/effort").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -563,6 +564,22 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     say(&terminal, "/nosuchthing");
     terminal.wait_for("There is no command /nosuchthing").unwrap();
+    // The next slash begins a new line. A name from another agent says what to use.
+    say(&terminal, "/vim");
+    let answer = "There are no vim keys yet. ctrl+g opens";
+    // It stands in the list, beside the name, before there is an answer.
+    let has_answered = |screen: &str| screen.lines().any(|row| row.contains(answer) && !row.contains("/vim"));
+    terminal.wait_until("the answer", has_answered).unwrap();
+    assert!(!terminal.screen().contains("/nosuchthing/"), "{}", terminal.screen());
+    // The list is as high as what is in it, and stands right above the prompt.
+    terminal.type_text("/undo").unwrap();
+    let is_near = |screen: &str| {
+        let row =
+            |words: &str| screen.lines().collect::<Vec<_>>().iter().rposition(|line| line.contains(words));
+        let (list, prompt) = (row("Take back the last turn"), row("/undo"));
+        list.zip(prompt).is_some_and(|(list, prompt)| prompt > list && prompt - list <= 3)
+    };
+    terminal.wait_until("the list right above the prompt", is_near).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert_eq!(stage.asked().len(), 1, "it cost nothing");

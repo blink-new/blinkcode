@@ -416,10 +416,12 @@ impl Plain {
                 | Asked::Changes(_)
                 | Asked::Keys(_)
                 | Asked::Line(_)
+                | Asked::Skills
                 | Asked::Server(_) => {
                     return self.say("This needs the full screen.");
                 }
-                Asked::Unknown => {}
+                // A skill of the person's own may have the name. Only the engine knows them here.
+                Asked::Unknown | Asked::Elsewhere(_) => {}
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });

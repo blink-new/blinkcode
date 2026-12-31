@@ -682,6 +682,11 @@ impl App {
                 self.say(&why);
                 return true;
             }
+            Asked::Elsewhere(why) => {
+                self.answered = Some(text.to_owned());
+                self.say(why);
+                return true;
+            }
             _ => {}
         }
         self.remember();
@@ -759,6 +764,7 @@ impl App {
             }
             Asked::Trust => self.effects.push(Effect::Held),
             Asked::Help => self.show_help(),
+            Asked::Skills => self.show_skills(),
             Asked::Usage => self.show_usage(),
             Asked::Login => self.effects.push(Effect::SignIn),
             Asked::Logout => {
@@ -770,7 +776,7 @@ impl App {
             Asked::Status => self.effects.push(Effect::Status),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
-            Asked::Wrong(_) | Asked::Unknown => {}
+            Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}
         }
         true
     }
@@ -792,6 +798,19 @@ impl App {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
         }
         self.open_words("Help", &help);
+    }
+
+    fn show_skills(&mut self) {
+        let mut page = String::from("| | |\n|---|---|\n");
+        for custom in &self.custom {
+            let [name, what] = [&custom.name, &custom.description].map(|text| crate::pages::cell(text));
+            page.push_str(&format!("| /{name} | {what} |\n"));
+        }
+        if self.custom.is_empty() {
+            page =
+                "None yet. A skill is a folder with a SKILL.md in ~/.claude/skills or .claude/skills.".into();
+        }
+        self.open_words("Skills", &page);
     }
 
     fn show_usage(&mut self) {
@@ -1193,7 +1212,11 @@ impl App {
                 !builtin.argument.is_empty() && (builtin.name != "mcp" || !self.servers.is_empty());
             Item::new(format!("/{name}"), builtin.description).that_wants_more(takes_words)
         });
-        builtin.chain(self.custom_commands()).collect()
+        // One that is none here, for whoever typed the whole of it: else Enter took what begins like it.
+        let is_own = self.custom.iter().any(|custom| custom.name.eq_ignore_ascii_case(query));
+        let elsewhere = commands::elsewhere(query).filter(|_| !is_own);
+        let elsewhere = elsewhere.map(|why| Item::new(format!("/{query}"), why));
+        builtin.chain(elsewhere).chain(self.custom_commands()).collect()
     }
 
     /// The command somebody may have meant with this name that is none, with its slash.
@@ -1729,6 +1752,18 @@ mod tests {
                 assert!(commands::find(name).is_some_and(|found| found.name == builtin.name), "{typed}");
             }
         }
+        // Those that are none here say what to use. A skill that begins like it isn't taken for it.
+        for name in ["voice", "vim", "config", "debug", "Memory"] {
+            let typed = format!("/{name}");
+            let longer = CustomCommand {
+                name: format!("{}-maker", name.to_lowercase()),
+                argument: String::new(),
+                description: String::new(),
+            };
+            let got = after(&typed, [skills(), vec![longer]].concat(), true);
+            let why = commands::elsewhere(name).unwrap();
+            assert_eq!(got, [typed, why.to_owned(), NOTHING.to_owned()]);
+        }
         let own = after("/kstack-kstack-kstack-171", skills(), true);
         assert!(own[2].contains("Prompt"), "typed whole, it runs: {own:?}");
     }
@@ -1778,7 +1813,7 @@ mod tests {
     /// The next slash begins a new line, and nothing of two commands goes to the model.
     #[test]
     fn a_slash_after_an_answer_begins_a_new_line() {
-        for first in ["/nonsense now", "/effort 7"] {
+        for first in ["/nonsense now", "/vim", "/effort 7"] {
             let mut app = App::new(Options::default());
             typed(&mut app, &[letters(first), vec![Code::Enter]].concat());
             assert_eq!(app.draft.text(), first, "it stays, to be put right");
@@ -1805,6 +1840,20 @@ mod tests {
         assert_eq!(at(&app), 8);
         typed(&mut app, &[Code::PageDown; 60]);
         assert_eq!(at(&app), BUILTINS.len() + 300 - 1);
+    }
+
+    #[test]
+    fn the_skills_are_listed_with_what_they_are_for() {
+        let mut app = App::new(Options::default());
+        let what = "Tidies up a|b".to_owned();
+        app.set_commands(vec![CustomCommand {
+            name: "tidy".into(),
+            argument: String::new(),
+            description: what,
+        }]);
+        typed(&mut app, &[letters("/skills"), vec![Code::Enter]].concat());
+        let page = app.page.as_ref().expect("a page");
+        assert_eq!(page.title, "Skills");
     }
 
     /// The list is as high as what is in it, and says how many more there are.

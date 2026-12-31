@@ -43,11 +43,26 @@ pub const BUILTINS: &[Builtin] = &[
         "What changed: since the last commit, on the branch, in a turn",
     ),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
-    builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
+    builtin(
+        "agents",
+        &["tasks", "subagents", "list-agents", "bashes", "ps"],
+        "",
+        "The agents that work beside the main one",
+    ),
     builtin("steps", &["todos", "todo"], "", "The steps of the work above the prompt, or away"),
     builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
-    builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
-    builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
+    builtin(
+        "status",
+        &["doctor", "checkup", "debug-config", "warnings", "pwd", "cwd"],
+        "",
+        "What this session runs on, and where that is set",
+    ),
+    builtin(
+        "usage",
+        &["cost", "stats", "credits", "usage-credits", "rate-limit-options", "upgrade"],
+        "",
+        "Where the tokens and the money went",
+    ),
     builtin("context", &[], "", "What fills the window of the model, and what your own set-up adds"),
     builtin("changelog", &["release-notes", "news"], "", "What is new in this version and those before"),
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
@@ -61,11 +76,12 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin(
         "mode",
-        &["permissions"],
+        &["permissions", "allowed-tools", "approvals"],
         "mode",
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
     builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
+    builtin("skills", &["skill-doctor"], "", "Your skills and commands, and what each is for"),
     builtin("trust", &[], "", "What this project would run by itself, and whether it may"),
     builtin(
         "mcp",
@@ -73,21 +89,159 @@ pub const BUILTINS: &[Builtin] = &[
         "server",
         "The servers that bring more tools: their state, on and off, sign in",
     ),
-    builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
+    builtin("theme", &["themes", "colors", "color"], "name", "The colors of the screen"),
     builtin(
         "statusline",
         &["status-line"],
         "part, or words",
         "Build the line under the prompt, or have one written",
     ),
-    builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
+    builtin("keys", &["keybindings", "shortcuts", "keymap"], "action", "Give something another key"),
     builtin("plan", &[], "", "The plan of the agent, as you approved it"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
-    builtin("new", &["clear"], "", "Begin a new session. This one is kept"),
+    builtin("new", &["clear", "reset"], "", "Begin a new session. This one is kept"),
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
 ];
+
+/// Names that people know from Claude Code and Codex and that are no command here, with what to use. One of
+/// ours, or of the person's own, that has such a name goes before it. Without words there is nothing like it.
+const ELSEWHERE: &[(&[&str], &str)] = &[
+    (
+        &["config", "settings", "experimental", "update-config"],
+        "Settings are in ~/.config/blinkcode/settings.json. /model, /mode, /theme and /keys change the usual ones",
+    ),
+    (
+        &["sandbox", "setup-default-sandbox"],
+        "Commands run in the sandbox unless sandbox.enabled is false in your settings. /mode says what asks first",
+    ),
+    (&["vim"], "There are no vim keys yet. ctrl+g opens the prompt in your own editor"),
+    (&["add-dir"], "Start with blinkcode --add-dir ../other to work in more folders"),
+    (&["cd"], "Start with blinkcode -C ../other to work in another folder"),
+    (
+        &["memory", "memories"],
+        "Say \"remember that ...\" to have it noted. AGENTS.md is for standing instructions",
+    ),
+    (&["init"], "Ask for it: write an AGENTS.md for this project"),
+    (&["plugin", "plugins"], "Run blinkcode plugin in your shell to install, update and remove plugins"),
+    (
+        &["reload-plugins", "reload-skills"],
+        "/new starts a session with all skills and plugins as they are now",
+    ),
+    (&["export"], "/copy copies the last answer, ctrl+o any other part of the conversation"),
+    (&["fork", "branch"], "Run blinkcode --continue --fork-session in your shell to go on in a copy"),
+    (&["rename"], "Start with blinkcode --name \"...\" to give a session a name"),
+    (&["archive", "delete"], "Run blinkcode purge in your shell to delete what is saved about a project"),
+    (&["feedback", "bug", "share"], "Run blinkcode report in your shell. It shows what would be sent first"),
+    (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode --continue"),
+    (&["import"], "Run blinkcode import in your shell to bring over your settings"),
+    (&["btw", "side"], "While it works, enter adds to the work, and tab sends your question afterwards"),
+    (&["background", "bg"], "ctrl+b leaves what runs to itself"),
+    (&["stop", "clean"], "esc stops the work. alt+x twice stops all agents"),
+    (&["ultraplan"], "shift+tab goes to plan mode"),
+    (&["code-review", "ultrareview"], "/review is for that"),
+    (&["fast"], "/effort low answers sooner, and /model has quicker models"),
+    (&["autocompact"], "A full conversation is summarised by itself. /compact does it now"),
+    (&["output-style"], "outputStyle in your settings picks a style"),
+    (&["mention"], "@ and a few letters name a file or folder"),
+    (&["terminal-setup"], "shift+enter, ctrl+j, or \\ and enter begin a new line"),
+    (
+        &["tui", "raw", "scroll-speed"],
+        "Start with blinkcode --inline to keep to your terminal's own scrollback",
+    ),
+    (&["setup-bedrock", "setup-vertex"], "Run blinkcode login in your shell to use a key of your own"),
+    // Skills of theirs. Words do the same.
+    (
+        &[
+            "artifact-capabilities",
+            "artifact-diagramming",
+            "auto-mode-setup",
+            "autofix-pr",
+            "batch",
+            "big-bets",
+            "claude-api",
+            "claude-approvals",
+            "claude-in-chrome",
+            "dataviz",
+            "debug",
+            "deep-research",
+            "design",
+            "design-sync",
+            "eval-builder",
+            "fewer-permission-prompts",
+            "insights",
+            "motion",
+            "plugin-authoring",
+            "pr-comments",
+            "recap",
+            "run",
+            "run-skill-generator",
+            "security-review",
+            "ship",
+            "simplify",
+            "slides",
+            "steward",
+            "subtask",
+            "team-onboarding",
+            "verify",
+            "whiteboard",
+            "workflow-authoring",
+        ],
+        "There is no command for that. Say in your own words what you want",
+    ),
+    (
+        &[
+            "access",
+            "advisor",
+            "android",
+            "app",
+            "approve",
+            "apps",
+            "artifacts",
+            "buddy",
+            "chrome",
+            "daemon",
+            "daybreak",
+            "design-login",
+            "desktop",
+            "heapdump",
+            "ide",
+            "install-github-app",
+            "install-slack-app",
+            "ios",
+            "mobile",
+            "notifications",
+            "passes",
+            "pet",
+            "pets",
+            "powerup",
+            "presets",
+            "privacy-settings",
+            "project",
+            "radio",
+            "rc",
+            "remote-control",
+            "remote-env",
+            "stickers",
+            "tags",
+            "teleport",
+            "title",
+            "tp",
+            "voice",
+            "web-setup",
+            "workflows",
+            "worktree",
+        ],
+        "Blink Code has nothing like this",
+    ),
+];
+
+/// What to use in place of a command that is none here. `None` when nobody would expect one of this name.
+pub fn elsewhere(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    ELSEWHERE.iter().find(|(names, _)| names.contains(&&*name) && find(&name).is_none()).map(|(_, why)| *why)
+}
 
 /// A choice that may follow a command.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -185,6 +339,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
     Help,
+    Skills,
     Status,
     Changelog,
     Usage,
@@ -212,6 +367,8 @@ pub enum Asked {
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
+    /// Known from other agents and no command here, unless the person has made one. Says what to use.
+    Elsewhere(&'static str),
     /// Not a command of ours.
     Unknown,
 }
@@ -230,9 +387,12 @@ pub fn read(line: &str) -> Asked {
     let line = line.trim().trim_start_matches('/');
     let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim();
-    let Some(builtin) = find(name) else { return Asked::Unknown };
+    let Some(builtin) = find(name) else {
+        return elsewhere(name).map_or(Asked::Unknown, Asked::Elsewhere);
+    };
     match builtin.name {
         "help" => Asked::Help,
+        "skills" => Asked::Skills,
         "usage" => Asked::Usage,
         "login" => Asked::Login,
         "logout" => Asked::Logout,
@@ -326,6 +486,44 @@ mod tests {
             }
         }
         assert!(!choices("mode").iter().any(|(value, _)| *value == "bypass"), "TUI-275");
+    }
+
+    /// Every command in the public documentation of Claude Code and of Codex, on 31 December 2026:
+    /// code.claude.com/docs/en/commands and learn.chatgpt.com/docs/developer-commands.
+    const DOCUMENTED: &str = "access add-dir advisor agents artifact-capabilities artifact-diagramming artifacts \
+        auto-mode-setup autocompact autofix-pr background bg batch big-bets branch btw buddy bug share cd changelog \
+        release-notes chrome claude-api claude-approvals claude-in-chrome clear reset new code-review review color \
+        compact config settings context copy cost dataviz debug deep-research design design-login design-sync desktop \
+        app diff doctor checkup effort eval-builder exit quit export fast feedback fewer-permission-prompts focus fork \
+        heapdump help hooks ide import init insights install-github-app install-slack-app keybindings list-agents \
+        login logout mcp memory mobile ios android model motion notifications output-style passes permissions \
+        allowed-tools plan plugin plugin-authoring powerup pr-comments privacy-settings project radio \
+        rate-limit-options recap reload-plugins reload-skills remote-control rc remote-env rename restart update \
+        resume continue rewind checkpoint undo run run-skill-generator sandbox scroll-speed security-review \
+        setup-bedrock setup-vertex ship simplify skill-doctor skills slides stats status statusline steward stickers \
+        stop subtask tags tasks bashes team-onboarding teleport tp terminal-setup theme tui ultraplan ultrareview \
+        update-config upgrade usage usage-credits verify vim voice web-setup whiteboard workflow-authoring workflows \
+        keymap setup-default-sandbox subagents apps plugins archive delete experimental approve memories mention \
+        presets daybreak ps clean side raw debug-config title pets pet pwd cwd worktree daemon warnings";
+
+    /// F-0589: whoever comes from there finds what they type, or hears in one line what to use.
+    #[test]
+    fn every_name_people_know_does_something_or_says_what_to_use() {
+        for name in DOCUMENTED.split_whitespace() {
+            assert_ne!(read(&format!("/{name}")), Asked::Unknown, "/{name}");
+        }
+        for (names, why) in ELSEWHERE {
+            // It has to fit on one row beside the name, and names no command that isn't there.
+            assert!(why.chars().count() <= 105, "{why}");
+            for word in why.split_whitespace().filter_map(|word| word.strip_prefix('/')) {
+                let word = word.trim_end_matches([',', '.', ':']);
+                assert!(word.is_empty() || find(word).is_some(), "/{word} in: {why}");
+            }
+            for name in *names {
+                assert!(DOCUMENTED.split_whitespace().any(|known| known == *name), "nobody knows /{name}");
+            }
+        }
+        assert!(matches!(read("/Vim"), Asked::Elsewhere(why) if why.contains("ctrl+g")));
     }
 
     #[test]
