@@ -66,6 +66,43 @@ async fn settings_are_changed_on_one_page() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// The mode without questions isn't on the list of a session that began with questions. Typed by hand it is
+/// refused and leaves nothing behind, or the next session would start with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_list_does_not_have_is_neither_taken_nor_written() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask first").unwrap();
+    for (row, command, typed) in [("Mode ", "/mode", "bypass"), ("Thinking", "/effort", "enormous")] {
+        say(&terminal, "/config");
+        terminal.wait_for("key=value").unwrap();
+        change(&terminal, row);
+        terminal.wait_for_marked(command).unwrap();
+        terminal.type_text(typed).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        terminal.press(Key::Enter).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let screen = terminal.screen();
+        assert_eq!(written(&stage), Value::Null, "{row}: {screen}");
+        assert!(screen.contains("Ask first") && !screen.contains("from now on"), "{row}: {screen}");
+        terminal.press(Key::Escape).unwrap();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("the prompt is empty", |screen| !screen.contains(command)).unwrap();
+    }
+
+    // One that is on it counts now, and is written.
+    say(&terminal, "/config");
+    terminal.wait_for("key=value").unwrap();
+    change(&terminal, "Mode ");
+    terminal.wait_for_marked("/mode").unwrap();
+    terminal.type_text("accept").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Accept edits on").unwrap();
+    let is_written = |_: &str| written(&stage)["permissions"]["defaultMode"] == "accept-edits";
+    terminal.wait_until("it is written", is_written).unwrap();
+}
+
 /// The same list opened by hand is for this session only, as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_choice_made_elsewhere_is_not_written() {

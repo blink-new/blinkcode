@@ -287,6 +287,7 @@ pub struct App {
     covered: Option<Composer>,
     /// What is chosen in that list is for every session, because it was opened from the page of settings.
     keeps_choice: bool,
+    to_keep: Option<pages::ToKeep>,
     /// When a letter was last put into the prompt.
     typed_at: u64,
     shortcuts: Shortcuts,
@@ -604,6 +605,7 @@ impl App {
             unsent: None,
             covered: None,
             keeps_choice: false,
+            to_keep: None,
             typed_at: 0,
             shortcuts: Shortcuts::default(),
             rekeying: None,
@@ -979,8 +981,12 @@ impl App {
             EventBody::ModelChanged { model } => {
                 (self.model, self.effort) = (model, None);
                 self.models_again();
+                self.keep_what_counts();
             }
-            EventBody::EffortChanged { effort } => self.effort = Some(effort),
+            EventBody::EffortChanged { effort } => {
+                self.effort = Some(effort);
+                self.keep_what_counts();
+            }
             EventBody::PermissionModeChanged { mode } => {
                 if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {
                     self.say(
@@ -988,8 +994,12 @@ impl App {
                     );
                 }
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
+                self.keep_what_counts();
             }
-            EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
+            EventBody::Notice { text } => {
+                self.drop_refused_mode();
+                self.transcript_of(None).note(&text, SOFT);
+            }
             EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
