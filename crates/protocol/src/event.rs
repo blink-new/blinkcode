@@ -43,10 +43,13 @@ pub enum EventBody {
     MessageAdded {
         message: Message,
     },
-    /// The turn was interrupted before the model read these. They belong to the person again,
-    /// and nothing of them is sent.
+    /// The turn was interrupted before the model read these, or a hook refused them. They belong to the person
+    /// again, and nothing of them is sent.
     PromptsReturned {
         prompts: Vec<Vec<Part>>,
+        /// Who refused them and why, in a sentence for the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Live text. Never written to the session file: `MessageAdded` holds the result.
     TextDelta {

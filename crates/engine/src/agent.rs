@@ -511,9 +511,8 @@ impl Agent {
                 return Err(Stop::Interrupted);
             }
             if let Some(reason) = said.block.or(said.stop) {
-                self.host.emit(EventBody::PromptsReturned { prompts: vec![parts] });
-                self.host
-                    .emit(EventBody::Notice { text: format!("A hook did not let this through: {reason}") });
+                let reason = Some(format!("A hook did not let this through: {reason}"));
+                self.host.emit(EventBody::PromptsReturned { prompts: vec![parts], reason });
                 continue;
             }
             allowed.push(Input::Prompt(parts));

@@ -364,7 +364,7 @@ async fn an_interrupt_gives_unread_words_back() {
     let returned =
         wait_for(&session, "the words", |body| matches!(body, EventBody::PromptsReturned { .. })).await;
     assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Interrupted);
-    let EventBody::PromptsReturned { prompts } = returned.body else { panic!() };
+    let EventBody::PromptsReturned { prompts, .. } = returned.body else { panic!() };
     assert_eq!(prompts.len(), 2);
     assert_eq!(stage.requests().len(), 1, "nothing new is sent");
 }

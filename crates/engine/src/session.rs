@@ -942,7 +942,7 @@ impl Desk {
     /// Unread words belong to the person again.
     fn give_back(&self, prompts: Vec<Vec<Part>>) {
         if !prompts.is_empty() {
-            self.host.emit(EventBody::PromptsReturned { prompts });
+            self.host.emit(EventBody::PromptsReturned { prompts, reason: None });
         }
     }
 

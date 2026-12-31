@@ -218,6 +218,8 @@ pub struct App {
     effects: Vec<Effect>,
     /// A line above the prompt that goes away by itself, and until when.
     said: Option<(String, u64)>,
+    /// Why the last prompt came back. It goes with the next one.
+    refused: Option<String>,
     /// A command was run and no key pressed since, so what is said now is its answer.
     is_answering: bool,
     /// Ctrl+C or Ctrl+D was pressed, and once more until then leaves.
@@ -579,6 +581,7 @@ impl App {
             commands: Vec::new(),
             effects: Vec::new(),
             said: None,
+            refused: None,
             is_answering: false,
             leaving_until: 0,
             is_command: false,
@@ -940,6 +943,7 @@ impl App {
                 self.models_again();
             }
             EventBody::TurnStarted { .. } => {
+                self.refused = None;
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
                     self.panel = None;
                 }
@@ -957,7 +961,12 @@ impl App {
                 self.was_read(&message);
                 self.transcript_of(None).message(&message, now);
             }
-            EventBody::PromptsReturned { prompts } => {
+            EventBody::PromptsReturned { prompts, reason } => {
+                if let Some(reason) = reason {
+                    // While other work goes on, its clock comes back after a moment.
+                    self.say(&reason);
+                    self.refused = Some(reason);
+                }
                 self.was_returned(&prompts);
                 let mut back = Composer::default();
                 for prompt in prompts {
@@ -1573,6 +1582,14 @@ impl App {
         let until = self.now + SAID_MS + text.len() as u64 * 40;
         self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
         self.notices += 1;
+    }
+
+    /// What is said in passing, or else why the last prompt came back.
+    fn passing(&self) -> Option<(&str, Style)> {
+        let refused = self.refused.as_deref();
+        let said = self.said.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str());
+        let words = said.or(refused.filter(|_| self.turn.is_none()))?;
+        Some((words, if Some(words) == refused { WARN } else { SOFT }))
     }
 
     /// How much has been said until now, for [`Self::say_unless_newer`].
