@@ -103,7 +103,8 @@ impl Story {
                             }
                         }
                     }
-                    Part::Image { .. } => {}
+                    // Late tools are ours, and no other agent's file has any.
+                    Part::Image { .. } | Part::LateTools { .. } => {}
                 }
             }
         }
