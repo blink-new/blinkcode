@@ -69,9 +69,26 @@ impl ServerPage {
         self.ticks = self.others().map(tick).collect();
     }
 
-    pub fn has_said(&mut self, said: Result<String, String>) {
+    /// True when some were added.
+    pub fn has_said(&mut self, said: Result<String, String>) -> bool {
         self.has_added = said.is_ok() && self.is_adding;
+        if self.has_added {
+            self.leave_out_ticked();
+        }
         (self.said, self.is_adding) = (Some(said), false);
+        self.has_added
+    }
+
+    /// They are here now. The files of the other tools are read again, and until then these would stand there
+    /// as if they could be added once more. One that was skipped comes back then.
+    fn leave_out_ticked(&mut self) {
+        let Some(mut more) = self.more.take() else { return };
+        let mut ticks = std::mem::take(&mut self.ticks).into_iter();
+        more.found.retain(|_| !ticks.next().unwrap_or(false));
+        more.suggested.retain(|_| !ticks.next().unwrap_or(false));
+        self.ticks = vec![false; more.found.len() + more.suggested.len()];
+        // With nothing left it is as before the first look, so that nobody reads that there are no servers.
+        self.more = (!self.ticks.is_empty()).then_some(more);
     }
 
     pub fn take_added(&mut self) -> bool {
@@ -405,6 +422,29 @@ mod tests {
             let whole: String = command.split_whitespace().collect();
             assert!(shown.contains(&whole), "{width}: ticked, while another one is marked");
         }
+    }
+
+    /// The files of other tools can take long to read, and the page is looked at meanwhile.
+    #[test]
+    fn what_was_added_is_not_offered_until_the_next_look() {
+        let web = |name| other(name, "https://a.example/mcp", true);
+        for left in [0, 1] {
+            let mut found = vec![web("a"), web("b")];
+            found.extend((0..left).map(|_| other("files", "npx files", false)));
+            let mut page = page(found);
+            page.is_adding();
+            assert!(page.has_said(Ok("Added a, b".into())));
+            let sheet = page.sheet(&[], 0, 80);
+            assert_eq!((sheet.choices.len(), &*sheet.aside), (left, ""), "{:#?}", sheet.rows);
+            let shown = drawn(&page, &[], 0, 80);
+            assert!(shown.contains("Added a, b") && !shown.contains("no servers here"), "{shown}");
+            assert_eq!(shown.contains("Found in"), left == 1, "{shown}");
+            assert!(page.take_added(), "and then it looks again");
+        }
+        let mut page = page(vec![web("a")]);
+        page.is_adding();
+        assert!(!page.has_said(Err("a was skipped".into())));
+        assert!(drawn(&page, &[], 0, 80).contains("Found in"), "what was not added stays");
     }
 
     /// Nothing is cut in the list, and what the server wrote stands only in its own view.
