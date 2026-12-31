@@ -754,7 +754,8 @@ impl App {
             }
             _ => {}
         }
-        if std::mem::take(&mut self.keeps_choice) && self.covered.is_some() && !self.keep_choice(&asked) {
+        let on_the_page = std::mem::take(&mut self.keeps_choice) && self.covered.is_some();
+        if on_the_page && !self.is_on_the_list(&asked) {
             self.type_command(&format!("/{name} "));
             self.keeps_choice = true;
             self.say("Choose one from the list");
@@ -762,7 +763,10 @@ impl App {
         }
         self.remember();
         self.draft.take();
+        let level = self.level_beside.take();
+        self.keep_choice(&asked, level, on_the_page);
         self.carry_out(asked);
+        self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
         true
     }
 
@@ -1514,8 +1518,9 @@ impl App {
                 self.draft.hold_behind(usize::MAX);
                 self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
+                    self.level_beside = level;
                     self.send();
-                    self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
+                    self.level_beside = None;
                 }
             }
         }

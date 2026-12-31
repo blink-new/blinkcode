@@ -7,18 +7,18 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Paths};
+use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Level, Paths};
 use blinkcode_models::Profile;
 
 use super::{
-    Failure, Live, Notes, Request,
+    Failure, Live, Notes, Request, other_provider, own_providers,
     provider::{Provider, connect},
     saved::{Saved, open_session},
     settings::{Loaded, load, load_config},
     trial::Trial,
     usage,
 };
-use crate::headless::args::RunArgs;
+use crate::{exit::Exit, headless::args::RunArgs};
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -102,10 +102,31 @@ impl<'a> Ground<'a> {
     }
 }
 
+/// What somebody chose in an earlier session may be gone, with the key or the provider itself. Then the usual
+/// model answers, and a note says why. A wish for this session fails instead.
+async fn connect_to_model(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Provider, Failure> {
+    let named = config.settings().model.as_deref().unwrap_or(DEFAULT_MODEL);
+    let was_chosen = config.origin("model").is_some_and(|origin| origin.level == Level::User);
+    let other = named.split_once(':').map(|(name, _)| name).filter(|name| was_chosen && !name.contains('/'));
+    let Some(other) = other else { return connect(cli, config, named, notes).await };
+    let mut why = None;
+    if other_provider(config, other).is_some() || own_providers::complaint(config, other).is_some() {
+        match connect(cli, config, named, notes).await {
+            Err(failure) if failure.exit == Exit::SignIn => why = Some(failure),
+            done => return done,
+        }
+    }
+    let usual = connect(cli, config, DEFAULT_MODEL, notes).await;
+    if usual.is_ok() {
+        notes.speak_up(format!("{other} isn't connected any more, so this session uses {DEFAULT_MODEL}"));
+    }
+    // Without any sign-in, the key of what was chosen is what is missing.
+    usual.map_err(|failure| why.unwrap_or(failure))
+}
+
 async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Provider, Failure> {
     let settings = config.settings();
-    let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
-    let provider = connect(cli, config, &named, notes).await?;
+    let provider = connect_to_model(cli, config, notes).await?;
     config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
     let client = &provider.client;
     // While the rest of the session gets ready and the person still types.

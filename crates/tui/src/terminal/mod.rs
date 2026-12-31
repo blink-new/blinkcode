@@ -459,6 +459,18 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::KeepChoice { choices, said } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        let notices = app.notices();
+                        self.saver.add(move || {
+                            let said = match host.keep_choice(&choices) {
+                                Ok(None) => format!("{said}, also for new sessions"),
+                                Ok(Some(others)) => format!("{said}, for this session. {others}"),
+                                Err(why) => format!("{said}, for this session: {why}"),
+                            };
+                            inbox.system(Message::Saved { said, notices });
+                        });
+                    }
                     Effect::ReadOutput { call, file } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {

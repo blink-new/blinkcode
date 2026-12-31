@@ -58,6 +58,11 @@ impl Waiting {
         waiting.as_ref()?.about.start["session_id"].as_str().map(str::to_owned)
     }
 
+    /// Who answers in this session: `blink`, or another provider by its name.
+    pub fn provider(&self) -> String {
+        self.ask(|held| held.about.start["provider"].as_str().unwrap_or_default().to_owned())
+    }
+
     /// The servers of the session, once it has started. What is done with them can take long, such as
     /// a sign-in, and nothing else waits for that.
     pub fn desk(&self) -> Result<Desk, String> {

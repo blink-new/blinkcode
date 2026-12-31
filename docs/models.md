@@ -16,6 +16,8 @@ The strongest of these names it:
 
 `deepseek`, `kimi` and `glm` are short for the newest model of each that was tested here. `provider:model` names a model at another provider than Blink.
 
+What you choose with `/model` or `/effort` is written to your own `settings.json`, so it counts for new sessions, too. Sessions that are open keep theirs. When something stronger decides for new ones, the answer names it. When the provider of your model is no longer connected, a new session uses our choice and says so.
+
 ## Settings for one model
 
 ```jsonc

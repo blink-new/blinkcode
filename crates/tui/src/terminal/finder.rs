@@ -151,6 +151,12 @@ pub trait Host: Send + Sync {
         Err("There are no servers here".into())
     }
 
+    /// Keep what somebody chose for this session for new ones, too. Gives a sentence about who decides for them
+    /// when that is somebody else.
+    fn keep_choice(&self, _choices: &[(&'static str, String)]) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Err("there are no settings here".into())

@@ -329,6 +329,10 @@ impl Host for Folder {
         look::save(&self.path, key, value)
     }
 
+    fn keep_choice(&self, choices: &[(&'static str, String)]) -> Result<Option<String>, String> {
+        settings::keep(&look::load(&self.path)?, &self.waiting.provider(), choices)
+    }
+
     fn sign_in(&self) -> Result<Option<SignedIn>, String> {
         self.paying.sign_in()
     }

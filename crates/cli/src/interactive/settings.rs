@@ -1,6 +1,6 @@
 //! `/config`: the switches of its page, and `key=value` for every setting there is.
 
-use blinkcode_config::{Config, Level, Notify};
+use blinkcode_config::{Config, Edit, Level, Notify, Origin};
 use blinkcode_protocol::{Command, PermissionMode};
 use blinkcode_tui::settings::{Configured, Kept, Switch};
 use serde_json::Value;
@@ -77,6 +77,47 @@ pub fn configure(config: &Config, change: &str) -> Result<Configured, String> {
             _ => None,
         },
     })
+}
+
+/// Writes what was chosen for this session to the person's own file. Gives who decides for new sessions when
+/// that is somebody else.
+pub fn keep(
+    config: &Config,
+    provider: &str,
+    choices: &[(&'static str, String)],
+) -> Result<Option<String>, String> {
+    // The session knows its model by the name it has at the provider. In a file the provider belongs to it.
+    let whole = |key: &str, value: &str| match key {
+        "model" if !["", "blink"].contains(&provider) => format!("{provider}:{value}"),
+        _ => value.to_owned(),
+    };
+    let choices: Vec<_> = choices.iter().map(|(key, value)| (*key, whole(key, value))).collect();
+    let edit = |(key, value): &(&str, String)| {
+        Edit::Set(key.split('.').map(str::to_owned).collect(), value.as_str().into())
+    };
+    let edits: Vec<_> = choices.iter().map(edit).collect();
+    let new = config.write(Level::User, &edits).map_err(|error| error.to_string())?;
+    let mut others = Vec::new();
+    for (key, value) in choices {
+        let setting = new.look_up(key).map_err(|error| error.to_string())?;
+        let stronger = setting.origin.filter(|origin| origin.level > Level::User);
+        if let (Some(origin), Some(now)) = (stronger, setting.value)
+            && now != value
+        {
+            others.push(format!("New ones use {}: {} sets it", plain(&now), who(&origin)));
+        }
+    }
+    Ok((!others.is_empty()).then(|| others.join(". ")))
+}
+
+/// Who wrote it, in a sentence.
+fn who(origin: &Origin) -> String {
+    let file = origin.file.display().to_string();
+    match origin.level {
+        Level::Company => "your company".to_owned(),
+        Level::Environment => file.trim_matches(['<', '>', '$']).to_owned(),
+        _ => out::short(&file),
+    }
 }
 
 fn said(words: String) -> Configured {
