@@ -54,9 +54,14 @@ impl Computer {
     fn environment(&self) -> Vec<(String, String)> {
         let home = self.home.path().to_str().unwrap().to_owned();
         let releases = format!("{}/releases", self.releases.url());
-        [("HOME", home.clone()), ("BLINKCODE_HOME", home), ("BLINKCODE_RELEASES_URL", releases)]
-            .map(|(name, value)| (name.to_owned(), value))
-            .into()
+        [
+            ("HOME", home.clone()),
+            ("BLINKCODE_HOME", home),
+            ("BLINKCODE_RELEASES_URL", releases),
+            ("BLINKCODE_TEST_KEYCHAIN", "none".into()),
+        ]
+        .map(|(name, value)| (name.to_owned(), value))
+        .into()
     }
 
     fn run(&self, program: PathBuf, arguments: &[&str]) -> Output {

@@ -112,6 +112,7 @@ async fn with_a_keychain_no_file_holds_the_key() {
 #[tokio::test]
 async fn no_test_reaches_the_keychain_of_this_computer() {
     let stage = Stage::new([]).await;
+    stage.has_openai_nowhere();
     let header = "Authorization: Bearer of-a-server-0123456789";
     for args in [
         &["login", "openai", "--with-key"][..],
