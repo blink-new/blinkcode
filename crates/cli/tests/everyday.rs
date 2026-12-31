@@ -34,8 +34,9 @@ async fn marked_text_is_copied_as_it_was_written() {
 #[tokio::test(flavor = "multi_thread")]
 async fn thoughts_are_folded_until_somebody_opens_them() {
     let piece = |delta: Value| json!({"choices": [{"index": 0, "delta": delta}]});
+    let thought = format!("{}\n\nThe bridge is older than the road.", "Two ways lead there. ".repeat(8));
     let reply = Reply::chunks(vec![
-        piece(json!({"reasoning_content": "Two ways lead there.\n\nThe bridge is older than the road."})),
+        piece(json!({"reasoning_content": thought})),
         piece(json!({"content": "Take the bridge."})),
         json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
     ]);
