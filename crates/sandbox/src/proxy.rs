@@ -35,14 +35,9 @@ const LONGEST_CONNECT: Duration = Duration::from_secs(30);
 /// Behind a company's proxy names of the internet are often unknown, and some systems take long
 /// to say so.
 const LONGEST_LOOK: Duration = Duration::from_secs(5);
-/// A program that says nothing first is one that waits for the server.
-const LONGEST_SILENCE: Duration = Duration::from_secs(5);
 
 /// More different hosts than anyone would be asked about.
 const MOST_REFUSED: usize = 100;
-
-/// The longest name that can be looked up.
-const LONGEST_NAME: usize = 253;
 
 /// Shared, so that a yes of the person counts at once for commands that already run, and a no
 /// for connections that are open.
@@ -102,12 +97,17 @@ impl Policy {
     fn allows(&self, host: &str) -> bool {
         let allowed = self.0.rules.borrow().allows_domain(host);
         if !allowed {
-            let mut refused = self.0.refused.lock().unwrap_or_else(PoisonError::into_inner);
-            if refused.len() < MOST_REFUSED {
-                refused.insert(host.to_ascii_lowercase());
-            }
+            self.refuse(host);
         }
         allowed
+    }
+
+    /// The person is asked about it.
+    fn refuse(&self, host: &str) {
+        let mut refused = self.0.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        if refused.len() < MOST_REFUSED {
+            refused.insert(host.to_ascii_lowercase());
+        }
     }
 
     #[cfg(test)]
@@ -234,11 +234,18 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
     if let Some(upstream) = policy.upstream(request)? {
         // A name that nobody here knows is for the proxy to find. One that is known and leads to
         // a private address stays closed.
-        let found = timeout(LONGEST_LOOK, policy.find(host, *port, &near)).await;
-        if let Ok(Ok((public, count))) = found
-            && public.len() < count
-        {
-            return Err(private());
+        match timeout(LONGEST_LOOK, policy.find(host, *port, &near)).await {
+            Ok(Ok((public, count))) if public.len() < count => return Err(private()),
+            Ok(Ok((_, 1..))) => {}
+            // The proxy may know it inside the company.
+            _ if !policy.0.rules.borrow().means(host) => {
+                policy.refuse(host);
+                return Err(format!(
+                    "{host} is not a name of the internet, which is all that `*` allows. Ask the person to \
+                     allow this domain"
+                ));
+            }
+            _ => {}
         }
         return match page {
             Some(page) if upstream.takes_requests() => {
@@ -255,7 +262,7 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
     Ok((connected.unwrap_or_else(|late| Err(late.into())).map_err(failed)?, head))
 }
 
-async fn http(mut client: TcpStream, policy: &Policy) -> io::Result<()> {
+pub async fn http(mut client: TcpStream, policy: &Policy) -> io::Result<()> {
     client.set_nodelay(true)?;
     let mut head = Vec::new();
     let end = loop {
@@ -280,16 +287,26 @@ async fn http(mut client: TcpStream, policy: &Policy) -> io::Result<()> {
         None => client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await?,
         Some(head) => server.write_all(&head).await?,
     }
-    if request.page.is_none()
-        && request.port == 443
-        && let Some(name) = server_name(&mut client, &mut first).await
-    {
-        // One address can serve many names, and this is the one it will go by.
-        if !policy.allows(&name) {
+    if request.page.is_none() {
+        // One address can serve many names, and goes by the one in here.
+        let hello = tokio::select! {
+            hello = first_message(&mut client, &mut server, &mut first) => hello?,
+            () = policy.ends(&hosts) => return Ok(()),
+        };
+        let goes = match &hello {
+            Hello::For(name) => policy.allows(name),
+            // Whoever allows this one allows all of that network, so nobody is asked about it.
+            Hello::Hides(name) => policy.0.rules.borrow().allows_domain(name),
+            Hello::Silent => true,
+            Hello::Unfinished | Hello::Odd => false,
+        };
+        if !goes {
             client.write_all(hello::REFUSED).await?;
             return client.shutdown().await;
         }
-        hosts.push(name);
+        if let Hello::For(name) | Hello::Hides(name) = hello {
+            hosts.push(name);
+        }
     }
     server.write_all(&first).await?;
     tokio::select! {
@@ -298,17 +315,29 @@ async fn http(mut client: TcpStream, policy: &Policy) -> io::Result<()> {
     }
 }
 
-/// Reads on until it is clear which server the client means, or that it doesn't say.
-async fn server_name(client: &mut TcpStream, first: &mut Vec<u8>) -> Option<String> {
+/// Reads on until it is clear which server the client means, or that it doesn't say, however long
+/// that takes. Where the server speaks first, the client hears it.
+async fn first_message(
+    client: &mut TcpStream,
+    server: &mut TcpStream,
+    first: &mut Vec<u8>,
+) -> io::Result<Hello> {
+    let mut said = vec![0; 16 * 1024];
     loop {
         match hello::read(first) {
-            Hello::For(name) => return Some(name),
             Hello::Unfinished if first.len() < hello::LONGEST => {}
-            _ => return None,
+            clear => return Ok(clear),
         }
-        match timeout(LONGEST_SILENCE, client.read_buf(first)).await {
-            Ok(Ok(1..)) => {}
-            _ => return None,
+        tokio::select! {
+            count = client.read_buf(first) => match count? {
+                0 if first.is_empty() => return Ok(Hello::Silent),
+                0 => return Ok(Hello::Unfinished),
+                _ => {}
+            },
+            count = server.read(&mut said) => match count? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                count => client.write_all(&said[..count]).await?,
+            },
         }
     }
 }
@@ -408,9 +437,7 @@ fn authority(text: &str, usual: Option<u16>) -> Option<(String, u16)> {
         Some(port) => port.parse().ok()?,
         None => usual?,
     };
-    let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':');
-    let is_good = !host.is_empty() && host.len() <= LONGEST_NAME && host.chars().all(is_name);
-    is_good.then(|| (host.to_owned(), port))
+    hello::is_name(host).then(|| (host.to_owned(), port))
 }
 
 #[cfg(test)]

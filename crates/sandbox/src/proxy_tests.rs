@@ -14,7 +14,8 @@ use blinkcode_api::{CommandRequest, CommandRunner, Confinement, RunningCommand};
 
 use crate::{
     NetworkPolicy, SandboxOptions, SandboxRunner,
-    proxy::{Policy, Request, connect},
+    hello::{REFUSED, made::*},
+    proxy::{Policy, Request, connect, http},
 };
 
 struct Session {
@@ -448,6 +449,111 @@ async fn the_name_inside_an_encrypted_connection_has_to_be_allowed_too() {
     let silent = "printf 'SSH-2.0-x\\r\\n' | curl -sS --max-time 3 --proxytunnel telnet://allowed.test:443";
     session.run(silent, Some(true)).await;
     assert!(heard.lock().unwrap().contains(&"[83]".to_owned()), "{heard:?}");
+}
+
+/// Speaks to our proxy as a command would, part by part, and gives what the server heard and what
+/// came back.
+async fn speak(policy: &Policy, port: u16, banner: &'static str, parts: &[&[u8]]) -> (Vec<u8>, Vec<u8>) {
+    let talk = speak_for_long(policy, port, banner, parts);
+    tokio::time::timeout(Duration::from_secs(10), talk).await.expect("somebody waits for the other")
+}
+
+async fn speak_for_long(
+    policy: &Policy,
+    port: u16,
+    banner: &'static str,
+    parts: &[&[u8]],
+) -> (Vec<u8>, Vec<u8>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    policy.stand_in("allowed.test", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut connection, _) = listener.accept().unwrap();
+        connection.write_all(banner.as_bytes()).unwrap();
+        let mut heard = Vec::new();
+        let _ = connection.read_to_end(&mut heard);
+        heard
+    });
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(door.local_addr().unwrap()).await.unwrap();
+    let (accepted, policy) = (door.accept().await.unwrap().0, policy.clone());
+    tokio::spawn(async move { http(accepted, &policy).await });
+    client.write_all(format!("CONNECT allowed.test:{port} HTTP/1.1\r\n\r\n").as_bytes()).await.unwrap();
+    let mut back = vec![0; "HTTP/1.1 200 Connection established\r\n\r\n".len() + banner.len()];
+    client.read_exact(&mut back).await.unwrap();
+    assert!(back.ends_with(banner.as_bytes()), "the server is heard before the client says anything");
+    for part in parts {
+        // It may have hung up already.
+        let _ = client.write_all(part).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    let _ = client.shutdown().await;
+    let mut back = Vec::new();
+    let _ = client.read_to_end(&mut back).await;
+    while !server.is_finished() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    (server.join().unwrap(), back)
+}
+
+/// OpenSSL reads past an empty record, and goes by the name that comes then. Others read past more.
+#[tokio::test]
+async fn there_is_no_way_around_the_name_inside() {
+    let policy = Policy::default();
+    policy.set(NetworkPolicy::new(["allowed.test"]));
+    let asks = |name: &str, more: &[u8]| message(&[&server_name(name), more].concat());
+    let (good, bad) = (asks("allowed.test", &[]), asks("refused.test", &[]));
+    let (whole, warning, nothing) = (records(&bad, 5000), record(21, &[1, 90]), record(22, &[]));
+    let long = asks("refused.test", &extension([0, 21], &[0; 12_000]));
+    let ways: &[(&str, &[&[u8]])] = &[
+        ("as it is", &[&whole]),
+        ("a warning first", &[&warning, &whole]),
+        ("nothing first", &[&nothing, &whole]),
+        ("nothing inside", &[&record(22, &bad[..20]), &nothing, &record(22, &bad[20..])]),
+        ("a pause first", &[&[], &whole]),
+        ("a pause inside", &[&whole[..30], &whole[30..]]),
+        ("a pause after one letter", &[&whole[..1], &whole[1..]]),
+        ("more than anyone reads", &[&records(&long, 1)]),
+    ];
+    for port in [443, 8443] {
+        for (what, parts) in ways {
+            let (heard, back) = speak(&policy, port, "", parts).await;
+            assert!(heard.is_empty(), "{what}: the server heard {} bytes", heard.len());
+            assert_eq!(back, REFUSED, "{what}");
+        }
+        for parts in
+            [&[&records(&good, 5000)[..], b"more"][..], &[&records(&good, 7)[..40], &records(&good, 7)[40..]]]
+        {
+            assert_eq!(speak(&policy, port, "", parts).await.0, parts.concat());
+        }
+    }
+    assert_eq!(policy.take_refused(), ["refused.test"]);
+    let (heard, _) = speak(&policy, 443, "SSH-2.0-server\r\n", &[b"SSH-2.0-client\r\n"]).await;
+    assert_eq!(heard, b"SSH-2.0-client\r\n");
+
+    // The name of a whole network is nothing to ask a person about.
+    let hidden = records(&asks("network.test", &extension([0xfe, 0x0d], &[0; 40])), 5000);
+    assert!(speak(&policy, 443, "", &[&hidden]).await.0.is_empty());
+    assert_eq!(policy.take_refused(), [""; 0]);
+}
+
+/// `*` stands for the internet. What only the proxy of a company knows may lie inside it.
+#[tokio::test]
+async fn a_star_opens_nothing_inside_a_company() {
+    let session = Session::new(&["*", "wiki.corp"]);
+    let (address, heard) = company();
+    behind(&session, &format!("http://me:p%40ss@{address}"));
+    let ask = async |host: &str| session.run(&format!("{CURL} http://{host}/"), Some(true)).await;
+    for host in ["intranet", "git.corp", "db.internal"] {
+        let (_, said) = ask(host).await;
+        assert!(said.contains("not a name of the internet"), "{host}: {said}");
+    }
+    assert_eq!(*heard.lock().unwrap(), [""; 0]);
+    assert_eq!(session.runner.take_refused_hosts(), ["db.internal", "git.corp", "intranet"]);
+    assert_eq!(ask("far.test").await, (0, "page\n".into()));
+    ask("wiki.corp").await;
+    let heard = heard.lock().unwrap();
+    assert!(heard.len() == 2 && heard[1].starts_with("GET http://wiki.corp/ "), "{heard:?}");
 }
 
 type Heard = Arc<Mutex<Vec<String>>>;
