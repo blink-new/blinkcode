@@ -1,7 +1,7 @@
 //! How much is left, how full the conversation is, and what it cost: bars first, numbers below them.
 
 use super::{
-    bar::{bar, percent},
+    bar::{bar, percent, percents},
     signs::{GAP, POINT},
 };
 use crate::{
@@ -186,9 +186,9 @@ impl Page<'_> {
             bars.push(&format!(" {total}"), TEXT.bold());
         }
         let mut words = vec![(if is_beside { String::new() } else { total }, TEXT.bold())];
-        for (model, share) in models.iter().take(2) {
+        for ((model, _), share) in models.iter().zip(shares(models)).take(2) {
             let gap = if words.iter().all(|(words, _)| words.is_empty()) { "" } else { GAP };
-            let share = if models.len() > 1 { format!(" {}", percent(*share)) } else { String::new() };
+            let share = if models.len() > 1 { format!(" {share}") } else { String::new() };
             words.push((format!("{gap}{}{share}", text::exact(model)), SOFT));
         }
         let used = self.fitting("", &words);
@@ -371,6 +371,10 @@ fn cut(line: Line, width: usize) -> Line {
     if line.width() > width { line.slice(0, text::byte_at(&line.text, width)) } else { line }
 }
 
+fn shares(models: &[(String, f64)]) -> Vec<String> {
+    percents(&models.iter().map(|(_, share)| *share).collect::<Vec<_>>())
+}
+
 /// Words at the left edge and at the right one.
 fn columns(left: &[(&str, Style)], right: &[(&str, Style)], width: usize) -> Line {
     let (mut line, mut end) = (Line::default(), Line::default());
@@ -437,8 +441,9 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
         let models = week
             .models
             .iter()
+            .zip(shares(&week.models))
             .take(2)
-            .map(|(model, share)| format!("{} {}", text::exact(model), percent(*share)));
+            .map(|((model, _), share)| format!("{} {share}", text::exact(model)));
         out.push(format!(
             "Last 7 days: {}, {}",
             in_short(usage, week.spent, ""),
