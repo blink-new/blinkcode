@@ -19,7 +19,7 @@ use blinkcode_protocol::{Effort, PermissionMode};
 use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
-use super::{Draft, Failure, Ground, Notes, facts::Beginning, usage};
+use super::{Draft, Failure, Ground, Notes, draft::measures, facts::Beginning, usage};
 
 /// More agents at once than this need a yes, when the settings say nothing.
 const MANY_AGENTS: usize = 8;
@@ -44,6 +44,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
         // A run without a person would lose its agents to a question nobody answers.
         agents.limits.ask_above.get_or_insert(MANY_AGENTS);
     }
+    agents.own_addresses = measures("own-addresses");
     draft.options.agents = agents;
     Ok(())
 }
@@ -380,6 +381,7 @@ fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Resu
         model: wanted.model.clone(),
         facts: None,
         instructions: None,
+        own_addresses: false,
     })
 }
 
