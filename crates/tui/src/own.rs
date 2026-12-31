@@ -1,9 +1,6 @@
 //! Commands the person runs themselves, after `!`: what completes one, and which can't work here.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 /// More names than anybody reads.
 const MOST: usize = 200;
@@ -145,13 +142,6 @@ fn written(parent: &str, name: &str, is_folder: bool) -> String {
     out
 }
 
-/// Where commands run after this one, when its output says that it went elsewhere.
-pub fn moved_to(output: &str) -> Option<PathBuf> {
-    let lines = output.lines().rev().chain(output.lines().take(1));
-    let mut found = lines.filter_map(|line| line.strip_prefix("[you are now in ")?.strip_suffix(']'));
-    found.next().map(PathBuf::from)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,12 +201,5 @@ mod tests {
             fs::write(folder.path().join("$(rm x);"), "").unwrap();
             assert_eq!(found("$"), ["\\$\\(rm\\ x\\)\\;"], "a name runs nothing");
         }
-    }
-
-    #[test]
-    fn the_folder_is_read_from_the_note_about_it() {
-        assert_eq!(moved_to("[you are now in /a b]\nx"), Some("/a b".into()));
-        assert_eq!(moved_to("x\n[you are now in /c]\n"), Some("/c".into()));
-        assert_eq!(moved_to("you are now in /c"), None);
     }
 }

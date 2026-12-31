@@ -7,7 +7,7 @@ use super::{App, Effect};
 use crate::{
     input::{Code, Key},
     menu::{Item, Kind, Menu},
-    own,
+    own, text,
 };
 
 /// Earlier commands in the list of what completes one.
@@ -73,6 +73,18 @@ impl App {
         if self.shown_agent.is_some() {
             return self.say("Commands of your own run in the main conversation. esc goes there");
         }
+        let seen = text::exact(command);
+        if seen != command {
+            // Letters nobody can see, or that turn others around, would run without being read.
+            let visible: String = command
+                .chars()
+                .filter(|letter| text::exact(&letter.to_string()) == letter.to_string())
+                .collect();
+            self.draft.set(&visible);
+            return self.say(
+                "There were characters in it that can't be seen. They are gone now. Enter runs the rest",
+            );
+        }
         if let Some(program) = own::wants_terminal(command)
             && !self.is_confirmed(command)
         {
@@ -101,15 +113,7 @@ impl App {
 
     pub(super) fn own_finished(&mut self, id: &str, how: OwnEnd, code: Option<i32>, output: &str, ms: u64) {
         self.own.retain(|own| own.id != id);
-        self.went_to(output);
         self.transcript_of(None).own_finished(id, how, code, output, ms);
-    }
-
-    /// Commands take the session along when they go elsewhere.
-    pub(super) fn went_to(&mut self, output: &str) {
-        if let Some(folder) = own::moved_to(output) {
-            self.command_folder = Some(folder);
-        }
     }
 
     pub(super) fn stop_own(&mut self) {

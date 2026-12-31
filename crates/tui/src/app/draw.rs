@@ -200,6 +200,23 @@ impl App {
         let count = rows.len().min(limit);
         let skipped = (row + 1).saturating_sub(count).min(rows.len() - count);
         let top = bottom.saturating_sub(count + 1);
+        if self.draft.is_own() {
+            // Where it runs and what can't be seen of it are known before Enter.
+            let folder = self.command_folder.as_ref().map(|folder| {
+                let folder = text::exact(&folder.display().to_string()).into_owned();
+                format!("Runs in {}", text::shorten_middle(&folder, place.width.saturating_sub(10)))
+            });
+            let away = rows.len() - count;
+            let away = (away > 0).then(|| format!("{away} more rows of it are above or below"));
+            let facts = folder.into_iter().chain(away).collect::<Vec<_>>().join("   ");
+            screen.put(
+                place.left,
+                bottom.saturating_sub(1),
+                place.right,
+                &text::shorten(&facts, place.width),
+                WARN,
+            );
+        }
         for (at, row) in rows.iter().skip(skipped).take(count).enumerate() {
             screen.put_line(place.left, top + at, place.right, &row.line);
         }

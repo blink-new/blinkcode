@@ -120,6 +120,14 @@ impl App {
             self.is_command = false;
         }
         self.menu = None;
+        // It is a command line then, for everybody to see, and only Enter runs it.
+        let text = match text.trim_start().strip_prefix('!') {
+            Some(command) if self.draft.is_empty() && !self.draft.is_own() && self.shown_agent.is_none() => {
+                self.draft.set_own(true);
+                command.trim()
+            }
+            _ => text,
+        };
         if self.draft.is_own() {
             // Every letter of what will run is on the screen, and none of it behind a short name.
             if text.len() > LONGEST_COMMAND {
