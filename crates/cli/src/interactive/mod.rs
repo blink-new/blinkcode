@@ -88,6 +88,18 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     // Read before the first frame, which needs the colors. A mistake in the settings is reported
     // with the session.
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // A screen without a session is of no use to anybody.
+    let missing = match &args.resume {
+        Some(text) => folder::session_named(text, &here).err(),
+        None if args.continue_last && !folder::has_sessions(&here) => {
+            Some("There is no session in this folder to go on with".to_owned())
+        }
+        None => None,
+    };
+    if let Some(why) = missing {
+        out::error(&format!("{why}. `blinkcode` begins a new one."));
+        return Exit::Usage;
+    }
     let config = look::load(&here).ok();
     let mut setup = Setup::from_environment();
     setup.inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
@@ -573,8 +585,9 @@ impl Current {
             )
         };
         let was_used = before.iter().any(|event| is_use(&event.body));
-        before.into_iter().for_each(|event| inbox.send(event));
+        // An earlier conversation ends with what was said last, and not with what the start has to say.
         started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
+        before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();
         let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));

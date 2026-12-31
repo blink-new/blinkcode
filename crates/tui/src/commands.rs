@@ -101,6 +101,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("search", &["find"], "words", "Go through the whole conversation: search it, and copy from it"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
+    builtin("fork", &["branch"], "", "Go on in a copy. This session stays as it is"),
+    builtin("rename", &["name"], "name", "Give this session a name"),
     builtin("new", &["clear", "reset"], "", "Begin a new session. This one is kept"),
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
 ];
@@ -130,8 +132,6 @@ const ELSEWHERE: &[(&[&str], &str)] = &[
         "/new starts a session with all skills and plugins as they are now",
     ),
     (&["export"], "/copy copies the last answer, ctrl+o any other part of the conversation"),
-    (&["fork", "branch"], "Run blinkcode --continue --fork-session in your shell to go on in a copy"),
-    (&["rename"], "Start with blinkcode --name \"...\" to give a session a name"),
     (&["archive", "delete"], "Run blinkcode purge in your shell to delete what is saved about a project"),
     (&["feedback", "bug", "share"], "Run blinkcode report in your shell. It shows what would be sent first"),
     (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode --continue"),
@@ -349,6 +349,24 @@ pub fn without_sandbox(mode: &str) -> Option<&'static str> {
     })
 }
 
+/// What a person can want of the session as a whole. The program around the screen does it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionWish {
+    /// Go on with another one: its id, the beginning of its id, its name, or its file.
+    Open(String),
+    /// Go on in a copy.
+    Fork,
+    Rename(String),
+}
+
+/// What came of a [`SessionWish`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionReply {
+    /// Leave this session for that one.
+    Go(String),
+    Said(String),
+}
+
 /// What a command line asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
@@ -371,8 +389,10 @@ pub enum Asked {
     Line(String),
     /// The next key is for this action.
     Keys(&'static str),
-    /// Leave this session for that one, or for a new one.
-    Switch(Option<String>),
+    /// Leave this session for a new one.
+    New,
+    /// Something about this session that is done outside of it.
+    Session(SessionWish),
     Copy,
     /// Look for these words in the conversation.
     Search(String),
@@ -456,9 +476,12 @@ pub fn read(line: &str) -> Asked {
             let names: Vec<_> = theme::THEMES.iter().map(|(name, _)| *name).collect();
             Asked::Wrong(format!("Which theme? {}", names.join(", ")))
         }
-        "new" => Asked::Switch(None),
+        "new" => Asked::New,
+        "fork" => Asked::Session(SessionWish::Fork),
+        "rename" if rest.is_empty() => Asked::Wrong("Which name? /rename the refund bug".into()),
+        "rename" => Asked::Session(SessionWish::Rename(rest.to_owned())),
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
-        "resume" => Asked::Switch(Some(rest.to_owned())),
+        "resume" => Asked::Session(SessionWish::Open(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
         "goal" if rest.is_empty() => Asked::Goal,
         "goal" => Asked::Engine(Command::Goal { words: rest.to_owned() }),
