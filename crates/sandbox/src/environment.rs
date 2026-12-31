@@ -59,7 +59,8 @@ pub fn passed_on(name: &str) -> Option<OsString> {
 }
 
 /// The person's own variables without secrets, so that what works in their terminal works here.
-/// `added` comes last and is taken as it is. A sandbox brings some of its own.
+/// `added` comes last and is taken as it is, but for folders in `PATH` that aren't whole. A
+/// sandbox brings some of its own.
 #[cfg_attr(not(unix), allow(dead_code, reason = "no command runs there yet"))]
 pub fn environment(added: &[(String, String)], cwd: &Path, sandbox: Option<Variables>) -> Variables {
     from(std::env::vars_os(), added, cwd, sandbox)
@@ -84,7 +85,11 @@ fn from(
         set(&mut all, name, value);
     }
     for (name, value) in added {
-        set(&mut all, name, value);
+        // Settings can come from a file of the project, and its programs don't go first.
+        let value = if name == "PATH" { absolute_only(value.as_ref()) } else { value.into() };
+        if name != "PATH" || !value.is_empty() {
+            set(&mut all, name, value);
+        }
     }
     all
 }
@@ -262,6 +267,9 @@ mod tests {
         let all = cleaned(&[("PATH", ".::node_modules/.bin:/opt/bin:/bin")], &[], false);
         assert!(all.contains(&("PATH".into(), "/opt/bin:/bin".into())), "{all:?}");
         assert!(names(&cleaned(&[("PATH", ".")], &[], false)).contains(&"PATH"));
+        let added = |path| cleaned(&[("PATH", "/bin")], &[("PATH", path)], false);
+        assert!(added("./bin:/opt/bin:node_modules/.bin").contains(&("PATH".into(), "/opt/bin".into())));
+        assert!(added("./bin").contains(&("PATH".into(), "/bin".into())), "nothing whole is left of it");
     }
 
     /// SAFE-012, SAFE-032: no profile is read, and no function takes the name of a program.
