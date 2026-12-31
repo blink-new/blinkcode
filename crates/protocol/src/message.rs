@@ -65,8 +65,11 @@ pub enum ToolContent {
 }
 
 /// How texts of the program inside a message of the person begin: facts about the place, notices,
-/// the instructions of a skill, and what a prompt named with `@`.
-pub const PROGRAM_MARKS: [&str; 4] = ["<environment>\n", "<program-note>\n", "<skill name=", "<attached "];
+/// the instructions of a skill, what a prompt named with `@`, and a command the person ran.
+pub const PROGRAM_MARKS: [&str; 5] =
+    ["<environment>\n", "<program-note>\n", "<skill name=", "<attached ", OWN_COMMAND];
+/// A command the person ran themselves, and what it printed.
+pub const OWN_COMMAND: &str = "<own-command>\n";
 
 impl Message {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
