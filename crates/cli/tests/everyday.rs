@@ -197,6 +197,8 @@ async fn one_chooses_how_much_one_sees() {
     assert!(rows.contains(&"All are read."), "{screen}");
     assert!(!screen.contains("file28") && !screen.contains("Run  "), "{screen}");
 
+    // Notes and the receipt come after the answer, and move its rows.
+    turn_ends(&terminal);
     click(&terminal, "30 calls");
     terminal.wait_for("file28").unwrap();
     terminal.press(Key::Ctrl('o')).unwrap();
