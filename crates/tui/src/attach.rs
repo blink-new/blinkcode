@@ -137,6 +137,18 @@ fn read_one(path: &str) -> Dropped {
     }
 }
 
+/// A picture that was copied, and is in no file.
+pub fn picture(name: &str, bytes: &[u8]) -> Dropped {
+    match kind(bytes) {
+        Some(Kind::Supported(_)) if bytes.len() as u64 > MAX_IMAGE => Dropped::Refused(format!(
+            "The picture is too large for a model: {}, and the limit is 3.7 MB",
+            format::bytes(bytes.len() as u64)
+        )),
+        Some(Kind::Supported(media_type)) => Dropped::Image(Chip::image(name, "", media_type, base64(bytes))),
+        _ => Dropped::Refused("The picture in the clipboard is of a kind that models can't read".to_owned()),
+    }
+}
+
 enum Kind {
     Supported(&'static str),
     Other(&'static str),
