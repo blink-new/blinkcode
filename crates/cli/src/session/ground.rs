@@ -21,7 +21,7 @@ use super::{
 use crate::headless::args::RunArgs;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
-const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 /// The model list is asked for again when it is older than this. It holds the prices, and those are
 /// the gateway's to say.
 const MODELS_FRESH: Duration = Duration::from_secs(10 * 60);

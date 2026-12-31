@@ -76,6 +76,7 @@ fn resume(replay: Replay) -> Resume {
         agents: replay.agents,
         schedules: replay.schedules,
         goal: replay.goal,
+        swarm: replay.swarm,
         needs_opening,
         is_changed: false,
     }

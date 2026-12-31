@@ -24,6 +24,7 @@ pub(crate) use reader::Paths;
 pub use reader::SessionReader;
 pub(crate) use replay::visible;
 pub use replay::{Replay, Spent};
+pub(crate) use writer::remove;
 pub use writer::{Appended, OutputFile, SaveProblem, SessionWriter};
 
 /// What a new session starts from. The caller appends `SessionStarted` itself.
@@ -98,14 +99,27 @@ pub enum EventKind {
     Usage,
     /// The start of a session or turn, a permission, the to-do list, the model, effort or mode.
     State,
+    /// A step of a swarm.
+    Swarm,
 }
 
 impl EventKind {
     fn from_byte(byte: u8) -> Option<Self> {
         use EventKind::*;
-        [Other, Prompt, Message, ToolStarted, ToolFinished, TurnFinished, Compacted, Rewound, Usage, State]
-            .get(usize::from(byte))
-            .copied()
+        let all = [
+            Other,
+            Prompt,
+            Message,
+            ToolStarted,
+            ToolFinished,
+            TurnFinished,
+            Compacted,
+            Rewound,
+            Usage,
+            State,
+            Swarm,
+        ];
+        all.get(usize::from(byte)).copied()
     }
 }
 
