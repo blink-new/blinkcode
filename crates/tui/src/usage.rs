@@ -78,6 +78,8 @@ pub struct Usage {
     pub account: Option<Option<Account>>,
     pub week: Option<Option<Week>>,
     pub has_details: bool,
+    /// Somebody wants to add money. Where no browser opens, the address has to be there to read.
+    pub has_address: bool,
 }
 
 impl Usage {
