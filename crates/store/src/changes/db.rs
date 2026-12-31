@@ -165,12 +165,17 @@ impl Db {
         db.pragma_update(None, "synchronous", "FULL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(super::belongs::SCHEMA)?;
         add_missing_columns(&db)?;
         Ok(Self { db, dir: dir.into() })
     }
 
     pub fn never_wait_for_the_disk(&self) -> Result<()> {
         Ok(self.db.pragma_update(None, "synchronous", "OFF")?)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn clones(&self) -> PathBuf {
@@ -485,6 +490,8 @@ pub(crate) fn reason_name(reason: UncoveredReason) -> &'static str {
         Forgotten => "forgotten",
         OnlyOnline => "only_online",
         TooWide => "too_wide",
+        Elsewhere => "elsewhere",
+        Replaced => "replaced",
     }
 }
 
@@ -502,6 +509,8 @@ fn reason_of(name: &str) -> UncoveredReason {
         Forgotten,
         OnlyOnline,
         TooWide,
+        Elsewhere,
+        Replaced,
     ]
     .into_iter()
     .find(|reason| reason_name(*reason) == name)

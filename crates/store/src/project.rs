@@ -127,6 +127,12 @@ pub(crate) fn path_of(sessions: &Path, id: &ProjectId) -> Option<PathBuf> {
     read(sessions, id).map(|known| known.path.into())
 }
 
+/// Whether the project with this name was last used in this very folder.
+pub(crate) fn was_at(sessions: &Path, id: &str, path: &Path) -> bool {
+    let known = read(sessions, &ProjectId(id.to_owned()));
+    known.is_some_and(|known| known.path == name_of(path) && known.folder == identity(path))
+}
+
 /// Every folder with sessions, whether it says where its project is or not.
 pub(crate) fn folders(sessions: &Path) -> Vec<ProjectId> {
     let entries = fs::read_dir(sessions).into_iter().flatten().flatten();
@@ -197,7 +203,7 @@ fn id_for(path: &Path, n: usize) -> ProjectId {
 
 /// The number of a folder on its disk and the moment it was made. A number alone is used
 /// again after a folder is deleted.
-fn identity(path: &Path) -> Option<String> {
+pub(crate) fn identity(path: &Path) -> Option<String> {
     let made = fs::metadata(path).ok()?.created().ok()?;
     let made = made.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     #[cfg(unix)]

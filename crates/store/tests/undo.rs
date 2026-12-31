@@ -647,6 +647,132 @@ fn ignored_files_go_back_without_being_listed() {
     assert!(!work.exists("a.log") && !work.exists("__pycache__"));
 }
 
+/// A session goes on in a copy of its project, where a file has the same name and the same content. Undo
+/// leaves it alone, says which folder the earlier changes are in, and takes them back only there.
+#[test]
+fn undo_works_only_in_the_folder_that_was_changed() {
+    let work = Work::with(ChangeLimits::default(), |root| fs::write(root.join("a.txt"), "one").unwrap());
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.edit("new.txt", "same").unwrap();
+    work.command(|| work.put("a.txt", "two"));
+    let Work { place, session, journal, root } = work;
+    drop(journal);
+    let copy = place.dir.path().canonicalize().unwrap().join("copy");
+    fs::create_dir(&copy).unwrap();
+    fs::write(copy.join("a.txt"), "two").unwrap();
+    fs::write(copy.join("new.txt"), "same").unwrap();
+
+    let open =
+        |root: &Path| place.store.journal(&session, vec![root.to_owned()], ChangeLimits::default()).unwrap();
+    let there = open(&copy);
+    there.prepare().unwrap();
+    let plan = there.plan_rewind(prompt, RewindScope::Both).unwrap();
+    assert_eq!(plan.files, []);
+    let reasons: Vec<_> = plan.uncovered.iter().map(|one| (one.path.as_path(), one.reason)).collect();
+    assert_eq!(reasons, [(plain(&root).as_path(), UncoveredReason::Elsewhere)]);
+
+    // What it changes here is taken back here, and nothing else.
+    let second = add(&session, user("and here"));
+    let watch = there.watch_command("call", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
+    fs::write(copy.join("here.txt"), "x").unwrap();
+    watch.finish().unwrap();
+    let plan = there.plan_rewind(prompt, RewindScope::Files).unwrap();
+    there.rewind(&plan, OnConflict::Stop).unwrap();
+    assert!(!copy.join("here.txt").exists());
+    assert_eq!(fs::read(copy.join("new.txt")).unwrap(), b"same");
+    assert_eq!(fs::read(copy.join("a.txt")).unwrap(), b"two");
+    drop(there);
+
+    let back = open(&root);
+    let only_there = back.plan_rewind(second, RewindScope::Files).unwrap();
+    assert_eq!((only_there.files.len(), only_there.uncovered[0].path.as_path()), (0, plain(&copy).as_path()));
+    let plan = back.plan_rewind(prompt, RewindScope::Files).unwrap();
+    assert_eq!(plan.files.len(), 2);
+    back.rewind(&plan, OnConflict::Stop).unwrap();
+    assert!(!root.join("new.txt").exists());
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"one");
+    // And once more there: the same history, not a third one.
+    drop(back);
+    open(&copy);
+    assert_eq!(fs::read_dir(place.store.data().join("changes")).unwrap().count(), 2);
+}
+
+/// As the store names a real path.
+fn plain(path: &Path) -> PathBuf {
+    let path = path.canonicalize().unwrap();
+    path.to_str().unwrap().trim_start_matches(r"\\?\").into()
+}
+
+/// A project that was renamed is the same one, and another folder in its old place isn't.
+#[test]
+fn undo_goes_with_a_folder_that_moves() {
+    let work = Work::with(ChangeLimits::default(), |_| {});
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.command(|| work.put("new.txt", "same"));
+    let Work { place, session, journal, root } = work;
+    drop(journal);
+    if fs::metadata(&root).unwrap().created().is_err() {
+        return; // This disk can't tell one folder from another.
+    }
+    let moved = root.with_file_name("renamed");
+    fs::rename(&root, &moved).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("new.txt"), "same").unwrap();
+    let plan = |root: &Path| {
+        let journal = place.store.journal(&session, vec![root.to_owned()], ChangeLimits::default()).unwrap();
+        let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        (plan.files.len(), plan.uncovered.iter().map(|one| one.reason).collect::<Vec<_>>())
+    };
+    assert_eq!(plan(&root), (0, vec![UncoveredReason::Replaced]));
+    assert_eq!(plan(&moved), (1, vec![]));
+    assert_eq!(plan(&root), (0, vec![UncoveredReason::Elsewhere]), "now it is known where that one is");
+}
+
+/// A command deletes the project and makes it again. It is the same one for undo, also in the next run.
+#[test]
+fn a_project_that_was_made_again_keeps_its_undo() {
+    let work = Work::with(ChangeLimits::default(), |root| fs::write(root.join("a.txt"), "one").unwrap());
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.command(|| {
+        fs::remove_dir_all(&work.root).unwrap();
+        work.put("b.txt", "two");
+    });
+    let Work { place, session, journal, root } = work;
+    drop(journal);
+    let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+    let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    assert_eq!((plan.files.len(), plan.uncovered.len()), (2, 0), "{plan:?}");
+    journal.rewind(&plan, OnConflict::Stop).unwrap();
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"one");
+}
+
+/// Histories of 0.1.2 don't say which folder they belong to. The last look at it knows.
+#[test]
+fn a_history_from_before_stays_with_its_folder() {
+    for is_copy in [false, true] {
+        let work = Work::with(ChangeLimits::default(), |_| {});
+        let prompt = work.prompt();
+        work.journal.prepare().unwrap();
+        work.command(|| work.put("new.txt", "same"));
+        let Work { place, session, journal, root } = work;
+        drop(journal);
+        let changes = fs::read_dir(place.store.data().join("changes")).unwrap().next().unwrap().unwrap();
+        let db = rusqlite::Connection::open(changes.path().join("undo-v1.sqlite")).unwrap();
+        db.execute_batch("DROP TABLE folder; DROP TABLE elsewhere").unwrap();
+        drop(db);
+        let folder = if is_copy { place.dir.path().join("copy") } else { root };
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("new.txt"), "same").unwrap();
+        let journal = place.store.journal(&session, vec![folder], ChangeLimits::default()).unwrap();
+        let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        assert_eq!(plan.files.len(), usize::from(!is_copy));
+    }
+}
+
 /// The program writes its own files while a command runs. Where its folders lie in the project, that is not
 /// the work of the command, also when an older version wrote it down as that.
 #[test]
