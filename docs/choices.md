@@ -63,5 +63,6 @@ This is about the reviews; the numbers on effort are the leaderboard's.
 - **The jobs:** a wrong discount in 11 lines of Python, and a real bug of [tomlkit](https://github.com/python-poetry/tomlkit/pull/759), whose fix was three days old and so unknown to every model.
 - **Solved** means that hidden tests pass. They ran under another user, in a folder the agent couldn't read.
 - **The program** was the real one, headless, in its own sandbox, without internet for commands.
+- **Our seconds are too high, for every side alike.** They include the way between our test machine and the model. In the runs about fewer calls that was 18.6 of 88.6 seconds. So the comparisons hold, and your own runs should be quicker.
 - **Dollars** are the list price for the tokens the provider counted.
 - **The planted mistakes** came from a script that spoke in place of the model until the review began. The reviewer and the repair were the real model.
