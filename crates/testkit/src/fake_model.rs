@@ -110,6 +110,10 @@ impl Reply {
     /// What the server says it has counted, instead of a hundred tokens for whatever it was sent.
     /// `cached` is the part of `input` it had read before.
     pub fn with_usage(mut self, input: u64, cached: u64, output: u64) -> Self {
+        // A refusal counts nothing.
+        if self.status != 200 {
+            return self;
+        }
         self.pieces.retain(|piece| !String::from_utf8_lossy(piece).contains("\"prompt_tokens\""));
         let mut chunk = usage(input, output);
         chunk["usage"]["prompt_tokens_details"] = json!({"cached_tokens": cached});
