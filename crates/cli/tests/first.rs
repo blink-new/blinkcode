@@ -211,7 +211,7 @@ async fn the_first_page_in_the_scrollback() {
     assert!(!String::from_utf8_lossy(&terminal.raw_output()).contains("\u{1b}[?1049h"));
     terminal.press(Key::Enter).unwrap();
     first_answer(&terminal, &other);
-    assert!(!terminal.scrollback().unwrap().contains("How do you want"), "{}", terminal.screen());
+    assert!(!terminal.scrollback().contains("How do you want"), "{}", terminal.screen());
     assert_eq!(leave(terminal), 0);
 }
 
