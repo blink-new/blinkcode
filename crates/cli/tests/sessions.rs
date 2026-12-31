@@ -412,6 +412,11 @@ async fn a_person_goes_back_to_any_prompt() {
     let is_gone =
         |screen: &str| !screen.contains("Back to before") && !screen.contains("Answer to make two.");
     terminal.wait_until("the prompt to go", is_gone).unwrap();
+    // It comes back to be changed and sent again.
+    let is_back = |screen: &str| screen.lines().rev().take(4).any(|line| line.contains("› make two"));
+    terminal.wait_until("the prompt in the input line", is_back).unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty input line", |screen| !is_back(screen)).unwrap();
     assert_eq!(files(), now, "only the conversation");
     say(&terminal, "/redo");
     terminal.wait_for("Answer to make three.").unwrap();
