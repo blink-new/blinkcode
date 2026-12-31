@@ -23,6 +23,7 @@ mod checks;
 mod compaction;
 mod crew;
 mod filling;
+mod fit;
 mod goal;
 mod history;
 mod hooks;
@@ -41,11 +42,14 @@ mod record;
 mod repeat;
 mod retry;
 mod review;
+mod rules;
 mod schedule;
 mod session;
+mod steps;
 mod switch;
 mod toolbox;
 mod unseen;
+mod words;
 
 pub use arguments::parse_arguments;
 pub use change::NOT_SHOWN;
@@ -55,9 +59,9 @@ pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, St
 pub use meter::{Limits, Spent};
 pub use own::PersonShell;
 pub use ports::{
-    Files, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price,
-    RewindWish, Servers, SessionLog, SkillText, Surroundings, ToolSource, Unrecorded, Verdict, Watch,
-    WentBack,
+    Files, FromTill, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price,
+    RewindWish, Room, Servers, SessionLog, SkillText, Surroundings, Till, ToolSource, Unrecorded, Verdict,
+    Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;

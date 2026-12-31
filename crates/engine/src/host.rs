@@ -375,7 +375,7 @@ impl AgentHost {
                 id: None,
                 tools: Toolbox::default(),
                 place,
-                purses: Purses::of_session(&shared.meter),
+                purses: Purses::of_session(&shared.meter, shared.parts.till.clone()),
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
@@ -463,6 +463,19 @@ impl AgentHost {
     pub fn take_inbox(&self, turn: &CancellationToken) -> Option<Vec<Input>> {
         let mut inbox = lock(&self.inbox);
         (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
+    }
+
+    /// The wishes to make room that wait. Everything else stays for the next turn: a prompt that
+    /// was taken here would never be answered.
+    pub fn take_wishes(&self) -> Vec<Option<String>> {
+        let mut inbox = lock(&self.inbox);
+        let (wishes, others): (Vec<Input>, Vec<Input>) =
+            inbox.drain(..).partition(|input| matches!(input, Input::Compact(_)));
+        inbox.extend(others);
+        wishes
+            .into_iter()
+            .filter_map(|input| if let Input::Compact(wish) = input { Some(wish) } else { None })
+            .collect()
     }
 
     /// Stops the turn and gives back the prompts it had not read. Both happen in one step, so

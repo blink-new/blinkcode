@@ -3,6 +3,7 @@
 mod clean;
 mod output;
 mod running;
+mod wanted;
 
 use std::{
     fs::File,
@@ -16,7 +17,7 @@ use blinkcode_api::{CommandRequest, Confinement, Tool, ToolContext, ToolError, T
 use blinkcode_protocol::{Access, ToolSpec};
 use output::Output;
 use regex::Regex;
-use running::{BY_THE_MODEL, Phase, Running, Start, Wake};
+use running::{BY_THE_MODEL, Phase, Running, STOPPED_WITHIN, Start, Wake};
 pub use running::{Background, LeftRunning, Shells};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -144,6 +145,10 @@ impl Tool for Bash {
         shown(input, "command")
     }
 
+    fn time_to_stop(&self) -> Duration {
+        STOPPED_WITHIN
+    }
+
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let args = self.args(input)?;
         let wake =
@@ -266,7 +271,7 @@ impl Bash {
             limit: options.background_limit,
             keep_running: shells.keep_running,
         };
-        let running = Running::start(command, start, shells.token());
+        let running = Running::start(command, start, shells);
         shells.keep(Arc::clone(&running));
         Ok(running)
     }
@@ -414,10 +419,16 @@ fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement
     }
     let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
     if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
-        notes.push_str(
-            "\n[This may be the sandbox: it allows writing only in the project and no network. If the \
-             command needs more, run it again with unconfined_reason.]",
-        );
+        let hosts = wanted::hosts(&said);
+        let wanted = if hosts.is_empty() {
+            String::new()
+        } else {
+            format!(" It wanted to reach {}; name that in the reason.", hosts.join(", "))
+        };
+        notes.push_str(&format!(
+            "\n[This may be the sandbox: it allows writing only in the project and no network.{wanted} If \
+             the command needs more, run it again with unconfined_reason.]",
+        ));
     }
     let is_no = code == 1 && says_no_with_one(&running.command);
     ToolOutput { is_error: !is_no, ..output(join(&said, &notes), Some(code), running) }
@@ -477,6 +488,9 @@ fn looks_confined(said: &str) -> bool {
         "getaddrinfo",
         "ENOTFOUND",
         "EAI_AGAIN",
+        "no such host",
+        "Name or service not known",
+        "nodename nor servname",
         "EROFS",
         "EPERM",
     ];
