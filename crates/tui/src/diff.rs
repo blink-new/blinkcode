@@ -63,8 +63,10 @@ impl Diff {
         self.hunks.iter().map(|hunk| hunk.lines.len()).sum()
     }
 
-    pub fn holds(&self, wanted: &str) -> bool {
-        self.hunks.iter().flat_map(|hunk| &hunk.lines).any(|(_, line)| crate::search::contains(line, wanted))
+    /// How often this stands in its lines.
+    pub fn places(&self, wanted: &str) -> usize {
+        let lines = self.hunks.iter().flat_map(|hunk| &hunk.lines);
+        lines.map(|(_, line)| crate::search::count(line, wanted)).sum()
     }
 
     /// As a unified diff again.

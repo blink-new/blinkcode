@@ -158,7 +158,11 @@ impl App {
         if self.agent_list.is_some() && self.questions.is_empty() {
             return self.look_for_agents(text);
         }
-        (self.reading, self.page) = (None, None);
+        if self.paste_in_search(text) {
+            return;
+        }
+        self.stop_reading();
+        self.page = None;
         self.shortcuts.forget_waiting();
         self.uncover_prompt();
         self.questions.key_pressed(self.now);
@@ -386,7 +390,7 @@ impl App {
             Code::Char('r') if key.ctrl => self.open_history(),
             Code::Char('o') if key.ctrl => {
                 if !self.draft.open_chip() {
-                    self.start_reading();
+                    self.read_more();
                 }
             }
             Code::Up
@@ -753,6 +757,7 @@ impl App {
                 }
             },
             Asked::Copy => self.copy_answer(),
+            Asked::Search(words) => self.search_conversation(&words),
             Asked::Plan => match self.plan.clone() {
                 Some(plan) => self.open_words("The plan you approved", &plan),
                 None => self.say("No plan was approved yet. shift+tab goes to plan mode"),
@@ -1673,7 +1678,7 @@ const KEYS: &[(&str, &str)] = &[
     ("esc esc", "Empty the prompt. With an empty one: go back to an earlier prompt"),
     ("up, down", "Earlier prompts"),
     ("ctrl+r", "Search earlier prompts"),
-    ("ctrl+o", "Read: move, open, search and copy. Beside a long paste: show it as text"),
+    ("ctrl+o", "Read all of what is cut short, and search in it. Beside a long paste: show it as text"),
     ("ctrl+_", "Undo in the prompt; ctrl+alt+z brings it back"),
     ("ctrl+a, ctrl+e", "Start and end of the line"),
     ("ctrl+w, ctrl+u, ctrl+k", "Cut the word, to the start, to the end; ctrl+y puts it back"),

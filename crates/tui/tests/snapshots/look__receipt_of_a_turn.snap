@@ -6,12 +6,12 @@ expression: "screen(\"receipt\", 80, 34)"
       B   orders   on main       2 files changed  +40 −2   /diff turn  /undo
           The client ignores Retry-After when the server sends a date. Fix …
 
+          50  +      let secs = value.parse().map(Duration::from_secs).ok();
+          51  +      secs.or_else(||
+                 httpdate::parse_http_date(value).ok()?.duration_since(now).
+                 ok())
+          52  +  }
 
-          header_secs only reads a number, so a date becomes no wait at all.
-          I'll read both forms in one place and keep the longest wait at
-          self.longest, so a bad header can't stop the client for hours.
-
-          Edit        src/http/retry.rs                                +9 −2
           Write       tests/retry.rs                                     +31
           Run         cargo test retry                              4 passed
 

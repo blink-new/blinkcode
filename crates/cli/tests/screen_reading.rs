@@ -54,7 +54,7 @@ async fn a_table_lines_up_while_it_is_written() {
     }
 }
 
-/// F-0609: folded, then whole.
+/// F-0609: folded, then whole on a page of its own, with one key.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folded_result_opens_and_is_complete() {
     let stage = Stage::new([]).await;
@@ -68,9 +68,6 @@ async fn a_folded_result_opens_and_is_complete() {
     let screen = terminal.wait_for("I read it.").unwrap();
     assert!(!screen.contains("row 30 of the file"), "folded\n{screen}");
     terminal.press(Key::Ctrl('o')).unwrap();
-    // The answer comes after it, and what the program says about the turn.
-    go_up_to(&terminal, "Read");
-    terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("row 60 of the file").unwrap();
     assert!((1..=60).all(|line| screen.contains(&format!("row {line} of the file"))), "{screen}");
 }
@@ -612,8 +609,10 @@ async fn every_block_is_reached_and_copied_with_the_keyboard() {
         let codes = seen.split("\x1b]52;c;").skip(1);
         codes.map(|code| decoded(&code[..code.find(['\x07', '\x1b']).unwrap()])).collect::<Vec<_>>()
     };
-    terminal.press(Key::Ctrl('o')).unwrap();
+    say(&terminal, "/search");
     terminal.wait_for("▸").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("{ } prompts").unwrap();
     // To the start, then block by block to the end, each one copied.
     terminal.type_text("g").unwrap();
     for block in 0..8 {
