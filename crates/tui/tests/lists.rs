@@ -1,11 +1,142 @@
-//! The lists at the prompt: where they open, and what stands below them.
+//! The lists over the prompt: what stands first in them, and the keys that change what is looked for.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't read its events should fail")]
 
 mod support;
 
-use blinkcode_tui::{Code, CustomCommand};
+use blinkcode_tui::{Choice, Code, CustomCommand, Model};
 use support::*;
 
 const KEYS: &str = "↑↓ move    enter choose    esc back";
+
+fn skill(name: &str) -> CustomCommand {
+    CustomCommand { name: name.into(), argument: String::new(), description: "Theirs.".into() }
+}
+
+/// The names in the open list, from the top, without what was typed.
+fn names(person: &mut Person, typed: &str) -> Vec<String> {
+    let screen = person.screen();
+    let first = |row: &str| row.split_whitespace().find(|word| word.starts_with('/')).map(str::to_owned);
+    screen.lines().filter_map(first).filter(|name| name != typed && name != "/").collect()
+}
+
+/// 2K2: a skill of somebody else that begins like one of our commands never takes its place, or Tab and Enter
+/// run what nobody asked for. Only the whole name of a skill goes before the beginning of one of ours.
+#[test]
+fn our_own_commands_stand_first() {
+    let mut person = Person::new();
+    person.app.set_commands(["docs-page", "docx", "use-models", "release", "mod"].map(skill).to_vec());
+    person.types("/doc");
+    let screen = person.press(Code::Tab);
+    assert!(screen.contains("/doctor"), "{screen}");
+
+    let mut person = Person::new();
+    person.app.set_commands(["resume-writer", "research", "redo-all", "mod"].map(skill).to_vec());
+    person.types("/re");
+    let all = names(&mut person, "/re");
+    let is_skill = |name: &String| ["/resume-writer", "/research", "/redo-all"].contains(&name.as_str());
+    let first_skill = all.iter().position(is_skill).unwrap_or(all.len());
+    for ours in ["/redo", "/resume", "/rename"] {
+        let at = all.iter().position(|name| name == ours).unwrap_or_else(|| panic!("{ours}: {all:?}"));
+        assert!(at < first_skill, "{ours}: {all:?}");
+    }
+    person.ctrl('u');
+    person.types("/mod");
+    let screen = person.press(Code::Tab);
+    assert!(screen.contains("/mod ") && !screen.contains("/mode"), "its whole name was typed: {screen}");
+}
+
+fn models() -> Vec<Choice> {
+    let model = |id: &str, name: &str| Choice {
+        value: id.into(),
+        model: Some(Model { id: id.into(), name: name.into(), ..Model::default() }),
+        ..Choice::default()
+    };
+    vec![model("c/plum", "Plum Two"), model("d/pear", "Pear Two")]
+}
+
+/// 2K1: the keys that cut words cut those that are looked for, and those that move the cursor move it there.
+/// The list stays, and all is in it again.
+#[test]
+fn keys_of_an_editor_change_the_words_of_a_search() {
+    for cut in ['u', 'w'] {
+        let mut person = Person::new();
+        person.size = (100, 30);
+        person.app.set_models(models(), false);
+        person.types("/model pear");
+        assert!(!person.screen().contains("Plum Two"), "{}", person.screen());
+        let screen = person.ctrl(cut);
+        assert!(screen.contains("Plum Two") && screen.contains("Pear Two"), "ctrl+{cut}: {screen}");
+        assert!(person.types("plum").contains("Plum Two"), "{}", person.screen());
+        person.ctrl('a');
+        let screen = person.types("the ");
+        assert!(!screen.contains("Pear Two") && !screen.contains("/themodel"), "ctrl+a: {screen}");
+
+        let mut person = Person::new();
+        for said in ["count the plums", "bake the bread"] {
+            person.types(said);
+            person.press(Code::Enter);
+        }
+        person.turn_ends();
+        person.ctrl('r');
+        let screen = person.types("plums");
+        assert!(screen.contains("count the plums") && !screen.contains("bake"), "{screen}");
+        person.ctrl('a');
+        let screen = person.ctrl('e');
+        assert!(
+            screen.contains("count the plums") && !screen.contains("bake"),
+            "a cursor key closes nothing: {screen}"
+        );
+        let screen = person.ctrl(cut);
+        assert!(
+            screen.contains("count the plums") && screen.contains("bake the bread"),
+            "ctrl+{cut}: {screen}"
+        );
+        assert!(screen.contains("Type to search"), "{screen}");
+        person.press(Code::Escape);
+        assert!(!person.screen().contains("Type to search"), "{}", person.screen());
+
+        let mut person = Person::new();
+        person.types("/theme li");
+        let screen = person.ctrl(cut);
+        assert!(screen.contains("light") && screen.contains("dark"), "ctrl+{cut}: {screen}");
+        let screen = person.ctrl(cut);
+        assert!(
+            !screen.contains("dark") && !screen.contains("/theme"),
+            "nothing was left but that: {screen}"
+        );
+    }
+}
+
+/// 2K3: as long as a new key is waited for, that stands where the prompt was, and Esc gives it back.
+#[test]
+fn a_wait_for_a_new_key_is_seen() {
+    let mut person = Person::new();
+    person.types("/keys agents");
+    person.press(Code::Enter);
+    person.waits(60_000);
+    let waits = "Press the new key for agents";
+    assert!(person.screen().contains(waits), "{}", person.screen());
+    assert!(person.screen().contains("esc cancel"), "{}", person.screen());
+    let screen = person.types("hello");
+    assert!(screen.contains(waits) && !screen.contains("hello"), "{screen}");
+    person.waits(60_000);
+    assert!(person.screen().contains(waits), "{}", person.screen());
+    let screen = person.press(Code::Escape);
+    assert!(!screen.contains(waits), "{screen}");
+    assert!(person.types("hello").contains("hello"), "{}", person.screen());
+
+    // A question goes before it, and the key is for that.
+    person.ctrl('u');
+    person.types("/keys agents");
+    person.press(Code::Enter);
+    person.asks(None, "c1", "rm -r build");
+    person.waits(5_000);
+    person.screen();
+    person.press(Code::Escape);
+    assert!(!person.screen().contains("rm -r build"), "{}", person.screen());
+    assert!(!person.screen().contains(waits), "{}", person.screen());
+}
 
 /// 2F20: a list to choose from says how. In a low window all that can be chosen goes first. The one that completes a word
 /// in a sentence has no such row.
