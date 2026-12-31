@@ -4,14 +4,46 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    fs,
+    hint::black_box,
+    time::{Duration, Instant},
+};
 
 use blinkcode_config::Behavior;
 use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::PermissionMode;
 use common::World;
 
-/// A normal decision takes under 200 µs, with the rules of a person who has many.
+/// For a computer that does [`something_fixed`] in this time. GitHub's machines differ by more than two
+/// times, and a slower one gets that much more, so what fails here is our code and not the machine.
+const LIMIT: Duration = Duration::from_micros(200);
+const FIXED: Duration = Duration::from_nanos(25_500);
+
+/// What a decision is made of, without any code of ours: short texts are made, taken apart, compared
+/// and looked up, and the system is asked about files. The best of many, as below.
+fn something_fixed(world: &World) -> Duration {
+    let files = ["README.md", "src/main.rs", "docs/a.md", "not/there"].map(|name| world.root.join(name));
+    let round = || {
+        let mut known: HashMap<String, usize> = HashMap::new();
+        for number in 0..150 {
+            let text = format!("Bash(tool{number} build:*)");
+            let length = text.split([' ', ':']).map(str::len).sum::<usize>();
+            *known.entry(text.to_lowercase()).or_default() += length;
+        }
+        let found = files.iter().filter(|file| fs::symlink_metadata(file).is_ok()).count();
+        (known, found)
+    };
+    let times = (0..500).map(|_| {
+        let started = Instant::now();
+        black_box(round());
+        started.elapsed()
+    });
+    times.min().unwrap()
+}
+
+/// 95 of 100 decisions take under 200 µs, with the rules of a person who has many.
 #[test]
 #[ignore = "measures time"]
 fn a_decision_takes_no_time() {
@@ -35,7 +67,7 @@ fn a_decision_takes_no_time() {
         .map(|line| {
             let best = (0..20).map(|_| {
                 let started = Instant::now();
-                std::hint::black_box(world.run(&engine, PermissionMode::Default, line));
+                black_box(world.run(&engine, PermissionMode::Default, line));
                 started.elapsed()
             });
             (best.min().unwrap(), line.as_str())
@@ -44,8 +76,12 @@ fn a_decision_takes_no_time() {
     times.sort();
     let at = |percent: usize| times[(times.len() - 1) * percent / 100];
     println!("half {:?}, 95% {:?}, slowest {:?}", at(50).0, at(95).0, at(100));
-    assert!(at(50).0 < Duration::from_micros(200) && at(95).0 < Duration::from_micros(200), "{:?}", at(95));
-    assert!(at(100).0 < Duration::from_millis(2), "{:?}", at(100));
+    let fixed = something_fixed(&world);
+    let slower = (fixed.as_secs_f64() / FIXED.as_secs_f64()).max(1.0);
+    let limit = LIMIT.mul_f64(slower);
+    println!("something fixed takes {fixed:?} here, so the limit is {limit:?}");
+    assert!(at(95).0 < limit, "{:?}", at(95));
+    assert!(at(100).0 < limit * 10, "{:?}", at(100));
 }
 
 /// Before each command the refused files of the project are looked up. That adds no more than
