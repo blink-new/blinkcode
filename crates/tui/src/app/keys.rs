@@ -1760,13 +1760,14 @@ fn is_name_after_slash(word: &str) -> bool {
     word.strip_prefix('/').is_some_and(is_name)
 }
 
-/// What was typed exactly comes first, then what begins like it, and first by the names we use. Those in which
-/// only the letters are found come last.
+/// What was typed exactly comes first, then what begins like it. Of those that are as near, our own commands
+/// come first, by the names we use and then by others: a skill that begins the same must not take the place of
+/// one, because Enter runs it. Those in which only the letters are found come last.
 fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
     let near = |(index, item): (usize, &Item)| {
         let name = item.sought_name();
-        let is_ours = commands::find(name).is_none_or(|builtin| builtin.name == name);
-        Some((Reverse((fuzzy::nearness(query, name)?, is_ours, fuzzy::score(query, name)?)), index))
+        let whose = commands::find(name).map_or(0, |builtin| if builtin.name == name { 2 } else { 1 });
+        Some((Reverse((fuzzy::nearness(query, name)?, whose, fuzzy::score(query, name)?)), index))
     };
     let mut found: Vec<_> = all.iter().enumerate().filter_map(near).collect();
     found.sort_unstable();
