@@ -969,6 +969,18 @@ impl App {
             let once = all.filter(|choice| choice.model.as_ref().is_none_or(|model| seen.insert(&model.id)));
             return once.map(row).collect();
         }
+        if is("effort", name) {
+            // Only what the model of this session knows, under the names `/model` has for them.
+            let known = self.models.iter().filter_map(|choice| choice.model.as_ref());
+            let levels = known.filter(|model| model.id == self.model).map(|model| &model.efforts).next();
+            let knows = |level: &str| {
+                levels
+                    .filter(|levels| !levels.is_empty())
+                    .is_none_or(|levels| levels.iter().any(|known| foot::effort_name(*known) == level))
+            };
+            let levels = commands::choices(name).iter().filter(|(level, _)| knows(level));
+            return levels.map(|(level, detail)| item(level, detail)).collect();
+        }
         let mode = |value: &str| match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
             _ => None,
@@ -1623,7 +1635,10 @@ pub(super) fn is(command: &str, name: &str) -> bool {
 const KEYS: &[(&str, &str)] = &[
     ("enter", "Send. While it works: add to what it is doing"),
     ("shift+enter, ctrl+j, \\ and enter", "New line"),
-    ("tab", "While it works: send this after it is done. Up takes it back"),
+    (
+        "tab",
+        "While it works: send this after it is done, Up takes it back. With several questions: the next one",
+    ),
     ("ctrl+t", "The agents: open one, answer it, stop it"),
     ("ctrl+g", "Write the prompt in your own editor"),
     ("esc", "Stop the work, or close what is open"),
@@ -1639,7 +1654,6 @@ const KEYS: &[(&str, &str)] = &[
     ("ctrl+b", "Leave what runs to itself, and go on. In tmux press it twice"),
     ("u", "After a turn that changed files: see what can go back, and take it back"),
     ("ctrl+p", "Everything that can be done. What you are writing waits meanwhile"),
-    ("tab", "While several questions wait: look at the next one first"),
     ("shift+tab", "What it may do without asking: the next mode"),
     ("alt+p, alt+t", "Another model; how long it thinks"),
     ("alt+s", "The steps of the work above the prompt, or away"),

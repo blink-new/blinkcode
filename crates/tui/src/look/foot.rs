@@ -78,7 +78,7 @@ impl Foot<'_> {
             (
                 2,
                 2,
-                self.effort.filter(|_| self.has_model).and_then(|effort| words(effort_name(effort), SOFT)),
+                self.effort.filter(|_| self.has_model).and_then(|effort| words(effort_beside(effort), SOFT)),
                 list("/effort "),
             ),
             (
@@ -161,14 +161,20 @@ pub fn mode_name(mode: PermissionMode) -> &'static str {
     }
 }
 
+/// Beside the name of a model, where `off` alone would say something else.
+pub fn effort_beside(effort: Effort) -> &'static str {
+    if effort == Effort::Off { "thinking off" } else { effort_name(effort) }
+}
+
+/// As it is typed after `/effort`.
 pub fn effort_name(effort: Effort) -> &'static str {
     match effort {
-        Effort::Off => "no thinking",
+        Effort::Off => "off",
         Effort::Minimal => "minimal",
         Effort::Low => "low",
         Effort::Medium => "medium",
         Effort::High => "high",
-        Effort::Xhigh => "extra high",
+        Effort::Xhigh => "xhigh",
         Effort::Max => "max",
     }
 }

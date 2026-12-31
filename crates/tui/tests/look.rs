@@ -897,6 +897,37 @@ fn a_model_is_chosen_with_its_level() {
     );
 }
 
+fn says(mut body: serde_json::Value) -> Event {
+    body["seq"] = 1.into();
+    body["at"] = 0.into();
+    serde_json::from_value(body).unwrap()
+}
+
+/// F19: both lists have the same levels under the same names, and say which one is on.
+#[test]
+fn the_levels_have_one_set_of_names() {
+    use serde_json::json;
+    let in_use = |list: &str, effort: Option<&str>| {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.event(says(json!({"type": "model_changed", "model": "zai/glm-5.4"})));
+        if let Some(effort) = effort {
+            app.event(says(json!({"type": "effort_changed", "effort": effort})));
+        }
+        app.set_models(many_models(), false);
+        typed(&mut app, list);
+        shown(&mut app, 120, 36)
+    };
+    let screen = in_use("/effort ", Some("high"));
+    assert!(screen.marks("high") && screen.contains("in use"), "{screen}");
+    assert!(
+        !screen.contains("minimal") && !screen.contains("medium"),
+        "this model has no such level: {screen}"
+    );
+    let screen = in_use("/model ", Some("off"));
+    assert!(screen.contains("Thinking   off  low  high  max") && !screen.contains("default"), "{screen}");
+    assert!(in_use("/model ", None).contains("Thinking   default  off  low  high  max"));
+}
+
 #[test]
 fn agents_side_by_side() {
     use blinkcode_tui::{Code, Input, Key};

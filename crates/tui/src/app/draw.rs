@@ -212,7 +212,7 @@ impl App {
             held: is_held.then(|| trust::notice(&self.held)),
             notes,
             model: "",
-            effort: self.effort.map_or("", foot::effort_name),
+            effort: self.effort.map_or("", foot::effort_beside),
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
             is_before: false,
