@@ -69,12 +69,19 @@ impl Host for Folder {
         presence::TERMINAL.set(is_front);
     }
 
-    /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
+    /// What the ignore files hide stays hidden unless the settings say otherwise, and `.git` always. Other dotfiles are shown.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut piece = Vec::new();
+        let settings = look::load(&self.path).ok();
+        let hides = settings.is_none_or(|all| all.settings().screen.respect_gitignore != Some(false));
         let walk = WalkBuilder::new(&self.path)
             .hidden(false)
             .require_git(false)
+            .ignore(hides)
+            .git_ignore(hides)
+            .git_exclude(hides)
+            .git_global(hides)
+            .parents(hides)
             .filter_entry(|entry| entry.file_name() != ".git")
             .build();
         // A folder that can't be read has no files to offer.

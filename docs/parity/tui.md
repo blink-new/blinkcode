@@ -62,7 +62,8 @@ How to read this list: [parity.md](../parity.md).
 | F-0617 | Read what the model thought, when you want it | It is there while the model thinks, goes when the answer comes, and `/view verbose` shows all of it | common | CC-515 CC-764 |
 | F-0618 | See with `/diff` what changed: in the last turn, since the last commit, in the branch, new files too | The view for turn 3 has only its changes, the one for the branch those of all its commits, and a file Git doesn't know yet is there | core | CC-161 CC-193 CC-1287 CX-105 OC-039 AG-048 |
 | F-0619 | Write a remark on a line of a diff or a plan, and send them together | The request has the line and the remark | common | AG-042 |
-| F-0620 | Read, change and approve the plan, and find it again later | A change made in the editor is in the next request, and the file stays | core | CC-181 CC-448 CC-513 CC-569 CC-573 |
+| F-0620 | Read, change and approve the plan, and find it again later | A change made in the editor is in the next request, and the file stays | core | CC-181 CC-513 CC-569 CC-573 |
+| F-0703 | Choose the folder where plans are kept, such as one in the project | With the setting the next plan is a file there, and without it nothing is written into the project | niche | CC-448 |
 | F-0621 | Keep the plan beside the conversation on a wide screen | At 110 columns it is there, and below that it isn't | niche | CC-572 |
 | F-0622 | Characters nobody can see are made visible in answers and in the output of commands | A zero-width sign and one that turns the direction of text are shown as their numbers | common | CC-1259 |
 | F-0623 | On a wide screen, changes, files and agents can stand beside the conversation | At 200 columns the changes do, and at 80 they fill the screen | common | CX-086 |

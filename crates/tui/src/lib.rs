@@ -63,7 +63,7 @@ pub mod usage;
 mod whole;
 mod words;
 
-pub use app::{App, Effect, Look, Options, PullRequest, Sight};
+pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sight};
 pub use changes::{Since, count as count_changes};
 pub use commands::{Choice, CustomCommand, Model, Price};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};

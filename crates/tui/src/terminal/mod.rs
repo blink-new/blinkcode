@@ -574,7 +574,7 @@ impl Window<'_> {
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
                         let variable = |name: &str| std::env::var(name).unwrap_or_default();
-                        self.codes.extend(notify::notice(&text, &variable));
+                        self.codes.extend(notify::notice(&text, app.attention(), &variable));
                         self.is_dirty = true;
                     }
                 }
@@ -1039,7 +1039,7 @@ impl Window<'_> {
 
     /// The window's title, when it changed.
     fn show_title(&mut self, app: &App) {
-        let title = app.title();
+        let Some(title) = app.title() else { return };
         if title != self.title && self.kind.is_modern() {
             self.codes.extend(notify::title(&title));
             self.title = title;
