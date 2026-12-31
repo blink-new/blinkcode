@@ -23,6 +23,7 @@ use crate::{
     payer::Help,
     servers::Server,
     trust::{HeldBack, Trusted},
+    usage::News,
 };
 
 /// Of what a running command prints, only the end is shown; its result has the whole.

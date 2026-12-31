@@ -7,9 +7,10 @@ use crate::{
     app::PullRequest,
     areas::{Area, Hit},
     format,
+    input::{Code, Key},
     meter::Meter,
     screen::Screen,
-    style::{BAD, GOOD, SOFT, Style, TEXT},
+    style::{BAD, GOOD, ROSE, SOFT, Style, TEXT},
     text::{self, Line},
 };
 
@@ -24,13 +25,18 @@ pub struct Foot<'a> {
     pub mode: Option<PermissionMode>,
     pub model: String,
     pub effort: Option<Effort>,
-    pub sandbox: Option<bool>,
+    /// Nothing holds the commands. That they are held is the usual thing, and not worth a word.
+    pub has_no_walls: bool,
     /// How many agents are at work.
     pub agents: usize,
     pub pull_request: Option<&'a PullRequest>,
     pub meter: &'a Meter,
     /// What was spent, for those who want to see it all the time.
     pub has_cost: bool,
+    /// It stands in the head otherwise.
+    pub has_model: bool,
+    /// Nothing was said yet, so there is room for how to change the mode.
+    pub is_start: bool,
     /// An agent has its own model, and nothing of it can be changed from here.
     pub can_change: bool,
 }
@@ -60,6 +66,7 @@ impl Foot<'_> {
     /// Everything but the meter, and what a click on each part does.
     fn left(&self, width: usize) -> (Line, Vec<(std::ops::Range<usize>, Hit)>) {
         let list = |command| self.can_change.then_some(Hit::List(command));
+        let next_mode = Key { shift: true, ..Key::new(Code::Tab) };
         let is_tight = width < TIGHT;
         let wide = if is_tight { 2 } else { GAP.len() + 1 };
         let model = text::exact(if is_tight { without_maker(&self.model) } else { &self.model });
@@ -67,27 +74,40 @@ impl Foot<'_> {
         let words = |words: &str, style: Style| Some((words.to_owned(), style));
         // As they stand from left to right, each with how much it matters.
         let parts = [
-            (1, 0, words(&model, TEXT), list("/model ")),
-            (2, 2, self.effort.and_then(|effort| words(effort_name(effort), SOFT)), list("/effort ")),
-            (0, wide, self.mode.and_then(|mode| words(mode_name(mode), SOFT)), list("/mode ")),
+            (1, 0, words(&model, TEXT).filter(|_| self.has_model), list("/model ")),
+            (
+                2,
+                2,
+                self.effort.filter(|_| self.has_model).and_then(|effort| words(effort_name(effort), SOFT)),
+                list("/effort "),
+            ),
+            (
+                0,
+                wide,
+                self.mode.map(|mode| (format!("▸▸ {} on", mode_name(mode)), mode_style(mode))),
+                list("/mode "),
+            ),
             (
                 3,
-                wide,
-                self.sandbox.map(|holds| (if holds { "Sandbox" } else { "No sandbox" }.to_owned(), SOFT)),
-                None,
+                1,
+                self.mode
+                    .filter(|_| self.is_start && self.can_change)
+                    .and_then(|_| words("(shift+tab to change)", SOFT)),
+                Some(Hit::Key(next_mode)),
             ),
-            (4, wide, self.agents(), Some(Hit::Agents)),
-            (5, wide, self.pull_request.map(in_short), address),
+            (4, wide, words("No sandbox", SOFT).filter(|_| self.has_no_walls), None),
+            (5, wide, self.agents(), Some(Hit::Agents)),
+            (6, wide, self.pull_request.map(in_short), address),
         ];
         // An amount that is cut off is a wrong amount, so all others make room for it.
         let meter = self.meter(width, if width < ROOM_FOR_ALL { 0 } else { BRIEF });
         let mut room = width.saturating_sub(meter.width() + GAP.len());
-        let mut fits = [false; 6];
+        let mut fits = [false; 7];
         for matters in 0..parts.len() {
             for (at, (_, gap, part, _)) in parts.iter().enumerate().filter(|(_, part)| part.0 == matters) {
                 let needs = part.as_ref().map_or(usize::MAX, |(words, _)| text::width(words) + gap);
-                // How long it thinks says nothing without who does.
-                if needs <= room && (at != 1 || fits[0]) {
+                // How long it thinks says nothing without who does, and how to change the mode nothing without it.
+                if needs <= room && (at != 1 || fits[0]) && (at != 3 || fits[2]) {
                     (fits[at], room) = (true, room - needs);
                 }
             }
@@ -124,7 +144,12 @@ pub fn in_short(pull: &PullRequest) -> (String, Style) {
     (format!("#{}{how}", pull.number), style)
 }
 
-/// The names that people know. None of them is an alarm: the person has chosen it.
+/// The person has chosen it, so it is no alarm. The one that asks nothing is seen all the same.
+fn mode_style(mode: PermissionMode) -> Style {
+    if mode == PermissionMode::Bypass { ROSE } else { SOFT }
+}
+
+/// The names that people know.
 pub fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Default => "Ask first",

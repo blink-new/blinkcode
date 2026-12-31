@@ -34,6 +34,7 @@ struct Tones {
     good: Rgb,
     bad: Rgb,
     warn: Rgb,
+    rose: Rgb,
     keyword: Rgb,
     string: Rgb,
     number: Rgb,
@@ -46,6 +47,7 @@ const ON_DARK: Tones = Tones {
     good: Rgb(0x66, 0xdf, 0xb0),
     bad: Rgb(0xff, 0x9b, 0x9e),
     warn: Rgb(0xff, 0xca, 0x7b),
+    rose: Rgb(0xff, 0x79, 0x92),
     keyword: Rgb(0xc7, 0xaf, 0xff),
     string: Rgb(0x66, 0xdf, 0xb0),
     number: Rgb(0x85, 0xdb, 0xef),
@@ -57,6 +59,7 @@ const ON_LIGHT: Tones = Tones {
     good: Rgb(0x00, 0x69, 0x4a),
     bad: Rgb(0xa0, 0x29, 0x43),
     warn: Rgb(0x8a, 0x4a, 0x00),
+    rose: Rgb(0xd6, 0x40, 0x5c),
     keyword: Rgb(0x68, 0x41, 0xb2),
     string: Rgb(0x00, 0x69, 0x4a),
     number: Rgb(0x00, 0x60, 0x81),
@@ -69,12 +72,20 @@ struct Ours {
     logo: Rgb,
     /// The ground, and the letter on it.
     icon: (Rgb, Rgb),
+    /// Of the large name: the first color and the last, a letter before it is lit, and the gleam.
+    name: [Rgb; 4],
 }
 
-const OURS_ON_DARK: Ours =
-    Ours { logo: Rgb(0xff, 0xff, 0xff), icon: (Rgb(0x31, 0x39, 0x4a), Rgb(0xf2, 0xf6, 0xff)) };
-const OURS_ON_LIGHT: Ours =
-    Ours { logo: Rgb(0x0a, 0x0a, 0x0a), icon: (Rgb(0xdf, 0xe5, 0xef), Rgb(0x10, 0x17, 0x27)) };
+const OURS_ON_DARK: Ours = Ours {
+    logo: Rgb(0xff, 0xff, 0xff),
+    icon: (Rgb(0x31, 0x39, 0x4a), Rgb(0xf2, 0xf6, 0xff)),
+    name: [Rgb(255, 255, 255), Rgb(64, 116, 255), Rgb(38, 46, 66), Rgb(255, 255, 255)],
+};
+const OURS_ON_LIGHT: Ours = Ours {
+    logo: Rgb(0x0a, 0x0a, 0x0a),
+    icon: (Rgb(0xdf, 0xe5, 0xef), Rgb(0x10, 0x17, 0x27)),
+    name: [Rgb(10, 10, 10), Rgb(37, 99, 235), Rgb(222, 228, 240), Rgb(37, 99, 235)],
+};
 
 /// Words on a badge are one of these, whichever can be read better.
 const TAGS: [Rgb; 2] = [Rgb(0x06, 0x11, 0x28), Rgb(0xff, 0xff, 0xff)];
@@ -247,6 +258,7 @@ struct Inks {
     good: Rgb,
     bad: Rgb,
     warn: Rgb,
+    rose: Rgb,
     keyword: Rgb,
     string: Rgb,
     number: Rgb,
@@ -302,6 +314,7 @@ impl Tones {
             good: own.good.unwrap_or_else(|| for_all(GOOD_FOR_ALL, ours.good)),
             bad: own.bad.unwrap_or_else(|| for_all(BAD_FOR_ALL, ours.bad)),
             warn: own.warn.unwrap_or(ours.warn),
+            rose: ours.rose,
             keyword: own.keyword.unwrap_or(ours.keyword),
             string: own.string.unwrap_or(ours.string),
             number: own.number.unwrap_or(ours.number),
@@ -478,6 +491,7 @@ impl Palette {
             good: middle(tones.good),
             bad: middle(tones.bad),
             warn: middle(tones.warn),
+            rose: middle(tones.rose),
             keyword: middle(tones.keyword),
             string: middle(tones.string),
             number: middle(tones.number),
@@ -503,6 +517,7 @@ impl Palette {
             Ink::Good => inks.good,
             Ink::Bad => inks.bad,
             Ink::Warn => inks.warn,
+            Ink::Rose => inks.rose,
             Ink::Keyword => inks.keyword,
             Ink::Str => inks.string,
             Ink::Number => inks.number,
@@ -515,6 +530,11 @@ impl Palette {
     fn paper(&self, paper: Paper) -> Option<Rgb> {
         match paper {
             Paper::Logo => self.ours.as_ref().map(|ours| ours.logo),
+            Paper::Name { at, lit, hot } => {
+                let part = |byte: u8| f32::from(byte) / 255.0;
+                let [first, last, dark, gleam] = self.ours.as_ref()?.name;
+                Some(mix(mix(dark, mix(first, last, part(at)), part(lit)), gleam, part(hot)))
+            }
             Paper::Icon => self.ours.as_ref().map(|ours| ours.icon.0),
             _ => self.sheet(paper).map(|sheet| sheet.color),
         }
@@ -538,6 +558,7 @@ impl Palette {
             | Paper::Asks
             | Paper::Failed
             | Paper::Logo
+            | Paper::Name { .. }
             | Paper::Icon => {
                 return None;
             }
@@ -577,6 +598,7 @@ impl Inks {
             good: or(own.good, readable(tones.good)),
             bad: or(own.bad, readable(tones.bad)),
             warn: or(own.warn, readable(tones.warn)),
+            rose: readable(tones.rose),
             keyword: or(own.keyword, readable(tones.keyword)),
             string: or(own.string, readable(tones.string)),
             number: or(own.number, readable(tones.number)),
@@ -596,6 +618,7 @@ impl Inks {
             good: tag,
             bad: tag,
             warn: tag,
+            rose: tag,
             keyword: tag,
             string: tag,
             number: tag,
@@ -619,6 +642,7 @@ fn is_strong(paper: Paper) -> bool {
             | Paper::Asks
             | Paper::Failed
             | Paper::Logo
+            | Paper::Name { .. }
             | Paper::Icon
     )
 }
@@ -631,7 +655,10 @@ fn write_sixteen(style: Style, out: &mut Vec<u8>) {
         Paper::Proved => b";30;42",
         Paper::Asks => b";30;43",
         Paper::Failed => b";97;41",
-        Paper::Chosen | Paper::Slate | Paper::Logo | Paper::Icon => b";7",
+        // Three steps towards the blue.
+        Paper::Name { at: 86..=170, .. } => b";104",
+        Paper::Name { at: 171.., .. } => b";44",
+        Paper::Chosen | Paper::Slate | Paper::Logo | Paper::Name { .. } | Paper::Icon => b";7",
         _ => b"",
     };
     if !badge.is_empty() {
@@ -643,7 +670,7 @@ fn write_sixteen(style: Style, out: &mut Vec<u8>) {
         Ink::Good | Ink::Str => b";32",
         Ink::Bad => b";31",
         Ink::Warn | Ink::Number => b";33",
-        Ink::Keyword => b";35",
+        Ink::Keyword | Ink::Rose => b";35",
         Ink::Type => b";36",
     };
     out.extend_from_slice(code);

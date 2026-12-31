@@ -576,7 +576,7 @@ async fn enter_in_the_list_completes_and_the_next_one_sends() {
     terminal.press(Key::Enter).unwrap();
     terminal.wait_until("the whole name", is_there("/make-page-new")).unwrap();
     assert!(stage.asked().is_empty(), "nothing was sent");
-    stage.model.push(Reply::text("Made.").with_pause(Duration::from_millis(300)));
+    stage.model.push(Reply::text("Made.").with_pause(std::time::Duration::from_millis(300)));
     terminal.type_text("about cats").unwrap();
     terminal.wait_for_marked("/make-page-new about cats").unwrap();
     terminal.press(Key::Enter).unwrap();

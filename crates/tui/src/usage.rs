@@ -91,3 +91,11 @@ impl Usage {
         self.account.as_ref()?.as_ref()
     }
 }
+
+/// The page of `/status` while it is open.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Status {
+    /// Names and values from outside the screen, once they are there.
+    pub more: Option<Vec<(String, String)>>,
+    pub has_details: bool,
+}

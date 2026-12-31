@@ -683,7 +683,7 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Status(more) => {
-                    app.show_status(&more);
+                    app.show_status(more);
                     self.is_dirty = true;
                 }
                 Message::Usage(news) => {

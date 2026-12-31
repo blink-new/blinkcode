@@ -5,13 +5,13 @@ use blinkcode_protocol::{Cost, Usage};
 use crate::{
     format::{self, Spent},
     style::{BAD, SOFT, Style, TEXT, WARN},
-    text::{self, Line},
+    text::Line,
 };
 
 /// From this share on the conversation is about to be compacted, or the budget to run out.
 const NEARLY_FULL: f64 = 0.85;
 /// With this much room the share of the context has its name.
-const WITH_NAMES: usize = 13;
+const WITH_NAMES: usize = 12;
 
 #[derive(Debug, Clone, Default)]
 pub struct Meter {
@@ -59,7 +59,10 @@ impl Meter {
     pub fn parts(&self) -> Vec<(Option<&str>, &str, &Usage, Spent)> {
         let mut parts: Vec<_> = self.parts.iter().collect();
         parts.sort_by(|a, b| b.3.usd.total_cmp(&a.3.usd));
-        parts.into_iter().map(|(who, model, usage, spent)| (who.as_deref(), &**model, usage, *spent)).collect()
+        parts
+            .into_iter()
+            .map(|(who, model, usage, spent)| (who.as_deref(), &**model, usage, *spent))
+            .collect()
     }
 
     fn share_of_context(&self) -> f64 {
@@ -88,23 +91,23 @@ impl Meter {
         if self.share_of_context() >= NEARLY_FULL { WARN.bold() } else { SOFT }
     }
 
-    /// `2% of context`: how full the conversation is, once there is one.
-    fn used(&self, has_name: bool) -> Option<Line> {
+    /// `2% context`: how full the conversation is.
+    fn used(&self, has_name: bool) -> Line {
         let percent = (self.share_of_context() * 100.0).ceil();
-        let name = if has_name { " of context" } else { "" };
-        (percent > 0.0).then(|| Line::new(&format!("{percent}%{name}"), self.context_style()))
+        let name = if has_name { " context" } else { "" };
+        Line::new(&format!("{percent}%{name}"), self.context_style())
     }
 
     /// Money is on the screen where somebody has set a limit, or wants to see it all the time.
     fn has_money(&self, has_cost: bool) -> bool {
-        has_cost || self.budget.is_some()
+        has_cost || (self.budget.is_some() && self.spent != Spent::default())
     }
 
-    /// Everything where there is little room: `2% of context · $0.006 of $2.00`.
+    /// Everything where there is little room: `2% context · $0.006 of $2.00`.
     pub fn tight(&self, has_cost: bool) -> Line {
-        let mut line = self.used(true).unwrap_or_default();
+        let mut line = self.used(true);
         if self.has_money(has_cost) {
-            line.push(if line.is_empty() { "" } else { " · " }, SOFT);
+            line.push(" · ", SOFT);
             line.push_line(&self.money(usize::MAX));
         }
         line
@@ -112,11 +115,11 @@ impl Meter {
 
     /// The context, and what was spent of a limit. The context goes first when there is no room.
     pub fn line(&self, room: usize, has_cost: bool) -> Line {
-        let mut line = self.used(room >= WITH_NAMES).unwrap_or_default();
+        let mut line = self.used(room >= WITH_NAMES);
         if self.has_money(has_cost) {
             // Money stands at the edge, where the eye finds it without looking.
             let money = self.money(room);
-            let has_both = !line.is_empty() && line.width() + 4 + money.width() <= room;
+            let has_both = line.width() + 4 + money.width() <= room;
             line = if has_both { line } else { Line::default() };
             line.push(if has_both { "    " } else { "" }, TEXT);
             line.push_line(&money);
@@ -138,27 +141,16 @@ mod tests {
 
     #[test]
     fn the_meter_says_what_was_used() {
-        assert_eq!(meter().line(80, false).text, "20% of context    $0.041 of $2.00");
+        assert_eq!(meter().line(80, false).text, "20% context    $0.041 of $2.00");
         assert_eq!(meter().line(20, false).text, "$0.041 of $2.00");
         assert_eq!(meter().line(5, false).text, "$0.041");
         // Without a limit only those see money who want to.
         let free = Meter { budget: None, ..meter() };
-        assert_eq!(free.line(80, false).text, "20% of context");
-        assert_eq!(free.line(80, true).text, "20% of context    $0.041");
-        assert_eq!(
-            (free.line(5, false).text, free.tight(false).text),
-            ("20%".into(), "20% of context".into())
-        );
-        assert_eq!(Meter { context: 90, ..free }.line(80, false).text, "1% of context");
-        assert_eq!(Meter::default().line(80, false).text, "");
-    }
-
-    #[test]
-    fn usage_says_who_spent_what() {
-        let mut meter = meter();
-        let usage = Usage { input: 5_000, output: 200, ..Usage::default() };
-        meter.add(Some("reviewer"), "b/two", usage, Some(Cost::estimated(0.5)));
-        insta::assert_snapshot!(meter.page());
+        assert_eq!(free.line(80, false).text, "20% context");
+        assert_eq!(free.line(80, true).text, "20% context    $0.041");
+        assert_eq!((free.line(5, false).text, free.tight(false).text), ("20%".into(), "20% context".into()));
+        assert_eq!(Meter { context: 90, ..free }.line(80, false).text, "1% context");
+        assert_eq!(Meter { budget: Some(2.0), ..Meter::default() }.line(80, false).text, "0% context");
     }
 
     #[test]

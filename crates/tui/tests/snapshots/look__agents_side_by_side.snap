@@ -36,4 +36,4 @@ expression: "screen_after(\"side\", (120, 36), open)"
 
           ← → select    enter open    ctrl+x stop this agent    esc back
 
-          deepseek-v4.1-flash  high    Asks first    2 agents                     4k / 1M context    $0.003 of $2.00
+          deepseek-v4.1-flash  high    Ask first    2 agents                                           1% of context

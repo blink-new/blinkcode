@@ -1,15 +1,12 @@
 //! How much is left, how full the conversation is, and what it cost: bars first, numbers below them.
 
-use super::{
-    frame::line,
-    signs::GAP,
-};
+use super::signs::GAP;
 use crate::{
     format::{self, credits, dollars, in_credits},
     meter::Meter,
     style::{ACCENT, BAD, FAINT, SOFT, Style, TEXT, WARN},
-    text::{self, Line},
-    usage::{Account, KeyLimit, Payer, Usage, Week},
+    text::{self, Line, wrap},
+    usage::{Account, KeyLimit, Payer, Status, Usage, Week},
 };
 
 /// The column that says what a row is about, with the space after it.
@@ -23,13 +20,13 @@ const FULL: &str = "█";
 const EMPTY: &str = "░";
 const STEPS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
-/// All rows of the page below its title, with a blank one between two parts when there is `air`.
-pub fn rows(usage: &Usage, meter: &Meter, width: usize, air: bool) -> Vec<Line> {
+/// All rows of the page below its title.
+pub fn rows(usage: &Usage, meter: &Meter, width: usize) -> Vec<Line> {
     let page = Page { usage, meter, width, names: if width < 60 { NARROW_NAMES } else { NAMES } };
     let parts = if usage.has_details { page.details() } else { page.overview() };
     let mut out = Vec::new();
     for part in parts.into_iter().filter(|part| !part.is_empty()) {
-        if air && !out.is_empty() {
+        if !out.is_empty() {
             out.push(Line::default());
         }
         out.extend(part);
@@ -69,7 +66,9 @@ impl Page<'_> {
         }
         out.push(vec![self.session()]);
         out.push(self.week());
-        out.extend(self.usage.known_account().and_then(|account| account.key.as_ref()).map(|key| self.key(key)));
+        out.extend(
+            self.usage.known_account().and_then(|account| account.key.as_ref()).map(|key| self.key(key)),
+        );
         out
     }
 
@@ -161,7 +160,11 @@ impl Page<'_> {
         let (mut bars, mut labels) = (Line::default(), Line::default());
         for (at, (day, value)) in days.iter().enumerate() {
             let is_today = at + 1 == days.len();
-            let step = if *value > 0.0 && most > 0.0 { STEPS[((value / most * 7.0).ceil() as usize).min(7)] } else { "·" };
+            let step = if *value > 0.0 && most > 0.0 {
+                STEPS[((value / most * 7.0).ceil() as usize).min(7)]
+            } else {
+                "·"
+            };
             let style = if is_today { ACCENT } else { SOFT };
             bars.push(&step.repeat(3), if *value > 0.0 { style } else { FAINT });
             labels.push(&format!("{day:<3}"), if is_today { TEXT } else { SOFT });
@@ -183,7 +186,10 @@ impl Page<'_> {
         if let Some(day) = &key.new_on {
             words.push(&format!(", new on {day}"), SOFT);
         }
-        vec![self.bar("Limit of key", 1.0 - key.left / key.limit.max(f64::EPSILON), "used"), self.named("", &words)]
+        vec![
+            self.bar("Limit of key", 1.0 - key.left / key.limit.max(f64::EPSILON), "used"),
+            self.named("", &words),
+        ]
     }
 
     /// Where the tokens and the money went.
@@ -193,7 +199,11 @@ impl Page<'_> {
         let mut tokens = vec![Line::new("Tokens of this session", TEXT.bold())];
         let mut row = |name: &str, count: u64, is_always: bool| {
             if count > 0 || is_always {
-                tokens.push(columns(&[(name, SOFT)], &[(&format::thousands(count), TEXT)], self.width.min(48)));
+                tokens.push(columns(
+                    &[(name, SOFT)],
+                    &[(&format::thousands(count), TEXT)],
+                    self.width.min(48),
+                ));
             }
         };
         row("Read from the cache", total.cache_read, true);
@@ -206,7 +216,8 @@ impl Page<'_> {
         if parts.len() > 1 {
             let mut who = vec![Line::new("Who used them", TEXT.bold())];
             for (agent, model, usage, spent) in parts {
-                let count = format!("{} in{GAP}{} out", format::count(usage.input), format::count(usage.output));
+                let count =
+                    format!("{} in{GAP}{} out", format::count(usage.input), format::count(usage.output));
                 let agent = text::exact(agent.unwrap_or("You and the main agent"));
                 let model = text::exact(model.rsplit('/').next().unwrap_or(model));
                 let names = [(&*agent, TEXT), (GAP, TEXT), (&*model, SOFT)];
@@ -215,8 +226,16 @@ impl Page<'_> {
             out.push(who);
         }
         if let Some([today, week, month]) = self.usage.known_account().and_then(|account| account.spent) {
-            let words = format!("{} today, {} this week, {} this month", dollars(today), dollars(week), dollars(month));
-            out.push(vec![Line::new("Spent with this key, wherever it is used", TEXT.bold()), Line::new(&words, SOFT)]);
+            let words = format!(
+                "{} today, {} this week, {} this month",
+                dollars(today),
+                dollars(week),
+                dollars(month)
+            );
+            out.push(vec![
+                Line::new("Spent with this key, wherever it is used", TEXT.bold()),
+                Line::new(&words, SOFT),
+            ]);
         }
         out
     }
@@ -231,7 +250,13 @@ impl Page<'_> {
         if share > 0.0 && share < 1.0 {
             filled = filled.clamp(1.min(room), room.saturating_sub(1));
         }
-        let style = if share >= 1.0 { BAD } else if share >= NEARLY { WARN } else { ACCENT };
+        let style = if share >= 1.0 {
+            BAD
+        } else if share >= NEARLY {
+            WARN
+        } else {
+            ACCENT
+        };
         let mut line = Line::new(&format!("{name:<0$}", self.names), SOFT);
         line.push(&FULL.repeat(filled), style);
         line.push(&EMPTY.repeat(room - filled), FAINT);
@@ -293,9 +318,16 @@ pub fn in_words(usage: &Usage, meter: &Meter) -> Vec<String> {
                     credits(allowance.limit),
                     day.unwrap_or_default()
                 ));
-                out.extend(account.extra.filter(|extra| *extra > 0.0).map(|extra| format!("Extra: {}", in_credits(extra))));
+                out.extend(
+                    account
+                        .extra
+                        .filter(|extra| *extra > 0.0)
+                        .map(|extra| format!("Extra: {}", in_credits(extra))),
+                );
             }
-            None => out.extend(account.credits_left.map(|left| format!("Plan credits: {} left", credits(left)))),
+            None => {
+                out.extend(account.credits_left.map(|left| format!("Plan credits: {} left", credits(left))))
+            }
         }
         out.extend(account.balance.map(|balance| format!("AI balance: ${balance:.2}")));
     }
@@ -308,15 +340,48 @@ pub fn in_words(usage: &Usage, meter: &Meter) -> Vec<String> {
         ));
     }
     let prompts = format::plural(meter.prompts, "prompt", "prompts");
-    out.push(format!("This session: {}, {prompts}, {}", meter.spent.text(), format::elapsed(meter.worked_ms)));
+    out.push(format!(
+        "This session: {}, {prompts}, {}",
+        meter.spent.text(),
+        format::elapsed(meter.worked_ms)
+    ));
     if let Some(Some(week)) = &usage.week {
-        let models = week.models.iter().take(2).map(|(model, share)| format!("{} {}", text::exact(model), percent(*share)));
+        let models = week
+            .models
+            .iter()
+            .take(2)
+            .map(|(model, share)| format!("{} {}", text::exact(model), percent(*share)));
         out.push(format!("Last 7 days: {}, {}", week.spent.text(), models.collect::<Vec<_>>().join(", ")));
     }
     out
 }
 
-/// The line under the title.
-pub fn rule(width: usize) -> Line {
-    line(width, FAINT)
+/// `/status`: what the screen knows itself, the account and how full the conversation is. The rest is one key
+/// away.
+pub fn status(status: &Status, own: &[(&str, &str)], meter: &Meter, width: usize) -> Vec<Line> {
+    let usage = Usage::default();
+    let page = Page { usage: &usage, meter, width, names: if width < 60 { NARROW_NAMES } else { NAMES } };
+    let more = status.more.as_deref().unwrap_or_default();
+    let rows_of = |name: &str, value: &str| {
+        let mut out = Vec::new();
+        let first = Line::new(&format!("{name:<0$}", page.names), SOFT);
+        let next = Line::new(&" ".repeat(page.names), SOFT);
+        wrap(&Line::new(&text::exact(value).replace('\n', " "), TEXT), width, &first, &next, &mut out);
+        out
+    };
+    let is_account = |name: &str| name == "Sign-in";
+    if status.has_details {
+        let rest = more.iter().filter(|(name, value)| !is_account(name) && !value.is_empty());
+        return rest.flat_map(|(name, value)| rows_of(name, value)).collect();
+    }
+    let mut out: Vec<Line> = own
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .flat_map(|(name, value)| rows_of(name, value))
+        .collect();
+    let account = more.iter().find(|(name, _)| is_account(name)).map_or("…", |(_, value)| value);
+    out.extend(rows_of("Account", account));
+    out.push(Line::default());
+    out.extend(page.context());
+    out
 }

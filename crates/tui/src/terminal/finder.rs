@@ -21,6 +21,7 @@ use crate::{
     payer::{Help, SignedIn},
     servers::ServerOrder,
     trust::Trusted,
+    usage::News,
 };
 
 /// What the screen asks the rest of the program for. Calls come from background threads.

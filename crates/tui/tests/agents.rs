@@ -143,7 +143,7 @@ fn every_conversation_keeps_its_place() {
 
 /// AGENT-192
 #[test]
-fn the_view_of_an_agent_shows_its_own_model_and_cost() {
+fn the_view_of_an_agent_shows_its_own_model_and_context() {
     let mut person = Person::with_agents(1);
     let used = |model: &str, input: u64, usd: f64| {
         json!({"type": "usage_updated", "model": model, "context_window": 100_000,
@@ -153,11 +153,11 @@ fn the_view_of_an_agent_shows_its_own_model_and_cost() {
     person.sees(None, used("a/big", 80_000, 1.5));
     person.sees(Some("a1"), used("b/small", 5_000, 0.25));
     let main = person.screen();
-    assert!(main.contains("big") && main.contains("80k / 100k") && main.contains("$1.75"), "{main}");
+    assert!(main.contains("big") && main.contains("80% context") && !main.contains('$'), "{main}");
     person.ctrl('t');
     let agent = person.press(Code::Enter);
-    assert!(agent.contains("small") && agent.contains("5k / 100k") && agent.contains("$0.25"), "{agent}");
-    assert!(!agent.contains("$1.75") && !agent.contains("80k"), "{agent}");
+    assert!(agent.contains("small") && agent.contains("5% context"), "{agent}");
+    assert!(!agent.contains("80%"), "{agent}");
     // Before its first word there is its task, and Esc has one meaning.
     assert!(agent.contains("Task        part 1 of the work") && !agent.contains("esc to stop"), "{agent}");
 }

@@ -10,3 +10,4 @@ pub mod side;
 pub mod signs;
 pub mod start;
 pub mod usage;
+pub mod wordmark;
