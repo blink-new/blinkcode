@@ -60,8 +60,9 @@ impl Before {
     }
 
     /// One that asks at least as much as the usual one comes back. One that asks less has to be
-    /// what the person chose in this very folder, and never the one without questions.
-    pub fn mode(&self, config: &Config, here: &Path) -> Option<PermissionMode> {
+    /// what the person chose in this very folder, as long as they trust it, and never the one
+    /// without questions.
+    pub fn mode(&self, config: &Config, here: &Path, is_trusted: bool) -> Option<PermissionMode> {
         let mode = self.mode?;
         let set = config.origin("permissions.defaultMode");
         if set.is_some_and(|origin| origin.level == Level::Company) {
@@ -71,7 +72,8 @@ impl Before {
         let holds = match mode {
             PermissionMode::Default | PermissionMode::Plan | PermissionMode::DontAsk => is_known,
             PermissionMode::AcceptEdits | PermissionMode::Auto => {
-                self.mode_was_chosen && self.folder.as_deref() == Some(here) && !config.cautious()
+                let is_here = self.folder.as_deref() == Some(here);
+                self.mode_was_chosen && is_here && is_trusted && !config.cautious()
             }
             PermissionMode::Bypass => false,
         };

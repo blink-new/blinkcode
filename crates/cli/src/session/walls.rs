@@ -120,6 +120,12 @@ impl Walls {
         Self { trusted: trust.can_be_kept && (trust.trusted || nothing_to_ask), ..self }
     }
 
+    /// Whether the folder counts as trusted now: the person said yes to it, or it brings nothing to say
+    /// yes to.
+    pub fn is_trusted(&self) -> bool {
+        self.trusted
+    }
+
     /// Where the whole output of a command goes.
     pub fn outputs(&self) -> &Path {
         &self.outputs

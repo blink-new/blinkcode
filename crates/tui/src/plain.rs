@@ -10,8 +10,7 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Access, Command, Decision, Event, EventBody, Message, Part, PermissionMode, PlanAnswer, Role, Takeover,
-    ToolCall,
+    Command, Decision, Event, EventBody, Message, Part, PermissionMode, PlanAnswer, Role, Takeover,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
@@ -380,25 +379,6 @@ fn in_words(question: &Question) -> Vec<String> {
     }
     let many = if question.multi_select { "one or more numbers" } else { "a number" };
     lines.push(format!("Type {many}, or your own words, and press enter."));
-    lines
-}
-
-/// A question about a call as the screen in plain lines asks it, with everything that would run or
-/// change. How to answer is for the caller to say.
-pub fn call_in_words(call: ToolCall, access: Access, reason: String, destructive: bool) -> Vec<String> {
-    let mut lines = Permission {
-        request_id: String::new(),
-        agent: None,
-        call,
-        access,
-        reason,
-        rule: None,
-        destructive,
-        may_free_edits: false,
-        preview: None,
-    }
-    .in_words();
-    lines.pop();
     lines
 }
 

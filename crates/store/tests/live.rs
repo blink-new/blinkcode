@@ -6,10 +6,8 @@ mod common;
 
 use std::{fs, path::PathBuf};
 
-use blinkcode_protocol::{
-    Access, Command, Decision, EventBody, Part, PermissionMode, PlanAnswer, Question, TurnOutcome,
-};
-use blinkcode_store::{ForkPoint, LiveSession, SessionState, SessionWriter, Store, StoreError, WaitsFor};
+use blinkcode_protocol::{Access, EventBody, Question, TurnOutcome};
+use blinkcode_store::{ForkPoint, LiveSession, SessionState, SessionWriter, Store, WaitsFor};
 use common::*;
 
 fn turn(session: &SessionWriter, prompt: &str) {
@@ -41,9 +39,9 @@ fn short(list: &[LiveSession]) -> Vec<(String, SessionState, String)> {
 }
 
 /// F-0635, F-0636, F-0638: another window sees who needs the person, who works, who is done, and
-/// every change at its next look. An answer given there reaches the session.
+/// every change at its next look.
 #[test]
-fn another_window_sees_every_session_and_can_answer() {
+fn another_window_sees_what_every_session_does() {
     use SessionState::{Done, NeedsYou, Stopped, Works};
     let place = Place::new();
     // A store of its own, as in another program.
@@ -70,19 +68,14 @@ fn another_window_sees_every_session_and_can_answer() {
     let now = list.look(50).unwrap();
     assert_eq!((now[0].summary.title.as_str(), now[0].state, now[0].is_open), ("clean up", NeedsYou, true));
     assert_eq!(now[0].folder.canonicalize().unwrap(), place.project.canonicalize().unwrap());
-    let [WaitsFor::Permission { request_id, title, reason, destructive: true, .. }] =
+    let [WaitsFor::Permission { request_id, title, call, reason, destructive: true, .. }] =
         now[0].waits_for.as_slice()
     else {
         panic!("{:?}", now[0].waits_for);
     };
     assert_eq!((title.as_str(), reason.as_str()), ("Bash rm -rf build", "It deletes files"));
+    assert_eq!((request_id.as_str(), call.name.as_str()), ("r1", "Bash"));
 
-    let answer = Command::Permission { request_id: request_id.clone(), decision: Decision::Allow };
-    elsewhere.tell(asking.id(), &answer).unwrap();
-    let more = Command::Prompt { parts: vec![Part::Text { text: "and be quick".into() }] };
-    elsewhere.tell(asking.id(), &more).unwrap();
-    assert_eq!(asking.take_messages(), [answer, more]);
-    assert_eq!(asking.take_messages(), []);
     let resolved = EventBody::PermissionResolved { request_id: "r1".into(), allowed: true, by: "you".into() };
     add(&asking, resolved);
     assert_eq!(list.look(50).unwrap()[0].state, Works);
@@ -106,12 +99,6 @@ fn another_window_sees_every_session_and_can_answer() {
     add(&builds, plan);
     let now = list.look(50).unwrap();
     assert!(matches!(now[0].waits_for.as_slice(), [WaitsFor::Plan { .. }]) && now[0].since.is_some());
-    let approve = |mode| Command::AnswerPlan {
-        request_id: "p1".into(),
-        answer: PlanAnswer::Approve { mode, plan: None },
-    };
-    assert!(elsewhere.tell(builds.id(), &approve(PermissionMode::Bypass)).is_err());
-    elsewhere.tell(builds.id(), &approve(PermissionMode::Default)).unwrap();
     add(&builds, EventBody::PlanAnswered { request_id: "p1".into(), approved: true, plan: None });
     let now = list.look(50).unwrap();
     assert!(now.iter().all(|one| one.waits_for.is_empty()));
@@ -122,25 +109,6 @@ fn another_window_sees_every_session_and_can_answer() {
     let gone = now.iter().find(|one| one.summary.title == "clean up").unwrap();
     assert_eq!((gone.state, gone.is_open, gone.waits_for.len()), (Stopped, false, 0));
     assert_eq!(gone.since, None);
-    let id = &gone.summary.id;
-    let refused = elsewhere.tell(id, &Command::Interrupt).unwrap_err();
-    assert!(matches!(refused, StoreError::NotOpen(_)), "{refused}");
-}
-
-/// What another window can say is what a person types there. It changes no mode and no model.
-#[test]
-fn only_words_and_answers_go_from_window_to_window() {
-    let place = Place::new();
-    let session = place.start();
-    turn(&session, "go");
-    let bypass = Command::SetPermissionMode { mode: PermissionMode::Bypass };
-    assert!(place.store.tell(session.id(), &bypass).is_err());
-    let entry = place.store.data().join("sessions/.open").join(session.id().to_string());
-    fs::write(entry.join("1.json"), serde_json::to_vec(&bypass).unwrap()).unwrap();
-    fs::write(entry.join("2.json"), "{half").unwrap();
-    fs::write(entry.join("3.json"), serde_json::to_vec(&Command::Interrupt).unwrap()).unwrap();
-    assert_eq!(session.take_messages(), [Command::Interrupt]);
-    assert_eq!(fs::read_dir(&entry).unwrap().count(), 1, "only who it is remains");
 }
 
 /// A program that was killed leaves its entry behind. The next look takes it away.

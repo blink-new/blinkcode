@@ -33,8 +33,6 @@ pub enum StoreError {
     NewerFormat { found: u32, known: u32, readable: bool },
     #[error("not a session file: {}", .0.display())]
     NotASession(PathBuf),
-    #[error("session {0} isn't open in any window")]
-    NotOpen(String),
     #[error("this session can't hold more events; fork it to go on")]
     Full,
     #[error("there is no event {event} in this session; it has {last}")]

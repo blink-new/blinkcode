@@ -77,6 +77,13 @@ async fn a_mode_that_asks_less_is_not_taken_over_silently() {
 
     let (_, auto, _) = run(&stage, &["--permission-mode", "auto"]).await;
     assert_eq!(has(&run(&stage, &["--resume", &auto]).await.0).1, "auto");
+    // By now the project brings something that waits for a yes, so it isn't trusted.
+    let hook = json!({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "true"}]}]}});
+    let settings = stage.write(".claude/settings.json", &hook.to_string());
+    assert_eq!(has(&run(&stage, &["--resume", &auto]).await.0).1, "default");
+    fs::remove_file(settings).unwrap();
+    // What it ran in last is what it has, until somebody chooses again.
+    let (_, auto, _) = run(&stage, &["--permission-mode", "auto"]).await;
     let elsewhere = tempfile::tempdir().unwrap();
     let mut program = stage.command(&["-p", "go on", "--output-format", "stream-json", "--resume", &auto]);
     program.current_dir(elsewhere.path());

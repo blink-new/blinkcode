@@ -32,7 +32,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if let Some(text) = before.and_then(Before::lost_mode) {
         ground.notes.add(text);
     }
-    let chosen = ground.cli.mode().or_else(|| before?.mode(config, &ground.cwd));
+    let chosen = ground.cli.mode().or_else(|| before?.mode(config, &ground.cwd, walls.is_trusted()));
     draft.options.mode_was_chosen =
         ground.cli.mode().is_some() || chosen.is_some() && before.is_some_and(Before::mode_was_chosen);
     let (mode, second_look) = chosen.map_or_else(|| walls.start_mode(config), |mode| (mode, None));

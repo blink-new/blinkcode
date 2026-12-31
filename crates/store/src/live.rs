@@ -2,8 +2,7 @@
 //! computer.
 //!
 //! No program tells another anything. Each open session has a small file in a register, and what
-//! it does is read from the end of its own file, which every program writes as it happens. The
-//! other way, an answer lies in a folder of the session until its program takes it.
+//! it does is read from the end of its own file, which every program writes as it happens.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -11,13 +10,11 @@ use std::{
     path::PathBuf,
 };
 
-use blinkcode_protocol::{
-    Access, Command, EventBody, Part, PermissionMode, PlanAnswer, Question, Role, ToolCall, TurnOutcome,
-};
+use blinkcode_protocol::{Access, EventBody, Part, Question, Role, ToolCall, TurnOutcome};
 use serde::Serialize;
 
 use crate::{
-    ListQuery, ProjectId, Result, SessionId, SessionReader, SessionSummary, Store, StoreError, fsio, meta,
+    ListQuery, ProjectId, Result, SessionId, SessionReader, SessionSummary, Store, fsio, meta,
     session::{Lock, Paths},
 };
 
@@ -26,8 +23,6 @@ const REGISTER: &str = ".open";
 /// So many events are looked at from the end. The state is nearly always in the last few.
 const LOOK_BACK: usize = 4_000;
 const PIECE: usize = 64;
-/// An answer from another window is a few words.
-const LARGEST_MESSAGE: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,47 +90,12 @@ impl Registered {
         fs::write(entry.join("project"), project.as_encoded_bytes()).ok()?;
         Some(Self(entry))
     }
-
-    /// What other windows said to this session, in the order it came.
-    pub fn take_messages(&self) -> Vec<Command> {
-        let mut names: Vec<PathBuf> = fs::read_dir(&self.0)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ending| ending == "json"))
-            .collect();
-        names.sort();
-        let read = |path: PathBuf| {
-            let file = fsio::open_ours(&path, fsio::private_file().read(true)).ok()?;
-            let command = serde_json::from_reader(std::io::Read::take(file, LARGEST_MESSAGE)).ok();
-            fs::remove_file(path).ok()?;
-            command.filter(may_be_told)
-        };
-        names.into_iter().filter_map(read).collect()
-    }
 }
 
 impl Drop for Registered {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-/// What one window may say to another: what a person there could type, and no settings. The mode
-/// without limits is never one message away.
-fn may_be_told(command: &Command) -> bool {
-    if let Command::AnswerPlan { answer: PlanAnswer::Approve { mode, .. }, .. } = command {
-        return *mode != PermissionMode::Bypass;
-    }
-    matches!(
-        command,
-        Command::Prompt { .. }
-            | Command::Permission { .. }
-            | Command::Answer { .. }
-            | Command::AnswerPlan { .. }
-            | Command::Interrupt
-    )
 }
 
 /// The list, for as long as somebody looks at it. Making it costs nothing; each look reads only
@@ -167,19 +127,6 @@ impl Store {
     /// The sessions of one project, or of all.
     pub fn live(&self, project: Option<ProjectId>) -> LiveList {
         LiveList { store: self.clone(), project, open: HashMap::new(), ended: HashMap::new() }
-    }
-
-    /// Say something to a session that is open, here or in another program. It hears it within a
-    /// second or so.
-    pub fn tell(&self, id: &SessionId, command: &Command) -> Result<()> {
-        let entry = self.register().join(id.as_str());
-        if !self.is_open(id) || !may_be_told(command) {
-            return Err(StoreError::NotOpen(id.to_string()));
-        }
-        let random = fsio::random::<8>().map_err(StoreError::io(&entry))?;
-        let path = entry.join(format!("{:015}-{}.json", fsio::now_ms(), fsio::hex(&random)));
-        let text = serde_json::to_vec(command).map_err(|error| StoreError::io(&path)(error.into()))?;
-        fsio::replace(&path, &text).map_err(StoreError::io(&path))
     }
 
     /// Whether some program has the session open.

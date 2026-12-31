@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use blinkcode_config::{Config, ModelSettings};
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::Client;
-use blinkcode_protocol::{Command, Event, EventBody, model::Effort};
+use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
 use super::other_provider;
@@ -91,9 +91,5 @@ impl SessionLog for Log {
 
     fn unsaved(&self) -> Option<String> {
         self.0.unsaved().map(|problem| problem.reason)
-    }
-
-    fn messages(&self) -> Vec<Command> {
-        self.0.take_messages()
     }
 }

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_protocol::{Command, Event, EventBody, Role};
+use blinkcode_protocol::{Event, EventBody, Role};
 
 use super::{Header, Paths, Record, SessionId, SessionReader, line, lock::Lock, log, pack};
 use crate::{Result, StoreError, fsio, index::Index, live::Registered};
@@ -101,7 +101,7 @@ enum Ended {
 
 struct Files {
     /// Goes before the lock: who finds the entry finds it locked.
-    open: Option<Registered>,
+    _open: Option<Registered>,
     _lock: Lock,
     log: Arc<Disk>,
     pack: Arc<Disk>,
@@ -157,14 +157,6 @@ fn appending() -> OpenOptions {
 }
 
 impl SessionWriter {
-    /// What the person said to this session from another window, in the order it came. Ask about
-    /// once a second.
-    pub fn take_messages(&self) -> Vec<Command> {
-        let state = self.inner.shared.lock();
-        let open = state.files.as_ref().and_then(|files| files.open.as_ref());
-        open.map(Registered::take_messages).unwrap_or_default()
-    }
-
     /// A new session. Its files are made with the first event.
     pub(crate) fn create(paths: Paths, header: Header, index: Option<Arc<Index>>) -> Result<Self> {
         Self::start(paths, State::new(header), index)
@@ -447,7 +439,7 @@ impl State {
         });
         let offsets = reader.and_then(|reader| write_all_offsets(paths, reader));
         self.synced_pack = pack_end;
-        self.files = Some(Files { open: Registered::new(paths), _lock: lock, log, pack, pack_end, offsets });
+        self.files = Some(Files { _open: Registered::new(paths), _lock: lock, log, pack, pack_end, offsets });
         Ok(())
     }
 

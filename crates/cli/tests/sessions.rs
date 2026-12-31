@@ -249,10 +249,10 @@ async fn wait_for_agent(stage: &Stage, what: &str, is_so: impl Fn(&Value) -> boo
     panic!("no session that {what}: {:?}", agents(stage).await);
 }
 
-/// F-0263, F-0635, F-0636: a session in one window waits for a yes. The shell sees it and for what,
-/// gives the answer, says more, and stops it. Afterwards it can go on.
+/// F-0635: a session in one window waits for a yes, and the shell sees it and for what. It sees when
+/// the session is done, when it was stopped, and when its window is closed. Then it can go on.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_shell_sees_answers_and_stops_a_session_in_a_window() {
+async fn the_shell_sees_what_a_session_in_a_window_does() {
     let stage = Stage::new([]).await;
     let write = json!({"file_path": "note.txt", "content": "here\n"});
     stage.model.push(Reply::tool_calls(&[("c1", "Write", write)]));
@@ -264,42 +264,24 @@ async fn the_shell_sees_answers_and_stops_a_session_in_a_window() {
     let one = wait_for_agent(&stage, "waits", |one| one["state"] == "needs_you").await;
     let id = one["id"].as_str().unwrap();
     assert_eq!((one["title"].as_str(), one["open"].as_bool()), (Some("write a note"), Some(true)));
-    assert_eq!(one["waits_for"][0]["title"], "Write note.txt");
-    let asked = stage.run(&["agents", "answer", id]).await;
-    assert_eq!(asked.code, Some(2));
-    assert!(asked.stderr.contains("Change note.txt?"), "{}", asked.stderr);
-    assert!(!stage.project.path().join("note.txt").exists());
+    let asks = &one["waits_for"][0];
+    assert_eq!((&asks["title"], &asks["call"]["name"]), (&json!("Write note.txt"), &json!("Write")));
+    let row = stage.run(&["agents"]).await.stdout;
+    assert!(row.contains("needs you") && row.contains("asks: Write note.txt"), "{row}");
 
-    // A yes has to name what it is for: by now the session could ask something else.
-    let request = one["waits_for"][0]["request_id"].as_str().unwrap();
-    let unnamed = stage.run(&["agents", "answer", id, "yes"]).await;
-    assert_eq!(unnamed.code, Some(2), "{}", unnamed.stderr);
-    assert!(unnamed.stderr.contains(&format!("--request {request}")) && unnamed.stderr.contains("here"));
-    let other = stage.run(&["agents", "answer", id, "yes", "--request", "999"]).await;
-    assert_eq!(other.code, Some(1), "{}", other.stderr);
-    assert!(!stage.project.path().join("note.txt").exists());
-    let answered = stage.run(&["agents", "answer", id, "yes", "--request", request]).await;
-    assert_eq!(answered.code, Some(0), "{}", answered.stderr);
-    terminal.wait_for("Written.").unwrap();
-    assert_eq!(stage.read("note.txt"), "here\n");
-    wait_for_agent(&stage, "is done", |one| one["state"] == "done").await;
-
-    // It works, and is stopped from outside.
-    let gate = Reply::text("never seen").with_pause(Duration::from_secs(60)).split_every(1);
-    stage.model.push(gate);
-    assert_eq!(stage.run(&["agents", "say", id, "now", "think"]).await.code, Some(0));
-    terminal.wait_for("› now think").unwrap();
-    wait_for_agent(&stage, "works", |one| one["state"] == "works").await;
-    let stopped = stage.run(&["agents", "stop", id]).await;
-    assert_eq!(stopped.code, Some(0), "{}", stopped.stderr);
-    wait_for_agent(&stage, "is stopped", |one| one["state"] == "stopped").await;
+    let no = |screen: &str| screen.lines().any(|line| line.contains("No") && line.contains("esc"));
+    terminal.wait_until("the question to count", no).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    wait_for_agent(&stage, "is over", |one| one["state"] != "needs_you").await;
     let shown = stage.run(&["agents", "show", id]).await.stdout;
-    assert!(shown.contains("write a note") && shown.contains("Written."), "{shown}");
+    assert!(shown.contains("write a note"), "{shown}");
     assert_eq!(leave(terminal), 0);
     assert_eq!(agents(&stage).await, Vec::<Value>::new());
 
-    say_once(&stage, "go on", "Going on.", &["--resume", id]).await;
-    assert!(all_of(stage.asked().last().unwrap()).contains("now think"));
+    stage.model.push(Reply::text("Going on."));
+    let ended = stage.run(&["-p", "go on", "--resume", id]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(all_of(stage.asked().last().unwrap()).contains("write a note"));
 }
 
 /// F-0510: while one program has a session, a second one is told so and can copy it.
