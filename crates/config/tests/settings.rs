@@ -171,7 +171,7 @@ fn what_only_another_program_knows_is_no_mistake_in_its_own_file() {
     let world = World::new();
     world.trusted();
     for file in ["home/.claude/settings.json", "project/.claude/settings.json"] {
-        world.write(file, &theirs.to_string());
+        world.write(file, theirs.to_string());
     }
     let config = world.load();
     assert_eq!(messages(&config), "");
