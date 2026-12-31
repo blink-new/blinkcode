@@ -1,0 +1,107 @@
+//! To whom the words in the prompt belong: each conversation has a prompt of its own, and nothing goes out that
+//! nobody sent.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't find its rows should fail")]
+
+mod support;
+
+use blinkcode_protocol::{Command, Part};
+use blinkcode_testkit::look::Marks as _;
+use blinkcode_tui::Code;
+use serde_json::json;
+use support::*;
+
+/// What went to the main agent, as text.
+fn prompts(person: &mut Person) -> Vec<String> {
+    let words = |part: Part| if let Part::Text { text } = part { text } else { String::new() };
+    let prompt = |command| match command {
+        Command::Prompt { parts } => parts.into_iter().map(words).collect(),
+        other => format!("{other:?}"),
+    };
+    person.sent().into_iter().map(prompt).collect()
+}
+
+/// From the main conversation into that of the first agent.
+fn goes_to_agent(person: &mut Person) -> String {
+    person.ctrl('t');
+    person.press(Code::Enter)
+}
+
+/// Whatever lies over a draft when somebody looks at another agent, the draft stays in its own conversation and
+/// is there again afterwards.
+#[test]
+fn a_draft_never_gets_into_the_conversation_of_another_agent() {
+    type Cover = fn(&mut Person);
+    let covers: [(&str, Cover, &[Code]); 4] = [
+        ("nothing", |_| {}, &[]),
+        ("a command", |person| drop(person.ctrl('p')), &[Code::Escape]),
+        ("an earlier prompt", |person| drop(person.press(Code::Up)), &[Code::Down]),
+        ("the history", |person| drop(person.ctrl('r')), &[]),
+    ];
+    for (what, cover, back) in covers {
+        let mut person = Person::with_agents(1);
+        person.types("an earlier one");
+        person.press(Code::Enter);
+        person.sent();
+        person.types("for the main one");
+        cover(&mut person);
+        goes_to_agent(&mut person);
+        let screen = person.press(Code::Down);
+        assert!(!screen.contains("for the main one"), "{what}: {screen}");
+        person.press(Code::Escape);
+        back.iter().for_each(|key| drop(person.press(*key)));
+        assert!(person.screen().marks("for the main one"), "{what}: {}", person.screen());
+        person.press(Code::Enter);
+        assert_eq!(prompts(&mut person), ["for the main one"], "{what}");
+    }
+}
+
+/// A look at another agent in the middle of a command makes no message of it.
+#[test]
+fn half_a_command_is_still_one_afterwards() {
+    let mut person = Person::with_agents(1);
+    person.types("/compa");
+    goes_to_agent(&mut person);
+    person.press(Code::Escape);
+    person.types("ct");
+    person.press(Code::Enter);
+    assert!(matches!(person.sent()[..], [Command::Compact { .. }]), "{}", person.screen());
+}
+
+/// A prompt that the main agent never read, and what was written to its plan, come back to its own prompt, also
+/// while another conversation is on the screen.
+#[test]
+fn what_comes_back_goes_to_the_agent_it_was_for() {
+    let mut person = Person::with_agents(1);
+    goes_to_agent(&mut person);
+    person.types("half a w");
+    let part = json!({"type": "text", "text": "delete the old tests"});
+    person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]]}));
+    assert!(person.screen().marks("half a w") && !person.screen().contains("delete"), "{}", person.screen());
+    person.ctrl('u');
+    assert!(person.press(Code::Escape).marks("delete the old tests"), "{}", person.screen());
+
+    let mut person = Person::with_agents(1);
+    goes_to_agent(&mut person);
+    person.sees(None, json!({"type": "plan_proposed", "request_id": "p", "plan": "1. Rename it."}));
+    person.screen();
+    person.waits(1_000);
+    person.press(Code::Escape);
+    person.types("not that file");
+    assert!(!person.press(Code::Escape).contains("not that file"), "{}", person.screen());
+    assert!(person.press(Code::Escape).marks("not that file"), "{}", person.screen());
+}
+
+/// Ctrl+C closes the search in the earlier prompts, and what was being written is there again.
+#[test]
+fn a_draft_comes_back_from_the_history() {
+    let mut person = Person::with_agents(0);
+    person.types("an earlier one");
+    person.press(Code::Enter);
+    person.sent();
+    person.types("half a tho");
+    person.ctrl('r');
+    person.types("earl");
+    assert!(person.ctrl('c').marks("half a tho"), "{}", person.screen());
+    assert_eq!(person.sent(), []);
+}
