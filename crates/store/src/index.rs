@@ -346,14 +346,13 @@ impl Index {
             Ok(true) => IndexState::Ready,
             Ok(false) => IndexState::Building { done: 0, total: 0 },
             Err(_) if !self.dir.is_dir() => IndexState::Ready,
-            Err(_) if !self.file().exists() && self.can_be_made() => {
-                IndexState::Building { done: 0, total: 0 }
-            }
+            // There was none, or it was busy. Another program may have made it by now, so only trying says more.
+            Err(_) if self.can_be_used() => IndexState::Building { done: 0, total: 0 },
             Err(_) => IndexState::Unavailable,
         }
     }
 
-    fn can_be_made(&self) -> bool {
+    fn can_be_used(&self) -> bool {
         self.with(|_| Ok(())).is_ok()
     }
 
