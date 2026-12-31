@@ -221,6 +221,9 @@ def to_trajectory(lines: Iterable[dict[str, Any]], model: str) -> Trajectory | N
     result: dict[str, Any] = {}
     for line in lines:
         kind = line.get("type")
+        if kind is None:
+            # The head of a session's file is no event.
+            continue
         if kind == "init":
             start = line
         elif kind == "result":

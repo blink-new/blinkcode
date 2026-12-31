@@ -130,7 +130,9 @@ def test_the_lead_of_a_swarm_stands_first_and_everybody_is_in_the_sum():
         event("usage_updated", agent="a2", **used(7, 0.25)),
         event("message_added", agent="a2", **said("Done.")),
     ]
-    made = to_trajectory(with_lead(lines), "strong")
+    # As the first line of a session's file.
+    head = {"blinkcode_session": 1, "id": "s", "cwd": "/app"}
+    made = to_trajectory(with_lead([head, *lines]), "strong")
     assert [step.message for step in made.steps] == ["You split", "A plan."]
     assert [helper.trajectory_id for helper in made.subagent_trajectories] == ["a2"]
     assert made.final_metrics.total_cost_usd == pytest.approx(0.75)
