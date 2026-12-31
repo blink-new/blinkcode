@@ -75,7 +75,7 @@ async fn another_program_uses_our_tools_inside_our_rules() {
     assert!(said(&results[0]).contains("hello from the project"));
     for refused in &results[1..] {
         assert_eq!(refused["isError"], true);
-        assert!(said(refused).contains("nobody is here to give it"), "{refused}");
+        assert!(said(refused).contains("this run can't ask for it"), "{refused}");
     }
     assert!(!stage.project.path().join("new.txt").exists());
 
@@ -139,7 +139,7 @@ async fn a_hook_holds_for_another_program_too() {
         assert!(results[0].contains("keys stay here") && !results[0].contains("inside"), "{results:?}");
         assert!(results[1].contains("the real one"), "{results:?}");
         assert!(
-            results[2].contains("nobody is here to give it"),
+            results[2].contains("this run can't ask for it"),
             "a changed call is judged again: {results:?}"
         );
         assert!(results[3].contains("inside plain.txt"), "{results:?}");

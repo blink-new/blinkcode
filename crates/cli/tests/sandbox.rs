@@ -229,7 +229,7 @@ async fn only_what_leaves_the_sandbox_needs_a_person() {
     assert_eq!(got[0], "(no output)");
     assert_eq!(stage.read("a"), "ran\n");
     assert!(
-        got[1].contains("nobody is here to give it") && got[1].contains("outside the sandbox"),
+        got[1].contains("this run can't ask for it") && got[1].contains("outside the sandbox"),
         "{}",
         got[1]
     );

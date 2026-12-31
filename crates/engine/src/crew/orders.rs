@@ -71,7 +71,7 @@ impl AgentHost {
         let said =
             self.hooks(Moment { event: "PreToolUse", subject: "Bash", fields, fits: &fits }, stop).await;
         match said.block.or(said.stop) {
-            Some(reason) => Err(format!("A hook of the person said no. {reason}")),
+            Some(reason) => Err(crate::hooks::blocked_call(&reason)),
             None => Ok(()),
         }
     }

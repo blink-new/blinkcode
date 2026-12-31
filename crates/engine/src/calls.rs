@@ -184,7 +184,7 @@ impl AgentHost {
             if let Access::Write { paths } = &access {
                 lock(&self.touched).wrote(paths, false);
             }
-            let text = format!("A hook of the person refused this call, so it was not run. {reason}");
+            let text = crate::hooks::blocked_call(&reason);
             return self.finish(&id, refused(text), Duration::ZERO, None);
         }
         if let Some(input) = before.updated_input.take() {
@@ -569,18 +569,18 @@ impl AgentHost {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
             let said = self.call_hooks("PermissionRequest", ready, access, more, cancel).await;
             if let Some(reason) = said.block {
-                return Err(self.deny(ready, access, format!("A hook of the person said no. {reason}")));
+                return Err(self.deny(ready, access, crate::hooks::blocked_call(&reason)));
             }
             if said.permission == Some(Permission::Allow) && answered_by <= AnsweredBy::Hook {
                 return Ok(());
             }
         }
         if !self.shared.is_attended() {
-            let reason = format!("It needs a person's permission, and nobody is here to give it. {reason}");
+            let reason = format!("This needs approval, and this run can't ask for it. {reason}");
             return Err(self.deny(ready, access, reason));
         }
         if self.id.is_some() && was_refused {
-            let reason = "The person already said no to exactly this call in this session.".into();
+            let reason = "You already declined this call in this session".into();
             return Err(self.deny(ready, access, reason));
         }
         let title = format!("{} needs your permission", ready.call.name);

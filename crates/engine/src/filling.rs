@@ -194,7 +194,7 @@ fn advice(parts: &[ContextPart], window: u64) -> Vec<String> {
     }
     let own = of(&OWN);
     if own >= WORTH_A_LINE {
-        advice.push(format!("Your own set-up adds about {} tokens to every request.", short(own)));
+        advice.push(format!("Your setup adds about {} tokens to each request", short(own)));
     }
     let of_part = |part: &ContextPart| {
         let ContextPart { name, tokens, .. } = part;
