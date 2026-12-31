@@ -32,12 +32,30 @@ struct Entry {
     is_own: bool,
 }
 
+/// Something that was sent, or run after `!`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Past {
+    pub words: Words,
+    /// It was a command, and comes back as one. The same words as a prompt are another thing.
+    pub is_own: bool,
+}
+
+impl Past {
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.is_own == other.is_own && self.words.text() == other.words.text()
+    }
+}
+
+impl From<Words> for Past {
+    fn from(prompt: Words) -> Self {
+        Self { words: prompt, is_own: false }
+    }
+}
+
 /// What was written in a folder, oldest first, each only once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Earlier {
-    pub prompts: Vec<Words>,
-    /// Commands that were run after `!`.
-    pub own: Vec<Words>,
+    pub past: Vec<Past>,
     /// Prompts that were put aside, with the names of their files.
     pub aside: Vec<(String, Kept)>,
 }
@@ -49,15 +67,13 @@ pub fn read(path: &Path, folder: &str) -> Earlier {
         // A line that was cut off by a crash, or isn't ours, is skipped.
         let Ok(entry) = serde_json::from_slice::<Entry>(line) else { continue };
         if entry.folder == folder && seen.insert((entry.is_own, entry.text.clone())) {
-            let words = Words::with(entry.text, entry.pasted);
-            if entry.is_own { &mut earlier.own } else { &mut earlier.prompts }.push(words);
+            earlier.past.push(Past { words: Words::with(entry.text, entry.pasted), is_own: entry.is_own });
         }
         if seen.len() == MAX_ENTRIES {
             break;
         }
     }
-    earlier.prompts.reverse();
-    earlier.own.reverse();
+    earlier.past.reverse();
     earlier
 }
 
@@ -139,8 +155,8 @@ pub fn forget(path: &Path, mut wanted: impl FnMut(&str) -> bool) -> io::Result<(
 mod tests {
     use super::*;
 
-    fn texts(all: &[Words]) -> Vec<&str> {
-        all.iter().map(Words::text).collect()
+    fn texts(all: &[Past]) -> Vec<&str> {
+        all.iter().map(|past| past.words.text()).collect()
     }
 
     /// What was pasted is known in the next session too. A file from before has no word about it.
@@ -152,9 +168,9 @@ mod tests {
         words.push(&Words::pasted("one\ntwo"));
         words.push(&" please".into());
         add(&path, "/work", &words, false).unwrap();
-        assert_eq!(read(&path, "/work").prompts, [words]);
+        assert_eq!(read(&path, "/work").past, [words.into()]);
         fs::write(&path, "{\"text\":\"old\",\"folder\":\"/work\"}\n").unwrap();
-        assert_eq!(read(&path, "/work").prompts, [Words::from("old")]);
+        assert_eq!(read(&path, "/work").past, [Words::from("old").into()]);
     }
 
     /// TUI-242, TUI-244
@@ -176,14 +192,10 @@ mod tests {
         add(&path, "/elsewhere", &"other".into(), false).unwrap();
         add(&path, "/work", &"a7\nsecond line".into(), false).unwrap();
         add(&path, "/work", &"a7\nsecond line".into(), true).unwrap();
-        let Earlier { prompts: read, own, .. } = read(&path, "/work");
-        assert_eq!(
-            texts(&own),
-            ["a7\nsecond line"],
-            "a command and a prompt with the same words are two things"
-        );
-        assert_eq!(read.len(), 100);
-        assert_eq!(read.last().unwrap().text(), "a7\nsecond line", "used again, so it is the newest");
+        let read = read(&path, "/work").past;
+        assert_eq!(read.len(), 101, "a command and a prompt with the same words are two things");
+        assert_eq!(texts(&read[99..]), ["a7\nsecond line"; 2], "used again, so it is the newest");
+        assert_eq!([read[99].is_own, read[100].is_own], [false, true], "in the order they were typed");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -201,11 +213,11 @@ mod tests {
         file.write_all(&[0; 500]).unwrap();
         file.write_all(b"\n{\"text\":\"cut o").unwrap();
         add(&path, "/work", &"second".into(), false).unwrap();
-        assert_eq!(texts(&read(&path, "/work").prompts), ["first", "second"]);
+        assert_eq!(texts(&read(&path, "/work").past), ["first", "second"]);
         file.write_all(&vec![b'x'; 9 * 1024 * 1024]).unwrap();
         add(&path, "/work", &"third".into(), false).unwrap();
         let begun = std::time::Instant::now();
-        assert_eq!(texts(&read(&path, "/work").prompts), ["third"]);
+        assert_eq!(texts(&read(&path, "/work").past), ["third"]);
         assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
         assert_eq!(read(Path::new("/nowhere"), "/work"), Earlier::default());
     }

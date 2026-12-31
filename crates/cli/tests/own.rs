@@ -235,7 +235,7 @@ async fn undo_knows_what_a_command_writes_after_its_time() {
     assert!(is_there("Remove", "early.txt") && is_there("Keep", "late.txt"), "{screen}");
 }
 
-/// F-0587: a sign of its own, a history of its own, and the way back.
+/// F-0587: a sign of its own, only commands before it, and the way back.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
     let stage = Stage::new([Reply::text("Hello.")]).await;
@@ -255,6 +255,9 @@ async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
     terminal.wait_for("Run a command outside the sandbox").unwrap();
     terminal.press(Key::Backspace).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
+    // Here both come back, each as what it was.
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_until("the last command", |screen| last_line(screen, "! echo one")).unwrap();
     terminal.press(Key::Up).unwrap();
     terminal.wait_until("the last prompt", |screen| last_line(screen, "› a prompt")).unwrap();
     // The session had begun, so what the command printed went to the model by itself.

@@ -528,10 +528,10 @@ impl App {
             (false, true) => {
                 let is_own = self.draft.is_own();
                 // The same words may have been sent before.
-                let text = self.draft.words().into_text();
-                let was_sent = self.earlier().iter().any(|earlier| earlier.text() == text);
+                let draft = Past { words: self.draft.words(), is_own };
+                let was_sent = self.history.iter().any(|past| past.is_same(&draft));
                 let kept = self.keep_earlier().filter(|_| !was_sent);
-                self.emptied.extend(kept.map(Words::into_text));
+                self.emptied.extend(kept);
                 self.draft.take();
                 self.draft.set_own(is_own);
                 self.say("Cleared    ↑ restore");
@@ -691,27 +691,25 @@ impl App {
 
     /// What is in the prompt, before it is sent or run.
     pub(super) fn remember(&mut self) {
-        let is_own = self.draft.is_own();
-        if let Some(words) = self.keep_earlier() {
-            self.emptied.retain(|text| text != words.text());
-            self.effects.push(Effect::Remember { words, is_own });
+        if let Some(kept) = self.keep_earlier() {
+            self.emptied.retain(|past| !past.is_same(&kept));
+            self.effects.push(Effect::Remember { words: kept.words, is_own: kept.is_own });
         }
     }
 
     /// Up finds it from now on. Gives it, unless it isn't meant to be kept.
-    fn keep_earlier(&mut self) -> Option<Words> {
-        let (words, is_own) = (self.draft.words(), self.draft.is_own());
+    fn keep_earlier(&mut self) -> Option<Past> {
+        let new = Past { words: self.draft.words(), is_own: self.draft.is_own() };
         (self.browsing, self.unsent) = (None, None);
-        if !is_own && self.is_command && self.only_shows(words.text()) {
+        if !new.is_own && self.is_command && self.only_shows(new.words.text()) {
             return None;
         }
-        let history = if is_own { &mut self.own_history } else { &mut self.history };
-        history.retain(|earlier| earlier.text() != words.text());
-        if words.text().starts_with(' ') {
+        self.history.retain(|past| !past.is_same(&new));
+        if new.words.text().starts_with(' ') {
             return None;
         }
-        history.push(words.clone());
-        Some(words)
+        self.history.push(new.clone());
+        Some(new)
     }
 
     /// The person may have a skill with the name of a page. That is a prompt.
@@ -720,9 +718,22 @@ impl App {
         commands::only_shows(text) && !self.custom.iter().any(is_theirs)
     }
 
-    /// Commands remember commands, and prompts remember prompts.
-    fn earlier(&self) -> &[Words] {
-        if self.unsent.as_ref().unwrap_or(&self.draft).is_own() { &self.own_history } else { &self.history }
+    /// What was being written is a command.
+    fn began_as_own(&self) -> bool {
+        self.unsent.as_ref().unwrap_or(&self.draft).is_own()
+    }
+
+    /// Which of the earlier ones can come back here. After `!` only commands, so that no prompt is run by accident,
+    /// and only prompts for an agent, where nothing can be run.
+    fn comes_back(&self) -> impl Fn(&Past) -> bool + use<> {
+        let (is_own, runs_commands) = (self.began_as_own(), self.shown_agent.is_none());
+        move |past| if past.is_own { runs_commands } else { !is_own }
+    }
+
+    /// It comes back as what it was, whatever it begins with. Nothing is sent or run.
+    fn bring_back(&mut self, past: &Past) {
+        self.draft.set_as(&past.words, past.is_own);
+        self.is_command = !past.is_own && self.draft.text().starts_with('/');
     }
 
     /// Returns false when it isn't a command, so it is a message.
@@ -930,7 +941,7 @@ impl App {
 
     pub fn set_history(&mut self, mut earlier: Earlier) {
         // Those of an earlier version of the program are still in the file.
-        earlier.prompts.retain(|words| !self.only_shows(words.text()));
+        earlier.past.retain(|past| past.is_own || !self.only_shows(past.words.text()));
         let before = earlier.aside.into_iter().map(|(name, draft)| (name, Composer::from_kept(draft)));
         let newer = std::mem::take(&mut self.aside);
         self.aside = before.filter(|(name, _)| !newer.iter().any(|(newer, _)| newer == name)).collect();
@@ -938,12 +949,10 @@ impl App {
             self.say("You have a saved draft    ctrl+s restore from an empty prompt");
         }
         self.aside.extend(newer);
-        for (history, read) in [(&mut self.history, earlier.prompts), (&mut self.own_history, earlier.own)] {
-            // What was sent while the file was being read is newer.
-            let newer = std::mem::replace(history, read);
-            history.retain(|words| !newer.iter().any(|newer| newer.text() == words.text()));
-            history.extend(newer);
-        }
+        // What was sent while the file was being read is newer.
+        let newer = std::mem::replace(&mut self.history, earlier.past);
+        self.history.retain(|past| !newer.iter().any(|newer| newer.is_same(past)));
+        self.history.extend(newer);
         if std::mem::take(&mut self.asked_for_older) {
             self.older();
         }
@@ -951,9 +960,10 @@ impl App {
 
     fn older(&mut self) {
         // Right after the start they may not have been read yet. Then they come a moment later.
-        self.asked_for_older = self.earlier().is_empty();
-        let next = self.browsing.unwrap_or(self.earlier().len()).checked_sub(1);
-        if let Some(at) = next {
+        let comes_back = self.comes_back();
+        self.asked_for_older = !self.history.iter().any(&comes_back);
+        let before = self.browsing.unwrap_or(usize::MAX).min(self.history.len());
+        if let Some(at) = self.history[..before].iter().rposition(comes_back) {
             if self.browsing.is_none() {
                 self.unsent = Some(std::mem::take(&mut self.draft));
             }
@@ -963,17 +973,16 @@ impl App {
 
     fn show_older(&mut self, at: usize) {
         self.browsing = Some(at);
-        let is_own = self.unsent.as_ref().is_some_and(Composer::is_own);
-        self.draft.set(&self.earlier()[at].clone());
-        self.draft.set_own(is_own);
-        self.is_command = !is_own && self.draft.text().starts_with('/');
+        self.bring_back(&self.history[at].clone());
     }
 
     /// Back towards the draft, which waits with its cursor, pastes and images.
     fn newer(&mut self) {
         let Some(at) = self.browsing else { return };
-        if at + 1 < self.earlier().len() {
-            self.show_older(at + 1);
+        let comes_back = self.comes_back();
+        let newer = self.history.iter().skip(at + 1).position(comes_back);
+        if let Some(steps) = newer {
+            self.show_older(at + 1 + steps);
         } else {
             self.browsing = None;
             self.draft = self.unsent.take().unwrap_or_default();
@@ -981,7 +990,7 @@ impl App {
     }
 
     fn open_history(&mut self) {
-        if self.earlier().is_empty() {
+        if !self.history.iter().any(self.comes_back()) {
             return self.say("Nothing in the history yet");
         }
         if self.unsent.is_none() {
@@ -1274,9 +1283,18 @@ impl App {
                 self.transcript.turns().map(prompt).collect()
             }
             _ => {
-                let item = |words: &Words| Item::new(words.text(), "").that_wants_more(true);
-                let was_sent = |words: &&Words| !self.emptied.iter().any(|text| text == words.text());
-                self.earlier().iter().rev().filter(was_sent).map(item).collect()
+                // Among prompts a command has its sign, as it was typed.
+                let sign = if self.began_as_own() { "" } else { "!" };
+                let item = |past: &Past| {
+                    let text = past.words.text();
+                    let label = if past.is_own { format!("{sign}{text}") } else { text.to_owned() };
+                    let command = past.is_own.then(|| text.to_owned());
+                    Item { value: command, ..Item::new(label, "").that_wants_more(true) }
+                };
+                let comes_back = self.comes_back();
+                let was_sent = |past: &&Past| !self.emptied.iter().any(|emptied| emptied.is_same(past));
+                let past = self.history.iter().rev().filter(|past| comes_back(past));
+                past.filter(was_sent).map(item).collect()
             }
         };
         let is_model = kind == Kind::Argument && is("model", self.command_name());
@@ -1467,12 +1485,11 @@ impl App {
         match menu.kind {
             Kind::Own => self.take_completed(&item),
             Kind::History => {
-                let is_own = self.unsent.as_ref().is_some_and(Composer::is_own);
-                let words = self.earlier().iter().find(|words| words.text() == item.label);
-                let words = words.cloned().unwrap_or_else(|| Words::brought(&item.label));
-                self.draft.set(&words);
-                self.draft.set_own(is_own);
-                self.is_command = !is_own && item.label.starts_with('/');
+                // Only a command has a value of its own.
+                let is_own = item.value.is_some();
+                let chosen = Past { words: Words::brought(&item.value.unwrap_or(item.label)), is_own };
+                let kept = self.history.iter().find(|past| past.is_same(&chosen)).cloned();
+                self.bring_back(&kept.unwrap_or(chosen));
                 (self.browsing, self.unsent) = (None, None);
             }
             Kind::Turn => {
