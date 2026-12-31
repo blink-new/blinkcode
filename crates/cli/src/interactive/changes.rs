@@ -5,7 +5,7 @@ use std::{fs, path::Path, time::Duration};
 use blinkcode_config::git::DIFF;
 use blinkcode_tui::Since;
 
-use crate::session::{brings_filters, run_git};
+use crate::session::{needs_trust, run_git};
 
 /// A person waits for it, and a large repository may take a moment.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -30,9 +30,11 @@ async fn find(folder: &Path, since: &Since) -> Result<String, String> {
             "This folder isn't in a Git repository. /diff turn shows the edits of the last turn".into()
         );
     };
-    if brings_filters(folder, PATIENCE).await {
+    if needs_trust(folder, PATIENCE).await {
         return Err(
-            "This repository's own settings run programs on every file, so its changes aren't shown".into()
+            "This repository's own settings run programs on every file, or lead to the files of another \
+             folder, so its changes aren't shown"
+                .into(),
         );
     }
     let from = match since {

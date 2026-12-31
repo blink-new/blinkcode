@@ -47,7 +47,7 @@ use tempfile::TempDir;
 use crate::{exit::Exit, headless::args::RunArgs, out};
 pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
-pub use facts::{brings_filters, run_git};
+pub use facts::{needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 pub use live::Live;
