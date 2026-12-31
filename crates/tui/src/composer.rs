@@ -451,8 +451,9 @@ impl Composer {
                 self.change(Last::Other);
                 self.insert(&self.cut.clone());
             }
-            (Code::Char('_' | '-'), true, false) if !shift => self.undo(),
-            (Code::Char('z'), true, true) | (Code::Char('_' | '-'), true, _) => self.redo(),
+            // A modern terminal names the key that is held, and on most keyboards `_` is `-` with Shift.
+            (Code::Char('_' | '-'), true, _) => self.undo(),
+            (Code::Char('z'), true, true) => self.redo(),
             (Code::Left, false, false) | (Code::Char('b'), true, false) => self.go(self.left()),
             (Code::Right, false, false) | (Code::Char('f'), true, false) => self.go(self.right()),
             (Code::Left, _, _) | (Code::Char('b'), false, true) => self.go(self.word_left()),
