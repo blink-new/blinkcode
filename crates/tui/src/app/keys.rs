@@ -271,7 +271,7 @@ impl App {
                     format::plural(agents, "agent", "agents")
                 ),
                 (false, _) if !self.own.is_empty() => "stops your command and leaves".to_owned(),
-                (false, _) if !self.queue.is_empty() => "leaves, and drops what is queued".to_owned(),
+                (false, _) if self.has_queue() => "leaves, and drops what is queued".to_owned(),
                 (false, _) if self.goals.has_loop() => "ends the loop and leaves".to_owned(),
                 (false, _) => "leaves".to_owned(),
             };
@@ -653,6 +653,10 @@ impl App {
 
     /// For when this turn is done. Until then it is ours, and can be taken back.
     fn queue_draft(&mut self) {
+        if self.shown_agent.is_some() {
+            // It has only one turn, so it hears this while it works or never.
+            return self.say("Agents have no queue    enter send now");
+        }
         self.remember();
         self.queue.push(std::mem::take(&mut self.draft));
     }
@@ -753,7 +757,7 @@ impl App {
             // Asks once more only when something would be lost.
             Asked::Exit
                 if self.turn.is_some()
-                    || !self.queue.is_empty()
+                    || self.has_queue()
                     || !self.own.is_empty()
                     || self.goals.has_loop() =>
             {
