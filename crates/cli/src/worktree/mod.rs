@@ -15,7 +15,7 @@ use std::{
     thread,
 };
 
-use blinkcode_config::Config;
+use blinkcode_config::{Config, Options, Paths};
 use blinkcode_store::Store;
 use blinkcode_swarm::{Along, bring};
 
@@ -26,7 +26,7 @@ use crate::{
     session::{Failure, settings_at},
 };
 use ours::{Held, Note, Ours, one_at_a_time};
-use repository::Repository;
+use repository::{Known, Repository};
 
 /// So many names of files are said, and then how many more there are.
 const NAMES: usize = 6;
@@ -53,23 +53,23 @@ pub fn enter(args: &mut RunArgs, name: &str) -> Result<Worktree, Failure> {
             "The name of a worktree has no spaces. For a task, write `blinkcode --worktree -- \"{name}\"`."
         )));
     }
-    let repository = Repository::find(&from).map_err(usage)?.ok_or_else(|| {
+    let config = settings_at(args, &from)?;
+    let known = Known::of(&config);
+    let known = Known { trusted: known.trusted || args.trust, ..known };
+    let repository = Repository::find(&from, known).map_err(usage)?.ok_or_else(|| {
         usage(format!(
             "--worktree needs a Git repository, and {} is in none. Make one with `git init` and a first commit, or leave \
              --worktree out.",
             from.display()
         ))
     })?;
-    let config = settings_at(args, &from)?;
-    if !config.trust().trusted && !args.trust {
-        let programs = repository.programs();
-        if !programs.is_empty() {
-            return Err(usage(format!(
-                "Making a worktree here would start what this repository's own settings name ({}), and you haven't said \
-                 yes to this folder. Start `blinkcode` in it once to look at it, or add --trust.",
-                programs.join(", ")
-            )));
-        }
+    let programs = repository.programs();
+    if !programs.is_empty() {
+        return Err(usage(format!(
+            "Making a worktree here would start what this repository's own settings name ({}), and you haven't said yes \
+             to this folder. Start `blinkcode` in it once to look at it, or add --trust.",
+            programs.join(", ")
+        )));
     }
     let making = Making { repository, config, from };
     let entered = making.enter(args, name).map_err(usage)?;
@@ -90,7 +90,12 @@ pub fn hold_here() -> Option<impl Sized> {
     let cwd = plain(&env::current_dir().ok()?)?;
     // Without looking at the file first, every start would ask Git.
     let is_linked = cwd.ancestors().any(|folder| folder.join(".git").is_file());
-    let repository = if is_linked { Repository::find(&cwd).ok()?? } else { return None };
+    let config = if is_linked {
+        Config::load(Options::new(Paths::from_env().ok()?, &cwd)).ok()?
+    } else {
+        return None;
+    };
+    let repository = Repository::find(&cwd, Known::of(&config)).ok()??;
     Ours::around(&repository, &cwd)?.hold()
 }
 
@@ -194,19 +199,19 @@ impl Making {
         let home = self
             .repository
             .home(chosen.map(|folder| self.config.paths().resolve(base, folder)).as_deref())?;
-        fs::create_dir_all(&home).map_err(|error| {
+        Ok(in_real_folder(&home))
+    }
+
+    /// Takes a free name: a new folder, and a branch that isn't there. With `may_reuse`, a branch
+    /// that is left of the same worktree counts as free.
+    fn claim(&self, home: &Path, name: &str, may_reuse: bool) -> Outcome<Place> {
+        fs::create_dir_all(home).map_err(|error| {
             format!(
                 "The folder {} for worktrees can't be made: {error}. Name another one in your settings as \
                  `worktree.folder`.",
                 home.display()
             )
         })?;
-        plain(&home).ok_or_else(|| format!("{} can't be read.", home.display()))
-    }
-
-    /// Takes a free name: a new folder, and a branch that isn't there. With `may_reuse`, a branch
-    /// that is left of the same worktree counts as free.
-    fn claim(&self, home: &Path, name: &str, may_reuse: bool) -> Outcome<Place> {
         let prefix = if self.repository.has_branch("blinkcode") { "blinkcode-" } else { "blinkcode/" };
         for n in 1..1_000 {
             let name = if n == 1 { name.to_owned() } else { format!("{name}-{n}") };
@@ -402,7 +407,7 @@ impl Making {
             .into_iter()
             .filter_map(|name| Some((name.clone(), ours::print(&ours.root.join(name))?)))
             .collect();
-        if let Err(why) = ours.write() {
+        if let Err(why) = ours.write(&self.repository) {
             args.began.push(why);
         }
         if ours.root.join(".gitmodules").is_file() {
@@ -571,6 +576,12 @@ fn list(names: &[&str]) -> String {
         0 => shown,
         more => format!("{shown} and {more} more"),
     }
+}
+
+/// The same for a folder that may not be there yet.
+fn in_real_folder(path: &Path) -> PathBuf {
+    let there = path.ancestors().find_map(|part| Some((plain(part)?, path.strip_prefix(part).ok()?)));
+    there.map_or_else(|| path.to_owned(), |(real, rest)| real.join(rest))
 }
 
 /// The one true name of a folder, as Git writes it too.

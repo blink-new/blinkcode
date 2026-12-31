@@ -6,7 +6,7 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::git;
+use blinkcode_config::{Config, git};
 
 /// Settings with which a repository makes Git start a program or reach a server while files are
 /// checked out or looked at.
@@ -14,6 +14,7 @@ const STARTS_PROGRAMS: &str = r"^(filter\..*\.(clean|smudge|process)|core\.(sshc
 
 #[derive(Debug, Clone)]
 pub struct Repository {
+    pub ours: Known,
     /// Where Git keeps what all worktrees share: `.git` of the main folder, or the bare repository.
     pub common: PathBuf,
     /// The root of the files we stand in. A bare repository has none.
@@ -24,12 +25,28 @@ pub struct Repository {
     own: Vec<String>,
 }
 
+/// What the program knows from elsewhere.
+#[derive(Debug, Clone)]
+pub struct Known {
+    /// Our notes about worktrees, in a folder that no command can reach.
+    pub notes: PathBuf,
+    /// The person said yes to this folder, so what its settings name may run.
+    pub trusted: bool,
+}
+
+impl Known {
+    pub fn of(config: &Config) -> Self {
+        Self { notes: config.paths().data.join("worktrees"), trusted: config.trust().trusted }
+    }
+}
+
 impl Repository {
     /// `None` when the folder belongs to no repository.
-    pub fn find(cwd: &Path) -> Result<Option<Self>, String> {
+    pub fn find(cwd: &Path, ours: Known) -> Result<Option<Self>, String> {
         let ask = |args: &[&str]| run(cwd, &[&["rev-parse", "--path-format=absolute"], args].concat());
         let common = match ask(&["--git-common-dir"]) {
-            Ok(common) => PathBuf::from(common),
+            // The same words for the same place, however somebody came here.
+            Ok(common) => super::plain(Path::new(&common)).unwrap_or_else(|| common.into()),
             Err(why) if why.starts_with("Git is needed") => return Err(why),
             Err(why) if cwd.ancestors().any(|folder| folder.join(".git").exists()) => return Err(why),
             Err(_) => return Ok(None),
@@ -40,7 +57,7 @@ impl Repository {
         });
         let own =
             ["core.autocrlf", "core.symlinks"].iter().filter_map(|name| own_setting(cwd, name)).collect();
-        Ok(Some(Self { common, root, main, own }))
+        Ok(Some(Self { ours, common, root, main, own }))
     }
 
     /// Git in the repository itself, where no folder can be pulled away from under it.
@@ -62,8 +79,12 @@ impl Repository {
         self.commit(&self.common, &format!("refs/heads/{branch}")).is_some()
     }
 
-    /// Settings that came with the folder and would start a program of its choice.
+    /// Settings that came with the folder and would start a program of its choice, unless the
+    /// person trusts it.
     pub fn programs(&self) -> Vec<String> {
+        if self.ours.trusted {
+            return Vec::new();
+        }
         let found = self.git(&["config", "--show-scope", "--name-only", "--get-regexp", STARTS_PROGRAMS]);
         let found = found.unwrap_or_default();
         let ours = found.lines().filter_map(|line| line.split_once('\t'));
@@ -90,7 +111,7 @@ impl Repository {
             run(main, &["rev-parse", "--path-format=absolute", "--show-superproject-working-tree"]).ok()
         });
         if let Some(around) = around.filter(|around| !around.is_empty())
-            && let Some(around) = Self::find(Path::new(&around))?
+            && let Some(around) = Self::find(Path::new(&around), self.ours.clone())?
         {
             return Ok(around.home(chosen)?.join(format!("{name}-worktrees")));
         }
@@ -114,8 +135,8 @@ fn run(folder: &Path, args: &[&str]) -> Result<String, String> {
 /// and those come last in the list.
 fn own_setting(cwd: &Path, name: &str) -> Option<String> {
     let all = run(cwd, &["config", "--show-origin", "--get-all", name]).ok()?;
-    let from_files = all.lines().filter(|line| !line.starts_with("command line:"));
-    from_files.last()?.split_once('\t').map(|(_, value)| format!("{name}={value}"))
+    let mut from_files = all.lines().filter(|line| !line.starts_with("command line:"));
+    from_files.next_back()?.split_once('\t').map(|(_, value)| format!("{name}={value}"))
 }
 
 /// The main folder as the repository itself knows it.

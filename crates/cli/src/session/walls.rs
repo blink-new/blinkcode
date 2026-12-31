@@ -47,6 +47,8 @@ pub struct Walls {
     outputs: PathBuf,
     /// Besides what the sandbox itself hides.
     hidden: Vec<PathBuf>,
+    /// Can be read, and lies in something that can be written.
+    closed: Vec<PathBuf>,
     is_on: bool,
     may_leave: bool,
     sandbox: Sandbox,
@@ -81,18 +83,32 @@ impl Walls {
         let project = &config.project().root;
         let mut folders = vec![project.clone(), cwd.to_owned()];
         folders.extend(config.settings().permissions.additional_directories.iter().map(place));
-        folders.extend(repository_of(project));
+        let repository = repository_of(project);
+        folders.extend(repository.clone());
         folders.extend(settings.writable.iter().map(place));
         let mut hidden: Vec<PathBuf> = settings.unreadable.iter().map(place).collect();
         hidden.push(config.paths().data.clone());
         // Keys of other providers, as text, where there is no keychain.
         hidden.push(config.paths().config.join("provider-keys.json"));
+        // The main folder of a worktree stays as it is, unless the person added it.
+        let main = &config.project().main;
+        let mut closed = Vec::new();
+        if main != project && !folders.contains(main) {
+            // In the repository, which has to be open for commits, these three belong to the main
+            // folder alone. Without them nothing there can be committed, staged or switched. The
+            // worktree has its own.
+            let own = |git: &PathBuf| ["HEAD", "index", "logs/HEAD"].map(|name| git.join(name));
+            closed.extend(repository.iter().flat_map(own).filter(|place| place.exists()));
+            // A worktree can be made around it.
+            closed.extend(main.starts_with(project).then(|| main.clone()));
+        }
         let may_leave = settings.allow_unconfined != Some(false) && !settings.required;
         Self {
             folders,
             // A folder of their own: commands may write there, and to nothing else that is ours.
             outputs: outputs.join("commands"),
             hidden,
+            closed,
             is_on: cautious || !may_leave || settings.enabled != Some(false),
             may_leave,
             sandbox: Sandbox::Ours(trial.clone()),
@@ -199,7 +215,7 @@ impl Walls {
         Ok(Confinement::Sandbox {
             writable,
             unreadable,
-            read_only: vec![],
+            read_only: self.closed.clone(),
             readable: vec![],
             unix_sockets: vec![],
             network: false,
@@ -243,6 +259,7 @@ pub mod tests {
             folders: vec!["/project".into(), "/added".into()],
             outputs: "/data/outputs/commands".into(),
             hidden: vec!["/data".into()],
+            closed: Vec::new(),
             is_on: true,
             may_leave: true,
             sandbox: Sandbox::Known(None),

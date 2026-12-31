@@ -12,17 +12,21 @@ use serde::{Deserialize, Serialize};
 
 use super::repository::Repository;
 
-/// Our note, in the folder that Git keeps for the worktree. Nothing in a project can write it.
-const NOTE: &str = "blinkcode.json";
-/// Held by everybody who works in the worktree. The system lets go of it when they are killed.
+/// Held by everybody who works in the worktree. The system lets go of it when they are killed. It
+/// lies in the folder that Git keeps for the worktree, and goes with it.
 const IN_USE: &str = "blinkcode.lock";
 /// One at a time makes or removes a worktree of a repository.
 const ONE_AT_A_TIME: &str = "blinkcode-worktrees.lock";
 /// What a folder is called while it is deleted.
 const GOING: &str = ".going-";
 
+/// What we noted when we made it. A branch and a folder are deleted by what stands here, so it lies
+/// where no command can write.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Note {
+    /// Git's folder for the worktree, and the worktree. Both have to be as they were.
+    pub entry: PathBuf,
+    pub root: PathBuf,
     pub branch: String,
     /// The commits up to here came from another place, such as a pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,30 +74,39 @@ impl Ours {
     /// All that we made of this repository, by name.
     pub fn all(repository: &Repository) -> Vec<Self> {
         let entries = fs::read_dir(repository.common.join("worktrees")).into_iter().flatten().flatten();
-        let mut all: Vec<Self> = entries.filter_map(|entry| Self::read(&entry.path())).collect();
+        let mut all: Vec<Self> =
+            entries.filter_map(|entry| Self::read(&repository.ours.notes, &entry.path())).collect();
         all.sort_by(|a, b| a.root.cmp(&b.root));
         all
     }
 
-    fn read(entry: &Path) -> Option<Self> {
-        let note = serde_json::from_slice(&fs::read(entry.join(NOTE)).ok()?).ok()?;
-        Some(Self { root: root_in(entry)?, note, entry: entry.into() })
+    fn read(notes: &Path, entry: &Path) -> Option<Self> {
+        let note: Note = serde_json::from_slice(&fs::read(place_of(notes, entry)).ok()?).ok()?;
+        let root = root_in(entry)?;
+        // Somebody may have made another worktree in its place.
+        let is_it = note.entry == entry && note.root == root && entry.join(IN_USE).is_file();
+        is_it.then(|| Self { root, note, entry: entry.into() })
     }
 
     /// Writes our note for a worktree that Git just made.
-    pub fn begin(repository: &Repository, root: &Path, note: Note) -> Result<Self, String> {
+    pub fn begin(repository: &Repository, root: &Path, mut note: Note) -> Result<Self, String> {
         let entries = fs::read_dir(repository.common.join("worktrees")).into_iter().flatten().flatten();
         let entry = entries.map(|entry| entry.path()).find(|entry| root_in(entry).as_deref() == Some(root));
         let entry = entry.ok_or("Git made no worktree.")?;
+        (note.entry, note.root) = (entry.clone(), root.to_owned());
         let ours = Self { root: root.into(), note, entry };
-        ours.write()?;
+        open(&ours.entry.join(IN_USE)).ok_or("Git's folder for the worktree can't be written.")?;
+        ours.write(repository)?;
         Ok(ours)
     }
 
-    pub fn write(&self) -> Result<(), String> {
-        let path = self.entry.join(NOTE);
+    pub fn write(&self, repository: &Repository) -> Result<(), String> {
+        let path = place_of(&repository.ours.notes, &self.entry);
         let text = serde_json::to_vec(&self.note).map_err(|error| error.to_string())?;
-        fs::write(&path, text).map_err(|error| format!("{} can't be written: {error}", path.display()))
+        let folder = fs::create_dir_all(&repository.ours.notes);
+        folder
+            .and_then(|()| fs::write(&path, text))
+            .map_err(|error| format!("{} can't be written: {error}", path.display()))
     }
 
     pub fn name(&self) -> String {
@@ -128,6 +141,11 @@ impl Ours {
 
     /// Looks for everything that is only here.
     pub fn work(&self, repository: &Repository) -> Result<Work, String> {
+        let programs = repository.programs();
+        if !programs.is_empty() {
+            let named = programs.join(", ");
+            return Err(format!("looking at it would start what the repository's settings name ({named})"));
+        }
         let here = |args: &[&str]| repository.git_in(&self.root, args);
         let status = here(&[
             "--no-optional-locks",
@@ -142,11 +160,35 @@ impl Ours {
         let mut files: Vec<String> = changed.filter(|name| !self.note.linked.contains(name)).collect();
         let ignored = blinkcode_swarm::ignored_work(&self.root, |args| here(args).map(String::into_bytes))?;
         let is_new = |name: &String| self.note.brought.get(name) != print(&self.root.join(name)).as_ref();
+        files.extend(self.unseen(repository)?);
         files.extend(ignored.into_iter().filter(|name| !self.note.linked.contains(name) && is_new(name)));
         let is_loose = here(&["symbolic-ref", "-q", "HEAD"]).is_err();
         let loose = if is_loose { self.only_on(repository, "HEAD")? } else { 0 };
         let commits = self.commits(repository)?;
         Ok(Work { files, commits, loose, has_submodules: self.entry.join("modules").exists() })
+    }
+
+    /// Files that Git was told not to look at (`--assume-unchanged`, `--skip-worktree`) and that
+    /// are not as it has them. `git status` keeps quiet about them.
+    fn unseen(&self, repository: &Repository) -> Result<Vec<String>, String> {
+        let all = repository.git_in(&self.root, &["ls-files", "-v", "-s", "-z"])?;
+        let is_there = |name: &str| self.root.join(name).symlink_metadata().is_ok();
+        // `h 100644 <id> 0<tab>name`. A small letter or an `S` is such a file.
+        let marked =
+            all.split('\0').filter(|line| line.starts_with(|c: char| c.is_ascii_lowercase() || c == 'S'));
+        let marked = marked.filter_map(|line| {
+            let (about, name) = line.split_once('\t')?;
+            Some((about.split(' ').nth(2)?, name)).filter(|(_, name)| is_there(name))
+        });
+        let marked: Vec<(&str, &str)> = marked.collect();
+        let mut differ = Vec::new();
+        for some in marked.chunks(100) {
+            let names: Vec<&str> = some.iter().map(|(_, name)| *name).collect();
+            let now = repository.git_in(&self.root, &[&["hash-object", "--"], &names[..]].concat())?;
+            let changed = some.iter().zip(now.lines()).filter(|((id, _), now)| id != now);
+            differ.extend(changed.map(|((_, name), _)| (*name).to_owned()));
+        }
+        Ok(differ)
     }
 
     /// The commits of its branch that are nowhere else.
@@ -185,6 +227,7 @@ impl Ours {
         if with_branch && repository.has_branch(&self.note.branch) {
             repository.git(&["branch", "-q", "-D", &self.note.branch])?;
         }
+        fs::remove_file(place_of(&repository.ours.notes, &self.entry)).ok();
         // Links are removed and never followed. What is left is swept up later.
         fs::remove_dir_all(&going).ok();
         // Only when it is empty.
@@ -260,6 +303,18 @@ pub fn print(file: &Path) -> Option<Print> {
     let about = fs::symlink_metadata(file).ok()?;
     let time = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some((about.len(), u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)))
+}
+
+/// The file of our note about a worktree: its name for whoever looks, and its place, because two
+/// repositories have worktrees of the same name.
+fn place_of(notes: &Path, entry: &Path) -> PathBuf {
+    let name = entry.file_name().unwrap_or_default().to_string_lossy();
+    let place = entry.to_string_lossy();
+    // FNV-1a. It only has to spread; what stands in the file says whether it is the right one.
+    let hash = place
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+    notes.join(format!("{name}-{hash:016x}.json"))
 }
 
 /// Where the worktree of an entry is. Git writes the path of its `.git` file, new versions also as

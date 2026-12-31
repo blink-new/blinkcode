@@ -45,6 +45,9 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let mut roots = ground.roots.clone();
     // The model reads there what was too long for the conversation.
     roots.push(ground.outputs.clone());
+    // In a worktree the main folder is the same project, so it can be read. `main_folder` refuses
+    // to change it.
+    roots.push(config.project().main.clone());
     let commands_run_unasked = settings.sandbox.auto_allow != Some(false);
     // A rule can come while the session runs, so both are ready, each with walls of its own.
     let rules = |cautious| {

@@ -2,11 +2,12 @@
 
 use std::{env, fs, io, io::IsTerminal, path::Path};
 
+use blinkcode_config::{Config, Options, Paths};
 use clap::Subcommand;
 
 use super::{
     ours::{Ours, Work, one_at_a_time},
-    repository::Repository,
+    repository::{Known, Repository},
 };
 use crate::{exit::Exit, out};
 
@@ -45,7 +46,9 @@ pub fn run(arguments: Arguments) -> Exit {
 
 fn repository() -> Result<Repository, String> {
     let cwd = env::current_dir().map_err(|error| format!("This folder can't be read: {error}"))?;
-    let repository = Repository::find(&cwd)?;
+    let paths = Paths::from_env().map_err(|error| error.to_string())?;
+    let config = Config::load(Options::new(paths, &cwd)).map_err(|error| error.to_string())?;
+    let repository = Repository::find(&cwd, Known::of(&config))?;
     repository.ok_or_else(|| format!("{} is in no Git repository, so it has no worktrees.", cwd.display()))
 }
 

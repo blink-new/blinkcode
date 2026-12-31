@@ -62,13 +62,16 @@ impl MainFolder {
     /// The file of the worktree with the same name, for a file in the main folder.
     fn meant(&self, path: &Path) -> Option<PathBuf> {
         let real = real_part(path)?;
-        let is_open =
-            real.starts_with(&self.worktree) || self.added.iter().any(|added| real.starts_with(added));
-        let inside = real.strip_prefix(&self.path).ok().filter(|_| !is_open)?;
+        let inside = real.strip_prefix(&self.path).ok()?;
+        // Either can lie in the other. The nearer one counts.
+        let is_ours = real.starts_with(&self.worktree) && !self.path.starts_with(&self.worktree);
+        if is_ours || self.added.iter().any(|added| real.starts_with(added)) {
+            return None;
+        }
         // The file itself may not be there yet.
         let rest = path.ancestors().find(|part| part.symlink_metadata().is_ok());
         let rest = rest.and_then(|there| path.strip_prefix(there).ok()).unwrap_or(Path::new(""));
-        Some(self.worktree.join(inside).join(rest))
+        Some(self.worktree.join(inside).components().chain(rest.components()).collect())
     }
 }
 
@@ -121,10 +124,20 @@ mod tests {
             assert!(write(path).is_some(), "{path}");
         }
         assert!(write("main/new/b.rs").unwrap().contains("main/trees/a/new/b.rs instead"));
+        assert!(write("main/src/a.rs").unwrap().contains("main/trees/a/src/a.rs instead"));
         for path in ["main/trees/a/src/a.rs", "main/trees/a/new", "main/docs/x.md", "other/x"] {
             assert_eq!(write(path), None, "{path}");
         }
         assert_eq!(refused(Access::Read { paths: vec![top.join("main/src/a.rs")] }), None);
+
+        let around = MainFolder {
+            path: top.join("main"),
+            worktree: top.clone(),
+            added: vec![],
+            rules: Arc::new(Open),
+        };
+        assert!(around.meant(&top.join("main/src/a.rs")).is_some(), "a worktree around the main folder");
+        assert_eq!(around.meant(&top.join("other/x")), None);
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(top.join("main/src"), top.join("main/trees/a/link")).unwrap();

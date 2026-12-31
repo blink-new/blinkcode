@@ -49,7 +49,7 @@ pub fn of_task(task: &str) -> Option<String> {
 
 /// For work that has no words yet: the day and the time.
 pub fn of_now() -> String {
-    jiff::Zoned::now().strftime("%b%d-%H%M").to_string().to_lowercase()
+    jiff::ZonedDateTime::now().strftime("%b%d-%H%M").to_string().to_lowercase()
 }
 
 #[cfg(test)]
