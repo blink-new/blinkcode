@@ -127,6 +127,10 @@ async fn a_turn_goes_on_beside_it() {
     session.send(typed("mine", "echo beside; touch go")).await;
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Done);
+    // Either of the two can end first.
+    if !events.iter().any(|event| is_done(&event.body)) {
+        wait_for(&session, "its end", is_done).await;
+    }
     session.idle().await;
     let all = format!("{:?}", stage.requests().last().unwrap().messages);
     let saved = format!("{:?}", messages(&stage.disk.events.lock().unwrap()));

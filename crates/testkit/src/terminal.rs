@@ -65,6 +65,7 @@ impl Key {
 pub struct Answers {
     pairs: Vec<(Vec<u8>, Vec<u8>)>,
     cursor: bool,
+    loses_places: bool,
     delay: Duration,
     pause: Option<Duration>,
 }
@@ -109,6 +110,13 @@ impl Answers {
     #[must_use]
     pub fn byte_by_byte(self, pause: Duration) -> Self {
         Self { pause: Some(pause), ..self }
+    }
+
+    /// It says only every second time where the cursor is, beginning with the first: the other answers
+    /// get lost, as when a session is left and taken up again somewhere else.
+    #[must_use]
+    pub fn losing_places(self) -> Self {
+        Self { loses_places: true, ..self }
     }
 
     /// The answers to what stands in `written` from `from` on, and where to look next time.
@@ -310,7 +318,7 @@ impl Terminal {
         });
         thread::spawn(move || {
             let mut buffer = [0; 8192];
-            let mut looked_at = 0;
+            let (mut looked_at, mut places) = (0, 0_u32);
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
                 let bytes = &buffer[..count];
                 drop(lock(&may_read));
@@ -328,6 +336,10 @@ impl Terminal {
                     found
                 };
                 for answer in found {
+                    places += u32::from(answer.ends_with(b"R"));
+                    if answers.loses_places && answer.ends_with(b"R") && places % 2 == 0 {
+                        continue;
+                    }
                     say.send((Instant::now() + answers.delay, answer)).ok();
                 }
             }

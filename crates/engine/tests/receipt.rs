@@ -161,3 +161,54 @@ async fn a_goal_is_reached_when_a_command_shows_it() {
     session.idle().await;
     assert_eq!(stage.requests().len(), 6, "and then it is over");
 }
+
+/// How often each request's last results hold these words.
+fn told(stage: &Stage, words: &str) -> Vec<usize> {
+    let count = |request| results(request).iter().map(text_of).filter(|text| text.contains(words)).count();
+    stage.requests().iter().map(count).collect()
+}
+
+/// The first change after a check comes back with a word about it, and the ones after that don't.
+#[tokio::test]
+async fn a_change_that_nothing_checked_is_said_once_until_the_next_check() {
+    let play = || {
+        [
+            edit(),
+            edit(),
+            bash("b", "cargo test"),
+            bash("c", "sed -i s/a/b/ a"),
+            edit(),
+            edit(),
+            say("Edited."),
+        ]
+    };
+    let mut stage = stage(play());
+    stage.info.remind_to_check = true;
+    stage.play("fix it").await;
+    assert_eq!(told(&stage, "This change is not checked yet"), [0, 1, 0, 0, 0, 1, 0]);
+
+    // Without a shell there is nothing it could run, and it can be switched off.
+    let mut no_shell = Stage::new([edit(), say("Edited.")]).with(FakeTool::echo("Edit").writes());
+    no_shell.info.remind_to_check = true;
+    no_shell.play("fix it").await;
+    let off = crate::stage(play());
+    off.play("fix it").await;
+    assert!(told(&no_shell, "not checked yet").iter().chain(&told(&off, "not checked yet")).all(|n| *n == 0));
+}
+
+/// A limit is no surprise: the model hears of it when half is used, and when little is left.
+#[tokio::test]
+async fn a_limit_is_told_at_half_and_when_little_is_left() {
+    let step = |n: usize| bash(&format!("b{n}"), &format!("echo {n}")).costs(0.1);
+    let mut stage = Stage::new((0..9).map(step).chain([say("Done.").costs(0.01)]))
+        .with(FakeTool::new("Bash", |_, _| Ok(blinkcode_api::ToolOutput::text("ok"))));
+    stage.limits = Limits { usd: Some(1.0), ..Limits::default() };
+    stage.play("go").await;
+    assert_eq!(told(&stage, "of the money for this run is used"), [0, 0, 0, 0, 0, 1, 0, 0, 1, 0]);
+    assert_eq!(told(&stage, "$0.80 of $1.00. Bring the work to a good end"), [0, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+
+    let mut late = crate::stage([bash("b", "cargo test"), bash("c", "cargo test"), say("Done.")]);
+    late.max_time = Some(std::time::Duration::from_nanos(1));
+    late.play("go").await;
+    assert_eq!(told(&late, "of the time for this run is used"), [0, 1, 0]);
+}
