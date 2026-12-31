@@ -91,6 +91,7 @@ impl Draft {
                 live: Arc::clone(&ground.live),
                 provider: provider.name.clone(),
                 learned: std::sync::Mutex::default(),
+                looked: tokio::sync::OnceCell::new(),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {
