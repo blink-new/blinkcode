@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use blinkcode_models::{estimate_picture, estimate_tokens};
+use blinkcode_models::estimate::{estimate_picture, estimate_tokens};
 use blinkcode_protocol::{
     EventBody, Part, Role, ToolCall, ToolContent, ToolSpec,
     message::PROGRAM_MARKS,

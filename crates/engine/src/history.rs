@@ -7,7 +7,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use blinkcode_models::{estimate_message, estimate_part};
+use blinkcode_models::estimate::{estimate_message, estimate_part};
 use blinkcode_protocol::{Message, Part, Role, ToolCall, ToolContent, Usage, report::ContextKind};
 
 use crate::{

@@ -3,7 +3,7 @@
 //! The largest are shortened first, all by [`cut`], and the whole of each is kept in a file the
 //! model can read.
 
-use blinkcode_models::{estimate_part, estimate_picture, estimate_tokens};
+use blinkcode_models::estimate::{estimate_part, estimate_picture, estimate_tokens};
 use blinkcode_protocol::{
     Message, Part, ToolContent, ToolSpec,
     cut::{cut, named_in, share_of},
