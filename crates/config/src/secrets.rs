@@ -79,6 +79,11 @@ pub fn replace_secrets(text: &str, mut other: impl FnMut(&str) -> String) -> Str
     out
 }
 
+/// Where keys and passwords seem to stand, in order and apart from each other.
+pub fn find_secrets(text: &str) -> Vec<Range<usize>> {
+    find(text)
+}
+
 fn is_part(letter: char) -> bool {
     letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-' | '.' | '/' | '+' | '=' | '~')
 }

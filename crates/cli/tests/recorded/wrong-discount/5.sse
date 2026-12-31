@@ -1,0 +1,20 @@
+data: {"id":"gen_0015","object":"chat.completion.chunk","created":1798673000,"model":"deepseek/deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"role":"assistant"},"logprobs":null,"finish_reason":null}],"system_fingerprint":"fp"}
+
+data: {"id":"gen_0015","object":"chat.completion.chunk","created":1798673000,"model":"deepseek/deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"content":"`discounted` subtracted the percentage as"},"logprobs":null,"finish_reason":null}],"system_fingerprint":"fp"}
+
+data: {"id":"gen_0015","object":"chat.completion.chunk","created":1798673000,"model":"deepseek/deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"content":" a flat amount instead of applying"},"logprobs":null,"finish_reason":null}],"system_fingerprint":"fp"}
+
+data: {"id":"gen_0015","object":"chat.completion.chunk","created":1798673000,"model":"deepseek/deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"content":" it as a percentage. Fixed"},"logprobs":null,"finish_reason":null}],"system_fingerprint":"fp"}
+
+data: {"id":"gen_0015","object":"chat.completion.chunk","created":1798673000,"model":"deepseek/deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"content":" in `prices.py:6"},"logprobs":null,"finish_reason":null}],"system_fingerprint":"fp"}
+
+data: {"id":"gen_0015","object":"chat.completion.chunk","created":1798673000,"model":"deepseek/deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"content":"` to `total * (100"},"logprobs":null,"finish_reason":null}],"system_fingerprint":"fp"}
+
+data: {"id":"gen_0015","object":"chat.completion.chunk","created":1798673000,"model":"deepseek/deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"content":" - percent) / 100`. All 3 tests"},"logprobs":null,"finish_reason":null}],"system_fingerprint":"fp"}
+
+data: {"id":"gen_0015","object":"chat.completion.chunk","created":1798673000,"model":"deepseek/deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"content":" pass."},"logprobs":null,"finish_reason":null}],"system_fingerprint":"fp"}
+
+data: {"id":"gen_0015","object":"chat.completion.chunk","created":1798673000,"model":"deepseek/deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"provider_metadata":{"baseten":{"acceptedPredictionTokens":37,"rejectedPredictionTokens":155}}},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3626,"completion_tokens":49,"total_tokens":3675,"prompt_tokens_details":{"cached_tokens":3584,"audio_tokens":0,"video_tokens":0},"completion_tokens_details":{"reasoning_tokens":0,"image_tokens":0},"cache_creation_input_tokens":0,"cost":0.025,"credits":0.1,"paid_with":"plan_credits","notice":"Plan credits paid for this, because the AI balance could not. They pay 3.33 times the provider's price, at least 0.1 credits a call. The AI balance pays the provider's price: https://cloud.blink.new/ai/balance"},"system_fingerprint":"fp","generationId":"gen_0015","provider":"baseten","generation_id":"gen-0016","attempts":[{"provider":"baseten","model":"deepseek/deepseek-v4.1-flash-1214","ok":true,"status":200,"ms":767}]}
+
+data: [DONE]
+
