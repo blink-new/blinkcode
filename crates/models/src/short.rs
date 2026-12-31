@@ -7,15 +7,15 @@ const NAMES: [(&str, &str); 3] = [
     ("glm", "zai/glm-5.4"),
 ];
 
-/// Those worth a look first, and what each is good for by the words of its maker. The newest of each maker
-/// that writes code, and one for next to nothing.
+/// Those worth a look first, in this order: the open ones, then the others, the newest first. What each is good
+/// for is said by its maker, and doesn't mean that it is better at it than another one.
 pub const RECOMMENDED: [(&str, &str); 8] = [
-    ("deepseek/deepseek-v4.1-flash-1214", "cheap"),
-    ("moonshotai/kimi-k3.2-flash", "fast, cheap"),
+    ("deepseek/deepseek-v4.1-flash-1214", "low cost"),
+    ("moonshotai/kimi-k3.2-flash", "fast, low cost"),
+    ("zai/glm-5.4", "coding"),
     ("anthropic/claude-opus-5.6", "long tasks"),
     ("anthropic/claude-sonnet-5.6", "everyday work"),
     ("openai/gpt-6.3-astra", "hard problems"),
-    ("zai/glm-5.4", "coding"),
     ("google/gemini-4-neon", "fast answers"),
     ("openai/gpt-6-luna", "small tasks"),
 ];

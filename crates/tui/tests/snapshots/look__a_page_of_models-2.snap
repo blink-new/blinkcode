@@ -9,13 +9,13 @@ expression: "screen_after(\"receipt\", (80, 24), ask)"
           Choose a model                                $ per million tokens
       ›    Type a model or its maker
           Model                              Good for        Input    Output
-      ›   DeepSeek V4.1 Flash  in use        cheap          $0.25    $1.00
+      ›   DeepSeek V4.1 Flash  in use        low cost       $0.25    $1.00
           Claude Opus 4.8                                   $5.00   $25.00
-          Kimi K3.2 Flash                    fast, cheap    $0.30    $1.20
+          Kimi K3.2 Flash                    fast, low cost $0.30    $1.20
+          GLM 5.4                            coding         $1.40    $4.40
           Claude Opus 5.6                    long tasks     $4.00   $20.00
           Claude Sonnet 5.6                  everyday work  $2.00   $10.00
           GPT-6.3 Astra                      hard problems  $8.00   $40.00
-          GLM 5.4                            coding         $1.40    $4.40
           Gemini 4 Neon                      fast answers   $3.00   $15.00
           GPT-6 Luna                         small tasks    $0.056   $0.2248
           Type to find 352 others
