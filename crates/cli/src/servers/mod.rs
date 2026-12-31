@@ -98,7 +98,7 @@ impl ServerFiles {
         let server =
             read.servers.iter().find(|server| server.name == name && server.entry.command.is_some())?;
         Some(match (read.config.own_folder_of(server), &server.entry.cwd) {
-            (Some(own), _) => format!("{} (its own; `cwd` in its entry changes that)", own.display()),
+            (Some(own), _) => format!("{} (its own folder, configurable with `cwd`)", own.display()),
             (None, Some(cwd)) => read.config.project().root.join(cwd).display().to_string(),
             (None, None) => read.config.project().root.display().to_string(),
         })
@@ -182,7 +182,7 @@ impl Settings for ServerFiles {
         let mut after = before.clone();
         change(&mut after);
         if after.disabled_tools != before.disabled_tools {
-            let how = "single tools are switched off with `disabledTools` in the server's entry";
+            let how = "Use `disabledTools` in the server settings to disable individual tools";
             return Err(Error::Settings(how.into()));
         }
         for name in before.disabled_servers.symmetric_difference(&after.disabled_servers) {
@@ -212,12 +212,12 @@ impl Settings for ServerFiles {
         if let Some(place) = places.find(|place| place.level == level) {
             let there = place.file.display();
             if definition.is_some() {
-                return Err(Error::Invalid(format!(
-                    "there is already an MCP server named {name:?} in {there}"
-                )));
+                return Err(Error::Invalid(format!("MCP server {name:?} is already configured in {there}")));
             }
             if place.file != file {
-                return Err(Error::Invalid(format!("{name:?} stands in {there}. Take it out of that file")));
+                return Err(Error::Invalid(format!(
+                    "MCP server {name:?} is configured in {there}. Remove it from that file."
+                )));
             }
         }
         let path = vec!["mcpServers".into(), name.into()];
@@ -240,7 +240,7 @@ impl Settings for ServerFiles {
     fn clear_to_start(&self, entry: &ServerEntry) -> Result<Cleared, Refusal> {
         let Read { config, servers, .. } = &*self.read();
         let server = servers.iter().find(|server| server.name == entry.name);
-        let server = server.ok_or_else(|| "it is no longer in the settings".to_owned())?;
+        let server = server.ok_or_else(|| "The server is no longer in the settings".to_owned())?;
         config.clear_to_start(Start::Server(server), &config.project().root)
     }
 }
@@ -275,7 +275,7 @@ impl Offer {
 
     /// For `/doctor`.
     pub fn in_words(&self) -> String {
-        format!("{} from {} can be imported. Type `/mcp` to pick them.", self.counted(), names(&self.tools))
+        format!("Found {} in {}. Run `/mcp` to choose which to add.", self.counted(), names(&self.tools))
     }
 }
 
