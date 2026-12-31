@@ -24,6 +24,7 @@ use support::Answer;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::Barrier,
 };
 
 const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTEST";
@@ -564,6 +565,41 @@ async fn where_packing_works_a_failure_has_another_reason() {
     ask(&client, long()).await;
     ask(&client, long()).await;
     assert_eq!(packed(&server), [true, true, false, true]);
+}
+
+/// While a new version of the service is put in place an older one may answer, and it says that it can't read
+/// this. Then it goes out once more at once, whatever worked before, and nothing goes packed after that.
+#[tokio::test]
+async fn who_says_that_it_cannot_read_it_is_believed_at_any_time() {
+    let about = |message: &str| json!({"error": {"message": message}});
+    for (status, said) in [
+        (415, json!("No.")),
+        (415, about("Unsupported media type.")),
+        (400, about("Unknown content encoding.")),
+        (400, json!("Unexpected token in JSON")),
+        (422, about("The body can't be decoded.")),
+    ] {
+        let refusal = Reply::error(status, said);
+        let answers = [Reply::text("a"), refusal, Reply::text("b"), Reply::text("c")];
+        let server = FakeModel::start(answers).await.unwrap();
+        let client = client(preset("blink", server.url()));
+        for _ in 0..3 {
+            ask(&client, long()).await;
+        }
+        assert_eq!(packed(&server), [true, true, false, false], "{status}");
+    }
+}
+
+/// Several agents ask at the same moment, and each of their packed requests is refused. None of them pays for
+/// the one that was told first.
+#[tokio::test]
+async fn each_of_several_refused_at_once_goes_out_unpacked() {
+    let gate = Arc::new(Barrier::new(2));
+    let refusal = || Reply::error(403, json!("No.")).waits_at(&gate);
+    let server = FakeModel::start([refusal(), refusal(), Reply::text("a"), Reply::text("b")]).await.unwrap();
+    let client = client(preset("blink", server.url()));
+    tokio::join!(ask(&client, long()), ask(&client, long()));
+    assert_eq!(packed(&server), [true, true, false, false]);
 }
 
 /// What the service says itself is no reason to send anything twice, and it shows that packing works.
