@@ -257,9 +257,18 @@ impl Store {
         let seq = count.checked_sub(1).and_then(|last| reader.seq(last)).unwrap_or(0);
         header.forked_from = Some(Origin { id: id.clone(), seq });
         fsio::private_dir(to.dir()).map_err(StoreError::io(to.dir()))?;
+        // Two copies can be made under one id at the same moment. The second finds the first one here.
+        let taken = || StoreError::SessionExists(to.id().to_string());
+        let lock = Lock::take(&to.lock()).map_err(|error| match error {
+            StoreError::InUse { .. } => taken(),
+            error => error,
+        })?;
+        if to.log().exists() {
+            return Err(taken());
+        }
         copy_long_texts(&from, &to)?;
         copy_events(&from, &reader, count, &header, &to)?;
-        self.resume_at(to)
+        SessionWriter::resume_locked(to, Ok(lock), Some(Arc::clone(&self.index)))
     }
 
     /// Give a session a name of up to 200 characters. An empty one takes the name away.
