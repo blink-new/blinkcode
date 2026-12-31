@@ -227,6 +227,7 @@ mod tests {
             once: false,
             status: None,
             env: Vec::new(),
+            is_own: true,
         }
     }
 
