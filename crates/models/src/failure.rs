@@ -589,6 +589,7 @@ mod tests {
             ModelError::Unavailable { .. } => "unavailable",
             ModelError::Offline { .. } => "offline",
             ModelError::NotRunning { .. } => "not running",
+            ModelError::Limit { .. } => "limit",
         }
     }
 

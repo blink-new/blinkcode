@@ -129,13 +129,7 @@ impl ModelCatalog for Models {
 
     fn dearest(&self, model: &str, input: u64) -> Option<Price> {
         let (_, client, model) = self.providers.of(model);
-        let known = client.model(model);
-        let rates = known.prices.as_ref()?.for_input(input);
-        Some(Price {
-            input: rates.cache_write.map_or(rates.input, |write| write.max(rates.input)),
-            cached_input: rates.cache_read.unwrap_or(rates.input),
-            output: rates.output,
-        })
+        client.dearest(model, input)
     }
 
     fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {

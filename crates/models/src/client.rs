@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use blinkcode_api::{ModelClient, ModelError, ModelStream};
+use blinkcode_api::{ModelClient, ModelError, ModelStream, Price};
 use blinkcode_net::{
     Net, NetError, Sent,
     reqwest::{
@@ -408,6 +408,18 @@ impl Client {
             Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known
+    }
+
+    /// The dearest price that can apply to a call with so many tokens: they may be written to the cache. `None` when
+    /// nobody knows it.
+    pub fn dearest(&self, model: &str, input: u64) -> Option<Price> {
+        let known = self.model(model);
+        let rates = known.prices.as_ref()?.for_input(input);
+        Some(Price {
+            input: rates.cache_write.map_or(rates.input, |write| write.max(rates.input)),
+            cached_input: rates.cache_read.unwrap_or(rates.input),
+            output: rates.output,
+        })
     }
 
     /// It runs on this computer and wants no key, so nothing it does has a price.
