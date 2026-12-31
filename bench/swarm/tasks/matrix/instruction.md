@@ -1,6 +1,6 @@
 # Write the matrix package
 
-`matrix` works with matrices as lists of rows. Its five modules are only declared; write them. They don't use each other. No function changes what it is given. Whole numbers stay whole numbers, however large, where the result is one. Rows of different lengths, no rows, and sizes that don't fit are a `ValueError`.
+`matrix` works with matrices as lists of rows. Its five modules are only declared; write them. They don't use each other. No function changes what it is given. Whole numbers stay whole numbers, however large, where the result is one. Rows of different lengths, no rows, rows without anything in them, and sizes that don't fit are a `ValueError`, unless it is said otherwise.
 
 ## `matrix/basics.py`
 
@@ -20,6 +20,6 @@ A grid is a matrix of single signs, given as a list of equally long texts. `isla
 
 ## `matrix/squares.py`
 
-`is_magic(a)` tells whether a square matrix has every number from 1 to `n * n` once and all rows, columns and both diagonals add up to the same. `magic(size)` makes one, for every size but 2 and those below 1 (a `ValueError`). `is_latin(a)` tells whether every row and column of a square matrix has the same set of different values. `solve_sudoku(rows)` takes nine texts of nine signs, `0` or `.` for empty places, and gives the solution the same way, or `None` if there is none; it must solve hard ones in less than ten seconds. Wrong sizes and signs are a `ValueError`.
+`is_magic(a)` tells whether a square matrix has every number from 1 to `n * n` once and all rows, columns and both diagonals add up to the same. `magic(size)` makes one, for every size but 2 and those below 1 (a `ValueError`). `is_latin(a)` tells whether every row and column of a square matrix has the same set of different values. Both give `False` for what is empty or not square. `solve_sudoku(rows)` takes nine texts of nine signs, `0` or `.` for empty places, and gives the solution the same way, or `None` if there is none; it must solve hard ones in less than ten seconds. Wrong sizes and signs are a `ValueError`.
 
 Run all tests with `python -m pytest -q`, and those of one module with, for example, `python -m pytest -q tests/test_basics.py`. The tests that are there cover only a part of what is described here, so add your own. Use only the standard library. Don't change names, arguments or the place of a file.

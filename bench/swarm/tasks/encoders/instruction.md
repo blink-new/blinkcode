@@ -8,7 +8,7 @@
 
 ## `encoders/runs.py`
 
-`pack(data)` is PackBits: a byte `n` from 0 to 127 is followed by `n + 1` bytes as they are; from 129 to 255 the next byte comes `257 - n` times; 128 is skipped. Runs of three or more equal bytes are always written as runs, runs of two only when nothing plain is open before them; no piece is longer than 128. `unpack(packed)` reads it; a piece that ends too early is an error. `encode_runs(text)` writes `aaabcc` as `3ab2c`: a count in front only when it is 2 or more; digits and `\` in the text get a `\` before them. `decode_runs(text)` reads it; counts of 0 or 1, with a zero in front, or without anything after them, and a `\` at the end, are errors.
+`pack(data)` is PackBits: a byte `n` from 0 to 127 is followed by `n + 1` bytes as they are; from 129 to 255 the next byte comes `257 - n` times; 128 is skipped. Runs of three or more equal bytes are always written as runs, runs of two only when nothing plain is open before them; no piece is longer than 128. `unpack(packed)` reads it; a piece that ends too early is an error. `encode_runs(text)` writes `aaabcc` as `3ab2c`: a count in front only when it is 2 or more; digits and `\` in the text get a `\` before them. `decode_runs(text)` reads it; counts of 0 or 1, with a zero in front, or without anything after them, and a `\` at the end or before anything but a digit or `\`, are errors.
 
 ## `encoders/numbers.py`
 
@@ -16,7 +16,7 @@
 
 ## `encoders/prefix.py`
 
-Huffman codes. `lengths(counts)` takes a dict from symbol to how often it comes and gives a dict from symbol to the length of its code, in a way that the whole is as short as possible; a single symbol has length 1, and symbols that come 0 times are left out. `codes(lengths)` gives the canonical code of each as a text of 0 and 1: sorted by length and then by symbol, the first is all zeros, each next one is the one before plus 1, with zeros added when it is longer. Lengths that don't fit into one tree are an error; a tree that isn't full is allowed. `encode(text)` gives `(lengths, bits)` with bits as a text of 0 and 1, `decode(lengths, bits)` the text; bits that end in the middle of a code or lead nowhere are an error.
+Huffman codes. `lengths(counts)` takes a dict from symbol to how often it comes and gives a dict from symbol to the length of its code, in a way that the whole is as short as possible; a single symbol has length 1, and symbols that come 0 times are left out. `codes(lengths)` gives the canonical code of each as a text of 0 and 1: sorted by length and then by symbol, the first is all zeros, each next one is the one before plus 1, with zeros added when it is longer. Lengths that don't fit into one tree, or are below 1, are an error; a tree that isn't full is allowed. `encode(text)` gives `(lengths, bits)` with bits as a text of 0 and 1, `decode(lengths, bits)` the text; bits that end in the middle of a code or lead nowhere are an error.
 
 ## `encoders/dumps.py`
 
@@ -24,6 +24,6 @@ Huffman codes. `lengths(counts)` takes a dict from symbol to how often it comes 
 
 ## `encoders/ciphers.py`
 
-`shift(text, by)` moves the letters a-z and A-Z along the alphabet, around at its end, and leaves the rest. `vigenere(text, key, back=False)` shifts each letter by the letters of the key in turn (`a` is 0, in any case); other signs stay and use up no letter of the key; a key with anything but letters, or none, is an error. `rail(text, count)` writes the signs down and up over `count` lines, like `/\/\`, and gives the lines one after the other; `unrail(text, count)` undoes it; a count below 1 is an error. `morse(text)` writes letters and digits in Morse code with `.` and `-`, one space between signs and ` / ` between words (any white space); anything else is an error. `unmorse(text)` gives capital letters back.
+`shift(text, by)` moves the letters a-z and A-Z along the alphabet, around at its end, and leaves the rest. `vigenere(text, key, back=False)` shifts each letter by the letters of the key in turn (`a` is 0, in any case); other signs stay and use up no letter of the key; a key with anything but the letters a-z and A-Z, or none, is an error. `rail(text, count)` writes the signs down and up over `count` lines, like `/\/\`, and gives the lines one after the other; `unrail(text, count)` undoes it; a count below 1 is an error. `morse(text)` writes letters and digits in Morse code with `.` and `-`, one space between signs and ` / ` between words (any white space); anything else is an error. `unmorse(text)` gives capital letters back.
 
 Run all tests with `python -m pytest -q`, and those of one module with, for example, `python -m pytest -q tests/test_bases.py`. The tests that are there cover only a part of what is described here, so add your own. Use only the standard library. Don't change names, arguments or the place of a file.
