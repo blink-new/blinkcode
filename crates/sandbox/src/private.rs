@@ -7,7 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::Grant;
+use crate::{
+    Grant,
+    plan::{Kept, real},
+};
 
 /// Below the home folder, on every system.
 const HOME: &[&str] = &[
@@ -126,8 +129,13 @@ const SYSTEM: &[&str] = &[
     "Pictures/Photos Library.photoslibrary",
 ];
 
-/// In our data folder, for the skills of plugins that bring a script.
-const PLUGINS: &str = "plugins";
+/// Hidden in the folder of our settings, together with what is left of a half-written one. The
+/// first holds keys of other providers, and `mcp add` can put a token into the second.
+const BESIDE_SETTINGS: &[&str] = &["provider-keys.json", "settings.json"];
+
+/// Shown of our data folder, for the skills of plugins that bring a script. Beside them is a list
+/// of the addresses they come from, and an address can have a password in it.
+const PLUGINS: &[&str] = &["plugins/cache", "plugins/data"];
 
 /// Keys, logins, browsers and what people typed: hidden from every command in the sandbox.
 /// Tools that read files themselves should hold to the same list.
@@ -147,6 +155,12 @@ pub fn private_places() -> Vec<PathBuf> {
         all.extend(["credentials", "credentials.toml"].map(|file| cargo.join(file)));
     }
     all.extend(folder("BLINKCODE_HOME").map(|own| own.join("data")));
+    for folder in settings() {
+        all.extend(BESIDE_SETTINGS.iter().map(|name| folder.join(name)));
+        let there = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let is_draft = |name: &OsStr| BESIDE_SETTINGS.iter().any(|of| name.to_string_lossy().contains(of));
+        all.extend(there.filter(|file| is_draft(&file.file_name())).map(|file| file.path()));
+    }
     // Readable only by root, which is what we are in many containers.
     // SAFETY: only asks for a number.
     if unsafe { libc::getuid() } == 0 {
@@ -164,7 +178,8 @@ pub(crate) fn shown(grants: &BTreeSet<Grant>) -> Vec<PathBuf> {
     let mut data: Vec<_> = homes.iter().map(|home| home.join(".local/share/blinkcode")).collect();
     data.extend(folder("XDG_DATA_HOME").map(|folder| folder.join("blinkcode")));
     data.extend(folder("BLINKCODE_HOME").map(|own| own.join("data")));
-    let mut all: Vec<_> = data.iter().map(|data| data.join(PLUGINS)).filter(|path| path.is_dir()).collect();
+    let parts = data.iter().flat_map(|data| PLUGINS.iter().map(|part| data.join(part)));
+    let mut all: Vec<_> = parts.filter(|path| path.is_dir()).collect();
     if grants.contains(&Grant::KeychainGit) {
         let files = homes.iter().filter_map(|home| std::fs::read_dir(home.join(".ssh")).ok()).flatten();
         let public = files.flatten().map(|file| file.path()).filter(|path| {
@@ -174,6 +189,35 @@ pub(crate) fn shown(grants: &BTreeSet<Grant>) -> Vec<PathBuf> {
         all.extend(public);
     }
     all
+}
+
+/// The folders of our settings, wherever they lie.
+fn settings() -> Vec<PathBuf> {
+    let config = homes().into_iter().map(|home| home.join(".config")).chain(folder("XDG_CONFIG_HOME"));
+    config.map(|config| config.join("blinkcode")).chain(folder("BLINKCODE_HOME")).collect()
+}
+
+/// The folders with what counts in every project: our settings, those of the person that all
+/// agents share, and our cache with the locks of the sandbox. Commands can read them, because the
+/// scripts of skills lie there too.
+pub(crate) fn kept() -> Vec<Kept> {
+    let shared = homes().into_iter().flat_map(|home| [".claude", ".agents"].map(|name| home.join(name)));
+    let folders = settings().into_iter().map(Kept::settings).chain(shared.map(Kept::shared));
+    folders.chain([Kept::cache(crate::folders::cache())]).collect()
+}
+
+/// Takes those off the list that the caller names, and gives what is to be shown then: they, and
+/// what was named inside a hidden place that stays.
+pub(crate) fn open(hidden: &mut Vec<PathBuf>, readable: &[PathBuf], unreadable: &[PathBuf]) -> Vec<PathBuf> {
+    // Looking up all of them takes a while, and nearly nobody names any.
+    if readable.is_empty() {
+        return Vec::new();
+    }
+    let around: Vec<_> = hidden.iter().chain(unreadable).map(|place| real(place)).collect();
+    let mut named: Vec<_> = readable.iter().map(|place| real(place)).collect();
+    hidden.retain(|place| !named.contains(&real(place)));
+    named.retain(|path| around.iter().any(|place| path.starts_with(place)));
+    named
 }
 
 /// The socket of the agent that holds the person's SSH keys.
@@ -195,7 +239,7 @@ const MOVED_BY: &[&str] = &[
     "PGPASSFILE",
 ];
 
-fn folder(variable: &str) -> Option<PathBuf> {
+pub(crate) fn folder(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable).map(PathBuf::from).filter(|folder| is_usable(folder))
 }
 
@@ -213,8 +257,13 @@ pub(crate) fn homes() -> BTreeSet<PathBuf> {
     [folder("HOME"), home_on_file()].into_iter().flatten().collect()
 }
 
-/// What the system has in its list of users.
+/// What the system has in its list of users. It stays the same while we run.
 fn home_on_file() -> Option<PathBuf> {
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(find_home_on_file).clone()
+}
+
+fn find_home_on_file() -> Option<PathBuf> {
     let mut space = vec![0; 16 * 1024];
     let mut found = std::ptr::null_mut();
     // SAFETY: the entry points into `space`, which is as long as we say and outlives the copy.

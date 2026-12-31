@@ -62,6 +62,9 @@ impl Bench {
         Confinement::Sandbox {
             writable: vec![self.root(), self.outputs.path().into()],
             unreadable: vec![],
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
             network: false,
         }
     }

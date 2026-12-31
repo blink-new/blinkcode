@@ -1,6 +1,7 @@
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    time::Duration,
 };
 
 /// The process namespace of one command. When its first process ends, the system ends all others,
@@ -24,9 +25,15 @@ impl Space {
     }
 
     pub fn is_alive(&self) -> bool {
+        self.is_alive_after(Duration::ZERO)
+    }
+
+    /// Comes back as soon as it has ended, and at the latest after this time.
+    pub fn is_alive_after(&self, longest: Duration) -> bool {
         let mut poll = libc::pollfd { fd: self.first.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let longest = i32::try_from(longest.as_millis()).unwrap_or(i32::MAX);
         // SAFETY: one entry, which outlives the call.
-        unsafe { libc::poll(&raw mut poll, 1, 0) == 0 }
+        unsafe { libc::poll(&raw mut poll, 1, longest) == 0 }
     }
 
     pub fn kill(&self) {
