@@ -325,6 +325,7 @@ impl Tool for Task {
                 None => Isolation::Shared,
             },
             resume: args.resume,
+            call_id: context.call_id.clone(),
         };
         // The session stops the agent on an interrupt, and says what it had done.
         context.session.run_agent(request).await
