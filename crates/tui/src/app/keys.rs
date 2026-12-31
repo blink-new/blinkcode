@@ -12,7 +12,7 @@ use crate::{
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
     plan::Said,
-    receipt,
+    receipt, secret,
 };
 
 /// How many rows one turn of the wheel moves.
@@ -67,7 +67,7 @@ impl App {
     fn key(&mut self, key: Key) {
         self.may_move = false;
         // No key of one's own and no other meaning gets a letter of a secret.
-        if self.questions.is_armed() && self.is_typing_secret() && self.secret_key(key) {
+        if self.is_typing_secret() && self.secret_key(key) {
             return;
         }
         self.has_alt |= key.alt && matches!(key.code, Code::Char(_));

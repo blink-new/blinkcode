@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_protocol::ErrorKind;
+use blinkcode_protocol::{ErrorKind, Keep, Secret};
 
 use super::inbox::{Inbox, Message};
 use crate::{

@@ -85,6 +85,8 @@ impl Waits {
             | EventBody::QuestionAnswered { .. }
             | EventBody::PlanProposed { .. }
             | EventBody::PlanAnswered { .. }
+            | EventBody::SecretRequested { .. }
+            | EventBody::SecretAnswered { .. }
             // Nobody waits for these.
             | EventBody::PromptsReturned { .. }
             | EventBody::Scheduled { .. }

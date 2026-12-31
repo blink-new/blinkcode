@@ -170,11 +170,13 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     if let Some(path) = &arguments.changes {
         app.show_changes(&Since::Commit, Ok(read(path)?));
     }
+    let mut screen = Screen::new(arguments.size.0, arguments.size.1);
+    // Somebody who has read what is there, and then types.
+    app.settle_for_picture(&mut screen);
     for letter in arguments.typed.chars() {
         let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
         app.input(Input::Key(Key::new(code)));
     }
-    let mut screen = Screen::new(arguments.size.0, arguments.size.1);
     app.settle_for_picture(&mut screen);
     write_picture(&screen, arguments)
 }

@@ -47,7 +47,7 @@ use windows as system;
 
 use crate::{
     Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
-    input::Input, own, shortcuts, small, theme::Wish, words::Words,
+    input::Input, own, secret::Given, shortcuts, small, theme::Wish, words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on

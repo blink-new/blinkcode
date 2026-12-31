@@ -384,7 +384,8 @@ mod tests {
             assert!(text.contains(part), "{part} is missing in\n{text}");
         }
         card.wanted.reach = Some(Reach::Anywhere);
-        assert!(shown(&mut card).contains("it can send it anywhere"));
+        let words = shown(&mut card).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("so it can send it anywhere"), "{words}");
     }
 
     /// The value is nowhere but in what is handed over.
