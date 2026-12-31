@@ -38,13 +38,13 @@ impl Inner {
 }
 
 impl Till for CashDesk {
-    fn set_aside(&self, least_usd: Option<f64>, takes: &dyn Fn(f64) -> f64) -> Room {
+    fn set_aside(&self, least_usd: Option<f64>) -> Room {
         let limits = self.0.limits();
         let money = |aside| Room::Yes(Box::new(Money { desk: Arc::clone(&self.0), aside }));
         if self.0.leaves_nothing && limits.is_empty() {
             return money(None);
         }
-        match self.0.spending.set_aside(&limits, least_usd, takes) {
+        match self.0.spending.set_aside(&limits, least_usd) {
             Found::Yes(aside) => money(Some(aside)),
             Found::Wait => Room::Wait,
             Found::No(why) => Room::No(why),
@@ -53,10 +53,6 @@ impl Till for CashDesk {
 }
 
 impl FromTill for Money {
-    fn usd(&self) -> Option<f64> {
-        self.aside.as_ref()?.usd
-    }
-
     fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String> {
         self.aside.map(|aside| aside.settle(&self.desk.limits(), cost_usd)).unwrap_or_default()
     }

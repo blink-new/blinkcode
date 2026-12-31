@@ -942,7 +942,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "Limits on what is spent. The smallest limit of all levels counts. No answer may be longer than the rest of the money pays for. What is read is estimated until the provider has counted it, and a provider can ignore the longest answer it was given."
+      "description": "Limits on what is spent. The smallest limit of all levels counts."
     },
     "compaction": {
       "type": "object",
