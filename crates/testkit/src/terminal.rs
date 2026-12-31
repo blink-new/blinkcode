@@ -65,6 +65,7 @@ impl Key {
 pub struct Answers {
     pairs: Vec<(Vec<u8>, Vec<u8>)>,
     cursor: bool,
+    loses_places: bool,
     delay: Duration,
     pause: Option<Duration>,
 }
@@ -111,16 +112,27 @@ impl Answers {
         Self { pause: Some(pause), ..self }
     }
 
+    /// It says only every second time where the cursor is, beginning with the first: the other answers
+    /// get lost, as when a session is left and taken up again somewhere else.
+    #[must_use]
+    pub fn losing_places(self) -> Self {
+        Self { loses_places: true, ..self }
+    }
+
     /// The answers to what stands in `written` from `from` on, and where to look next time.
     fn find(&self, written: &[u8], from: usize, cursor: (u16, u16)) -> (Vec<Vec<u8>>, usize) {
         let mut found: Vec<(usize, usize, Vec<u8>)> = Vec::new();
         let where_is_it = b"\x1b[6n".to_vec();
-        let place = format!("\x1b[{};{}R", cursor.0 + 1, cursor.1 + 1).into_bytes();
-        let pairs = self.pairs.iter().map(|(question, answer)| (question, answer));
-        for (question, answer) in pairs.chain(self.cursor.then_some((&where_is_it, &place))) {
+        let pairs = self.pairs.iter().map(|(question, answer)| (question, Some(answer)));
+        for (question, answer) in pairs.chain(self.cursor.then_some((&where_is_it, None))) {
             let new = written[from..].windows(question.len()).enumerate();
             for (at, _) in new.filter(|(_, window)| window == question) {
-                found.push((from + at, question.len(), answer.clone()));
+                let answer = answer.cloned().unwrap_or_else(|| {
+                    // It may have moved on since, within the same read.
+                    let (row, col) = put_to(&written[..from + at]).unwrap_or((cursor.0 + 1, cursor.1 + 1));
+                    format!("\x1b[{row};{col}R").into_bytes()
+                });
+                found.push((from + at, question.len(), answer));
             }
         }
         found.sort();
@@ -130,6 +142,14 @@ impl Answers {
         let next = answered.max(written.len().saturating_sub(longest - 1));
         (found.into_iter().map(|(_, _, answer)| answer).collect(), next)
     }
+}
+
+/// Where the code at the very end of this puts the cursor, counted from 1.
+fn put_to(written: &[u8]) -> Option<(u16, u16)> {
+    let start = written.iter().rposition(|byte| *byte == 0x1b)?;
+    let code = std::str::from_utf8(&written[start..]).ok()?;
+    let (row, col) = code.strip_prefix("\x1b[")?.strip_suffix('H')?.split_once(';')?;
+    Some((row.parse().ok()?, col.parse().ok()?))
 }
 
 /// A frame of ours begins with this where the terminal can show frames in one piece (mode 2026).
@@ -282,7 +302,7 @@ impl Terminal {
         let reading = Arc::new(Mutex::new(()));
         let (screen_in, raw_in, may_read) = (Arc::clone(&screen), Arc::clone(&raw), Arc::clone(&reading));
         let (say, to_say) = mpsc::channel::<(Instant, Vec<u8>)>();
-        let (pause, voice) = (answers.pause, Arc::clone(&writer));
+        let (pause, voice, writer_in) = (answers.pause, Arc::clone(&writer), Arc::clone(&writer));
         thread::spawn(move || {
             for (due, answer) in to_say {
                 thread::sleep(due.saturating_duration_since(Instant::now()));
@@ -298,26 +318,31 @@ impl Terminal {
         });
         thread::spawn(move || {
             let mut buffer = [0; 8192];
-            let mut looked_at = 0;
+            let (mut looked_at, mut places) = (0, 0_u32);
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
                 let bytes = &buffer[..count];
-                let found = {
-                    // Both together, so that nobody sees the one without the other.
-                    let mut raw = lock(&raw_in);
-                    let cursor = {
-                        let mut screen = lock(&screen_in);
-                        screen.take(bytes);
-                        screen.parser.screen().cursor_position()
-                    };
-                    raw.extend_from_slice(bytes);
-                    let (found, next) = answers.find(&raw, looked_at, cursor);
-                    looked_at = next;
-                    found
-                };
-                for answer in found {
-                    say.send((Instant::now() + answers.delay, answer)).ok();
-                }
                 drop(lock(&may_read));
+                // Both together, so that nobody sees the one without the other.
+                let mut raw = lock(&raw_in);
+                let mut screen = lock(&screen_in);
+                screen.take(bytes);
+                let cursor = screen.parser.screen().cursor_position();
+                raw.extend_from_slice(bytes);
+                let (found, next) = answers.find(&raw, looked_at, cursor);
+                looked_at = next;
+                for answer in found {
+                    places += u32::from(answer.ends_with(b"R"));
+                    if answers.loses_places && answer.ends_with(b"R") && places % 2 == 0 {
+                        continue;
+                    }
+                    if answers.delay.is_zero() && answers.pause.is_none() {
+                        // Nobody has seen yet what was asked about, so no key comes before the answer.
+                        let mut writer = lock(&writer_in);
+                        writer.write_all(&answer).and_then(|()| writer.flush()).ok();
+                    } else {
+                        say.send((Instant::now() + answers.delay, answer)).ok();
+                    }
+                }
             }
             lock(&screen_in).is_over = true;
         });
