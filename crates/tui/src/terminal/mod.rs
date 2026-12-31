@@ -170,6 +170,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         is_first_read: true,
         draws_pictures: setup.pictures && matches!(setup.depth, Depth::Many | Depth::True),
         has_pictures: false,
+        saving: Vec::new(),
         finder: Finder::new(Arc::clone(&setup.host), inbox),
         host: Arc::clone(&setup.host),
         shortcuts: String::new(),
@@ -202,6 +203,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     }
     window.writer.stop();
     system.close(inbox);
+    window.finish_saving();
     result
 }
 
@@ -246,6 +248,8 @@ struct Window<'a> {
     /// The terminal draws pictures, and it has got some.
     draws_pictures: bool,
     has_pictures: bool,
+    /// What is on its way into a file. Whoever leaves right after a prompt still finds it next time.
+    saving: Vec<thread::JoinHandle<()>>,
     finder: Finder,
     host: Arc<dyn Host>,
     history: Option<PathBuf>,
@@ -354,7 +358,7 @@ impl Window<'_> {
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || {
+                        self.save(move || {
                             let said = match host.save(key, &value) {
                                 Ok(()) => format!("{value}, from now on"),
                                 Err(why) => format!("{value}, for this session: {why}"),
@@ -371,7 +375,7 @@ impl Window<'_> {
                     }
                     Effect::SaveKey { key, action } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || {
+                        self.save(move || {
                             let old = host.shortcuts();
                             let new = shortcuts::with(&old, &key, action)
                                 .and_then(|text| host.save_shortcuts(&text).map(|()| text));
@@ -387,7 +391,7 @@ impl Window<'_> {
                     }
                     Effect::SaveLine(parts) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || {
+                        self.save(move || {
                             if let Err(why) = host.save_line(&parts) {
                                 inbox.system(Message::Said(format!("Not kept: {why}")));
                             }
@@ -436,7 +440,7 @@ impl Window<'_> {
                     Effect::Trust(which) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         // It reads and writes files, and may start what was off.
-                        thread::spawn(move || inbox.system(Message::Trusted(host.trust(&which))));
+                        self.save(move || inbox.system(Message::Trusted(host.trust(&which))));
                     }
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
@@ -742,11 +746,27 @@ impl Window<'_> {
         thread::spawn(move || inbox.system(Message::History(history::read(&path, &folder))));
     }
 
-    fn remember(&self, app: &App, words: Words, is_own: bool) {
+    /// Work that writes a file, on a thread of its own. The end of the program waits for it.
+    fn save(&mut self, work: impl FnOnce() + Send + 'static) {
+        self.saving.retain(|saving| !saving.is_finished());
+        self.saving.push(thread::spawn(work));
+    }
+
+    /// Files are written in a moment. A disk that hangs costs a second and not the shell.
+    fn finish_saving(&self) {
+        let begun = Instant::now();
+        while self.saving.iter().any(|saving| !saving.is_finished())
+            && begun.elapsed() < Duration::from_secs(1)
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn remember(&mut self, app: &App, words: Words, is_own: bool) {
         let Some(path) = self.history.clone() else { return };
         let folder = app.folder().to_owned();
         // A full disk costs the history, not the work.
-        thread::spawn(move || history::add(&path, &folder, &words, is_own));
+        self.save(move || drop(history::add(&path, &folder, &words, is_own)));
     }
 
     fn read_dropped(&self, text: String, paths: Vec<String>) {

@@ -937,6 +937,9 @@ impl App {
     /// All servers as they are now. A view of one that is open changes with it.
     pub fn set_servers(&mut self, servers: Vec<Server>) {
         self.servers = servers;
+        if self.is_choosing_server() {
+            self.list_again();
+        }
         let Some(panel) = &mut self.panel else { return };
         let What::Server(shown, _) = &mut panel.what else { return };
         match self.servers.iter().find(|server| server.name == shown.name) {
