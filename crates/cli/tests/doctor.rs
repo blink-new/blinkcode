@@ -41,6 +41,7 @@ fn says(ended: &Ended, state: &str, part: &str, words: &str) -> bool {
     ended.stdout.lines().any(|line| line.starts_with(state) && line.contains(part) && line.contains(words))
 }
 
+/// F-0074
 #[tokio::test]
 async fn a_healthy_computer_has_no_problem_and_no_file_changes() {
     let stage = stage("pro").await;
@@ -54,12 +55,13 @@ async fn a_healthy_computer_has_no_problem_and_no_file_changes() {
     assert_eq!((state(stage.home.path()), state(stage.project.path())), before);
 }
 
+/// F-0074
 #[tokio::test]
 async fn each_thing_that_is_wrong_is_named_with_its_place() {
     let stage = stage("free").await;
     let settings = stage.home.path().join("blinkcode/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    std::fs::write(&settings, "{\n  \"model\": \"test/model\",\n  \"efort\": \"high\"\n}\n").unwrap();
+    std::fs::write(&settings, "{\n  \"model\": \"test/model\",\n  \"efort\": \"high\",\n  \"permissions\": {\n    \"deny\": [\"Bash(rm\"]\n  }\n}\n").unwrap();
     let before = state(stage.home.path());
     let run = async |json: bool, proxy: &str| {
         let mut command = stage.command(if json { &["doctor", "--json"] } else { &["doctor"] });
@@ -69,6 +71,7 @@ async fn each_thing_that_is_wrong_is_named_with_its_place() {
     let ended = run(false, "http://me:hunter2@[bad").await;
     assert_eq!(ended.code, Some(1), "{}", ended.stdout);
     assert!(says(&ended, "PROBLEM", "settings", "settings.json:3"), "{}", ended.stdout);
+    assert!(says(&ended, "PROBLEM", "settings", "settings.json:5"), "a rule: {}", ended.stdout);
     assert!(says(&ended, "PROBLEM", "network", "HTTPS_PROXY"), "{}", ended.stdout);
     assert!(says(&ended, "PROBLEM", "account", "/pricing"), "a plan is missing: {}", ended.stdout);
     assert!(!ended.stdout.contains("hunter2") && !ended.stdout.contains(KEY));
