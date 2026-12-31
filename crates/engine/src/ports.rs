@@ -306,49 +306,54 @@ pub enum Verdict {
 
 impl Verdict {
     /// Whether a yes to this question is a yes to the other one too: the reason is the same, and
-    /// so are who may answer, what is known about the call, and the places it opens. What is hidden
-    /// may have changed, because that opens nothing.
+    /// so are who may answer and what is known about the call, and the other opens nothing more.
     pub(crate) fn asks_the_same(&self, other: &Self) -> bool {
-        let question = |verdict: &Self| match verdict {
-            Self::Ask { reason, destructive, answered_by, facts, confinement, .. } => {
-                Some((reason.clone(), *destructive, *answered_by, facts.clone(), what_opens(confinement)))
+        match (self, other) {
+            (
+                Self::Ask { reason, destructive, answered_by, facts, confinement, suggested_rule: _ },
+                Self::Ask {
+                    reason: other_reason,
+                    destructive: other_destructive,
+                    answered_by: other_answered_by,
+                    facts: other_facts,
+                    confinement: other_confinement,
+                    suggested_rule: _,
+                },
+            ) => {
+                (reason, destructive, answered_by, facts)
+                    == (other_reason, other_destructive, other_answered_by, other_facts)
+                    && opens_no_more(confinement, other_confinement)
             }
-            _ => None,
-        };
-        matches!(self, Self::Ask { .. }) && question(self) == question(other)
+            _ => false,
+        }
     }
 }
 
-/// What a command gets, without the places that are hidden or kept from being written to: more or
-/// fewer of those open nothing.
-pub(crate) fn what_opens(confinement: &Confinement) -> Confinement {
-    let mut opens = confinement.clone();
-    if let Confinement::Sandbox { unreadable, read_only, .. } = &mut opens {
-        (*unreadable, *read_only) = (Vec::new(), Vec::new());
-    }
-    opens
-}
-
-/// Whether a command gets nothing now that it didn't have when somebody said yes to it.
+/// Whether a command gets nothing now that it didn't have when somebody said yes to it. What was closed
+/// then has to be closed still. Every field has its name here, so that a new one can't be forgotten.
 pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
     match (shown, now) {
         (Confinement::None, _) => true,
         (Confinement::Sandbox { .. }, Confinement::None) => false,
         (
-            Confinement::Sandbox { writable, readable, unix_sockets, network, .. },
+            Confinement::Sandbox { writable, readable, unix_sockets, network, unreadable, read_only },
             Confinement::Sandbox {
                 writable: now_writable,
                 readable: now_readable,
                 unix_sockets: now_sockets,
                 network: now_network,
-                ..
+                unreadable: now_unreadable,
+                read_only: now_read_only,
             },
         ) => {
-            let all_in = |now: &[PathBuf], shown: &[PathBuf]| now.iter().all(|place| shown.contains(place));
+            let all_in = |some: &[PathBuf], all: &[PathBuf]| some.iter().all(|place| all.contains(place));
+            let still_kept = |place| now_read_only.contains(place) || now_unreadable.contains(place);
             all_in(now_writable, writable)
                 && all_in(now_readable, readable)
                 && all_in(now_sockets, unix_sockets)
                 && (*network || !now_network)
+                && all_in(unreadable, now_unreadable)
+                && read_only.iter().all(still_kept)
         }
     }
 }
@@ -378,5 +383,41 @@ impl SessionLog for Unrecorded {
 
     fn unsaved(&self) -> Option<String> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F-0691. Between the question and the start the settings can change. Each way to get more is another
+    /// question, and less is none.
+    #[test]
+    fn a_yes_covers_nothing_that_opens_more() {
+        let walls = |change: &dyn Fn(&mut [Vec<PathBuf>; 5], &mut bool)| {
+            let mut places = ["/w", "/r", "/s", "/hidden", "/kept"].map(|place| vec![PathBuf::from(place)]);
+            let mut network = false;
+            change(&mut places, &mut network);
+            let [writable, readable, unix_sockets, unreadable, read_only] = places;
+            Confinement::Sandbox { writable, readable, unix_sockets, unreadable, read_only, network }
+        };
+        let shown = walls(&|_, _| {});
+        assert!(opens_no_more(&shown, &shown));
+        let is_covered = |change: &dyn Fn(&mut [Vec<PathBuf>; 5], &mut bool)| {
+            let now = walls(change);
+            assert!(opens_no_more(&shown, &now) || opens_no_more(&now, &shown), "one of them is less");
+            opens_no_more(&shown, &now)
+        };
+        for opens in 0..3 {
+            assert!(!is_covered(&|places, _| places[opens].push("/more".into())));
+            assert!(is_covered(&|places, _| places[opens].clear()));
+        }
+        for closes in 3..5 {
+            assert!(is_covered(&|places, _| places[closes].push("/more".into())));
+            assert!(!is_covered(&|places, _| places[closes].clear()));
+        }
+        assert!(!is_covered(&|_, network| *network = true));
+        assert!(is_covered(&|places, _| places[3].append(&mut places[4].clone())), "hidden is kept as well");
+        assert!(opens_no_more(&Confinement::None, &shown) && !opens_no_more(&shown, &Confinement::None));
     }
 }

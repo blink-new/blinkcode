@@ -22,7 +22,7 @@ use crate::{
     PermissionCheck, Verdict,
     host::{AgentHost, OpenRequest},
     lock,
-    ports::{opens_no_more, what_opens},
+    ports::opens_no_more,
 };
 
 /// The longest value anybody has a reason to paste, such as the key file of a service account.
@@ -105,7 +105,7 @@ pub struct KeptSecret {
 pub struct Allowed {
     pub command: String,
     pub cwd: PathBuf,
-    /// What it got, without the places that are hidden or kept from being written to.
+    /// What it got, without our own folders, which are others in the next session.
     pub walls: Confinement,
 }
 
@@ -494,9 +494,13 @@ impl Secrets {
 
     fn allowed_of(&self, access: &Access, confinement: &Confinement) -> Option<Allowed> {
         let Access::Execute { command, cwd, .. } = access else { return None };
-        let mut walls = what_opens(confinement);
-        if let (Confinement::Sandbox { writable, .. }, Some(own)) = (&mut walls, &self.options.own_folder) {
+        let mut walls = confinement.clone();
+        if let (Confinement::Sandbox { writable, unreadable, .. }, Some(own)) =
+            (&mut walls, &self.options.own_folder)
+        {
             writable.retain(|place| !place.starts_with(own));
+            // Every session hides the one around it by itself.
+            unreadable.retain(|place| !own.starts_with(place));
         }
         Some(Allowed { command: command.clone(), cwd: cwd.clone(), walls })
     }
@@ -558,14 +562,15 @@ mod tests {
     /// where the command gets nothing more.
     #[test]
     fn a_yes_is_for_the_walls_and_not_for_the_folder_of_one_session() {
-        let sandbox = |writable: &[&str], network| Confinement::Sandbox {
+        let hiding = |hidden: &[&str], writable: &[&str], network| Confinement::Sandbox {
             writable: writable.iter().map(PathBuf::from).collect(),
-            unreadable: vec!["/home/.ssh".into()],
+            unreadable: hidden.iter().map(PathBuf::from).collect(),
             read_only: Vec::new(),
             readable: Vec::new(),
             unix_sockets: Vec::new(),
             network,
         };
+        let sandbox = |writable: &[&str], network| hiding(&["/home/.ssh"], writable, network);
         let command = Access::Execute { command: "one".into(), cwd: "/p".into(), unconfined_reason: None };
         let in_session = |own: &str, walls: &Confinement| {
             let options = SecretOptions { own_folder: Some(own.into()), ..SecretOptions::default() };
@@ -577,6 +582,9 @@ mod tests {
         assert!(first.covers(&next(&["/p"], false)), "less is no question");
         assert!(!first.covers(&next(&["/p", "/tmp", "/added"], false)));
         assert!(!first.covers(&next(&["/p"], true)));
+        let in_temporary = in_session("/tmp/x/1", &hiding(&["/home/.ssh", "/tmp/x"], &["/p"], false));
+        assert!(first.covers(&in_temporary) && in_temporary.covers(&next(&["/p"], false)));
+        assert!(!first.covers(&in_session("/data/2", &hiding(&[], &["/p"], false))), "it can read the keys");
         let outside = in_session("/data/2", &Confinement::None);
         assert!(!first.covers(&outside) && outside.covers(&first));
         assert!(!first.covers(&Allowed { cwd: "/other".into(), ..first.clone() }));
