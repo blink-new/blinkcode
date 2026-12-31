@@ -82,7 +82,8 @@ async fn rows(folder: &Path, query: &str, is_trusted: bool, prices: Option<&Pric
     if let Some(base) = base(folder).await
         && let Ok(found) = subject(folder, &format!("--base {base}"), is_trusted).await
     {
-        rows.push(row(found, ""));
+        // It can be the wrong one, and nobody should pay for that.
+        rows.push(row(found, "or another: /review and its name"));
     }
     rows.push(Choice {
         value: "--commit ".into(),
