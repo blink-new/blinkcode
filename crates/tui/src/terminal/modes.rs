@@ -27,9 +27,14 @@ const ENTER_MODERN: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[>4;2m\x1b[<9
 /// Another program, or attaching from another terminal, may have reset these.
 const REFRESH: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[>4;2m\x1b[=7;1u";
 
-/// Colors, keyboard, whole frames, name. The last one is answered by every terminal, so it
-/// says that nothing before it is still to come.
-pub const QUESTIONS: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?u\x1b[?2026$p\x1b[>0q\x1b[c";
+/// Colors, keyboard, whole frames, name, and where the cursor is after it was put to [`PLACE_ASKED`].
+/// The last one is answered by every terminal, so it says that nothing before it is still to come.
+pub const QUESTIONS: &[u8] =
+    b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?u\x1b[?2026$p\x1b[>0q\x1b[2;1H\x1b[6n\x1b[c";
+/// The same without that place: what stands on the screen counts, and so does its cursor.
+pub const QUESTIONS_INLINE: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?u\x1b[?2026$p\x1b[>0q\x1b[c";
+/// Row and column, counted from 0.
+pub const PLACE_ASKED: (usize, usize) = (1, 0);
 pub const COLOR_QUESTIONS: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
 /// Asked last of all: when the answer is here, no key report is still under way.
 pub const LAST_QUESTION: &[u8] = b"\x1b[c";
