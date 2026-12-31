@@ -459,6 +459,7 @@ fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Resu
         model: wanted.model.clone(),
         facts: None,
         instructions: None,
+        append: None,
         own_addresses: false,
     })
 }

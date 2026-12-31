@@ -792,7 +792,7 @@ impl Stage {
             resume: None,
             compaction: Compaction::default(),
             hooks: Hooks::default(),
-            cwd: "/p".into(),
+            cwd: std::env::temp_dir(),
             agents: Agents::default(),
             review: None,
             surroundings: Arc::new(Nothing),

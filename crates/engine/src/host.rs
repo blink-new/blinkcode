@@ -102,6 +102,8 @@ pub(crate) struct Shared {
     pub lists: Vec<String>,
     /// The instruction files alone.
     pub instructions: Option<String>,
+    /// More instructions for every agent.
+    pub for_agents: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
     pub own_addresses: bool,

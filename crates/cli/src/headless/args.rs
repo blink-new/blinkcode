@@ -160,6 +160,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE")]
     pub append_system_prompt_file: Option<PathBuf>,
 
+    /// Add this text to the instructions of every agent, and not to those of the main one
+    #[arg(long, visible_alias = "append-subagent-system-prompt", value_name = "TEXT")]
+    pub append_agent_prompt: Option<String>,
+
+    /// The same, from a file. Its text comes first
+    #[arg(long, visible_alias = "append-subagent-system-prompt-file", value_name = "FILE")]
+    pub append_agent_prompt_file: Option<PathBuf>,
+
     /// Load additional settings from a file or inline JSON for this run
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
@@ -224,6 +232,7 @@ impl RunArgs {
             &mut self.output_last_message,
             &mut self.system_prompt_file,
             &mut self.append_system_prompt_file,
+            &mut self.append_agent_prompt_file,
         ];
         let files = files.into_iter().filter_map(Option::as_mut);
         for path in files.chain(&mut self.add_dir).chain(&mut self.file).chain(&mut self.image) {

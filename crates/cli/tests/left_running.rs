@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_testkit::{Reply, look::is_idle};
+use blinkcode_testkit::{Key, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{calls::*, person::*, *};
 
@@ -211,6 +211,31 @@ async fn a_command_in_the_background_ends_with_the_screen() {
     let last = stage.read("beats");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(stage.read("beats"), last, "it goes on without us");
+}
+
+/// F-0202: words that were sent while a command runs don't have to wait for it. It goes on by itself, and
+/// the words are in the next request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_gets_past_a_running_command() {
+    let stage = Stage::apart().await;
+    let wait = json!({"command": "touch runs; until [ -e go ]; do sleep 0.02; done; touch went_on"});
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", wait)]));
+    stage.model.push(Reply::text("Green it is."));
+    stage.model.push(Reply::text("And it is done."));
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "Paint the shop");
+    until("the command", || stage.project.path().join("runs").exists()).await;
+    say(&terminal, "Make it green");
+    terminal.press(Key::Ctrl('b')).unwrap();
+    terminal.wait_for("Green it is.").unwrap();
+    let asked = stage.asked()[1]["messages"].to_string();
+    assert!(asked.contains("Make it green") && asked.contains("sent it to the background"), "{asked}");
+    assert!(!stage.project.path().join("went_on").exists());
+    stage.write("go", "");
+    until("its end", || stage.project.path().join("went_on").exists()).await;
+    terminal.wait_for("And it is done.").unwrap();
+    assert_eq!(leave(terminal), 0);
 }
 
 /// The program is killed while a command runs in the background. The next one says so to the person, and to the

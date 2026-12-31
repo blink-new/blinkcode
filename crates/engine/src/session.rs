@@ -150,6 +150,8 @@ pub struct Agents {
     pub own_addresses: bool,
     /// The instruction files alone, for agents whose folder is not that of the session.
     pub instructions: Option<String>,
+    /// What the person adds to the instructions of every agent, and not to those of the main one.
+    pub append: Option<String>,
 }
 
 /// Where an earlier session stopped, as its file tells it.
@@ -272,6 +274,7 @@ impl Session {
             lists,
             own_addresses: options.agents.own_addresses,
             instructions: options.agents.instructions,
+            for_agents: options.agents.append,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
             agent_model: options.agents.model,

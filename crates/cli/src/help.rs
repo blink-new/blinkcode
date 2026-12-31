@@ -78,6 +78,8 @@ const GROUPS: [(&str, &[&str]); 8] = [
             "system_prompt_file",
             "append_system_prompt",
             "append_system_prompt_file",
+            "append_agent_prompt",
+            "append_agent_prompt_file",
         ],
     ),
     ("Screen and logs", &["plain", "inline", "no_motion", "verbose", "debug", "debug_file"]),
