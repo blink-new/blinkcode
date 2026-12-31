@@ -832,6 +832,59 @@ fn a_long_command_of_the_person_is_seen_by_every_look() {
     work.journal.person_ends(false);
 }
 
+/// A command that takes too long goes on in the background, and its watch with it. What it did before is its
+/// own. What changes later may be somebody else's as well, and undo asks.
+#[test]
+fn a_command_in_the_background_is_watched_until_it_ends() {
+    for began_there in [false, true] {
+        let work = Work::with(ChangeLimits::default(), |_| {});
+        let prompt = work.prompt();
+        work.journal.prepare().unwrap();
+        let mut watch = work.journal.watch_command("slow", "make", LONG).unwrap();
+        work.put("first.txt", "x");
+        watch.nobody_else().unwrap();
+        watch.goes_on(began_there, LONG).unwrap().unwrap();
+        work.put("in between.txt", "x");
+        // The next command is not to blame for it, and what it does itself is its own.
+        work.command(|| work.put("other.txt", "x"));
+        work.put("late.txt", "x");
+        assert_eq!(watch.finish().unwrap().files.len(), 1);
+
+        let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        let names = |all: Vec<&PathBuf>| -> Vec<String> {
+            all.iter().map(|path| path.file_name().unwrap().to_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(
+            names(plan.files.iter().map(|one| &one.path).collect()),
+            ["first.txt", "in between.txt", "late.txt", "other.txt"]
+        );
+        assert_eq!(
+            names(plan.conflicts.iter().map(|one| &one.path).collect()),
+            ["in between.txt", "late.txt"]
+        );
+        // The person works beside a server all day, and that is not the work of the session.
+        let counted = work.journal.changed_since(prompt).unwrap().len();
+        assert_eq!(counted, if began_there { 2 } else { 4 });
+    }
+}
+
+/// The program ends before its command does. The next one asks about what was written meanwhile.
+#[test]
+fn a_command_that_outlives_the_program_stays_in_the_record() {
+    let work = Work::with(ChangeLimits::default(), |_| {});
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    let mut watch = work.journal.watch_command("slow", "make", LONG).unwrap();
+    watch.goes_on(false, LONG).unwrap().unwrap();
+    drop(watch);
+    work.put("late.txt", "x");
+    let Work { place, session, journal, root } = work;
+    drop(journal);
+    let journal = place.store.journal(&session, vec![root], ChangeLimits::default()).unwrap();
+    journal.prepare().unwrap();
+    assert_eq!(journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts.len(), 1);
+}
+
 /// The program writes its own files while a command runs. Where its folders lie in the project, that is not
 /// the work of the command, also when an older version wrote it down as that.
 #[test]

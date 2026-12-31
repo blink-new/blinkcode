@@ -14,8 +14,8 @@ use blinkcode_protocol::{
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    BaselineState, ChangeJournal, ChangedFile, CommandWatch, FileState, OnConflict, RewindScope,
-    SessionWriter, StoreError,
+    BaselineState, ChangeJournal, ChangedFile, CommandChanges, CommandWatch, FileState, OnConflict,
+    RewindScope, SessionWriter, StoreError,
 };
 use similar::TextDiff;
 
@@ -257,6 +257,10 @@ struct Watched {
     work: Work,
 }
 
+fn count(work: &Work, changes: &CommandChanges) -> usize {
+    changes.files.iter().filter(|file| !work.is_by_the_way(&file.path)).count()
+}
+
 impl Watch for Watched {
     fn finish(self: Box<Self>) -> Option<usize> {
         if presence::TERMINAL.was_in_front_since(self.began) {
@@ -264,7 +268,15 @@ impl Watch for Watched {
             let _ = self.watch.nobody_else();
         }
         let changes = self.watch.finish_within(patience()).ok().flatten()?;
-        Some(changes.files.iter().filter(|file| !self.work.is_by_the_way(&file.path)).count())
+        Some(count(&self.work, &changes))
+    }
+
+    fn goes_on(&mut self, began_there: bool) -> Option<usize> {
+        if presence::TERMINAL.was_in_front_since(self.began) {
+            let _ = self.watch.nobody_else();
+        }
+        let changes = self.watch.goes_on(began_there, patience()).ok().flatten()?;
+        Some(count(&self.work, &changes))
     }
 }
 
