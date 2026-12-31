@@ -99,7 +99,7 @@ impl PullRequest {
     /// request, and the folder is read as usual.
     pub(crate) fn is_the_base(&self, project: &Project) -> bool {
         let Some(commit) = self.commit.as_ref().filter(|_| self.base.is_none()) else { return false };
-        let head = git::read(&project.root, &["rev-parse", "HEAD"], &[], None).unwrap_or_default();
+        let head = git::run(&project.root, &["rev-parse", "HEAD"], &[], None).unwrap_or_default();
         String::from_utf8_lossy(&head).trim() == commit && differing(&project.root, Some(commit)).is_empty()
     }
 
@@ -231,7 +231,7 @@ impl View {
     pub fn is_base(&self, key: &str, hash: &str) -> bool {
         let Some(commit) = &self.commit else { return false };
         let name = format!("{commit}:{key}");
-        git::read(&self.real, &["cat-file", "blob", &name], &[], None)
+        git::run(&self.real, &["cat-file", "blob", &name], &[], None)
             .is_ok_and(|bytes| files::hash(&bytes) == hash)
     }
 }
@@ -265,7 +265,7 @@ fn commit_of(request: &PullRequest, project: &Project) -> Result<(String, String
     }
     let mut last = String::new();
     for name in &names {
-        match git::read(
+        match git::run(
             root,
             &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{name}^{{commit}}")],
             &[],
@@ -287,12 +287,12 @@ fn export(root: &Path, commit: &str, to: &Path) -> Result<(), String> {
     let index = to.with_extension("index");
     let env: &[(&str, &OsStr)] = &[("GIT_INDEX_FILE", index.as_os_str())];
     let result = (|| {
-        git::read(root, &["read-tree", commit], env, None)?;
+        git::run(root, &["read-tree", commit], env, None)?;
         let list: Vec<&str> =
             ["ls-files", "-z", "--"].into_iter().chain(ORDERS.iter().chain(TEXTS).copied()).collect();
-        let names = git::read(root, &list, env, None)?;
+        let names = git::run(root, &list, env, None)?;
         let prefix = format!("--prefix={}/", to.display().to_string().replace('\\', "/"));
-        git::read(root, &["checkout-index", "-z", "--stdin", "--quiet", &prefix], env, Some(names))?;
+        git::run(root, &["checkout-index", "-z", "--stdin", "--quiet", &prefix], env, Some(names))?;
         Ok(())
     })();
     // The index is a scratch file beside the copy.
@@ -318,7 +318,7 @@ fn differing(root: &Path, commit: Option<&str>) -> Vec<String> {
             .collect(),
     ] {
         // Without Git nothing is read from the project anyway; the list is only for the message.
-        let names = git::read(root, &args, &[], None).unwrap_or_default();
+        let names = git::run(root, &args, &[], None).unwrap_or_default();
         found.extend(
             String::from_utf8_lossy(&names)
                 .split('\0')

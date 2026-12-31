@@ -57,25 +57,20 @@ pub fn careful(folder: &Path) -> Command {
     command
 }
 
-/// The output of `git <args>` in a folder of ours, or why it failed in words for a person. It may
-/// fetch.
+/// The output of `git <args>`, or why it failed in words for a person. It never goes online, see
+/// [`reading`].
 pub fn run(
     folder: &Path,
     args: &[&str],
     env: &[(&str, &OsStr)],
     input: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
-    output(careful(folder), args, env, input)
+    output(reading(folder), args, env, input)
 }
 
-/// The same for a project: it only reads, see [`reading`].
-pub fn read(
-    folder: &Path,
-    args: &[&str],
-    env: &[(&str, &OsStr)],
-    input: Option<Vec<u8>>,
-) -> Result<Vec<u8>, String> {
-    output(reading(folder), args, env, input)
+/// The same, but it may fetch. Only for what the person wants to have, in a folder of ours.
+pub fn run_online(folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    output(careful(folder), args, &[], None)
 }
 
 /// Files come out as they are stored, whatever the person has set for their own work.
@@ -205,7 +200,7 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let ran = trap(folder.path(), address, program);
             let look = ["grep", "-e", "example", "HEAD"];
-            assert!(read(folder.path(), &look, &[], None).is_err(), "it is missing");
+            assert!(run(folder.path(), &look, &[], None).is_err(), "it is missing");
             assert!(!ran.exists(), "{program} was started");
             // Each of the two holds alone, because older versions know only the second.
             for (name, value) in [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "none")] {
