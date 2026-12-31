@@ -1,15 +1,18 @@
 //! Fits the count of what this computer spends to what the engine asks for.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use blinkcode_config::{Config, Period, Room as Found, SetAside, Spending, SpendingLimit};
 use blinkcode_engine::{FromTill, Room, Till};
 
-use super::{Draft, Ground};
+use super::{Draft, Ground, Live};
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
-    let desk = CashDesk::new(&ground.config, ground.cli.no_session_persistence);
-    draft.parts.till = Some(Arc::new(desk));
+    draft.parts.till = Some(Arc::new(CashDesk(Arc::new(Inner {
+        spending: Spending::new(&ground.config.paths().data),
+        live: Arc::clone(&ground.live),
+        leaves_nothing: ground.cli.no_session_persistence,
+    }))));
 }
 
 /// Knows the limits as they are now: a higher one in the settings counts at the next call.
@@ -17,7 +20,7 @@ struct CashDesk(Arc<Inner>);
 
 struct Inner {
     spending: Arc<Spending>,
-    config: Mutex<Config>,
+    live: Arc<Live>,
     /// The run shall leave no file. Its cost is written down only when a limit needs it.
     leaves_nothing: bool,
 }
@@ -28,21 +31,9 @@ struct Money {
     aside: Option<SetAside>,
 }
 
-impl CashDesk {
-    fn new(config: &Config, leaves_nothing: bool) -> Self {
-        let spending = Spending::new(&config.paths().data);
-        Self(Arc::new(Inner { spending, config: Mutex::new(config.clone()), leaves_nothing }))
-    }
-}
-
 impl Inner {
     fn limits(&self) -> Vec<SpendingLimit> {
-        let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
-        // While the company's file can't be read, the limits from before hold.
-        if let Ok(Some(new)) = config.reload() {
-            *config = new;
-        }
-        config.spending_limits()
+        self.live.now().spending_limits()
     }
 }
 

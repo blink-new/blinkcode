@@ -43,6 +43,10 @@ const DATA: [&str; 14] = [
     "plugins",
     "locks",
     "trust.json",
+    // What was said yes to, to show what changed since.
+    "trusted",
+    // The base branch, while a pull request is built.
+    "base",
     "profile",
     ".blinkcode.lock",
 ];
