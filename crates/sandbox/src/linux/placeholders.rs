@@ -23,12 +23,16 @@ use std::{
     io::{self, ErrorKind, Write},
     os::{
         fd::{AsRawFd, OwnedFd},
-        unix::{ffi::OsStrExt, fs::DirBuilderExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, OpenOptionsExt},
+        },
     },
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
 
+use super::reached::Reached;
 use crate::{folders::number, plan::Filler};
 
 /// Nobody has the turn for longer than it takes to make and remove a few folders.
@@ -129,8 +133,9 @@ impl Turn {
         for (place, filler) in missing {
             share(&used, byte(place)).map_err(|error| error.to_string())?;
             let mark = self.mark(place);
-            let made =
-                std::fs::write(&mark, place.as_os_str().as_bytes()).and_then(|()| make(place, *filler));
+            let made = std::fs::write(&mark, place.as_os_str().as_bytes())
+                .and_then(|()| Reached::new(place))
+                .and_then(|place| make(&place, *filler));
             match made {
                 Ok(()) => held.places.push((place.clone(), *filler)),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {
@@ -175,12 +180,9 @@ impl Turn {
                 waiting.extend(place.parent().map(Path::to_owned));
                 continue;
             }
-            // It stays when somebody has written to it or put something in it, and is theirs
-            // from then on. The date alone proves nothing: others give it to their files too.
-            match place.symlink_metadata() {
-                Ok(about) if about.is_dir() => drop(std::fs::remove_dir(&place)),
-                _ if is_ours(&place) => drop(std::fs::remove_file(&place)),
-                _ => {}
+            // Behind a link that is new lies nothing of ours.
+            if let Ok(place) = Reached::new(&place) {
+                remove(&place);
             }
             let _ = std::fs::remove_file(mark);
             let _ = lock(&used, libc::F_UNLCK, byte(&place));
@@ -188,12 +190,15 @@ impl Turn {
     }
 }
 
-fn make(place: &Path, filler: Filler) -> io::Result<()> {
+fn make(place: &Reached, filler: Filler) -> io::Result<()> {
+    let place = place.path();
     match filler {
         Filler::Folder => {
-            std::fs::DirBuilder::new().mode(0o755).create(place)?;
+            std::fs::DirBuilder::new().mode(0o755).create(&place)?;
             // Without the date only the mark says whose it is.
-            let _ = File::open(place).and_then(|folder| folder.set_modified(untouched()));
+            let folder =
+                File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(place);
+            let _ = folder.and_then(|folder| folder.set_modified(untouched()));
             Ok(())
         }
         Filler::File(text) => {
@@ -201,6 +206,17 @@ fn make(place: &Path, filler: Filler) -> io::Result<()> {
             file.write_all(text.as_bytes())?;
             file.set_modified(untouched())
         }
+    }
+}
+
+/// It stays when somebody has written to it or put something in it, and is theirs from then on. The
+/// date alone proves nothing: others give it to their files too.
+fn remove(place: &Reached) {
+    let place = place.path();
+    match place.symlink_metadata() {
+        Ok(about) if about.is_dir() => drop(std::fs::remove_dir(place)),
+        _ if is_ours(&place) => drop(std::fs::remove_file(place)),
+        _ => {}
     }
 }
 
@@ -399,6 +415,66 @@ mod tests {
         drop(held);
         assert!(place.join("settings.json").exists());
         assert!(!Placeholders::turn(&locks).unwrap().is_placeholder(&place));
+    }
+
+    /// `project/info`, and `elsewhere` with an empty folder and file that look like ours.
+    fn ground() -> (tempfile::TempDir, [PathBuf; 2]) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let (inner, elsewhere) = (root.join("project/info"), root.join("elsewhere"));
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+        for (name, filler) in KINDS {
+            make(&Reached::new(&elsewhere.join(name)).unwrap(), filler).unwrap();
+        }
+        (folder, [inner, elsewhere])
+    }
+
+    const KINDS: [(&str, Filler); 2] = [("folder", Filler::Folder), ("file", Filler::File(""))];
+
+    /// Puts a link in the place of a folder, and says where that is now.
+    fn swap(inner: &Path, elsewhere: &Path) -> PathBuf {
+        let moved = inner.with_extension("moved");
+        std::fs::rename(inner, &moved).unwrap();
+        std::os::unix::fs::symlink(elsewhere, inner).unwrap();
+        moved
+    }
+
+    #[test]
+    fn a_folder_that_becomes_a_link_meanwhile_leads_us_nowhere() {
+        for (name, filler) in KINDS {
+            let (_folder, [inner, elsewhere]) = ground();
+            let new = Reached::new(&inner.join("new")).unwrap();
+            let known = Reached::new(&inner.join(name)).unwrap();
+            make(&known, filler).unwrap();
+            let moved = swap(&inner, &elsewhere);
+            make(&new, filler).unwrap();
+            assert!(moved.join("new").exists() && !elsewhere.join("new").exists(), "{name}");
+            remove(&known);
+            assert!(!moved.join(name).exists() && elsewhere.join(name).exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_new_link_on_the_way_is_not_followed() {
+        for (name, filler) in KINDS {
+            let (folder, [inner, elsewhere]) = ground();
+            let hold = |place: &Path| {
+                Placeholders::turn(&folder.path().join("locks")).unwrap().hold(&[(place.to_owned(), filler)])
+            };
+            let held = hold(&inner.join(name)).unwrap();
+            swap(&inner, &elsewhere);
+            drop(held);
+            assert!(elsewhere.join(name).exists(), "{name} isn't ours");
+            // Without what stands in for it the place would be open, so no command starts.
+            for place in ["new", "folder/new"] {
+                let refused = hold(&inner.join(place)).unwrap_err();
+                assert!(refused.contains("became a symbolic link"), "{refused}");
+                assert!(!elsewhere.join(place).exists(), "{place}");
+            }
+            let marks = std::fs::read_dir(folder.path().join("locks/made")).unwrap();
+            assert_eq!(marks.count(), 0, "{name}");
+        }
     }
 
     #[test]
