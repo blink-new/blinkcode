@@ -33,3 +33,25 @@ uv run ruff check . && uv run ruff format --check .
 - An agent, or a command a model chose, runs only in a container that holds no login, and never sees the environment of the person who started it.
 - A number comes from a run or stays empty. Whatever could not be measured is named, with the reason.
 - Nothing here calls a paid model unless a person starts it with a limit in dollars.
+
+## Compare one Blink Code switch
+
+Run the baseline and exactly one variant in separate result folders. The task
+set, model, effort, repeats, machine, and provider stay identical. Every run
+writes its ablation into `run.json`.
+
+```sh
+base='uv run --group harbor python -m blinkcode_bench.compare --set development \
+  --model deepseek-v4.1-flash-1214 --effort high --repeats 3 --arms blinkcode'
+$base --out results/runs/abl-baseline --limit DOLLARS --hours HOURS --spend
+$base --ablation review-off --out results/runs/abl-review-off --limit DOLLARS --hours HOURS --spend
+$base --ablation reminder-off --out results/runs/abl-reminder-off --limit DOLLARS --hours HOURS --spend
+$base --ablation own-addresses --out results/runs/abl-own-addresses --limit DOLLARS --hours HOURS --spend
+uv run python -m blinkcode_bench.ablations \
+  --baseline results/runs/abl-baseline --variant results/runs/abl-review-off
+```
+
+Use the same final held-out set only after the code is frozen and open it with
+`--open-held-out`. The comparison output pairs each task and reports solved
+rate, seconds, dollars, receipt review status, and `cache_read_input_tokens`.
+A run without `--spend` only prints the estimate and never starts a harness.

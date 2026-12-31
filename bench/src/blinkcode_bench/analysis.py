@@ -69,6 +69,9 @@ class ArmResult:
     without_a_call: int
     cost_usd: float
     agent_seconds: float
+    #: Receipt fields emitted by Blink Code, kept beside the score for ablations.
+    reviewed: int
+    not_reviewed: int
 
 
 @dataclass
@@ -236,6 +239,8 @@ def _arm(
         agent_seconds=float(
             np.mean([row["agent_seconds"] for row in scored if row.get("agent_seconds")] or [0])
         ),
+        reviewed=sum(bool(row.get("receipt_reviewed")) for row in scored),
+        not_reviewed=sum(row.get("receipt_not_reviewed") is not None for row in scored),
     )
 
 

@@ -41,6 +41,9 @@ def describe(
         "trial_limit": options.trial_limit,
         "harbor": harbor_job.HARBOR_COMMIT,
         "arms": {arm.key: dataclasses.asdict(arm) for arm in arms},
+        "ablation": options.ablation,
+        "blinkcode_settings": options.blinkcode_settings,
+        "blinkcode_measure": options.blinkcode_measure,
         "tasks": [dataclasses.asdict(task) for task in tasks],
     }
 
@@ -117,6 +120,10 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
     )
+    parser.add_argument(
+        "--ablation", choices=("baseline", "review-off", "reminder-off", "own-addresses"), default="baseline",
+        help="one Blink Code switch to remove for a paired run; use a new --out folder for each value",
+    )
     parser.add_argument("--repeats", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True, help="the folder of this run")
     parser.add_argument(
@@ -134,6 +141,14 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--hours", type=float, help="no trial begins after this")
     parser.add_argument("--spend", action="store_true", help="really run, and pay")
     options = parser.parse_args(arguments)
+    options.blinkcode_settings = None
+    options.blinkcode_measure = None
+    if options.ablation == "review-off":
+        options.blinkcode_settings = {"review": {"when": "never"}}
+    elif options.ablation == "reminder-off":
+        options.blinkcode_settings = {"models": {options.model: {"remindToCheck": False}}}
+    elif options.ablation == "own-addresses":
+        options.blinkcode_measure = "own-addresses"
     options.out = options.out.resolve()
     if options.spend and not (options.limit and options.hours):
         parser.error("--spend needs --limit and --hours")
@@ -165,7 +180,12 @@ def main(arguments: Sequence[str] | None = None) -> None:
         print("Nothing was run. Add --spend with --limit and --hours to run it.")
         return
     harbor_job.harbor()
-    ready = {arm.key: arm for arm in source.with_program(arms, options.blinkcode)}
+    ready = {
+        arm.key: arm
+        for arm in source.with_program(
+            arms, options.blinkcode, settings=options.blinkcode_settings, measure=options.blinkcode_measure
+        )
+    }
     settle(options.out, describe(options, model, list(ready.values()), tasks))
     waiting = [dataclasses.replace(trial, arm=ready[trial.arm.key]) for trial in waiting]
     halted = asyncio.run(run(options, model, waiting))

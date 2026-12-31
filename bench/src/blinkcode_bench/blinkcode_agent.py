@@ -61,6 +61,8 @@ class BlinkCode(BaseInstalledAgent):
         effort: str | None = None,
         context_window: int | None = None,
         max_output_tokens: int | None = None,
+        settings: dict[str, Any] | None = None,
+        measure: str | None = None,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -68,6 +70,8 @@ class BlinkCode(BaseInstalledAgent):
         self._sha256 = sha256
         self._effort = effort
         self._sizes = {"contextWindow": context_window, "maxOutputTokens": max_output_tokens}
+        self._extra_settings = settings or {}
+        self._measure = measure
 
     @staticmethod
     @override
@@ -100,7 +104,8 @@ class BlinkCode(BaseInstalledAgent):
         protocol = _PROTOCOLS[access.model_api_format or ModelApiFormat.OPENAI_CHAT_COMPLETIONS]
         provider = {"baseUrl": access.execution_base_url, "protocol": protocol, "apiKeyEnv": KEY}
         sizes = {name: size for name, size in self._sizes.items() if size}
-        return {"providers": {PROVIDER: provider}, "models": {self._model(): sizes}}
+        base = {"providers": {PROVIDER: provider}, "models": {self._model(): sizes}}
+        return merge_settings(base, self._extra_settings)
 
     def _model(self) -> str:
         return self.model_connection.model_id or ""
@@ -121,7 +126,10 @@ class BlinkCode(BaseInstalledAgent):
         output = shlex.quote(str(self.environment_logs_dir / self._OUTPUT))
         # The exit code of the program counts, not that of `tee`. Errors stay out of the JSON.
         command = f"set -o pipefail; {shlex.join(words)} <{task} | tee {output}"
-        await self.exec_as_agent(environment, command=command, env=dict(self.model_connection.env))
+        env = dict(self.model_connection.env)
+        if self._measure:
+            env["BLINKCODE_MEASURE"] = self._measure
+        await self.exec_as_agent(environment, command=command, env=env)
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
@@ -139,6 +147,23 @@ class BlinkCode(BaseInstalledAgent):
             context.n_cache_tokens = total.total_cached_tokens
             context.n_output_tokens = total.total_completion_tokens
             context.cost_usd = total.total_cost_usd
+
+
+def merge_settings(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    """Overlay one registered ablation without dropping the generated provider profile."""
+    merged = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            nested = dict(merged[key])
+            for child, child_value in value.items():
+                if isinstance(child_value, dict) and isinstance(nested.get(child), dict):
+                    nested[child] = {**nested[child], **child_value}
+                else:
+                    nested[child] = child_value
+            merged[key] = nested
+        else:
+            merged[key] = value
+    return merged
 
 
 def read_lines(text: str) -> list[dict[str, Any]]:
@@ -186,7 +211,7 @@ def to_trajectory(lines: Iterable[dict[str, Any]], model: str) -> Trajectory | N
         steps=main.steps,
         final_metrics=_sum([main, *parts.values()], steps=len(main.steps)),
         subagent_trajectories=others or None,
-        extra={"result": {key: result.get(key) for key in ("reason", "exit_code", "error")}}
+        extra={"result": {key: result.get(key) for key in ("reason", "exit_code", "error", "receipt", "not_reviewed")}}
         if result
         else None,
     )

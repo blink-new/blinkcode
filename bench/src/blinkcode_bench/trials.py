@@ -162,6 +162,19 @@ async def _fit(trial: Planned, home: Path) -> Arm:
     return await kits.fitted(trial.arm)
 
 
+def _receipt(finished: Finished | None) -> dict[str, Any]:
+    """Read the final receipt from Blink Code's public trajectory, when this arm emits one."""
+    if not finished or not finished.trajectory or not finished.trajectory.exists():
+        return {}
+    try:
+        payload = json.loads(finished.trajectory.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    result = ((payload.get("extra") or {}).get("result") or {})
+    receipt = result.get("receipt")
+    return receipt if isinstance(receipt, dict) else {}
+
+
 @dataclass
 class Bench:
     folder: Path
@@ -279,6 +292,7 @@ class Bench:
             self.halted = why
         elif self._provider_failures >= OUTAGE:
             self.halted = f"the provider failed {OUTAGE} trials in a row, last with: {why}"
+        receipt = _receipt(finished)
         found = dataclasses.asdict(finished) if finished else {}
         found.pop("trajectory", None)
         self.ledger.write(
@@ -298,12 +312,16 @@ class Bench:
             score=(1 if outcome == "solved" else 0) if outcome in COUNTED else None,
             has_trajectory=bool(finished and finished.trajectory),
             signs=answers.signs(finished.trajectory) if finished and outcome == "solved" else [],
+            receipt_review=receipt.get("review"),
+            receipt_not_reviewed=receipt.get("not_reviewed"),
+            receipt_reviewed=bool(receipt.get("review")),
             calls=len(calls),
             cost_usd=sum(call["cost_usd"] for call in calls),
             **{
                 f"{kind}_tokens": sum(call[f"{kind}_tokens"] for call in calls)
                 for kind in ("input", "cached", "output")
             },
+            cache_read_input_tokens=sum(call["cached_tokens"] for call in calls),
             **found,
         )
 

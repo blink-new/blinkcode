@@ -87,6 +87,8 @@ def _arm_row(name: str, arm: ArmResult, benchmarks: Sequence[str]) -> list[str]:
         f"{arm.without_score:,}",
         f"${arm.cost_usd:.3f}",
         f"{arm.agent_seconds / 60:.1f}",
+        f"{arm.reviewed:,}",
+        f"{arm.not_reviewed:,}",
     ]
 
 
@@ -130,7 +132,7 @@ def section(folders: Sequence[Path]) -> list[str]:
     prices = "; ".join(f"{run['model']} {_prices(run['prices'])}" for run in described)
     benchmarks = sorted({benchmark for benchmark, _ in design.tasks})
     head = ["", "Solved", *benchmarks, "solved", "failed", "looked up", "harness failed", "out of time"]
-    head += ["provider failed", "machine failed", "no score", "Dollars a trial", "Minutes a trial"]
+    head += ["provider failed", "machine failed", "no score", "Dollars a trial", "Minutes a trial", "reviewed", "not reviewed"]
     lines = [
         *title,
         f"{models}, {date}: {len(design.tasks)} tasks, {design.repeats} tries of each by every harness.",
