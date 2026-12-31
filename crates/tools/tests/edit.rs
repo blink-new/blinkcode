@@ -228,3 +228,22 @@ async fn a_name_that_is_too_long_is_refused() {
     assert!(!error.is_empty());
     assert_eq!(std::fs::read_dir(bench.root()).unwrap().count(), 0);
 }
+
+/// Some models count the ids of their calls from the start in every conversation, so two agents have the same one at
+/// the same time. Neither takes the place away that the other asked about, and neither may use it.
+#[tokio::test]
+async fn agents_whose_calls_have_the_same_id_keep_apart() {
+    let bench = Bench::new();
+    let (tool, input) = (bench.tool("Write"), |name: &str| json!({"file_path": name, "content": name}));
+    let agent =
+        |id: Option<&str>| blinkcode_api::ToolContext { agent_id: id.map(str::to_owned), ..bench.context() };
+    let (one, two) = (agent(None), agent(Some("a1")));
+    assert_eq!(one.call_id, two.call_id);
+    tool.access(&input("one.txt"), &one).unwrap();
+    let stolen = tool.run(input("one.txt"), two.clone()).await.unwrap_err().to_string();
+    assert!(stolen.contains("leads somewhere else") && !bench.root().join("one.txt").exists(), "{stolen}");
+    tool.access(&input("two.txt"), &two).unwrap();
+    tool.run(input("one.txt"), one).await.unwrap();
+    tool.run(input("two.txt"), two).await.unwrap();
+    assert_eq!((bench.read("one.txt"), bench.read("two.txt")), ("one.txt".into(), "two.txt".into()));
+}

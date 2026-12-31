@@ -395,6 +395,9 @@ impl Plain {
                 }
                 Asked::Usage => return self.say(format!("{} so far.", self.spent.text())),
                 Asked::Wrong(why) => return self.say(why),
+                Asked::Login | Asked::Logout => {
+                    return self.say("Leave with /exit and run blinkcode login or blinkcode logout. blinkcode --continue comes back here.");
+                }
                 Asked::Copy
                 | Asked::Redo
                 | Asked::Plan
@@ -404,7 +407,9 @@ impl Plain {
                 | Asked::Theme(_)
                 | Asked::Status
                 | Asked::Changes(_)
-                | Asked::Keys(_) => {
+                | Asked::Keys(_)
+                | Asked::Line(_)
+                | Asked::Server(_) => {
                     return self.say("This needs the full screen.");
                 }
                 Asked::Unknown => {}

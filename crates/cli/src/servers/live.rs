@@ -16,7 +16,6 @@ pub struct Servers {
     pub mcp: Mcp,
 }
 
-#[allow(dead_code, reason = "the screen calls those the commands don't")]
 impl Servers {
     /// Every configured server with its state and its tools, by name. One that waits for a yes has
     /// the state [`ServerState::HeldBack`] with the question: show it, then [`approve`](Self::approve).
