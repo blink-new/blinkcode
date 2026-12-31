@@ -38,7 +38,7 @@ The public [Harness Leaderboard](https://huggingface.co/buckets/harness-hub/harn
 
 The difference in solved tasks is −1.2 points. Drawing the tasks again and again, 95% of the draws lie between −2.8 and +0.4 points.
 
-*Limits: most of these trials are older than the model's version of December 14, 2026, and Blink Code isn't among the 29 programs.* `/effort high` is there for hard work, and the scores we publish are measured with `high`.
+*Limits: most of these trials are older than the model's version of December 14, 2026, and Blink Code isn't among the 29 programs.* The 1,278 trials since that day, in seven programs, say the same: `low` solves 1.4 points more there, with a range from −3.0 to +5.5. `/effort high` is there for hard work, and the scores we publish are measured with `high`.
 
 DeepSeek has no `medium`. Blink Code sends `high` in its place and says so.
 
