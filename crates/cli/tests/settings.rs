@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
-use support::*;
+use support::{calls::plan, *};
 
 /// A stage with a company, and without the settings the others put in variables.
 struct Office {
@@ -173,6 +173,78 @@ async fn each_file_changes_a_setting_and_the_closer_one_wins() {
     office.run(&["-p", "hi"]).await;
     let usual = office.model();
     assert!(!usual.starts_with("a/"), "with no file the usual model: {usual}");
+}
+
+/// F-0093: one setting in all places. Whenever the strongest is taken away the next one shows, down
+/// to what the program brings.
+#[tokio::test]
+async fn the_strongest_place_counts_until_it_is_empty() {
+    let office = Office::new((0..9).map(|_| Reply::text("Hi."))).await;
+    let root = office.stage.project.path();
+    office.stage.write(".git/HEAD", "ref: refs/heads/main\n");
+    // One of the person's own that Blink doesn't have would stop the start.
+    office.stage.has_models(&[("a/person", 200_000)]);
+    let text = |model: &str| json!({"model": model}).to_string();
+    office.put("company/managed.json", text("a/company"));
+    office.stage.write(".blinkcode/settings.local.json", &text("a/private"));
+    office.stage.write("near/.blinkcode/settings.json", &text("a/near"));
+    office.stage.write(".blinkcode/settings.json", &text("a/project"));
+    office.put("blinkcode/settings.json", text("a/person"));
+    let mut places = vec![
+        ("a/company", Some(office.at("company/managed.json"))),
+        ("a/line", None),
+        ("a/variable", None),
+        ("a/private", Some(root.join(".blinkcode/settings.local.json"))),
+        ("a/near", Some(root.join("near/.blinkcode/settings.json"))),
+        ("a/project", Some(root.join(".blinkcode/settings.json"))),
+        ("a/person", Some(office.at("blinkcode/settings.json"))),
+    ];
+    let ask = async |places: &[(&str, Option<PathBuf>)]| {
+        let has = |name: &str| places.iter().any(|(there, _)| *there == name);
+        let line: &[&str] = if has("a/line") { &["--model", "a/line"] } else { &[] };
+        let mut command = office.stage.command(&[&["-p", "hi", "--trust"], line].concat());
+        command.current_dir(root.join("near")).env("BLINKCODE_TEST_SYSTEM_FOLDER", office.at("company"));
+        if has("a/variable") {
+            command.env("BLINKCODE_MODEL", "a/variable");
+        } else {
+            command.env_remove("BLINKCODE_MODEL");
+        }
+        let ended = office.stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        office.model()
+    };
+    while let Some((strongest, file)) = places.first().cloned() {
+        assert_eq!(ask(&places).await, strongest);
+        if let Some(file) = file {
+            std::fs::remove_file(file).unwrap();
+        }
+        places.remove(0);
+    }
+    assert!(!ask(&[]).await.starts_with("a/"));
+}
+
+/// F-0093: allow rules of two files both count, and a refusal of the company beats either.
+#[tokio::test]
+async fn rules_of_two_files_add_up() {
+    let office = Office::new([]).await;
+    // A reviewer would ask the model too.
+    let allow =
+        |rule: &str| json!({"permissions": {"allow": [rule]}, "review": {"when": "never"}}).to_string();
+    office.put("blinkcode/settings.json", allow("Edit(one.txt)"));
+    office.stage.write(".blinkcode/settings.json", &allow("Edit(two.txt)"));
+    let written = async || {
+        let names = ["one.txt", "two.txt", "three.txt"];
+        let calls = names.map(|name| ("Write", json!({"file_path": name, "content": "x"})));
+        plan(&office.stage, &calls);
+        let ended = office.run(&["-p", "go", "--trust", "--permission-mode", "default"]).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let there = |name: &&str| std::fs::remove_file(office.stage.project.path().join(name)).is_ok();
+        names.into_iter().filter(there).collect::<Vec<_>>()
+    };
+    assert_eq!(written().await, ["one.txt", "two.txt"]);
+    let deny = json!({"permissions": {"deny": ["Edit(two.txt)"]}});
+    office.put("company/managed.json", deny.to_string());
+    assert_eq!(written().await, ["one.txt"]);
 }
 
 /// F-0094: the smaller of two limits counts, also when the bigger one is in the stronger file.
@@ -581,7 +653,7 @@ async fn a_program_that_starts_us_only_adds_limits() {
         "policy": {"deniedModels": ["a/*"], "deniedModes": ["bypass"]},
     });
     office.put("company/managed.json", company.to_string());
-    office.put("blinkcode/settings.json", r#"{"model": "test/model", "review": {"auto": false}}"#);
+    office.put("blinkcode/settings.json", r#"{"model": "test/model", "review": {"when": "never"}}"#);
     let host = json!({
         "permissions": {"allow": ["Edit(company.txt)", "Edit(free.txt)"], "deny": ["Edit(host.txt)"]},
         "policy": {"allowedModels": ["a/*", "b/*", "test/*"], "deniedModes": []},

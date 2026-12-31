@@ -13,7 +13,7 @@ use blinkcode_testkit::{
     look::{has_begun, has_choice, is_chosen, is_idle, is_over},
 };
 use serde_json::json;
-use support::{person::*, *};
+use support::{calls::*, person::*, *};
 
 /// CC-001, CC-169: asked, allowed, changed, answered.
 #[tokio::test(flavor = "multi_thread")]
@@ -733,6 +733,49 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
     assert!(!is_told_since("Read c4.", &screen), "{screen}");
     assert_eq!(stage.read("ran"), "one\ntwo\n");
     assert_eq!(leave(terminal), 0);
+}
+
+/// F-0107: a cloned project with a hook, a server and a permission. The question lists each of them,
+/// none has an effect before the yes, and what the project refuses counts at once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_of_a_cloned_project_counts_before_the_yes() {
+    let stage = Stage::new([]).await;
+    let log = stage.home.path().join("log");
+    let settings = json!({
+        "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "touch ran"}]}]},
+        "permissions": {"allow": ["Edit(open.txt)"], "deny": ["Read(private.txt)"]},
+    });
+    stage.write(".blinkcode/settings.json", &settings.to_string());
+    let server = json!({"command": test_server(), "args": ["good"], "env": {"LOG": log}});
+    stage.write(".mcp.json", &json!({"mcpServers": {"team": server}}).to_string());
+    stage.write("private.txt", "nobody reads this");
+    let calls = [
+        ("Read", json!({"file_path": "private.txt"})),
+        ("Write", json!({"file_path": "open.txt", "content": "x"})),
+    ];
+    let effects = async || {
+        let got = call_with(&stage, &["-p", "go", "--permission-mode", "default"], &calls).await;
+        assert!(!got[0].contains("nobody reads this") && got[0].contains("Read(private.txt)"), "{}", got[0]);
+        ["ran", "open.txt"].map(|name| stage.project.path().join(name).exists())
+    };
+    assert_eq!(effects().await, [false, false]);
+    assert!(!log.exists(), "the server never started");
+
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("3 items from this project are off until you trust them").unwrap();
+    say(&terminal, "/trust");
+    for part in ["touch ran", "mcp_test_server", "Edit(open.txt)", "Trust all 3 from now on"] {
+        terminal.wait_for(part).unwrap();
+    }
+    terminal.wait_for("enter").unwrap();
+    assert!(!stage.project.path().join("ran").exists() && !log.exists(), "to look at it starts nothing");
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("Trusted").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    assert_eq!(effects().await, [true, true]);
+    assert!(log.exists(), "the server started");
 }
 
 /// CC-206, TUI-330: a theme that was chosen is there at the next start.

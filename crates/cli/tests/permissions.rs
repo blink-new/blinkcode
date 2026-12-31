@@ -947,8 +947,7 @@ async fn a_lasting_yes_stays_out_of_git() {
     say(&terminal, "make it");
     wait_for_a_question(&terminal);
     terminal.type_text("2").unwrap();
-    terminal.wait_for("1  Yes, always allow").unwrap();
-    terminal.wait_until("the second look", |screen| screen.contains("› 2  Back")).unwrap();
+    terminal.wait_until("the rule", |screen| is_chosen(screen, "1 Yes, always allow")).unwrap();
     terminal.type_text("1").unwrap();
     terminal.wait_for("Done.").unwrap();
     drop(terminal);

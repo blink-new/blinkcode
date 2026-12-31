@@ -109,6 +109,55 @@ async fn what_a_plugin_runs_is_shown_before_it_is_installed() {
     assert!(!shop.stage.project.path().join("greeted.txt").exists(), "installing runs nothing");
 }
 
+/// F-0195: a company that keeps skills, agents, hooks and servers to itself and to plugins. Those of a
+/// person and of a trusted project are gone, those of a plugin stay, and the list says why.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_company_can_keep_everything_to_plugins() {
+    let shop = Shop::new().await;
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    shop.ok(&["install", "greet@shop", "--yes"]).await;
+    let mut mine = shop.mine();
+    mine["hooks"] =
+        json!({"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo x >> mine.txt"}]}]});
+    mine["mcpServers"] = json!({"notes": {"command": "serve-notes"}});
+    std::fs::write(shop.stage.home.path().join("blinkcode/settings.json"), mine.to_string()).unwrap();
+    shop.stage.write(".blinkcode/skills/ours/SKILL.md", "---\ndescription: Bakes our bread.\n---\nBake.\n");
+    shop.stage.write(
+        ".blinkcode/agents/miller.md",
+        "---\nname: miller\ndescription: Grinds our flour.\n---\nGrind.\n",
+    );
+    let company = shop.stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    let run = async |args: &[&str]| {
+        let mut command = shop.stage.command(args);
+        command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
+        let ended = shop.stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{args:?}: {}", ended.stderr);
+        ended
+    };
+    // What a request offers, and whose hooks ran.
+    let counts = async || {
+        shop.stage.model.push(Reply::text("Hi."));
+        run(&["-p", "hi", "--trust"]).await;
+        let request = shop.stage.asked().pop().unwrap().to_string();
+        let offers =
+            ["Bakes our bread.", "Grinds our flour.", "Greets people."].map(|it| request.contains(it));
+        let gone = |name: &str| std::fs::remove_file(shop.stage.project.path().join(name)).is_ok();
+        (offers, ["mine.txt", "greeted.txt"].map(gone))
+    };
+    assert_eq!(counts().await, ([true; 3], [true; 2]));
+
+    let only = json!({"policy": {"pluginsOnly": ["skills", "agents", "hooks", "mcp"]}});
+    std::fs::write(company.join("managed.json"), only.to_string()).unwrap();
+    assert_eq!(counts().await, ([false, false, true], [false, true]));
+    let servers: Vec<Value> = serde_json::from_str(&run(&["mcp", "list", "--json"]).await.stdout).unwrap();
+    let about = |name: &str| servers.iter().find(|server| server["name"] == name).unwrap().to_string();
+    let why = "Your company allows only its own and those of plugins.";
+    assert!(about("notes").contains(why), "{}", about("notes"));
+    assert!(!about("greet:files").contains(why), "{}", about("greet:files"));
+}
+
 /// AGENT-428: what a plugin needs is shown and asked about with it.
 #[tokio::test]
 async fn what_a_plugin_needs_is_shown_with_it() {
