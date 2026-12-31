@@ -16,12 +16,18 @@ mod status;
 mod takeover;
 mod trust;
 
-use std::{io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io::IsTerminal,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_models::Client;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
+use blinkcode_tools::Background;
 use blinkcode_tui::{App, CustomCommand, Ended, Inbox, Input, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
 use effort::RealEffort;
@@ -166,6 +172,8 @@ struct Started {
     config: Config,
     client: Client,
     model: String,
+    /// The commands of the session.
+    background: Background,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -209,6 +217,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         config,
         client: handles.client,
         model,
+        background: handles.background,
         _scratch: scratch,
     })
 }
@@ -242,7 +251,9 @@ fn show(
         // The channel is new, so there is room.
         let _ = commands.try_send(Command::Prompt { parts: vec![Part::Text { text }] });
     }
-    let session = runtime.spawn(relay(args, waiting, has_task, inbox.clone(), received));
+    let background = OnScreen::default();
+    let relayed = relay(args, waiting, has_task, inbox.clone(), received, background.clone());
+    let session = runtime.spawn(relayed);
 
     let send = move |command: Command| {
         // Full means that nothing has been taken for a long time, and the screen shows that.
@@ -256,6 +267,9 @@ fn show(
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
     if over.is_err() {
         out::note("Something was still running and has been stopped.");
+    }
+    if let Some(background) = background.take() {
+        runtime.block_on(background.over());
     }
     runtime.shutdown_background();
     let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
@@ -287,6 +301,20 @@ impl Default for Over {
     }
 }
 
+/// The commands of the session on the screen, which end with the program.
+#[derive(Clone, Default)]
+struct OnScreen(Arc<Mutex<Option<Background>>>);
+
+impl OnScreen {
+    fn is_now(&self, started: &Started) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(started.background.clone());
+    }
+
+    fn take(&self) -> Option<Background> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
 /// Carries commands to the session and events back.
 async fn relay(
     args: RunArgs,
@@ -294,6 +322,7 @@ async fn relay(
     has_task: bool,
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
+    background: OnScreen,
 ) -> Over {
     let mut now = match start(&args).await {
         Ok(started) => Current::show(started, &inbox, &waiting),
@@ -305,6 +334,7 @@ async fn relay(
             return Over { exit, again: None };
         }
     };
+    background.is_now(&now.started);
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let mut is_leaving = false;
     loop {
@@ -335,6 +365,7 @@ async fn relay(
                         if let Some((next, prompt)) = takeover.go_on(&id, &inbox).await {
                             let next = Current::show(next, &inbox, &waiting);
                             let old = std::mem::replace(&mut now, next).started;
+                            background.is_now(&now.started);
                             // Nothing was said in it, so it leaves no trace.
                             tokio::spawn(takeover::end(old, takeover.store.clone()));
                             now.was_used = true;
