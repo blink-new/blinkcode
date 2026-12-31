@@ -55,7 +55,7 @@ pub fn is_placeholder(path: &std::path::Path) -> bool {
 }
 
 #[cfg(unix)]
-pub use folders::cache as cache_folder;
+pub use folders::{cache as cache_folder, shared as temporary_folder};
 pub use grant::Grant;
 pub use network::NetworkPolicy;
 #[cfg(unix)]
