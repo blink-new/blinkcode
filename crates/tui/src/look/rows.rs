@@ -14,7 +14,7 @@ use crate::{
     receipt,
     style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::{Body, Calls, Detail, State, Tool},
+    transcript::{Body, Calls, Detail, Fold, State, Tool},
 };
 
 /// Rows of a change that are shown before it has to be opened.
@@ -28,7 +28,7 @@ pub const OWN_PREVIEW: usize = 16;
 /// So many of them are its first ones: `git log` has the newest at the top.
 const OWN_FIRST: usize = 5;
 /// Changed lines that stay of a large change when its turn is over.
-const FOLDED_PREVIEW: usize = 8;
+pub const FOLDED_PREVIEW: usize = 8;
 /// Rows of an opened block. Longer output has its own view.
 pub const MAX_OPEN: usize = 400;
 
@@ -168,7 +168,11 @@ impl Tool {
             line.push_line(&self.result);
             out.push(line.with_fill(BAND).with_sign(signs::OWN_COMMAND));
         } else {
-            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
+            let mut result = self.result.clone();
+            if self.fold == Fold::ToARow && !self.is_open(all) {
+                result.push_line(&to_diff());
+            }
+            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &result, width));
             let is_cut = VERBS + text::width(&self.object) + self.result.width() + 2 > width;
             if is_cut && (all || self.open == Some(true)) {
                 let whole = Line::new(&text::exact(&self.object), SOFT);
@@ -181,7 +185,7 @@ impl Tool {
         }
         if !self.is_open(all) {
             if let Detail::Diff(diff) = &self.detail
-                && self.is_folded
+                && self.fold == Fold::ToItsBeginning
                 && self.open.is_none()
             {
                 diff.beginning(FOLDED_PREVIEW, width, out);
@@ -353,10 +357,18 @@ fn to_read(what: &str, object: &str, width: usize) -> Line {
 
 /// What one types or clicks to see the changes of a file.
 pub const DIFF: &str = "/diff";
+pub const BEFORE_DIFF: &str = "    ";
 
 /// `… 18 more lines    /diff`
 pub fn more_of_a_change(count: usize) -> Line {
-    let mut line = Line::new(&format!("… {}    ", format::plural(count, "more line", "more lines")), SOFT);
+    let mut line = Line::new(&format!("… {}", format::plural(count, "more line", "more lines")), SOFT);
+    line.push_line(&to_diff());
+    line
+}
+
+/// Behind a change that isn't shown, or not all of it.
+fn to_diff() -> Line {
+    let mut line = Line::new(BEFORE_DIFF, SOFT);
     line.push(DIFF, ACCENT.bold());
     line
 }
