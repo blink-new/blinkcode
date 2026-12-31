@@ -30,6 +30,12 @@ impl Page {
         self
     }
 
+    /// What is chosen here can't be taken back, so no Enter from before may choose it.
+    fn that_starts_unmarked(mut self) -> Self {
+        self.shown.starts_unmarked = true;
+        self
+    }
+
     /// Esc goes back to the page before.
     fn after_another(mut self, hints: impl IntoIterator<Item = String>) -> Self {
         self.shown.hints = hints.into_iter().collect();
@@ -144,7 +150,7 @@ pub fn whose_key(likely: &[&str], length: usize) -> Page {
         (format!("Whose key is this? Several begin like it. It has {length} characters."), ways)
     };
     let sent = "It is sent only to the one you choose, once, to see whether it works.";
-    Page::new(question, ways).after_another([sent.into()])
+    Page::new(question, ways).that_starts_unmarked().after_another([sent.into()])
 }
 
 pub fn which_model(title: &str, models: &[String]) -> Page {
