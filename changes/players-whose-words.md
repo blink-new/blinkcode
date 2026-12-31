@@ -8,4 +8,5 @@
 - `/resume` and `/fork` no longer stop a command of yours that you started while they were looking for the session.
 - With the list of agents over the list of models, Enter goes to the one you see.
 - A paste in `/search` or in the search of your earlier prompts goes into that search.
+- A long file on the page of `/diff` can be read to its end with PgDn or the wheel, and the mark follows.
 - Ctrl+C in the search of your earlier prompts brings back what you were writing.

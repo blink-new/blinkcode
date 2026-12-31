@@ -86,6 +86,8 @@ pub struct Page {
     /// Rows above the first one that is shown.
     pub scroll: usize,
     pub selected: usize,
+    /// It was scrolled last, so the mark follows what is shown. After an arrow or Enter it is the other way round.
+    pub was_scrolled: bool,
     pub quiet: Quiet,
     /// From the last frame: rows that fit, rows there are, choices, the letters that mean something, and whether
     /// it moves.
@@ -104,6 +106,7 @@ impl Page {
             title: title.to_owned(),
             scroll: 0,
             selected: 0,
+            was_scrolled: false,
             quiet: Quiet::default(),
             room: 0,
             height: 0,
@@ -118,22 +121,34 @@ impl Page {
         Self::new(title, About::Words(Box::new(Document::new(markdown))))
     }
 
-    /// The content is made for `room` rows now. Nothing below its end is shown, and the chosen one always.
+    /// The content is made for `room` rows now. Nothing below its end is shown, and of the chosen one always
+    /// something.
     pub fn fit(&mut self, sheet: &Sheet, room: usize) {
         (self.room, self.height) = (room, sheet.rows.len());
         (self.choices, self.moves) = (sheet.choices.len(), sheet.moves);
         self.letters = sheet.keys.iter().map(|(letter, _)| *letter).collect();
         self.has_beside = !sheet.beside.is_empty();
         self.selected = self.selected.min(self.choices.saturating_sub(1));
-        if let Some(first) = sheet.choices.get(self.selected) {
-            let end = sheet.choices.get(self.selected + 1).copied().unwrap_or(self.height);
+        let end = |at: usize| sheet.choices.get(at + 1).copied().unwrap_or(sheet.rows.len());
+        if self.was_scrolled {
+            self.scroll = self.scroll.min(self.height.saturating_sub(room));
+            let is_above = |at: usize| end(at) <= self.scroll;
+            let is_below = |at: usize| sheet.choices[at] >= self.scroll + room;
+            while self.selected + 1 < self.choices && is_above(self.selected) {
+                self.selected += 1;
+            }
+            while self.selected > 0 && is_below(self.selected) {
+                self.selected -= 1;
+            }
+        } else if let Some(first) = sheet.choices.get(self.selected) {
             // All of it when it fits, and else its beginning.
-            self.scroll = self.scroll.max(end.saturating_sub(room)).min(*first);
+            self.scroll = self.scroll.max(end(self.selected).saturating_sub(room)).min(*first);
         }
         self.scroll = self.scroll.min(self.height.saturating_sub(room));
     }
 
     pub fn scroll(&mut self, by: isize) {
+        self.was_scrolled = true;
         self.scroll = self.scroll.saturating_add_signed(by).min(self.height.saturating_sub(self.room));
     }
 
@@ -150,6 +165,7 @@ impl Page {
             return self.scroll(by);
         }
         self.selected = self.selected.saturating_add_signed(by).min(self.choices - 1);
+        self.was_scrolled = false;
     }
 
     /// Rows below the last one that is shown.

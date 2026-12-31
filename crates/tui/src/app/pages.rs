@@ -243,6 +243,8 @@ impl App {
             return self.call_does(did);
         }
         let Some(page) = &mut self.page else { return };
+        // What was chosen stays in sight, however high it is afterwards.
+        page.was_scrolled &= !matches!(did, Did::Choice(_));
         match (&mut page.about, did) {
             (About::Changes(files), Did::Choice(at)) => {
                 if let Some(file) = files.get_mut(at) {
