@@ -883,7 +883,7 @@ impl Agent {
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
-                reserved = self.host.purses.reserve(wish) => reserved.map_err(Stop::Budget)?,
+                reserved = self.host.set_aside(wish) => reserved.map_err(Stop::Budget)?,
             };
             let mut request = self.request(&info, input);
             // Nobody may write more than what is left pays for.

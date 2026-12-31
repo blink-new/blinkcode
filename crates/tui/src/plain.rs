@@ -239,7 +239,9 @@ impl Plain {
                 };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
-            EventBody::Notice { text } => self.say(text::prose(text)),
+            EventBody::Notice { text } | EventBody::WaitsForMoney { reason: Some(text) } => {
+                self.say(text::prose(text))
+            }
             EventBody::Context { report } => self.out.extend(pages::context_lines(report)),
             EventBody::Error { message, url, .. } => {
                 let more = url.as_ref().map(|url| format!(" {url}")).unwrap_or_default();

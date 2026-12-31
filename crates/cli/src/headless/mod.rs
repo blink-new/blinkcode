@@ -632,6 +632,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
     }
     match &event.body {
         EventBody::Notice { text } => note(&out::short(text)),
+        EventBody::WaitsForMoney { reason: Some(why) } => note(&format!("{why}.")),
         body @ EventBody::UsageUpdated { .. } => {
             plan_credits::first_time(body, "blinkcode usage").iter().for_each(|text| note(text));
         }
