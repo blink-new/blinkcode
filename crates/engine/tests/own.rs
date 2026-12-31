@@ -127,6 +127,10 @@ async fn a_turn_goes_on_beside_it() {
     session.send(typed("mine", "echo beside; touch go")).await;
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Done);
+    // Either of the two can end first.
+    if !events.iter().any(|event| is_done(&event.body)) {
+        wait_for(&session, "its end", is_done).await;
+    }
     session.idle().await;
     let all = format!("{:?}", stage.requests().last().unwrap().messages);
     let saved = format!("{:?}", messages(&stage.disk.events.lock().unwrap()));
@@ -148,8 +152,12 @@ async fn one_that_runs_is_stopped_alone() {
     assert_eq!((how, code), (OwnEnd::Stopped, None));
     assert!(output.contains("begun"), "{output}");
     let child = std::fs::read_to_string(folder.path().join("child")).unwrap();
-    let lives =
-        || std::process::Command::new("kill").args(["-0", child.trim()]).output().unwrap().status.success();
+    let lives = || {
+        let state =
+            std::process::Command::new("ps").args(["-o", "stat=", "-p", child.trim()]).output().unwrap();
+        // One that has ended can still be in the list, until the first process takes note.
+        !matches!(state.stdout.trim_ascii_start().first(), None | Some(b'Z'))
+    };
     let gone = async {
         while lives() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -168,6 +176,29 @@ async fn one_that_runs_is_stopped_alone() {
     session.send(Command::Stop { id: "nobody".into() }).await;
     let told = |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("id nobody"));
     wait_for(&session, "a word", told).await;
+}
+
+/// One that doesn't react is killed in the end. What it had printed by then is told all the same,
+/// to the person and to the model.
+#[tokio::test]
+async fn a_deaf_command_is_stopped_and_what_it_printed_is_kept() {
+    let deaf = |word: &str| format!("trap '' TERM; echo {word}; touch {word}; while :; do sleep 0.05; done");
+    let (stage, folder) = stage([bash(&deaf("plums")), say("It was stopped.")]);
+    let session = stage.start();
+    session.send(typed("mine", &deaf("pears"))).await;
+    until_there(&folder.path().join("pears")).await;
+    session.send(Command::Stop { id: "mine".into() }).await;
+    let (how, _, output) = end_of(wait_for(&session, "its end", is_done).await);
+    assert!(how == OwnEnd::Stopped && output.contains("It had printed:\npears"), "{output}");
+
+    session.send(prompt_of("go")).await;
+    until_there(&folder.path().join("plums")).await;
+    session.send(Command::Interrupt).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Interrupted);
+    session.send(prompt_of("and?")).await;
+    until_turn_ends(&session).await;
+    let read = format!("{:?}", stage.requests()[1].messages);
+    assert!(read.contains(r"It had printed:\nplums"), "{read}");
 }
 
 /// In the background it goes on, and its end wakes nobody.

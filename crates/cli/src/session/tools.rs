@@ -7,7 +7,7 @@ use blinkcode_config::Config;
 use blinkcode_engine::PersonShell;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
-use super::{Draft, Ground, Notes, extensions, notes, outputs};
+use super::{Draft, Ground, Notes, company, extensions, notes, outputs};
 use crate::headless::args::RunArgs;
 
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
@@ -21,11 +21,12 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (config, provider) = (&ground.config, &ground.provider);
     let mut search = provider.search.clone();
     // Another service answers when the first one is at its limit, or without a Blink account.
-    if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
+    if company::may_search(config) {
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
     draft.tools.room = outputs::room(&config.paths().data);
     draft.tools.variables = extensions::variables(config, &ground.notes);
+    draft.handles.background = draft.tools.background.clone();
     let mut options = draft.tools.clone();
     options.edit_form = match ground.profile().edit {
         blinkcode_models::EditForm::Replace => EditForm::Replace,

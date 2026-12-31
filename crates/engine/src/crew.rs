@@ -34,6 +34,8 @@ use crate::{
 mod many;
 mod orders;
 
+pub(crate) use orders::Working;
+
 const NOTE: &str = include_str!("agent-note.md");
 const COPY_NOTE: &str = "From here on you are an agent with a copy of this conversation, started for one piece of side work. The other one goes on with the main work and reads only your last message. Do what follows and nothing else, don't go on with what was going on above, and report what you did or found in your last message.";
 /// The tool that starts agents.
@@ -367,6 +369,17 @@ pub(crate) fn held_to(wish: Option<PermissionMode>, above: PermissionMode) -> Pe
     wish.filter(|wish| rank(*wish) < rank(above)).unwrap_or(above)
 }
 
+/// The text without what stands between `<name>` and `</name>`.
+fn without_part(text: &str, name: &str) -> String {
+    let end = format!("</{name}>");
+    match (text.find(&format!("<{name}>\n")), text.rfind(&end)) {
+        (Some(from), Some(to)) if from < to => {
+            format!("{}{}", text[..from].trim_end(), &text[to + end.len()..])
+        }
+        _ => text.to_owned(),
+    }
+}
+
 impl Order {
     /// The same for two orders that ask for the same.
     fn task(&self) -> String {
@@ -451,7 +464,9 @@ impl AgentHost {
         let crew = &self.shared.crew;
         let kind = match crew.definition(kind) {
             Ok(kind) => kind.clone(),
-            Err(_) if kind == Some(REVIEW) => review::kind(self.shared.reviewer.clone()),
+            Err(_) if kind == Some(REVIEW) => {
+                review::kind(self.shared.reviewer.clone(), review::STEPS_ON_REQUEST)
+            }
             Err(problem) => return Err(problem),
         };
         Ok(Order {
@@ -568,7 +583,17 @@ impl AgentHost {
         };
         let opening = opening.map(|own| (!own.trim().is_empty()).then_some(own)).unwrap_or_else(|| {
             let ours = if kind.without_instructions { &self.shared.facts } else { &self.shared.opening };
-            let all: Vec<String> = ours.iter().cloned().chain(host.about_folder()).collect();
+            // It hears only of what it can use.
+            let ours = ours.as_deref().map(|ours| {
+                if host.tools.has("Skill") { ours.to_owned() } else { without_part(ours, "skills") }
+            });
+            let kinds = host.tools.has(TASK).then(|| crew.describe());
+            let all: Vec<String> = ours
+                .into_iter()
+                .chain(kinds)
+                .chain(host.tools.describe_later())
+                .chain(host.about_folder())
+                .collect();
             (!all.is_empty()).then(|| all.join("\n\n"))
         });
         let limits = Limits { turns: kind.max_turns, ..Limits::default() };
@@ -582,8 +607,16 @@ impl AgentHost {
             }
             None => {
                 let mut agent = Agent::new(Arc::clone(&host), prompt.text(), opening, limits);
+                // Those that work alike share their start, and ask at the same address, where it is in the
+                // provider's cache. Agents with a copy of the project begin in another way than ours.
+                let shared = &self.shared;
+                let mark = match (shared.own_addresses, host.is_apart()) {
+                    (true, _) => "-",
+                    (false, true) => "-copies/",
+                    (false, false) => "/",
+                };
                 agent.conversation =
-                    self.shared.conversation.as_ref().map(|session| format!("{session}-{id}"));
+                    shared.conversation.as_ref().map(|session| format!("{session}{mark}{id}"));
                 agent
             }
         };

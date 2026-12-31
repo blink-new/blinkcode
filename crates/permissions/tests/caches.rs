@@ -112,6 +112,22 @@ fn a_cache_with_work_in_it_is_a_question() {
     git(&world, &["update-index", "--split-index"]);
     assert!(asks(&world, "rm -rf dist"), "a split index");
 
+    // On a disk that takes `Docs` and `docs` for the same, Git can have written down the other one. And
+    // with letters that can be written in two ways nobody here knows how it did.
+    let world = project("build\ndist\n");
+    for name in ["docs/build/x", "lib/build/x", "Café/dist/x", "caf\u{65}\u{301}/dist/x"] {
+        put(&world, name, "x");
+    }
+    assert!(!asks(&world, "rm -rf docs/build"));
+    git(&world, &["add", "docs/a.md"]);
+    let sum = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+    git(&world, &["update-index", "--add", "--cacheinfo", &format!("100644,{sum},Docs/Build/kept.md")]);
+    assert!(asks(&world, "rm -rf docs/build") && !asks(&world, "rm -rf lib/build"));
+    assert!(asks(&world, "rm -rf Café/dist") && asks(&world, "rm -rf caf\u{65}\u{301}/dist"));
+    let world = project("build\n!Build\n");
+    put(&world, "build/x", "x");
+    assert!(asks(&world, "rm -rf build"), "on such a disk the second line takes it out again");
+
     // Taken out of the list again, by a line below or by a list that is nearer.
     let world = project("dist\n!dist\nbuild\n");
     put(&world, "dist/x", "x");

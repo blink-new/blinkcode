@@ -24,10 +24,7 @@ use super::{
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
-    let idle = walls::without_effect(config);
-    if !idle.is_empty() {
-        notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
-    }
+    walls::without_effect(config).into_iter().for_each(|text| notes.add(text));
     let build = |cautious| {
         Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
             .trusting(config, ground.waits.is_empty())
@@ -236,17 +233,17 @@ impl Permissions for Rules {
         self.engine().speaks_about(rule, &call(request))
     }
 
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
+        self.live.may_use_mode(mode)?;
+        let why = self.walls.usual.needs_questions().filter(|_| mode == PermissionMode::Bypass);
+        why.map_or(Ok(()), |why| Err(why.into()))
+    }
+
     fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
         match request.access {
             Access::Execute { command, cwd, .. } => self.engine().scripts(command, cwd),
             _ => Ok(Vec::new()),
         }
-    }
-
-    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
-        self.live.may_use_mode(mode)?;
-        let why = self.walls.usual.needs_questions().filter(|_| mode == PermissionMode::Bypass);
-        why.map_or(Ok(()), |why| Err(why.into()))
     }
 
     /// Counts at once, and in later sessions when it was kept in a file.
@@ -355,7 +352,9 @@ fn with_private_places(config: &Config, places: Places) -> Places {
     let places = places.with_private([config.paths().data.clone()]);
     #[cfg(unix)]
     let places = places.with_private(blinkcode_sandbox::private_places());
-    places
+    // The same that commands may read, so that a tool doesn't refuse what `cat` shows.
+    let opened = walls::readable(config, &config.project().cwd);
+    opened.iter().fold(places, |places, place| places.with_legible(place))
 }
 
 /// The same as [`Rules::refuses`] for the instructions a session begins with.

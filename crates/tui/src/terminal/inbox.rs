@@ -15,7 +15,12 @@ use super::clipboard::Copied;
 use crate::{
     app::Look,
     attach::Dropped,
-    commands::Choice,
+    changes::Since,
+    commands::{Choice, CustomCommand},
+    history::Earlier,
+    own_theme::ThemeFile,
+    payer::Help,
+    servers::Server,
     trust::{HeldBack, Trusted},
 };
 
@@ -38,15 +43,33 @@ pub enum Message {
         files: Vec<String>,
         is_first: bool,
     },
+    Themes(Vec<ThemeFile>),
+    /// For the model, from the person.
+    Words(String),
     Sessions {
         asked: u64,
         sessions: Vec<Choice>,
     },
     /// Earlier prompts have been read.
-    History(Vec<String>),
-    Models(Vec<Choice>),
+    History(Earlier),
+    Paths {
+        asked: u64,
+        paths: Vec<String>,
+    },
+    /// With true when better ones are on their way.
+    Models(Vec<Choice>, bool),
     Look(Look),
     StatusLine(String),
+    Commands(Vec<CustomCommand>),
+    Servers(Vec<Server>),
+    /// Text from the clipboard, as if the terminal had pasted it.
+    Pasted(String),
+    /// The person's own keys, and what to say about it.
+    Shortcuts(String, Option<String>),
+    Changes {
+        since: Since,
+        found: Result<String, String>,
+    },
     /// The change that a question asks about.
     Preview {
         request_id: String,
@@ -57,6 +80,13 @@ pub enum Message {
     /// What the project would run, and may not yet.
     Held(HeldBack),
     WithoutSandbox,
+    /// What helps after a turn that nobody pays for.
+    Help(Option<Help>),
+    /// The same, found before anybody asked.
+    Trouble(Help),
+    LookedAgain(Option<Help>),
+    /// There is money, or the reason why nobody looks for it any more.
+    Money(Result<(), String>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
     Copied {
@@ -67,6 +97,11 @@ pub enum Message {
     Codes(Vec<u8>),
     /// Something happened that the person should know.
     Said(String),
+    /// Something was kept that somebody wanted when so many notices had been there.
+    Saved {
+        said: String,
+        notices: u64,
+    },
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {
         text: String,
@@ -80,7 +115,7 @@ pub struct Batch {
     pub system: Vec<Message>,
     pub events: VecDeque<Event>,
     /// Lines from a person who doesn't use the full screen.
-    pub lines: Vec<String>,
+    pub lines: Vec<Vec<String>>,
     /// The engine will send nothing more.
     pub closed: bool,
     /// Whoever waits here will look at the events at a time of their own.
@@ -130,6 +165,11 @@ impl Inbox {
         self.system(Message::Look(look));
     }
 
+    /// All servers of the session. Send them again whenever one of them has changed.
+    pub fn servers(&self, servers: Vec<Server>) {
+        self.system(Message::Servers(servers));
+    }
+
     /// Something the person should know, shown for a moment.
     pub fn say(&self, text: String) {
         self.system(Message::Said(text));
@@ -139,6 +179,11 @@ impl Inbox {
     /// the question itself.
     pub fn preview(&self, request_id: String, path: String, change: String) {
         self.system(Message::Preview { request_id, path, change });
+    }
+
+    /// The person's own commands and skills, for the list after `/`.
+    pub fn commands(&self, commands: Vec<CustomCommand>) {
+        self.system(Message::Commands(commands));
     }
 
     /// What the person's own status command printed, colors and links included.
@@ -151,13 +196,18 @@ impl Inbox {
         self.system(Message::Held(held));
     }
 
+    /// Nothing will answer in this session, and this is why and what helps.
+    pub fn trouble(&self, help: Help) {
+        self.system(Message::Trouble(help));
+    }
+
     /// Commands run without walls in this session.
     pub fn without_sandbox(&self) {
         self.system(Message::WithoutSandbox);
     }
 
-    pub fn line(&self, line: String) {
-        self.lock().lines.push(line);
+    pub fn lines(&self, together: Vec<String>) {
+        self.lock().lines.push(together);
         self.0.changed.notify_one();
     }
 
@@ -174,6 +224,10 @@ impl Inbox {
     pub(super) fn bytes(&self, bytes: &[u8]) {
         self.lock().bytes.push(bytes.to_vec());
         self.0.changed.notify_one();
+    }
+
+    pub(super) fn has_bytes(&self) -> bool {
+        !self.lock().bytes.is_empty()
     }
 
     pub(super) fn system(&self, message: Message) {

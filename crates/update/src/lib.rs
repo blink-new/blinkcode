@@ -18,7 +18,7 @@ mod crash;
 #[cfg(test)]
 extern crate self as blinkcode_update;
 
-pub use install::{How, install_method};
+pub use install::{How, Manager, Name, Reach, install_method};
 pub use release::Releases;
 pub use removal::Installation;
 pub use rules::{Channel, Offer, Rules};

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_protocol::EventBody;
+use blinkcode_protocol::{EventBody, SwarmStep};
 
 use super::{
     EventKind, Header, LongText, Prompt, Record, RecordBody, Recovery, Replay, SessionId, line, line::Entry,
@@ -67,6 +67,12 @@ impl Paths {
 
     pub fn outputs(&self) -> PathBuf {
         self.file("out")
+    }
+
+    /// Where a text is that left the conversation.
+    pub fn kept_text(&self, text: &str) -> PathBuf {
+        let name = &blake3::hash(text.as_bytes()).to_hex()[..16];
+        self.outputs().join(format!("{name}.txt"))
     }
 }
 
@@ -136,6 +142,10 @@ impl SessionReader {
     }
 
     /// A session that has no file yet.
+    pub(crate) fn kept_text(&self, text: &str) -> PathBuf {
+        self.paths.kept_text(text)
+    }
+
     pub(crate) fn empty(paths: Paths, header: Header) -> Self {
         Self {
             paths,
@@ -379,15 +389,20 @@ impl SessionReader {
         Ok(self.len().saturating_sub(before))
     }
 
-    /// The prompts that are part of the conversation now, oldest first: the points to
-    /// rewind to.
+    /// The points to rewind to, oldest first: the prompts that are part of the conversation now,
+    /// and each time the result of a swarm was written into the project.
     pub fn prompts(&self) -> Result<Vec<Prompt>> {
         let mut prompts = Vec::new();
+        let is_point = |p: &usize| matches!(self.kind(*p), Some(EventKind::Prompt | EventKind::Swarm));
         for range in replay::visible(self, self.len())? {
-            for position in range.filter(|&p| self.kind(p) == Some(EventKind::Prompt)) {
+            for position in range.filter(is_point) {
                 for record in self.records(position..position + 1)? {
-                    let Some(EventBody::MessageAdded { message }) = record.known() else { continue };
-                    if let Some(text) = said_by_person(message) {
+                    let text = match record.known() {
+                        Some(EventBody::MessageAdded { message }) => said_by_person(message),
+                        Some(EventBody::Swarm(SwarmStep::Applying)) => Some("/swarm apply".into()),
+                        _ => None,
+                    };
+                    if let Some(text) = text {
                         prompts.push(Prompt { seq: record.seq, at: record.at, text });
                     }
                 }

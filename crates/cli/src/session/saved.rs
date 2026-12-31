@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_engine::{Resume, Spent};
+use blinkcode_engine::{Opening, Resume, Spent};
 use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
 use tempfile::TempDir;
 
@@ -21,7 +21,7 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
-        let scratch = tempfile::tempdir()
+        let scratch = temporary_folder()
             .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
         let store = Store::open(scratch.path()).map_err(failed)?;
         let writer = store.create(new).map_err(failed)?;
@@ -60,15 +60,30 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
+    let needs_opening = !Opening::is_in(&messages);
     Ok(Resume {
         messages,
         todos: replay.todos,
         plan: replay.plan,
+        folder: replay.folder,
         usage: replay.usage,
         turn: replay.turn,
         spent,
         agents: replay.agents,
         schedules: replay.schedules,
         goal: replay.goal,
+        swarm: replay.swarm,
+        needs_opening,
     })
+}
+
+/// Commands may write to the temporary folder, also those of another session. So this is in the part of it
+/// that is closed to them.
+fn temporary_folder() -> std::io::Result<TempDir> {
+    #[cfg(unix)]
+    if let Ok(closed) = blinkcode_sandbox::temporary_folder() {
+        return tempfile::tempdir_in(closed);
+    }
+    // Without that part the sandbox starts no command.
+    tempfile::tempdir()
 }

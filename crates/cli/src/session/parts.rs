@@ -1,20 +1,26 @@
 //! Fits the crates of the program to what the engine asks for.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
-use blinkcode_models::Client;
+use blinkcode_models::{Client, Endpoint};
 use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
-use super::{Live, other_provider};
+use super::{Live, company, other_provider};
 use crate::debug_log;
 
 /// What the provider, the model's profile and the person say about each model.
 pub struct Models {
     pub client: Client,
     pub settings: BTreeMap<String, ModelSettings>,
+    /// Windows that turned out to be smaller than the provider or the person says.
+    pub learned: Mutex<BTreeMap<String, u64>>,
     /// Somebody said for all models how full the context gets, which counts more than a profile.
     pub has_own_share: bool,
     /// What the company allows.
@@ -24,6 +30,11 @@ pub struct Models {
 }
 
 impl ModelCatalog for Models {
+    fn learn_window(&self, model: &str, window: u64) {
+        let mut learned = self.learned.lock().unwrap_or_else(PoisonError::into_inner);
+        learned.insert(model.to_owned(), window);
+    }
+
     fn find(&self, name: &str) -> Result<String, String> {
         let config = self.live.now();
         let (provider, model) = match name.split_once(':') {
@@ -39,6 +50,8 @@ impl ModelCatalog for Models {
                 self.provider
             ));
         }
+        let endpoint = other_provider(&config, provider).unwrap_or_else(Endpoint::blink);
+        company::keeps_nothing(&config, &endpoint, there)?;
         Ok(model)
     }
 
@@ -58,8 +71,10 @@ impl ModelCatalog for Models {
             (Some(wanted), Some(most)) => Some(wanted.min(most)),
             (wanted, most) => wanted.or(most),
         };
+        let window = own.and_then(|own| own.context_window).unwrap_or(known.window().0);
+        let learned = self.learned.lock().unwrap_or_else(PoisonError::into_inner).get(model).copied();
         ModelInfo {
-            context_window: own.and_then(|own| own.context_window).unwrap_or(known.window().0),
+            context_window: window.min(learned.unwrap_or(u64::MAX)),
             max_output_tokens: most.map(|most| u32::try_from(most).unwrap_or(u32::MAX)),
             price: known.prices.as_ref().map(|prices| Price {
                 input: prices.base.input,
@@ -71,6 +86,9 @@ impl ModelCatalog for Models {
                 .profile(model)
                 .compact_at
                 .filter(|_| !self.has_own_share)),
+            remind_to_check: own
+                .and_then(|own| own.remind_to_check)
+                .unwrap_or(self.client.profile(model).remind_to_check),
         }
     }
 }
@@ -87,6 +105,11 @@ impl SessionLog for Log {
         };
         debug_log::event(&event);
         event
+    }
+
+    fn keep(&self, text: &str) -> Option<PathBuf> {
+        // Without a file the conversation says so.
+        self.0.keep_text(text).ok()
     }
 
     fn unsaved(&self) -> Option<String> {

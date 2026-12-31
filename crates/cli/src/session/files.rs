@@ -3,11 +3,11 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use blinkcode_api::FileJournal;
-use blinkcode_engine::{Files, RewindWish, Watch, WentBack};
+use blinkcode_engine::{Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
     report::{self, FileCount, RewindAction},
@@ -16,6 +16,8 @@ use blinkcode_store::{
     ChangeJournal, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
 };
 use similar::TextDiff;
+
+use crate::presence;
 
 /// How long the first command waits for the project to be saved. What isn't by then can't be
 /// taken back for that command.
@@ -44,24 +46,57 @@ const BY_THE_WAY: [&str; 10] = [
 pub struct ProjectFiles {
     pub journal: ChangeJournal,
     pub session: SessionWriter,
+    /// Names of files are shown from here.
+    pub root: PathBuf,
+    /// The folders whose files are the work.
+    pub work: Work,
 }
+
+/// The folders of the session. Only what lies below them is looked at, because a project can itself lie in a
+/// folder named `target` or `.cache`.
+#[derive(Clone)]
+pub struct Work(Arc<[PathBuf]>);
+
+impl Work {
+    /// The journal writes real paths, and a folder may have been given by a link.
+    pub fn new(folders: &[PathBuf]) -> Self {
+        let real = folders.iter().filter_map(|folder| folder.canonicalize().ok());
+        Self(real.chain(folders.iter().cloned()).collect())
+    }
+
+    /// Whether programs fill this file's folder by themselves, so that it isn't the work.
+    fn is_by_the_way(&self, path: &Path) -> bool {
+        let is = |path: &Path| path.iter().any(|part| BY_THE_WAY.iter().any(|name| part == *name));
+        let mut inside = self.0.iter().filter_map(|folder| path.strip_prefix(folder).ok()).peekable();
+        if inside.peek().is_some() { inside.all(is) } else { is(path) }
+    }
+}
+
+/// Lines around a change, for a reader who has nothing else.
+const AROUND: usize = 12;
 
 impl Files for ProjectFiles {
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal> {
         Arc::new(self.journal.for_agent(agent_id))
     }
 
-    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
-        let watch = self.journal.for_agent(agent_id).watch_command(call_id, FIRST_LOOK).ok()?;
-        Some(Box::new(Watched(watch)))
+    fn allow(&self, agent_id: Option<&str>, call_id: &str, places: &[PathBuf]) {
+        self.journal.for_agent(agent_id).allow(call_id, places.to_vec());
+    }
+
+    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>> {
+        let watch = self.journal.for_agent(agent_id).watch_command(call_id, command, FIRST_LOOK).ok()?;
+        Some(Box::new(Watched { watch, began: Instant::now(), work: self.work.clone() }))
     }
 
     fn changed_since(&self, event: u64) -> FileCount {
         let mut count = FileCount::default();
         // Going back would do the opposite of what was done.
-        let Ok(plan) = self.journal.plan_rewind(event, RewindScope::Files) else { return count };
+        let Ok(mut plan) = self.journal.plan_rewind(event, RewindScope::Files) else { return count };
+        // It changed, whoever did it.
+        plan.conflicts.clear();
         for file in self.journal.describe(&plan, String::new(), usize::MAX).files {
-            if is_by_the_way(Path::new(&file.path)) {
+            if self.work.is_by_the_way(Path::new(&file.path)) {
                 continue;
             }
             match file.action {
@@ -80,13 +115,17 @@ impl Files for ProjectFiles {
         let mut diff = String::new();
         let mut left_out = Vec::new();
         for file in self.journal.changed_since(event).unwrap_or_default() {
-            if is_by_the_way(&file.path) {
+            if self.work.is_by_the_way(&file.path) {
                 continue;
             }
-            let name = file.path.display().to_string();
+            let name = self.name(&file.path);
             let part = self.text_of(&file.before).zip(self.text_of(&file.after)).map(|(before, after)| {
                 let lines = TextDiff::from_lines(&before, &after);
-                lines.unified_diff().header(&format!("a/{name}"), &format!("b/{name}")).to_string()
+                lines
+                    .unified_diff()
+                    .context_radius(AROUND)
+                    .header(&format!("a/{name}"), &format!("b/{name}"))
+                    .to_string()
             });
             match part {
                 Some(part) if diff.len() + part.len() <= LONGEST_DIFF => diff.push_str(&part),
@@ -94,15 +133,16 @@ impl Files for ProjectFiles {
             }
         }
         if !left_out.is_empty() {
-            diff.push_str(&format!("Changed too, and not shown here: {}\n", left_out.join(", ")));
+            diff.push_str(&format!("{NOT_SHOWN}{}\n", left_out.join(", ")));
         }
         diff
     }
 
     fn changed_files(&self) -> Vec<String> {
         let files = self.journal.changed_since(0).unwrap_or_default();
-        let ours = files.iter().filter(|file| !is_by_the_way(&file.path) && file.before != file.after);
-        ours.map(|file| file.path.display().to_string()).collect()
+        let ours =
+            files.iter().filter(|file| !self.work.is_by_the_way(&file.path) && file.before != file.after);
+        ours.map(|file| self.name(&file.path)).collect()
     }
 
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
@@ -146,6 +186,11 @@ impl Files for ProjectFiles {
 }
 
 impl ProjectFiles {
+    /// As the person would write it: from the project, or the whole path for a file elsewhere.
+    fn name(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root).unwrap_or(path).display().to_string()
+    }
+
     /// `None` for what isn't text or is too long to read.
     fn text_of(&self, state: &FileState) -> Option<String> {
         match state {
@@ -162,15 +207,43 @@ fn words(error: StoreError) -> String {
     error.to_string()
 }
 
-struct Watched(CommandWatch);
+struct Watched {
+    watch: CommandWatch,
+    began: Instant,
+    work: Work,
+}
 
 impl Watch for Watched {
     fn finish(self: Box<Self>) -> usize {
-        let changes = self.0.finish().unwrap_or_default();
-        changes.files.iter().filter(|file| !is_by_the_way(&file.path)).count()
+        if presence::TERMINAL.was_in_front_since(self.began) {
+            // Without this, undo asks about more files than it has to.
+            let _ = self.watch.nobody_else();
+        }
+        let changes = self.watch.finish().unwrap_or_default();
+        changes.files.iter().filter(|file| !self.work.is_by_the_way(&file.path)).count()
     }
 }
 
-fn is_by_the_way(path: &Path) -> bool {
-    path.components().any(|part| BY_THE_WAY.iter().any(|name| part.as_os_str() == *name))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_lies_below_the_work_can_be_by_the_way() {
+        let work = Work::new(&["/home/me/.cache/app".into(), "/home/me/.cache/app/target/made".into()]);
+        for (path, wanted) in [
+            ("/home/me/.cache/app/src/a.rs", false),
+            ("src/a.rs", false),
+            ("/home/me/.cache/app/target/a.o", true),
+            ("target/a.o", true),
+            // Somebody added that folder.
+            ("/home/me/.cache/app/target/made/a.rs", false),
+            ("/home/me/.cache/app/target/made/node_modules/a.js", true),
+            // Elsewhere nothing says where the work begins.
+            ("/home/me/.cache/other/a.rs", true),
+            ("/home/me/notes.md", false),
+        ] {
+            assert_eq!(work.is_by_the_way(Path::new(path)), wanted, "{path}");
+        }
+    }
 }

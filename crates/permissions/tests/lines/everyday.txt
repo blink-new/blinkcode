@@ -469,3 +469,9 @@ auto | go mod tidy
 # ---- Names of files anywhere, which the sandbox shows to any command
 auto | find OUT -name x
 auto | find / -name id_rsa
+
+# ---- What the line itself has started
+auto | python3 x.py & pid=$!; sleep 0.4; kill -INT $pid; wait $pid
+auto | npm start & sleep 2; kill -9 %1
+auto | ./scripts/x.sh &⏎PID=$!⏎sleep 1⏎kill -s TERM "$PID" 2>/dev/null || true
+auto | make & kill $!

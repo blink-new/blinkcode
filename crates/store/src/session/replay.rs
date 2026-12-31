@@ -3,11 +3,11 @@
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 use blinkcode_protocol::{
-    Cost, EventBody, Goal, GoalEnd, Message, Part, PermissionMode, Role, Schedule, ToolCall, ToolResult,
-    Usage, event::Todo, model::Effort, report::UsageReport,
+    Cost, Event, EventBody, Goal, GoalEnd, Message, Part, PermissionMode, Role, Schedule, Swarm, ToolCall,
+    ToolResult, Usage, event::Todo, model::Effort, report::UsageReport,
 };
 
-use super::{EventKind, SessionReader};
+use super::{EventKind, Record, SessionReader};
 use crate::Result;
 
 /// The state of a session, worked out from its events.
@@ -28,6 +28,8 @@ pub struct Replay {
     /// Permission questions without an answer, from the last turn.
     pub open_permissions: Vec<EventBody>,
     pub todos: Vec<Todo>,
+    /// Where the shell was last. A new program begins in the folder of the session again.
+    pub folder: Option<String>,
     /// The last plan the person said yes to.
     pub plan: Option<String>,
     /// A goal that was not reached yet.
@@ -50,6 +52,9 @@ pub struct Replay {
     pub spent: BTreeMap<String, Spent>,
     /// The same by agent, skill and server.
     pub usage: UsageReport,
+    /// The last swarm of the session, whoever's conversation this is. A fork has none: its copies of
+    /// the project belong to the session it comes from.
+    pub swarm: Option<Swarm>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -104,11 +109,13 @@ pub(crate) fn visible(reader: &SessionReader, upto: usize) -> Result<Vec<Range<u
 pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>) -> Result<Replay> {
     let mut state = Replay::default();
     let mut standing = Vec::new();
-    for at in (0..upto).filter(|&p| matches!(reader.kind(p), Some(EventKind::State | EventKind::Usage))) {
+    let is_state =
+        |at: &usize| matches!(reader.kind(*at), Some(EventKind::State | EventKind::Usage | EventKind::Swarm));
+    for at in (0..upto).filter(is_state) {
         for record in reader.records(at..at + 1)? {
             let ours = record.agent_id.as_deref() == agent_id;
-            let paid_here = record.seq > reader.header().copied();
-            if paid_here || reader.kind(at) != Some(EventKind::Usage) {
+            let is_own = record.seq > reader.header().copied();
+            if is_own || reader.kind(at) != Some(EventKind::Usage) {
                 state.settle(record.known(), ours);
                 if let Some(body) = record.known() {
                     state.usage.take(record.agent_id.as_deref(), body);
@@ -116,6 +123,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             }
             if let Some(body) = record.known().filter(|body| ours && stands(body)) {
                 standing.push((at, body.clone()));
+            }
+            if is_own {
+                state.follow_swarm(reader, record);
             }
         }
     }
@@ -157,6 +167,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
         };
     }
 
+    // Some models count the ids of their calls from the start in every answer. So a call is known by its
+    // answer too, by how many came before.
+    let mut answers = 0;
     let mut started = Vec::new();
     let mut finished = BTreeMap::new();
     let mut messages = Vec::new();
@@ -189,14 +202,18 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                 if let Some(EventBody::MessageAdded { message }) = record.known() {
                     let mut message = message.clone();
                     if record.seq < cleared_before {
-                        message.clear_results();
+                        message.clear_results(messages.last(), &mut |text| {
+                            let path = reader.kept_text(text);
+                            path.is_file().then(|| path.display().to_string())
+                        });
                     }
+                    answers += usize::from(message.role == Role::Assistant);
                     messages.push(message);
                 }
             }
-            Some(EventBody::ToolStarted { call, .. }) => started.push(call.id.clone()),
+            Some(EventBody::ToolStarted { call, .. }) => started.push((answers, call.id.clone())),
             Some(EventBody::ToolFinished { call_id, .. }) => {
-                finished.insert(call_id.clone(), record);
+                finished.insert((answers, call_id.clone()), record);
             }
             Some(EventBody::TurnStarted { .. }) => state.open_permissions.clear(),
             Some(body @ EventBody::PermissionRequested { .. }) => state.open_permissions.push(body.clone()),
@@ -207,20 +224,20 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             _ => {}
         }
     }
-    let result_of = |call: &ToolCall| {
+    let result_of = |answer: usize, call: &ToolCall| {
         // It ran to its end, and only the message that carries the result was cut off.
-        let record = finished.get(&call.id)?;
+        let record = finished.get(&(answer, call.id.clone()))?;
         let record = reader.whole(record).unwrap_or_else(|_| record.clone());
         match record.known() {
             Some(EventBody::ToolFinished { result, .. }) => Some(result.clone()),
             _ => None,
         }
     };
-    state.messages = answer_every_call(messages, |call| {
-        if let Some(result) = result_of(call) {
+    state.messages = answer_every_call(messages, |answer, call| {
+        if let Some(result) = result_of(answer, call) {
             return result;
         }
-        if started.contains(&call.id) {
+        if started.contains(&(answer, call.id.clone())) {
             state.interrupted.push(call.clone());
             ToolResult::error(
                 &call.id,
@@ -242,16 +259,17 @@ fn stands(body: &EventBody) -> bool {
 }
 
 /// Every model API wants a result for each call, right after the message that makes them,
-/// and no result without its call.
+/// and no result without its call. `missing` hears which answer the call is from, counted from 1.
 fn answer_every_call(
     messages: Vec<Message>,
-    mut missing: impl FnMut(&ToolCall) -> ToolResult,
+    mut missing: impl FnMut(usize, &ToolCall) -> ToolResult,
 ) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::with_capacity(messages.len());
     let mut open: Vec<ToolCall> = Vec::new();
-    let mut close = |open: &mut Vec<ToolCall>, out: &mut Vec<Message>| {
+    let mut answers = 0;
+    let mut close = |answer: usize, open: &mut Vec<ToolCall>, out: &mut Vec<Message>| {
         if !open.is_empty() {
-            let parts = open.drain(..).map(|call| Part::ToolResult(missing(&call))).collect();
+            let parts = open.drain(..).map(|call| Part::ToolResult(missing(answer, &call))).collect();
             out.push(Message { role: Role::Tool, parts });
         }
     };
@@ -268,16 +286,32 @@ fn answer_every_call(
                 continue;
             }
         } else {
-            close(&mut open, &mut out);
+            close(answers, &mut open, &mut out);
+            answers += usize::from(message.role == Role::Assistant);
             open = message.tool_calls().cloned().collect();
         }
         out.push(message);
     }
-    close(&mut open, &mut out);
+    close(answers, &mut open, &mut out);
     out
 }
 
 impl Replay {
+    /// A swarm is state and not conversation: going back in the conversation doesn't undo it.
+    fn follow_swarm(&mut self, reader: &SessionReader, record: Record) {
+        let is_step = matches!(record.known(), Some(EventBody::Swarm(_)));
+        if !is_step && self.swarm.is_none() {
+            return;
+        }
+        // The beginning of a long text is better than no step at all.
+        let whole = if is_step { reader.whole(&record).ok() } else { None };
+        let record = whole.unwrap_or(record);
+        if let Some(body) = record.known().cloned() {
+            let event = Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body };
+            Swarm::follow(&mut self.swarm, &event);
+        }
+    }
+
     fn stand(&mut self, bodies: impl Iterator<Item = (usize, EventBody)>) {
         let mut shown = BTreeMap::new();
         for (_, body) in bodies {
@@ -319,6 +353,7 @@ impl Replay {
                 self.goal = (!is_over).then(|| goal.clone());
             }
             Some(EventBody::Unscheduled { id, .. }) => self.schedules.retain(|known| known.id != *id),
+            Some(EventBody::FolderChanged { folder }) if ours => self.folder = Some(folder.clone()),
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),

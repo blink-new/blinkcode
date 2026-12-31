@@ -4,7 +4,9 @@ use std::io::{self, IsTerminal};
 
 use blinkcode_config::{Channel as Follow, Config};
 use blinkcode_net::{Net, Settings};
-use blinkcode_update::{Changed, Channel, Releases, Rules, Updater, Version, this_version};
+use blinkcode_update::{
+    Changed, Channel, How, Releases, Rules, Updater, Version, install_method, this_version,
+};
 
 use crate::{
     account::{self, Failure, Here},
@@ -102,16 +104,25 @@ fn agreed(version: &Version) -> io::Result<bool> {
 
 fn updater(here: &Here) -> Result<Updater, Failure> {
     let net = Net::new(Settings::from_env());
-    let releases = match here.environment.get("BLINKCODE_RELEASES_URL") {
-        None => Releases::on_github(net),
-        Some(text) => {
+    let program = std::env::current_exe()?;
+    let real = program.canonicalize().unwrap_or_else(|_| program.clone());
+    let releases = match (here.environment.get("BLINKCODE_RELEASES_URL"), install_method(&real)) {
+        (None, How::Package(_, _, name)) => {
+            // npm hands its settings to what it starts, and people set this one by hand, too.
+            let names = ["npm_config_registry", "NPM_CONFIG_REGISTRY"];
+            let own = names.iter().find_map(|name| here.environment.get(name)?.parse().ok());
+            Releases::on_npm(net, name, own.as_ref())
+                .ok_or_else(|| Failure::new("The address of the npm registry can't be used.", Exit::Usage))?
+        }
+        (None, _) => Releases::on_github(net),
+        (Some(text), _) => {
             url::Url::parse(text).ok().and_then(|address| Releases::at(net, &address)).ok_or_else(|| {
                 Failure::new(format!("BLINKCODE_RELEASES_URL is not an address: {text}"), Exit::Usage)
             })?
         }
     };
     let folder = here.config.paths().data.join("update");
-    Ok(Updater::new(releases, rules(&here.config)?, folder, std::env::current_exe()?))
+    Ok(Updater::new(releases, rules(&here.config)?, folder, program))
 }
 
 /// The person's settings, and the strictest of the company's limits.

@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod command;
+pub mod cut;
 pub mod event;
 pub mod goal;
 pub mod host;
@@ -27,7 +28,7 @@ pub use goal::{Goal, GoalEnd};
 pub use host::{HOST_VERSION, HostCommand, HostEvent, OpenFrom, OpenSession, Opened};
 pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
 pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
-pub use report::{Receipt, RewindPlan, Takeover};
+pub use report::{Receipt, RewindPlan, Takeover, TakeoverText};
 pub use schedule::{Schedule, When};
 pub use secret::{MaskStream, Masker, Secret};
 pub use swarm::{Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};

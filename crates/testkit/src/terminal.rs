@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, native_pty_system};
 
 pub struct TerminalOptions {
     pub program: PathBuf,
@@ -65,6 +65,7 @@ impl Key {
 pub struct Answers {
     pairs: Vec<(Vec<u8>, Vec<u8>)>,
     cursor: bool,
+    loses_places: bool,
     delay: Duration,
     pause: Option<Duration>,
 }
@@ -99,6 +100,13 @@ impl Answers {
         self
     }
 
+    /// Says that the window is in front as often as a program asks for focus reports, as Ghostty does,
+    /// and tmux.
+    #[must_use]
+    pub fn telling_focus(self) -> Self {
+        self.also("\x1b[?1004h", "\x1b[I")
+    }
+
     /// Every answer comes this much later.
     #[must_use]
     pub fn after(self, delay: Duration) -> Self {
@@ -111,16 +119,27 @@ impl Answers {
         Self { pause: Some(pause), ..self }
     }
 
+    /// It says only every second time where the cursor is, beginning with the first: the other answers
+    /// get lost, as when a session is left and taken up again somewhere else.
+    #[must_use]
+    pub fn losing_places(self) -> Self {
+        Self { loses_places: true, ..self }
+    }
+
     /// The answers to what stands in `written` from `from` on, and where to look next time.
     fn find(&self, written: &[u8], from: usize, cursor: (u16, u16)) -> (Vec<Vec<u8>>, usize) {
         let mut found: Vec<(usize, usize, Vec<u8>)> = Vec::new();
         let where_is_it = b"\x1b[6n".to_vec();
-        let place = format!("\x1b[{};{}R", cursor.0 + 1, cursor.1 + 1).into_bytes();
-        let pairs = self.pairs.iter().map(|(question, answer)| (question, answer));
-        for (question, answer) in pairs.chain(self.cursor.then_some((&where_is_it, &place))) {
+        let pairs = self.pairs.iter().map(|(question, answer)| (question, Some(answer)));
+        for (question, answer) in pairs.chain(self.cursor.then_some((&where_is_it, None))) {
             let new = written[from..].windows(question.len()).enumerate();
             for (at, _) in new.filter(|(_, window)| window == question) {
-                found.push((from + at, question.len(), answer.clone()));
+                let answer = answer.cloned().unwrap_or_else(|| {
+                    // It may have moved on since, within the same read.
+                    let (row, col) = put_to(&written[..from + at]).unwrap_or((cursor.0 + 1, cursor.1 + 1));
+                    format!("\x1b[{row};{col}R").into_bytes()
+                });
+                found.push((from + at, question.len(), answer));
             }
         }
         found.sort();
@@ -130,6 +149,14 @@ impl Answers {
         let next = answered.max(written.len().saturating_sub(longest - 1));
         (found.into_iter().map(|(_, _, answer)| answer).collect(), next)
     }
+}
+
+/// Where the code at the very end of this puts the cursor, counted from 1.
+fn put_to(written: &[u8]) -> Option<(u16, u16)> {
+    let start = written.iter().rposition(|byte| *byte == 0x1b)?;
+    let code = std::str::from_utf8(&written[start..]).ok()?;
+    let (row, col) = code.strip_prefix("\x1b[")?.strip_suffix('H')?.split_once(';')?;
+    Some((row.parse().ok()?, col.parse().ok()?))
 }
 
 /// A frame of ours begins with this where the terminal can show frames in one piece (mode 2026).
@@ -240,6 +267,18 @@ impl Sight {
     }
 }
 
+/// macOS now and then has none to give when many are opened at once, and has one a moment later.
+fn open_pair(size: PtySize) -> Result<PtyPair> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match native_pty_system().openpty(size) {
+            Err(_) if tries < 20 => thread::sleep(Duration::from_millis(50)),
+            other => return other,
+        }
+    }
+}
+
 /// The real program in a real pseudo-terminal.
 pub struct Terminal {
     screen: Arc<Mutex<Sight>>,
@@ -260,7 +299,7 @@ impl Terminal {
 
     pub fn start_with(options: TerminalOptions, answers: Answers) -> Result<Self> {
         let size = PtySize { rows: options.rows, cols: options.cols, pixel_width: 0, pixel_height: 0 };
-        let pair = native_pty_system().openpty(size)?;
+        let pair = open_pair(size)?;
         let mut command = CommandBuilder::new(&options.program);
         command.args(&options.args);
         command.cwd(&options.cwd);
@@ -282,7 +321,7 @@ impl Terminal {
         let reading = Arc::new(Mutex::new(()));
         let (screen_in, raw_in, may_read) = (Arc::clone(&screen), Arc::clone(&raw), Arc::clone(&reading));
         let (say, to_say) = mpsc::channel::<(Instant, Vec<u8>)>();
-        let (pause, voice) = (answers.pause, Arc::clone(&writer));
+        let (pause, voice, writer_in) = (answers.pause, Arc::clone(&writer), Arc::clone(&writer));
         thread::spawn(move || {
             for (due, answer) in to_say {
                 thread::sleep(due.saturating_duration_since(Instant::now()));
@@ -298,25 +337,31 @@ impl Terminal {
         });
         thread::spawn(move || {
             let mut buffer = [0; 8192];
-            let mut looked_at = 0;
+            let (mut looked_at, mut places) = (0, 0_u32);
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
                 let bytes = &buffer[..count];
-                let cursor = {
-                    let mut screen = lock(&screen_in);
-                    screen.take(bytes);
-                    screen.parser.screen().cursor_position()
-                };
-                let found = {
-                    let mut raw = lock(&raw_in);
-                    raw.extend_from_slice(bytes);
-                    let (found, next) = answers.find(&raw, looked_at, cursor);
-                    looked_at = next;
-                    found
-                };
-                for answer in found {
-                    say.send((Instant::now() + answers.delay, answer)).ok();
-                }
                 drop(lock(&may_read));
+                // Both together, so that nobody sees the one without the other.
+                let mut raw = lock(&raw_in);
+                let mut screen = lock(&screen_in);
+                screen.take(bytes);
+                let cursor = screen.parser.screen().cursor_position();
+                raw.extend_from_slice(bytes);
+                let (found, next) = answers.find(&raw, looked_at, cursor);
+                looked_at = next;
+                for answer in found {
+                    places += u32::from(answer.ends_with(b"R"));
+                    if answers.loses_places && answer.ends_with(b"R") && places % 2 == 0 {
+                        continue;
+                    }
+                    if answers.delay.is_zero() && answers.pause.is_none() {
+                        // Nobody has seen yet what was asked about, so no key comes before the answer.
+                        let mut writer = lock(&writer_in);
+                        writer.write_all(&answer).and_then(|()| writer.flush()).ok();
+                    } else {
+                        say.send((Instant::now() + answers.delay, answer)).ok();
+                    }
+                }
             }
             lock(&screen_in).is_over = true;
         });
@@ -364,6 +409,14 @@ impl Terminal {
         lock(&self.screen).look().contents()
     }
 
+    /// The text of the row that the cursor stands in, up to the cursor. `None` when it is hidden.
+    pub fn before_cursor(&self) -> Option<String> {
+        let mut sight = lock(&self.screen);
+        let screen = sight.look();
+        let (row, col) = screen.cursor_position();
+        (!screen.hide_cursor()).then(|| screen.rows(0, col).nth(usize::from(row)).unwrap_or_default())
+    }
+
     /// The screen with its colors, as escape codes, for turning into a picture.
     pub fn screen_with_colors(&self) -> String {
         lock(&self.screen).look().contents_formatted()
@@ -372,6 +425,25 @@ impl Terminal {
     /// Every byte the program wrote, for tests about flicker and escape codes.
     pub fn raw_output(&self) -> Vec<u8> {
         lock(&self.raw).clone()
+    }
+
+    /// What a person finds when they scroll up: the lines that left the window at its top, and
+    /// then the window.
+    pub fn scrollback(&self) -> String {
+        let mut sight = lock(&self.screen);
+        sight.look();
+        let screen = sight.parser.screen_mut();
+        let cols = screen.size().1.get();
+        screen.set_scrollback(usize::MAX);
+        let above = screen.scrollback();
+        let mut lines: Vec<String> = Vec::new();
+        for offset in (1..=above).rev() {
+            screen.set_scrollback(offset);
+            lines.extend(screen.rows(0, cols).next());
+        }
+        screen.set_scrollback(0);
+        lines.extend(screen.rows(0, cols));
+        lines.iter().map(|line| format!("{}\n", line.trim_end())).collect()
     }
 
     /// Since the start of the program.

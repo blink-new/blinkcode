@@ -10,8 +10,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     format,
     input::{Code, Key},
+    small::Small,
     style::{ACCENT, TEXT},
     text::{self, Line},
+    words::Words,
 };
 
 /// Chips are the characters from here on, numbered as they come.
@@ -28,6 +30,8 @@ pub struct Chip {
     /// Made once: counting the lines of a long paste for every frame would be felt.
     label: String,
     content: Content,
+    /// Number, columns and rows of its picture, in a terminal that draws them.
+    picture: Option<(u8, usize, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,22 +48,36 @@ impl Chip {
         } else {
             format!("{} characters", format::count(text.chars().count() as u64))
         };
-        Self { label: format!("[pasted {size}]"), content: Content::Paste(text.to_owned()) }
+        Self { label: format!("[pasted {size}]"), content: Content::Paste(text.to_owned()), picture: None }
     }
 
     /// `data` is Base64.
     pub fn image(name: &str, path: &str, media_type: &str, data: String) -> Self {
         let name = text::shorten_middle(&text::exact(name), 40).replace('\n', " ");
         let content = Content::Image { path: path.to_owned(), media_type: media_type.to_owned(), data };
-        Self { label: format!("[image {name}]"), content }
+        Self { label: format!("[image {name}]"), content, picture: None }
+    }
+
+    /// The terminal has got this picture for it.
+    pub fn with_picture(self, small: Option<&Small>) -> Self {
+        Self { picture: small.map(|small| (small.id, small.cols, small.rows)), ..self }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 struct State {
-    text: String,
+    words: Words,
     /// In bytes, always between two characters.
     cursor: usize,
+    /// It began with `!`: a command the person runs, and not a prompt. Part of the state, so
+    /// that nothing that is put aside, undone or brought back ever turns into the other.
+    is_own: bool,
+}
+
+impl State {
+    fn text(&self) -> &str {
+        self.words.text()
+    }
 }
 
 /// What the last change was, so that letters typed in a row are undone together.
@@ -78,10 +96,15 @@ pub struct Composer {
     redo: Vec<State>,
     last: Last,
     /// The last thing that was cut, for Ctrl+Y.
-    cut: String,
+    cut: Words,
     /// The column that Up and Down try to keep.
     column: Option<usize>,
     width: usize,
+}
+
+enum Piece<'a> {
+    Words(Words),
+    Image { media_type: &'a str, data: &'a str },
 }
 
 /// One row of the editor on screen.
@@ -94,16 +117,28 @@ pub struct Row {
 
 impl Composer {
     pub fn is_empty(&self) -> bool {
-        self.now.text.is_empty()
+        self.now.text().is_empty()
+    }
+
+    /// A command the person runs themselves.
+    pub fn is_own(&self) -> bool {
+        self.now.is_own
+    }
+
+    pub fn set_own(&mut self, is_own: bool) {
+        if self.now.is_own != is_own {
+            self.change(Last::Other);
+            self.now.is_own = is_own;
+        }
     }
 
     pub fn is_blank(&self) -> bool {
-        self.now.text.trim().is_empty()
+        self.now.text().trim().is_empty()
     }
 
     /// The text as it is in the editor, chips as single characters.
     pub fn text(&self) -> &str {
-        &self.now.text
+        self.now.text()
     }
 
     pub fn cursor(&self) -> usize {
@@ -112,13 +147,40 @@ impl Composer {
 
     /// The text with what the chips stand for.
     pub fn full_text(&self) -> String {
-        let mut out = String::new();
-        for part in self.parts() {
-            if let Part::Text { text } = part {
-                out.push_str(&text);
+        self.words().into_text()
+    }
+
+    /// The same, with what came from elsewhere.
+    pub fn words(&self) -> Words {
+        let mut out = Words::default();
+        self.pieces().iter().for_each(|piece| {
+            if let Piece::Words(words) = piece {
+                out.push(words);
+            }
+        });
+        out
+    }
+
+    /// The words between the pictures, and the pictures.
+    fn pieces(&self) -> Vec<Piece<'_>> {
+        let mut pieces = Vec::new();
+        let mut words = Words::default();
+        let mut from = 0;
+        for (at, letter) in self.now.text().char_indices() {
+            let Some(chip) = self.chip(letter) else { continue };
+            words.push(&self.now.words.slice(from..at));
+            from = at + letter.len_utf8();
+            match &chip.content {
+                Content::Paste(pasted) => words.push(&Words::brought(pasted)),
+                Content::Image { media_type, data, .. } => {
+                    pieces.push(Piece::Words(std::mem::take(&mut words)));
+                    pieces.push(Piece::Image { media_type, data });
+                }
             }
         }
-        out
+        words.push(&self.now.words.slice(from..self.now.text().len()));
+        pieces.push(Piece::Words(words));
+        pieces
     }
 
     /// The text for an editor outside: chips stand in it by their names.
@@ -127,39 +189,52 @@ impl Composer {
             Some(chip) => chip.label.clone(),
             None => letter.to_string(),
         };
-        self.now.text.chars().map(name).collect()
+        self.now.text().chars().map(name).collect()
     }
 
-    /// Take the text back. Names of chips that are still there stand for them again.
+    /// Take the text back. Names of chips that are still there stand for them again, and what came from
+    /// elsewhere is marked where it stands now. When it was changed there, nobody can say which words are
+    /// the person's own.
     pub fn take_from_editor(&mut self, text: &str) {
         let mut out = typed(text);
-        for letter in self.now.text.clone().chars() {
+        for letter in self.now.text().chars() {
             if let Some(chip) = self.chip(letter) {
                 out = out.replacen(&chip.label, &letter.to_string(), 1);
             }
         }
+        let (mut brought, mut from) = (Vec::new(), 0);
+        for (piece, _) in self.now.words.pieces().into_iter().filter(|(_, is_brought)| *is_brought) {
+            let piece = piece.trim_end();
+            match out[from..].find(piece) {
+                Some(at) => brought.push(from + at..from + at + piece.len()),
+                None => brought.push(0..out.len()),
+            }
+            from = brought.last().map_or(0, |range| range.end);
+        }
         self.change(Last::Other);
-        self.now = State { cursor: out.len(), text: out };
+        self.now = State { cursor: out.len(), words: Words::with(out, brought), is_own: self.now.is_own };
+    }
+
+    /// Number, columns and rows of each picture that stands in the text, in this order.
+    pub fn pictures(&self) -> Vec<(u8, usize, usize)> {
+        self.now.text().chars().filter_map(|letter| self.chip(letter)?.picture).collect()
+    }
+
+    pub fn has_pictures(&self) -> bool {
+        let is_picture = |chip: &Chip| matches!(chip.content, Content::Image { .. });
+        self.now.text().chars().any(|letter| self.chip(letter).is_some_and(is_picture))
     }
 
     /// What is sent: text and images in the order they stand in.
     pub fn parts(&self) -> Vec<Part> {
         let mut parts = Vec::new();
-        let mut text = String::new();
-        for letter in self.now.text.chars() {
-            match self.chip(letter).map(|chip| &chip.content) {
-                None => text.push(letter),
-                Some(Content::Paste(pasted)) => text.push_str(pasted),
-                Some(Content::Image { media_type, data, .. }) => {
-                    if !text.is_empty() {
-                        parts.push(Part::Text { text: std::mem::take(&mut text) });
-                    }
-                    parts.push(Part::Image { media_type: media_type.clone(), data: data.clone() });
+        for piece in self.pieces() {
+            match piece {
+                Piece::Words(words) => parts.extend(words.parts()),
+                Piece::Image { media_type, data } => {
+                    parts.push(Part::Image { media_type: media_type.to_owned(), data: data.to_owned() });
                 }
             }
-        }
-        if !text.is_empty() {
-            parts.push(Part::Text { text });
         }
         parts
     }
@@ -170,17 +245,21 @@ impl Composer {
     }
 
     /// Replace everything, as one step that can be undone.
-    pub fn set(&mut self, text: &str) {
+    pub fn set(&mut self, words: &Words) {
         self.change(Last::Other);
-        self.now = State { text: typed(text), cursor: 0 };
-        self.now.cursor = self.now.text.len();
+        let mut clean = Words::default();
+        for (text, is_brought) in words.pieces() {
+            let text = typed(text);
+            clean.push(&if is_brought { Words::brought(&text) } else { text.into() });
+        }
+        self.now = State { cursor: clean.text().len(), words: clean, is_own: self.now.is_own };
     }
 
     /// Empty the editor. Undo and Ctrl+Y bring the text back.
     pub fn clear(&mut self) {
         if !self.is_empty() {
             self.change(Last::Other);
-            self.cut = std::mem::take(&mut self.now.text);
+            self.cut = std::mem::take(&mut self.now.words);
             self.now.cursor = 0;
         }
     }
@@ -224,24 +303,32 @@ impl Composer {
 
     pub fn type_text(&mut self, text: &str) {
         self.change(Last::Typing);
-        self.insert(&typed(text));
+        self.insert(&typed(text).into());
     }
 
     /// Put text in the place of the bytes `from..cursor`, as completion does.
     pub fn complete(&mut self, from: usize, text: &str) {
         self.change(Last::Other);
         let cursor = self.now.cursor;
-        self.now.text.replace_range(from..cursor, "");
+        self.now.words.replace(from..cursor, &Words::default());
         self.now.cursor = from;
-        self.insert(&typed(text));
+        self.insert(&typed(text).into());
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.put(&Words::pasted(text));
+    }
+
+    /// Put it where the cursor is. What is long and from elsewhere becomes one character.
+    pub fn put(&mut self, words: &Words) {
         self.change(Last::Other);
-        if text.lines().count() > PASTE_LINES || text.len() > PASTE_BYTES {
-            self.insert_chip(Chip::paste(text));
-        } else {
-            self.insert(&typed(text));
+        for (text, is_brought) in words.pieces() {
+            if is_brought && (text.lines().count() > PASTE_LINES || text.len() > PASTE_BYTES) {
+                self.insert_chip(Chip::paste(text));
+            } else {
+                let text = typed(text);
+                self.insert(&if is_brought { Words::brought(&text) } else { text.into() });
+            }
         }
         self.last = Last::Other;
     }
@@ -255,33 +342,33 @@ impl Composer {
         let number = FIRST_CHIP + self.chips.len() as u32;
         if let Some(letter) = char::from_u32(number).filter(|_| number <= LAST_CHIP) {
             self.chips.push(chip);
-            self.insert(&letter.to_string());
+            self.insert(&letter.to_string().into());
         }
     }
 
     /// Turn the chip beside the cursor into text: a paste into all of it, an image into its path.
     pub fn open_chip(&mut self) -> bool {
-        let text = &self.now.text;
+        let text = self.now.text();
         let before = text[..self.now.cursor].char_indices().next_back();
         let after =
             text[self.now.cursor..].char_indices().next().map(|(_, letter)| (self.now.cursor, letter));
         for (at, letter) in [before, after].into_iter().flatten() {
             let text = match self.chip(letter).map(|chip| &chip.content) {
-                Some(Content::Paste(pasted)) => typed(pasted),
-                Some(Content::Image { path, .. }) => typed(path),
+                Some(Content::Paste(pasted)) => Words::brought(&typed(pasted)),
+                Some(Content::Image { path, .. }) => typed(path).into(),
                 None => continue,
             };
             self.change(Last::Other);
-            self.now.text.replace_range(at..at + letter.len_utf8(), &text);
-            self.now.cursor = at + text.len();
+            self.now.words.replace(at..at + letter.len_utf8(), &text);
+            self.now.cursor = at + text.text().len();
             return true;
         }
         false
     }
 
-    fn insert(&mut self, text: &str) {
-        self.now.text.insert_str(self.now.cursor, text);
-        self.now.cursor += text.len();
+    fn insert(&mut self, words: &Words) {
+        self.now.words.replace(self.now.cursor..self.now.cursor, words);
+        self.now.cursor += words.text().len();
         // A joiner or an accent may have become part of the character before it.
         self.now.cursor = self.boundary_at_or_after(self.now.cursor);
     }
@@ -289,12 +376,12 @@ impl Composer {
     /// A change can join what stands before the cursor with what comes after it.
     fn boundary_at_or_after(&self, at: usize) -> usize {
         // Nothing plain ever becomes part of the character before it.
-        if self.now.text[at..].chars().next().is_none_or(|next| next.is_ascii()) {
+        if self.now.text()[at..].chars().next().is_none_or(|next| next.is_ascii()) {
             return at;
         }
         let line = self.line_start(at);
-        let boundaries = self.now.text[line..].grapheme_indices(true).map(|(offset, _)| line + offset);
-        boundaries.chain([self.now.text.len()]).find(|boundary| *boundary >= at).unwrap_or(at)
+        let boundaries = self.now.text()[line..].grapheme_indices(true).map(|(offset, _)| line + offset);
+        boundaries.chain([self.now.text().len()]).find(|boundary| *boundary >= at).unwrap_or(at)
     }
 
     /// Returns false when the key means nothing to an editor.
@@ -336,7 +423,7 @@ impl Composer {
             }
             (Code::End, false, _) | (Code::Char('e'), true, false) => self.go(self.line_end(self.now.cursor)),
             (Code::Home, true, _) => self.go(0),
-            (Code::End, true, _) => self.go(self.now.text.len()),
+            (Code::End, true, _) => self.go(self.now.text().len()),
             _ => return false,
         }
         true
@@ -350,7 +437,7 @@ impl Composer {
         let (from, to) = (self.now.cursor.min(to), self.now.cursor.max(to));
         if from != to {
             self.change(Last::Other);
-            self.now.text.replace_range(from..to, "");
+            self.now.words.replace(from..to, &Words::default());
             self.now.cursor = self.boundary_at_or_after(from);
         }
     }
@@ -359,7 +446,7 @@ impl Composer {
     fn kill(&mut self, to: usize) {
         let (from, to) = (self.now.cursor.min(to), self.now.cursor.max(to));
         if from != to {
-            self.cut = self.now.text[from..to].to_owned();
+            self.cut = self.now.words.slice(from..to);
             self.delete(if self.now.cursor == from { to } else { from });
         }
     }
@@ -369,25 +456,25 @@ impl Composer {
         if line == self.now.cursor {
             return line.saturating_sub(1);
         }
-        let last = self.now.text[line..self.now.cursor].graphemes(true).next_back();
+        let last = self.now.text()[line..self.now.cursor].graphemes(true).next_back();
         self.now.cursor - last.map_or(0, str::len)
     }
 
     fn right(&self) -> usize {
-        let next = self.now.text[self.now.cursor..].graphemes(true).next();
+        let next = self.now.text()[self.now.cursor..].graphemes(true).next();
         self.now.cursor + next.map_or(0, str::len)
     }
 
     fn line_start(&self, at: usize) -> usize {
-        self.now.text[..at].rfind('\n').map_or(0, |found| found + 1)
+        self.now.text()[..at].rfind('\n').map_or(0, |found| found + 1)
     }
 
     fn line_end(&self, at: usize) -> usize {
-        self.now.text[at..].find('\n').map_or(self.now.text.len(), |found| at + found)
+        self.now.text()[at..].find('\n').map_or(self.now.text().len(), |found| at + found)
     }
 
     fn word_left(&self) -> usize {
-        let before = &self.now.text[..self.now.cursor];
+        let before = &self.now.text()[..self.now.cursor];
         let is_word =
             |word: &&(usize, &str)| word.1.chars().any(|c| c.is_alphanumeric() || self.chip(c).is_some());
         before
@@ -400,18 +487,18 @@ impl Composer {
     }
 
     fn word_right(&self) -> usize {
-        let after = &self.now.text[self.now.cursor..];
+        let after = &self.now.text()[self.now.cursor..];
         let is_word =
             |word: &(usize, &str)| word.1.chars().any(|c| c.is_alphanumeric() || self.chip(c).is_some());
         after
             .split_word_bound_indices()
             .find(is_word)
-            .map_or(self.now.text.len(), |(at, word)| self.now.cursor + at + word.len())
+            .map_or(self.now.text().len(), |(at, word)| self.now.cursor + at + word.len())
     }
 
     /// Back to the space before the word, whatever the word is made of.
     fn blank_left(&self) -> usize {
-        let before = self.now.text[..self.now.cursor].trim_end();
+        let before = self.now.text()[..self.now.cursor].trim_end();
         before
             .rfind(char::is_whitespace)
             .map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8))
@@ -435,7 +522,7 @@ impl Composer {
 
     fn at_column(&self, row: &Row, column: usize) -> usize {
         let (mut at, mut col) = (row.from, 0);
-        for cluster in self.now.text[row.from..row.to].graphemes(true) {
+        for cluster in self.now.text()[row.from..row.to].graphemes(true) {
             let width = self.width_of(cluster, col);
             if col + width > column {
                 break;
@@ -468,7 +555,7 @@ impl Composer {
     pub fn place(&self, rows: &[Row]) -> (usize, usize) {
         let at = rows.iter().rposition(|row| row.from <= self.now.cursor).unwrap_or(0);
         let from = rows[at].from;
-        let col = self.now.text[from..self.now.cursor.max(from)]
+        let col = self.now.text()[from..self.now.cursor.max(from)]
             .graphemes(true)
             .fold(0, |col, cluster| col + self.width_of(cluster, col));
         (col, at)
@@ -479,7 +566,7 @@ impl Composer {
         self.width = width;
         let mut rows = Vec::new();
         let mut start = 0;
-        for line in self.now.text.split('\n') {
+        for line in self.now.text().split('\n') {
             self.wrap_line(line, start, width, &mut rows);
             start += line.len() + 1;
         }
@@ -497,8 +584,8 @@ impl Composer {
             if col + step > width && col > 0 {
                 let is_space = cluster == " ";
                 let back = word_start.filter(|word| *word > row.from && !is_space).unwrap_or(at);
-                let rest = self.now.text[back..at].to_owned();
-                self.draw(&self.now.text[row.from..back], &mut row);
+                let rest = self.now.text()[back..at].to_owned();
+                self.draw(&self.now.text()[row.from..back], &mut row);
                 row.to = back;
                 rows.push(std::mem::replace(&mut row, Row { line: Line::default(), from: back, to: back }));
                 col = rest.graphemes(true).fold(0, |col, cluster| col + self.width_of(cluster, col));
@@ -510,7 +597,7 @@ impl Composer {
                 word_start = Some(at);
             }
         }
-        self.draw(&self.now.text[row.from..at], &mut row);
+        self.draw(&self.now.text()[row.from..at], &mut row);
         row.to = at;
         let is_full = col >= width;
         rows.push(row);

@@ -34,6 +34,11 @@ pub(super) fn hosts(said: &str) -> Vec<&str> {
             found.push(host.as_str());
         }
     }
+    // pip only says which page of its index it wanted.
+    let is_pip = |line: &str| line.contains("connection broken by") && line.contains("/simple/");
+    if found.is_empty() && said.lines().any(is_pip) {
+        found.push("the package index");
+    }
     found
 }
 
@@ -64,6 +69,13 @@ mod tests {
                 "go: example.com/a: Get \"https://proxy.golang.org/x\": dial tcp: lookup proxy.golang.org: no such host",
                 &["proxy.golang.org"],
             ),
+            (
+                "WARNING: Retrying (Retry(total=0, connect=None, read=None, redirect=None, status=None)) after \
+                 connection broken by 'NewConnectionError(\"Failed to establish a new connection: [Errno -3] \
+                 Temporary failure in name resolution\")': /simple/six/\nERROR: No matching distribution found for six",
+                &["the package index"],
+            ),
+            ("ERROR: No matching distribution found for six-that-is-not-there", &[]),
             ("FAILED test_a.py - see https://docs.pytest.org/en/stable/how-to", &[]),
             ("Read-only file system", &[]),
         ] {

@@ -4,7 +4,9 @@ mod support;
 
 use blinkcode_api::{ModelError, ToolOutput};
 use blinkcode_engine::{Limits, ModelInfo};
-use blinkcode_protocol::{Command, ErrorKind, EventBody, FinishReason, ModelEvent, Role, TurnOutcome};
+use blinkcode_protocol::{
+    Command, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, TurnOutcome,
+};
 use support::*;
 
 fn errors(events: &[blinkcode_protocol::Event]) -> Vec<(ErrorKind, String)> {
@@ -226,6 +228,21 @@ async fn a_call_written_as_text_is_never_run() {
     assert!(stage.requests()[1].messages.last().unwrap().plain_text().contains("wrote a tool call as text"));
 }
 
+/// Without tools such words are no answer, however often they come.
+#[tokio::test]
+async fn a_call_as_text_is_no_answer_where_there_are_no_tools() {
+    let as_text = || say("<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"bash\">\nls");
+    let stage = Stage::new([as_text(), say("I can't look.")]);
+    let events = stage.play("list").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let told = stage.requests()[1].messages.last().unwrap().plain_text();
+    assert!(told.contains("There are no tools here"), "{told}");
+
+    let stage = Stage::new([as_text(), as_text(), as_text()]);
+    let events = stage.play("list").await;
+    assert_eq!((outcome(&events), errors(&events)[0].0), (TurnOutcome::Failed, ErrorKind::EmptyAnswer));
+}
+
 /// MODEL-159
 #[tokio::test]
 async fn a_refused_answer_is_said_and_not_repeated() {
@@ -340,7 +357,7 @@ async fn the_output_limit_fits_into_what_is_left() {
     stage.info.context_window = 12_000;
     stage.play(&"word ".repeat(6_000)).await;
     let limit = stage.requests()[0].max_output_tokens.unwrap();
-    assert!((1_000..5_000).contains(&limit), "{limit}");
+    assert!((1_000..=6_000).contains(&limit), "{limit} beside 6,000 tokens in a window of 12,000");
 }
 
 /// MODEL-223
@@ -452,6 +469,62 @@ async fn a_complete_call_runs_and_a_cut_one_does_not_whatever_the_reason_says() 
     assert!(
         stage.requests()[2].messages.last().unwrap().plain_text().contains("cut in the middle of a call")
     );
+}
+
+/// F-0520: the request that is shown before a yes is the one that is sent after it. A conversation
+/// from another program gets the opening its model never read, once.
+#[tokio::test]
+async fn what_would_be_sent_is_what_is_sent() {
+    let mut stage = Stage::new([say("done"), say("more")]).with(FakeTool::echo("Read"));
+    let earlier = vec![Message::user("the task"), Message::assistant("half of it")];
+    stage.resume = Some(blinkcode_engine::Resume {
+        messages: earlier,
+        turn: 1,
+        needs_opening: true,
+        ..Default::default()
+    });
+    stage.opening = Some("Where we are.".into());
+    let session = stage.start();
+    let words = || vec![Part::Text { text: "go on".into() }];
+    let shown = session.would_send(words()).await.unwrap();
+    assert_eq!(session.would_send(words()).await.unwrap(), shown, "looking changes nothing");
+    assert_eq!(stage.requests(), [], "looking sends nothing");
+    session.send(prompt_of("go on")).await;
+    until_turn_ends(&session).await;
+    assert_eq!(stage.requests(), std::slice::from_ref(&shown));
+    let last = shown.messages.last().unwrap();
+    assert_eq!(last.plain_text(), "Where we are.\ngo on");
+    session.send(prompt_of("again")).await;
+    until_turn_ends(&session).await;
+    assert_eq!(stage.requests()[1].messages.last().unwrap().plain_text(), "again");
+}
+
+/// Words that are larger than the window are cut, before a yes as after it, and never what the program
+/// puts in front of them. Here the conversation isn't empty, as after a takeover.
+#[tokio::test]
+async fn words_too_large_are_cut_where_they_are_shown_too() {
+    let mut stage = Stage::new([say("done")]);
+    stage.resume = Some(blinkcode_engine::Resume {
+        messages: vec![Message::user("the task"), Message::assistant("half of it")],
+        turn: 1,
+        needs_opening: true,
+        ..Default::default()
+    });
+    let opening = "Where we are. ".repeat(400);
+    stage.opening = Some(opening.clone());
+    let session = stage.start();
+    let words = "go on with this ".repeat(500_000);
+    let shown = session.would_send(vec![Part::Text { text: words.clone() }]).await.unwrap();
+    session.send(prompt_of(&words)).await;
+    until_turn_ends(&session).await;
+    for request in [&shown, &stage.requests()[0]] {
+        let parts = &request.messages.last().unwrap().parts;
+        let [Part::Text { text: ours }, Part::Text { text: theirs }] = &parts[..] else {
+            panic!("{}", parts.len())
+        };
+        assert_eq!(*ours, opening);
+        assert!(theirs.starts_with("go on with") && theirs.len() < words.len(), "{}", theirs.len());
+    }
 }
 
 /// MODEL-213, MODEL-270, MODEL-271

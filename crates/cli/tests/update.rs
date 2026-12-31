@@ -5,7 +5,7 @@
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
@@ -90,7 +90,11 @@ async fn it_tells_installs_after_a_yes_and_goes_back() {
     );
     let script = computer.run(computer.program(), &["update"]);
     assert!(script.status.success());
-    assert_eq!(computer.says(), format!("blinkcode {NOW}"), "without a person nothing is installed");
+    assert_eq!(
+        computer.says(),
+        format!("blinkcode {NOW} (early preview)"),
+        "without a person nothing is installed"
+    );
 
     let start = || {
         Terminal::start(TerminalOptions {
@@ -107,7 +111,7 @@ async fn it_tells_installs_after_a_yes_and_goes_back() {
     terminal.wait_for("Install 9.0.0 now? [y/N]").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 0);
-    assert_eq!(computer.says(), format!("blinkcode {NOW}"), "Enter alone is no yes");
+    assert_eq!(computer.says(), format!("blinkcode {NOW} (early preview)"), "Enter alone is no yes");
 
     let mut terminal = start();
     terminal.wait_for("Install 9.0.0 now? [y/N]").unwrap();
@@ -165,5 +169,67 @@ async fn settings_and_the_company_decide() {
     assert!(
         String::from_utf8_lossy(&refused.stderr).contains("Your company's policy does not allow updates")
     );
-    assert_eq!(computer.says(), format!("blinkcode {NOW}"));
+    assert_eq!(computer.says(), format!("blinkcode {NOW} (early preview)"));
+}
+
+/// A copy from npm asks npm which version there is, and leaves the work to who installed it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_from_npm_names_the_line_of_who_installed_it() {
+    let computer = Computer::new().await;
+    let tags = Reply::json(serde_json::json!({"latest": "9.1.0", "next": "9.2.0-rc.1"}));
+    computer.releases.route("/-/package/blinkcode/dist-tags", tags);
+    let tags = Reply::json(serde_json::json!({"latest": "9.1.1"}));
+    computer.releases.route("/-/package/@blinkdotnew%2fblinkcode/dist-tags", tags);
+    let registry = computer.releases.url().to_owned();
+    for (folder, line) in [
+        ("lib/node_modules", "npm install -g"),
+        ("pnpm/global/5/node_modules", "pnpm add -g"),
+        (".config/yarn/global/node_modules", "yarn global add"),
+        (".bun/install/global/node_modules", "bun add -g"),
+        (".npm/_npx/0f3a/node_modules", "npx"),
+    ] {
+        let program = computer.home.path().join(folder).join("blinkcode/bin/blinkcode");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_blinkcode"), &program).unwrap();
+        let run = |arguments: &[&str]| {
+            let environment =
+                computer.environment().into_iter().filter(|(name, _)| !name.contains("RELEASES"));
+            let mut command = Command::new(&program);
+            command.args(arguments).current_dir(computer.home.path()).env_clear().envs(environment);
+            command.env("npm_config_registry", &registry).stdin(Stdio::null()).output().unwrap()
+        };
+        let said = out(&run(&["update", "--yes"]));
+        assert!(said.contains(&format!("Blink Code 9.1.0 is available. You have {NOW}.")), "{said}");
+        assert!(said.contains(&format!("{line} blinkcode@9.1.0")), "{said}");
+        assert_eq!(out(&run(&["--version"])), format!("blinkcode {NOW} (early preview)"));
+        // What stands in PATH is the starter beside it, and that is no other copy.
+        let commands = computer.home.path().join(folder).join("commands");
+        fs::create_dir_all(&commands).unwrap();
+        fs::write(commands.join("blinkcode"), "exec node ../blinkcode/bin/blinkcode").unwrap();
+        fs::set_permissions(commands.join("blinkcode"), fs::Permissions::from_mode(0o755)).unwrap();
+        let doctor = |commands: &Path| {
+            let mut command = Command::new(&program);
+            command.arg("doctor").env_clear().envs(computer.environment()).env("PATH", commands);
+            out(&command.output().unwrap())
+        };
+        assert!(!doctor(&commands).contains("another copy"), "{}", doctor(&commands));
+        // On Windows the one of Bun is a program that names nobody. Only its place says whose it is.
+        for (place, is_other) in [(".bun/bin", line != "bun add -g"), ("elsewhere/bin", true)] {
+            let commands = computer.home.path().join(place);
+            fs::create_dir_all(&commands).unwrap();
+            fs::write(commands.join("blinkcode"), [0, 159, 146, 150]).unwrap();
+            assert_eq!(doctor(&commands).contains("another copy"), is_other, "{line}: {}", doctor(&commands));
+        }
+        // The other package, and then both.
+        let longer = computer.home.path().join(folder).join("@blinkdotnew/blinkcode");
+        fs::create_dir_all(&longer).unwrap();
+        for folder in [&longer, &program.ancestors().nth(2).unwrap().to_owned()] {
+            assert!(!doctor(&commands).contains("Two packages"), "{}", doctor(&commands));
+            fs::write(folder.join("package.json"), "{}").unwrap();
+        }
+        let both = doctor(&commands);
+        assert_eq!(both.contains("Two packages"), line != "npx", "{both}");
+        let removal = out(&run(&["uninstall", "--yes"]));
+        assert!(removal.contains("Remove it with: ") && program.exists(), "{removal}");
+    }
 }

@@ -35,7 +35,31 @@ pub struct Parts {
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
     pub servers: Option<Arc<dyn Servers>>,
+    /// Where money is counted beyond this session. Without one only the session has a limit.
+    pub till: Option<Arc<dyn Till>>,
     pub log: Arc<dyn SessionLog>,
+}
+
+/// The money of all sessions of this computer, with the limits on it. Every call may take as long
+/// as the disk does.
+pub trait Till: Send + Sync {
+    /// Sets aside the least a call will cost. `None` is a call whose price nobody knows.
+    fn set_aside(&self, least_usd: Option<f64>) -> Room;
+}
+
+/// Whether a call may be made.
+pub enum Room {
+    Yes(Box<dyn FromTill>),
+    /// Calls that still run stand in the way. It is asked again a little later.
+    Wait,
+    /// Why not, until when, and what helps, in words for the person.
+    No(String),
+}
+
+/// Money of the [`Till`] for one call. Dropping it gives it back.
+pub trait FromTill: Send + Sync {
+    /// Counts the finished call. Returns lines the person should read now.
+    fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String>;
 }
 
 impl Parts {
@@ -59,6 +83,7 @@ impl Parts {
             permissions,
             surroundings: Arc::new(Nothing),
             servers: None,
+            till: None,
             log,
         }
     }
@@ -68,6 +93,10 @@ impl Parts {
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// The window of a model is smaller than was known. It holds until the program ends, for
+    /// every agent.
+    fn learn_window(&self, _model: &str, _window: u64) {}
 
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
     /// the company doesn't allow it. Asked for every way to a model, also during a session, so
@@ -88,11 +117,19 @@ pub struct ModelInfo {
     pub price: Option<Price>,
     /// Make the conversation smaller at this size, though the window is larger.
     pub compact_at: Option<u64>,
+    /// Tell it after a change that nothing has checked it yet.
+    pub remind_to_check: bool,
 }
 
 impl Default for ModelInfo {
     fn default() -> Self {
-        Self { context_window: 128_000, max_output_tokens: None, price: None, compact_at: None }
+        Self {
+            context_window: 128_000,
+            max_output_tokens: None,
+            price: None,
+            compact_at: None,
+            remind_to_check: false,
+        }
     }
 }
 
@@ -110,8 +147,13 @@ pub trait Files: Send + Sync {
     /// The journal for one agent: what one has read, another has not seen.
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
 
+    /// Somebody who may decide it has said yes to a call that changes these files. For this one call of
+    /// this agent they may lie outside the folders of the session. Called again without any when the
+    /// call is over, however it ended.
+    fn allow(&self, _agent_id: Option<&str>, _call_id: &str, _places: &[PathBuf]) {}
+
     /// Called before a command runs that may write. `None` when it can't be watched.
-    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>>;
+    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
@@ -176,7 +218,7 @@ pub trait Surroundings: Send + Sync {
 
     /// What a conversation begins with, as the files are now: facts, instructions, notes, skills.
     /// `None` leaves it as it was at the start of the session.
-    fn opening(&self) -> Option<String> {
+    fn opening(&self, _window: u64) -> Option<String> {
         None
     }
 
@@ -353,22 +395,38 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
         (Confinement::None, _) => true,
         (Confinement::Sandbox { .. }, Confinement::None) => false,
         (
-            Confinement::Sandbox { writable, readable, unix_sockets, network, unreadable, read_only },
+            Confinement::Sandbox {
+                writable,
+                readable,
+                unix_sockets,
+                network,
+                only_hosts,
+                unreadable,
+                read_only,
+            },
             Confinement::Sandbox {
                 writable: now_writable,
                 readable: now_readable,
                 unix_sockets: now_sockets,
                 network: now_network,
+                only_hosts: now_hosts,
                 unreadable: now_unreadable,
                 read_only: now_read_only,
             },
         ) => {
             let all_in = |some: &[PathBuf], all: &[PathBuf]| some.iter().all(|place| all.contains(place));
+            // Without a list the rules of the session say which hosts there are, and a list only takes away.
+            let hosts_are_in = match (only_hosts, now_hosts) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(before), Some(now)) => now.iter().all(|host| before.contains(host)),
+            };
             let still_kept = |place| now_read_only.contains(place) || now_unreadable.contains(place);
             all_in(now_writable, writable)
                 && all_in(now_readable, readable)
                 && all_in(now_sockets, unix_sockets)
                 && (*network || !now_network)
+                && hosts_are_in
                 && all_in(unreadable, now_unreadable)
                 && read_only.iter().all(still_kept)
         }
@@ -379,6 +437,12 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
 pub trait SessionLog: Send + Sync {
     /// Gives the event its number and its time, and saves it.
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event;
+
+    /// Keeps a text that is too long for the conversation, in a file the model can read. `None`
+    /// when it can't be kept.
+    fn keep(&self, _text: &str) -> Option<PathBuf> {
+        None
+    }
 
     /// Why some events are only in memory at the moment, after trying once more to save them.
     /// No paid call is made while there is a reason.
@@ -416,7 +480,16 @@ mod tests {
             let mut network = false;
             change(&mut places, &mut network);
             let [writable, readable, unix_sockets, unreadable, read_only] = places;
-            Confinement::Sandbox { writable, readable, unix_sockets, unreadable, read_only, network }
+            let only_hosts = None;
+            Confinement::Sandbox {
+                writable,
+                readable,
+                unix_sockets,
+                unreadable,
+                read_only,
+                network,
+                only_hosts,
+            }
         };
         let shown = walls(&|_, _| {});
         assert!(opens_no_more(&shown, &shown));
@@ -436,5 +509,22 @@ mod tests {
         assert!(!is_covered(&|_, network| *network = true));
         assert!(is_covered(&|places, _| places[3].append(&mut places[4].clone())), "hidden is kept as well");
         assert!(opens_no_more(&Confinement::None, &shown) && !opens_no_more(&shown, &Confinement::None));
+
+        let hosts = |hosts: Option<&[&str]>| {
+            let mut walls = walls(&|_, network| *network = true);
+            let Confinement::Sandbox { only_hosts, .. } = &mut walls else { unreachable!() };
+            *only_hosts = hosts.map(|hosts| hosts.iter().map(|host| (*host).to_owned()).collect());
+            walls
+        };
+        let (all, two, one, none) =
+            (hosts(None), hosts(Some(&["a.com", "*.b.com"])), hosts(Some(&["a.com"])), hosts(Some(&[])));
+        for (shown, now) in [(&all, &two), (&two, &one), (&one, &none), (&two, &two), (&all, &all)] {
+            assert!(opens_no_more(shown, now), "{shown:?} {now:?}");
+        }
+        for (shown, now) in [(&two, &all), (&none, &all), (&one, &two), (&none, &one)] {
+            assert!(!opens_no_more(shown, now), "{shown:?} {now:?}");
+        }
+        let other = hosts(Some(&["*.a.com"]));
+        assert!(!opens_no_more(&one, &other) && !opens_no_more(&other, &one), "a domain isn't its host");
     }
 }

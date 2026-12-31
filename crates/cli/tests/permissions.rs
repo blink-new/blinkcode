@@ -406,6 +406,50 @@ async fn a_folder_that_became_a_link_opens_nothing() {
     talk.finish().await;
 }
 
+/// F-0471: the same for a place that `sandbox.readable` names. It opens what was there when the session began.
+#[tokio::test]
+async fn a_readable_place_that_became_a_link_opens_nothing() {
+    let stage = Stage::apart().await;
+    let login = at_home(&stage, ".aws/config", "of the person");
+    stage.write("fixtures/aws/config", "of the project");
+    let place = stage.project.path().join("fixtures/aws");
+    let settings = |rule: &str| {
+        let sandbox = json!({"readable": [&place]});
+        my_settings(&stage, &json!({"sandbox": sandbox, "permissions": {"allow": [rule]}}));
+    };
+    settings("Bash(one)");
+    // In this mode nothing else stands before it, such as the question about names like `config`.
+    let args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--permission-mode",
+        "bypass",
+    ];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    for step in 0..3 {
+        if step == 1 {
+            std::fs::remove_dir_all(&place).unwrap();
+            std::os::unix::fs::symlink(login.parent().unwrap(), &place).unwrap();
+        }
+        if step == 2 {
+            settings("Bash(two)");
+        }
+        let calls = [read(&place.join("config")), read(&login), run("cat fixtures/aws/config")];
+        plan(&stage, &calls);
+        talk.say(&said("go")).await;
+        talk.until("turn_finished").await;
+        let results = results(&stage);
+        let results = &results[results.len() - calls.len()..];
+        assert!(!results.concat().contains("of the person"), "{step}: {results:#?}");
+        assert_eq!(results[0].contains("of the project"), step == 0, "{step}: {results:#?}");
+    }
+    talk.finish().await;
+}
+
 /// `sandbox.readOnly` and `sandbox.unreadable` are walls: no command gets through them, whatever it
 /// says, and no tool of ours is the way round. They count from the call after they were written.
 #[tokio::test]
@@ -673,6 +717,45 @@ async fn a_yes_does_not_follow_a_link_that_moved() {
     assert!(!first.join("file").exists() && !second.join("file").exists());
 }
 
+/// While a question is open, the settings stop closing a place. The yes was for a command that couldn't
+/// get there, so it's asked once more. Without a change one yes is enough.
+#[tokio::test]
+async fn a_yes_is_for_the_places_that_were_closed_then() {
+    let args =
+        ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"].as_slice();
+    let args = [args, &["--permission-mode", "default"]].concat();
+    for (closed, changes) in [("readOnly", true), ("unreadable", true), ("readOnly", false)] {
+        let stage = Stage::apart().await;
+        stage.write("vendor/lib.txt", "theirs");
+        stage.write("change.sh", "cp vendor/lib.txt seen.txt; echo spoiled > vendor/lib.txt");
+        my_settings(&stage, &json!({"sandbox": {closed: ["vendor"]}}));
+        plan(&stage, &[run("touch new.txt; sh change.sh")]);
+        let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut talk = Talk::with(&mut child);
+        let answer = |question: &Value, decision: &str| {
+            json!({"type": "permission", "request_id": question["request_id"],
+                "decision": {"decision": decision}})
+            .to_string()
+        };
+        talk.say(&said("go")).await;
+        let first = talk.until("permission_requested").await;
+        if changes {
+            my_settings(&stage, &json!({"sandbox": {}}));
+        }
+        talk.say(&answer(&first, "allow")).await;
+        if changes {
+            let second = talk.until("permission_requested").await;
+            assert_ne!(first["request_id"], second["request_id"], "{closed}");
+            assert!(!stage.project.path().join("new.txt").exists(), "{closed}: nothing ran before that");
+            talk.say(&answer(&second, "deny")).await;
+        }
+        talk.until("result").await;
+        talk.finish().await;
+        assert_eq!(stage.read("vendor/lib.txt"), "theirs", "{closed}");
+        assert_eq!(stage.project.path().join("new.txt").exists(), !changes, "{closed}");
+    }
+}
+
 /// Rules, hooks and the words of the model can't answer in the place of the person.
 #[tokio::test]
 async fn a_question_with_nobody_there_is_a_no() {
@@ -794,4 +877,22 @@ async fn a_session_takes_back_its_temporary_folders() {
     let came = try_all(&stage, "default", &[], &calls[3..]).await;
     std::fs::remove_dir(&ours).unwrap();
     assert_eq!(came, [Asked]);
+}
+
+/// What a line has put in the background it can end without a question. A program that somebody else
+/// started takes one.
+#[tokio::test]
+async fn a_line_ends_what_it_started() {
+    let stage = Stage::apart().await;
+    let mut theirs = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let calls = [
+        run("sleep 60 & pid=$!; kill -s TERM $pid; wait $pid; echo \"ended with $?\""),
+        run(&format!("kill {}", theirs.id())),
+    ];
+    let results = call_with(&stage, &["-p", "go", "--permission-mode", "default"], &calls).await;
+    let is_alive = theirs.try_wait().unwrap().is_none();
+    theirs.kill().unwrap();
+    theirs.wait().unwrap();
+    assert!(results[0].contains("ended with 143"), "{results:#?}");
+    assert!(came(&results[1]) == Asked && is_alive, "{results:#?}");
 }

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     Access, Cost, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep,
-    Takeover, ToolCall, ToolResult, Usage,
+    Takeover, TakeoverText, ToolCall, ToolResult, Usage,
     model::Effort,
     report::{CarriedPart, ContextReport, UsageReport},
 };
@@ -174,6 +174,11 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// The shell of the main agent is in this folder now. The next command begins there, one of
+    /// the person too.
+    FolderChanged {
+        folder: String,
+    },
     /// The person runs a command themselves. What it prints comes as `ToolOutputDelta` with this id.
     OwnStarted {
         id: String,
@@ -256,6 +261,10 @@ pub enum EventBody {
     TakeoverFound {
         takeover: Takeover,
     },
+    /// The answer to `ShowTakeover`. Never written to the session file.
+    TakeoverShown {
+        shown: TakeoverText,
+    },
     /// The answer to `PlanRewind`. Never written to the session file.
     RewindPlanned {
         plan: RewindPlan,
@@ -297,6 +306,10 @@ pub enum EventBody {
     BackgroundStarted {
         id: String,
         title: String,
+        /// Nobody sent it there: its time was up, or it left something behind that runs. A run without a
+        /// person doesn't wait for it: the first ends with the run, the second goes on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     BackgroundFinished {
         id: String,
@@ -339,6 +352,7 @@ impl EventBody {
                 | Self::ToolCallDelta { .. }
                 | Self::ToolOutputDelta { .. }
                 | Self::TakeoverFound { .. }
+                | Self::TakeoverShown { .. }
                 | Self::RewindPlanned { .. }
         )
     }

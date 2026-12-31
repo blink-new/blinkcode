@@ -158,15 +158,18 @@ fn write(sessions: &Path, id: &ProjectId, known: &Known) -> Result<()> {
 
 /// The real path, in the form people know it.
 pub(crate) fn real(path: &Path) -> io::Result<PathBuf> {
-    let real = path.canonicalize()?;
-    // Windows answers with `\\?\C:\…`, which few programs understand.
+    path.canonicalize().map(plain)
+}
+
+/// Windows answers with `\\?\C:\…`, which few programs understand.
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     if let Some(short) =
-        real.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| p.as_bytes().get(1) == Some(&b':'))
+        path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| p.as_bytes().get(1) == Some(&b':'))
     {
-        return Ok(short.into());
+        return short.into();
     }
-    Ok(real)
+    path
 }
 
 /// A path as text that no other path has.
@@ -211,13 +214,8 @@ fn identity(path: &Path) -> Option<String> {
 /// Where the repository comes from, read from its settings without running Git. Without the
 /// name or key somebody may have put into the address.
 fn git_remote(path: &Path) -> Option<String> {
-    let mut text = String::new();
-    let config = path.join(".git/config");
     // A pipe or an endless device in an untrusted project must not hold us up.
-    if !fs::metadata(&config).ok()?.is_file() {
-        return None;
-    }
-    fs::File::open(config).ok()?.take(1 << 20).read_to_string(&mut text).ok()?;
+    let text = String::from_utf8(crate::changes::read_some(&path.join(".git/config"), 1 << 20).ok()?).ok()?;
     let mut in_origin = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {

@@ -401,6 +401,19 @@ fn names_inside(word: &Word) -> BTreeSet<String> {
     found
 }
 
+/// `kill -INT $pid` after `pid=$!`, and `kill %1`: what this line started, which runs in the same
+/// sandbox. From in there nothing else can be reached.
+fn ends_its_own(words: &[Word]) -> bool {
+    let is_own = |word: &Word| match word.literal() {
+        Some(text) => text.starts_with('%'),
+        None => matches!(word.parts.as_slice(), [Part::Unknown(unknown)] if unknown.child),
+    };
+    let is_signal = |word: &Word| {
+        word.literal().is_some_and(|text| !text.is_empty() && !text.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    words.iter().any(is_own) && words.iter().all(|word| is_own(word) || is_signal(word))
+}
+
 /// Those in `name=@a,b;type=x` and in `name=<a`, as `curl -F` takes them.
 fn files_of_a_form(value: &Word) -> Vec<Word> {
     let Some(at) = value.start().find('=').map(|at| at + 1) else { return Vec::new() };
@@ -678,6 +691,9 @@ impl Judge<'_> {
         self.common(judged, &given, entry);
         if entry.net && self.is_there(&path, entry, own, &judged.cwds) {
             (judged.is_there, judged.network) = (true, false);
+        }
+        if name == "kill" && ends_its_own(own) {
+            judged.outside = false;
         }
         self.starts_later(judged, &name, &words[at.min(words.len())..]);
         if name == "git" {

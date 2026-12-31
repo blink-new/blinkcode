@@ -8,14 +8,14 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
 use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, Part, PermissionMode, Role, Schedule,
-    Todo, TurnOutcome, report::UsageReport,
+    Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, ModelRequest, Part, PermissionMode,
+    Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
     sync::{Notify, RwLock, mpsc, oneshot},
@@ -27,6 +27,7 @@ use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
     RewindWish, Spent, WentBack,
     agent::{Agent, from_program},
+    asides::RunLimits,
     compaction::ask_beside,
     crew::{Crew, TASK},
     goal::{After, Pursuit},
@@ -37,6 +38,7 @@ use crate::{
     outbox::Outbox,
     receipt::Evidence,
     schedule::{Change, Due, INTERRUPTED, Schedules},
+    swarm::{SwarmDesk, SwarmSetup},
     toolbox::Toolbox,
 };
 
@@ -69,6 +71,9 @@ pub struct SessionOptions {
     /// session starts without it, and the first turn waits.
     pub opening_rest: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
     pub limits: Limits,
+    /// How long the whole run may take. Whoever starts the session ends it then; here the model
+    /// only hears of it in time.
+    pub max_time: Option<Duration>,
     pub compaction: Compaction,
     /// Whether a person can answer questions. Without one, what needs a question is refused.
     pub attended: bool,
@@ -81,6 +86,8 @@ pub struct SessionOptions {
     pub resume: Option<Resume>,
     pub hooks: Hooks,
     pub agents: Agents,
+    /// Without it the session can't have a swarm.
+    pub swarm: Option<SwarmSetup>,
     /// Let an agent that hasn't seen the work check every change once. `None` is no.
     pub review: Option<ReviewOptions>,
     /// The model for reviews the person asks for. Absent, it is the one of the session.
@@ -102,6 +109,7 @@ impl SessionOptions {
             opening: None,
             opening_rest: None,
             limits: Limits::default(),
+            max_time: None,
             compaction: Compaction::default(),
             attended: false,
             retry: RetryPolicy::default(),
@@ -110,6 +118,7 @@ impl SessionOptions {
             resume: None,
             hooks: Hooks::default(),
             agents: Agents::default(),
+            swarm: None,
             review: None,
             reviewer: None,
         }
@@ -126,6 +135,9 @@ pub struct Agents {
     pub model: Option<String>,
     /// Like `opening`, without the instruction files, for agents that leave them out.
     pub facts: Option<String>,
+    /// Give each agent an address of its own at the provider, in place of a common one. Only to
+    /// measure what the common one is worth.
+    pub own_addresses: bool,
     /// The instruction files alone, for agents whose folder is not that of the session.
     pub instructions: Option<String>,
 }
@@ -138,6 +150,8 @@ pub struct Resume {
     pub todos: Vec<Todo>,
     /// The last plan the person said yes to.
     pub plan: Option<String>,
+    /// Where its shell was last.
+    pub folder: Option<String>,
     /// The number of the last turn.
     pub turn: u64,
     /// Limits go on counting from here.
@@ -146,6 +160,11 @@ pub struct Resume {
     pub usage: UsageReport,
     /// How many agents it had started.
     pub agents: u64,
+    /// Its last swarm, which can go on.
+    pub swarm: Option<Swarm>,
+    /// It was held in another program, so its model has not read `opening`. It goes in front of
+    /// the next prompt.
+    pub needs_opening: bool,
     /// Prompts that were still to come by themselves.
     pub schedules: Vec<Schedule>,
     /// A goal that was not reached yet. It goes on when the person says so.
@@ -175,17 +194,21 @@ impl Session {
             .into_iter()
             .flatten()
             .collect();
+        let for_agents = options.opening.clone();
         let all: Vec<String> = options.opening.into_iter().chain(lists.iter().cloned()).collect();
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
         let refused = parts.permissions.may_use(options.permission_mode).err();
         let mode = if refused.is_some() { PermissionMode::Default } else { options.permission_mode };
-        let resume = options.resume;
+        let mut resume = options.resume;
+        let session_id = options.session_id.clone();
+        let earlier_swarm = resume.as_mut().and_then(|resume| resume.swarm.take());
         let spent = resume.as_ref().map_or_else(Spent::default, |resume| resume.spent);
         let shared = Arc::new(Shared {
             outbox: Outbox::new(Arc::clone(&parts.log)),
             meter: Meter::new(options.limits, spent),
+            limits: RunLimits { usd: options.limits.usd, time: options.max_time, began: Instant::now() },
             usage: Mutex::new(resume.as_ref().map(|resume| resume.usage.clone()).unwrap_or_default()),
             masker: options.masker,
             retry: options.retry,
@@ -194,10 +217,11 @@ impl Session {
             plan: Mutex::default(),
             review: options.review,
             crew,
+            opening: for_agents,
             switches: Arc::default(),
-            opening: opening.clone(),
             facts: options.agents.facts,
             lists,
+            own_addresses: options.agents.own_addresses,
             instructions: options.agents.instructions,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
@@ -241,18 +265,28 @@ impl Session {
         });
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
-        agent.opening_rest = options.opening_rest.filter(|_| resume.is_none()).map(tokio::spawn);
         agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
         let earlier = resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default();
         let (schedules, changes) = Schedules::resume(earlier);
         let goal = resume.as_ref().and_then(|resume| resume.goal.clone()).map(Pursuit::new);
+        let mut swarm = SwarmDesk::new(options.swarm, session_id, earlier_swarm);
+        if swarm.is_open() {
+            swarm.open(&host);
+        }
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             *lock(&host.shared.plan) = resume.plan;
+            // A new shell begins in the folder of the session, wherever the old one was.
+            let begins = host.shared.cwd.display().to_string();
+            if resume.folder.is_some_and(|folder| folder != begins) {
+                host.emit(EventBody::FolderChanged { folder: begins });
+            }
             agent.resume(resume.messages, resume.turn);
+            agent.opening_due |= resume.needs_opening;
         }
+        agent.opening_rest = options.opening_rest.filter(|_| agent.opening_due).map(tokio::spawn);
         if let Some(look) = options.second_look {
             let (shared, first) = (Arc::downgrade(&shared), options.permission_mode);
             tokio::spawn(async move {
@@ -272,6 +306,7 @@ impl Session {
             resting: Some(agent),
             idle: Vec::new(),
             held: false,
+            swarm,
             schedules,
             goal,
             goal_rests: true,
@@ -285,6 +320,14 @@ impl Session {
     /// False when the session has ended.
     pub async fn send(&self, command: Command) -> bool {
         self.orders.send(Order::Command(command)).await.is_ok()
+    }
+
+    /// The first request that this prompt would make, for the person to read before anything
+    /// is sent. `None` while the session works, and when a hook at its start doesn't let it.
+    pub async fn would_send(&self, prompt: Vec<Part>) -> Option<ModelRequest> {
+        let (tell, told) = oneshot::channel();
+        self.orders.send(Order::WouldSend(prompt, tell)).await.ok()?;
+        told.await.ok().flatten()
     }
 
     /// Returns when no turn runs and nothing is left that would start one, or when the
@@ -356,6 +399,7 @@ enum Order {
     Command(Command),
     /// Answer when nothing runs and nothing waits to be read.
     TellWhenIdle(oneshot::Sender<()>),
+    WouldSend(Vec<Part>, oneshot::Sender<Option<ModelRequest>>),
 }
 
 /// Takes the commands of the front end while an agent works.
@@ -367,6 +411,7 @@ struct Desk {
     idle: Vec<oneshot::Sender<()>>,
     /// A turn was stopped or failed. Notices wait until the person says something.
     held: bool,
+    swarm: SwarmDesk,
     schedules: Schedules,
     goal: Option<Pursuit>,
     /// It waits for the person to say that it goes on.
@@ -404,6 +449,14 @@ impl Desk {
                     }
                     Some(Order::Command(command)) => self.handle(command),
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
+                    Some(Order::WouldSend(prompt, tell)) => {
+                        let request = match &mut self.resting {
+                            Some(agent) => agent.would_send(prompt).await,
+                            None => None,
+                        };
+                        // Whoever asked may have stopped waiting.
+                        tell.send(request).ok();
+                    }
                 },
                 done = finished(&mut self.running) => self.rest(done),
                 Some(_) = self.beside.join_next() => {}
@@ -429,6 +482,9 @@ impl Desk {
             Command::Prompt { parts }
                 if !lock(&self.host.turn).is_cancelled() && shared.object_to_plan(&parts) => {}
             Command::Prompt { parts } => {
+                if let Some(text) = self.swarm.about() {
+                    self.host.deliver(Input::Aside(text));
+                }
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
             }
@@ -509,8 +565,10 @@ impl Desk {
                 }
             }
             Command::Rewind { .. } | Command::PlanRewind { .. } => {}
-            Command::TakeOver { .. } | Command::Swarm(_) => {
-                let text = "This is not part of this version yet.".into();
+            Command::Swarm(order) => self.swarm.order(&self.host, order),
+            // The program that starts sessions takes these before they come here.
+            Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {
+                let text = "Only the start screen can take over a session of another agent.".into();
                 self.host.emit(EventBody::Notice { text });
             }
             Command::Shutdown => {}
@@ -590,7 +648,7 @@ impl Desk {
     /// Commands the person ran while nobody works belong to the conversation at once, so they are
     /// also there after a resume. Before the first prompt there is none yet, and they go with it.
     fn take_in_own(&mut self) {
-        if let Some(agent) = self.resting.as_mut().filter(|agent| !agent.history.is_empty()) {
+        if let Some(agent) = self.resting.as_mut().filter(|agent| !agent.opening_due) {
             for text in self.host.take_own() {
                 agent.add(Message::user(text));
             }
@@ -814,6 +872,7 @@ impl Desk {
             lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
         }
+        self.swarm.close(SHUTDOWN).await;
         self.host.shared.switches.stop_all();
         let own = async { while self.own.join_next().await.is_some() {} };
         tokio::time::timeout(SHUTDOWN, own).await.ok();

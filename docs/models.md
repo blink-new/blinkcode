@@ -23,8 +23,6 @@ The strongest of these names it:
   "models": {
     "zai/glm-5.4": {
       "effort": "high",
-      // Only where the provider calls it something else.
-      "nameAtProvider": "glm-5.4-fp8",
       "contextWindow": 200000,
       "compactAt": 150000,
       "maxOutputTokens": 32000,
@@ -38,7 +36,31 @@ The strongest of these names it:
 }
 ```
 
-They hold for this model and no other. An effort chosen with `--effort` or `/effort` counts more. A price set here takes the place of the list's, and of what the provider says a call cost. A model whose price nobody knows is shown with "no price", never with $0. A server on your own computer that wants no key has none: its models are listed as "local" and add nothing to a total.
+They hold for this model and no other. An effort chosen with `--effort` or `/effort` counts more. A price set here takes the place of the list's, and of what the provider says a call cost. Where the company limits what is spent in a day or a month, only a price it wrote itself counts. A model whose price nobody knows is shown with "no price", never with $0. A server on your own computer that wants no key has none: its models are listed as "local" and add nothing to a total.
+
+## Models of other providers
+
+Any address that speaks Chat Completions, Responses or Anthropic's Messages works from your own settings. A project's file can't add one.
+
+```json
+{
+  "providers": {
+    "work": {
+      "name": "At work",
+      "baseUrl": "https://llm.example.com/v1",
+      "protocol": "chat",
+      "apiKeyEnv": "WORK_KEY",
+      "headers": { "X-Team": "${TEAM}" },
+      "models": {
+        "quick": { "id": "org/quick-v2", "contextWindow": 200000, "price": { "input": 0.5, "output": 2 } },
+        "big": {}
+      }
+    }
+  }
+}
+```
+
+`--model work:quick` uses it. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable. `docs/settings.schema.json` has every field.
 
 ## How hard a model thinks
 

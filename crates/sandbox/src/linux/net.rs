@@ -17,6 +17,7 @@ use std::{
 use tokio::{io::AsyncReadExt, net::unix::pipe, time::timeout};
 
 use crate::{
+    guard::{Ticket, Unready},
     proxy::{Policy, Proxy},
     spawn::{self, Launch, STATUS},
 };
@@ -36,12 +37,17 @@ pub struct Net {
     /// The user namespace that owns the other one. Whoever wants to join has to join it first.
     user: File,
     net: File,
-    proxy: Option<(u16, Proxy)>,
+    proxy: Option<Proxy>,
 }
 
 impl Session {
     /// `policy` is there for a command that may use the network.
     pub async fn net(&self, bwrap: &str, policy: Option<&Policy>) -> Result<Arc<Net>, String> {
+        // One with hosts of its own is alone in a network, so nobody uses its way out, and it
+        // finds no other. The network goes with it.
+        if policy.is_some_and(Policy::is_for_one) {
+            return Net::new(bwrap, policy).await.map(Arc::new);
+        }
         let mut place = if policy.is_some() { &self.open } else { &self.closed }.lock().await;
         if let Some(net) = &*place {
             return Ok(Arc::clone(net));
@@ -62,14 +68,17 @@ impl Net {
         let made = ["--unshare-user", "--unshare-net", "--cap-drop", "ALL", "--ro-bind", "/", "/"];
         // Says when `localhost` is there, and stays until we have hold of the namespaces.
         let holder = ["--info-fd", &number, "--", "/bin/sh", "-c", "echo; read go"];
+        let ticket = Ticket::new();
         let launch = Launch {
             program: bwrap.into(),
             args: made.iter().chain(&holder).map(Into::into).collect(),
             folder: "/".into(),
             keep: vec![(info_theirs, STATUS)],
+            noted: ticket.as_ref().map(Ticket::in_child),
             ..Launch::default()
         };
         let mut child = launch.start([wait, ready_theirs, said_theirs]).map_err(system)?;
+        let unready = Unready::new(&child);
         let mut info = pipe::Receiver::from_owned_fd(info).map_err(system)?;
         let mut ready = pipe::Receiver::from_owned_fd(ready).map_err(system)?;
         let entered = timeout(LONGEST_SETUP, async {
@@ -78,8 +87,7 @@ impl Net {
             Ok::<_, Error>(pid)
         });
         let Ok(Ok(Some(pid))) = entered.await else {
-            // It has ended, or ends now that nobody waits for it.
-            drop(go);
+            drop((go, unready));
             let mut words = Vec::new();
             let mut said = pipe::Receiver::from_owned_fd(said).map_err(system)?;
             let _ = timeout(Duration::from_secs(1), said.read_to_end(&mut words)).await;
@@ -89,16 +97,17 @@ impl Net {
         let mut net = Self { user: open("user")?, net: open("net")?, proxy: None };
         if let Some(policy) = policy {
             let listener = net.listener().map_err(system)?;
-            let port = listener.local_addr().map_err(system)?.port();
-            net.proxy = Some((port, Proxy::start(listener, policy.clone())));
+            net.proxy = Some(Proxy::start(listener, policy.clone()).map_err(system)?);
         }
+        // From here on it ends by itself.
+        unready.done();
         drop(go);
         child.wait().await.map_err(system)?;
         Ok(net)
     }
 
-    pub fn proxy(&self) -> Option<u16> {
-        self.proxy.as_ref().map(|(port, _)| *port)
+    pub fn proxy(&self) -> Option<&Proxy> {
+        self.proxy.as_ref()
     }
 
     /// In the order they have to be joined in.

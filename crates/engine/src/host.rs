@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
+    asides::RunLimits,
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
@@ -41,6 +42,7 @@ pub(crate) struct Shared {
     pub parts: Parts,
     pub outbox: Outbox,
     pub meter: Arc<Meter>,
+    pub limits: RunLimits,
     /// Who used what, for the person who asks.
     pub usage: Mutex<UsageReport>,
     pub masker: Masker,
@@ -57,16 +59,16 @@ pub(crate) struct Shared {
     pub crew: Crew,
     /// What runs now and can be stopped alone.
     pub switches: Arc<Switches>,
-    /// What every new conversation begins with, and the same without instruction files.
+    /// What the conversation of an agent begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
     /// What we add to every beginning: kinds of agents, and tools that are only named.
     pub lists: Vec<String>,
     /// The instruction files alone.
-    #[expect(dead_code, reason = "the swarm is its first user")]
     pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
+    pub own_addresses: bool,
     /// The model for agents, when the person set one.
     pub agent_model: Option<String>,
     /// Calls the person said no to. An agent isn't asked about the same one again.
@@ -389,7 +391,7 @@ impl AgentHost {
                 id: None,
                 tools: Toolbox::default(),
                 place,
-                purses: Purses::of_session(&shared.meter),
+                purses: Purses::of_session(&shared.meter, shared.parts.till.clone()),
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
@@ -479,6 +481,19 @@ impl AgentHost {
         (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
     }
 
+    /// The wishes to make room that wait. Everything else stays for the next turn: a prompt that
+    /// was taken here would never be answered.
+    pub fn take_wishes(&self) -> Vec<Option<String>> {
+        let mut inbox = lock(&self.inbox);
+        let (wishes, others): (Vec<Input>, Vec<Input>) =
+            inbox.drain(..).partition(|input| matches!(input, Input::Compact(_)));
+        inbox.extend(others);
+        wishes
+            .into_iter()
+            .filter_map(|input| if let Input::Compact(wish) = input { Some(wish) } else { None })
+            .collect()
+    }
+
     /// Stops the turn and gives back the prompts it had not read. Both happen in one step, so
     /// no prompt is read and given back. Notices stay for the next turn.
     pub fn interrupt(&self) -> Vec<Vec<Part>> {
@@ -515,6 +530,17 @@ impl AgentHost {
         let before = inbox.len();
         inbox.retain(|input| *input != Input::Look);
         inbox.len() < before
+    }
+
+    /// Until the person has said something new.
+    pub async fn until_prompt(&self) {
+        loop {
+            let woken = self.woken.notified();
+            if self.has_prompt() {
+                return;
+            }
+            woken.await;
+        }
     }
 
     pub fn has_prompt(&self) -> bool {
@@ -659,9 +685,25 @@ impl SessionHost for AgentHost {
         self.tools.find(query)
     }
 
+    fn folder_changed(&self, folder: &Path) {
+        // An agent has a shell of its own, which is nobody else's business.
+        if self.id.is_none() {
+            self.emit(EventBody::FolderChanged { folder: folder.display().to_string() });
+        }
+    }
+
     fn background_started(&self, id: &str, title: &str) {
         lock(&self.background).insert(id.to_owned(), title.to_owned());
-        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into() });
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: false });
+    }
+
+    fn background_left(&self, id: &str, title: &str) {
+        lock(&self.background).insert(id.to_owned(), title.to_owned());
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: true });
+    }
+
+    fn outlives_the_answer(&self) -> bool {
+        self.shared.attended
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {

@@ -138,12 +138,14 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         | "todos_changed"
         | "plan_proposed"
         | "plan_answered"
+        | "folder_changed"
         | "goal"
         | "goal_ended"
         | "scheduled"
         | "unscheduled"
         | "permission_requested"
         | "permission_resolved" => EventKind::State,
+        "swarm" => EventKind::Swarm,
         _ => EventKind::Other,
     }
 }
@@ -167,12 +169,14 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         | EventBody::TodosChanged { .. }
         | EventBody::PlanProposed { .. }
         | EventBody::PlanAnswered { .. }
+        | EventBody::FolderChanged { .. }
         | EventBody::Goal { .. }
         | EventBody::GoalEnded { .. }
         | EventBody::Scheduled { .. }
         | EventBody::Unscheduled { .. }
         | EventBody::PermissionRequested { .. }
         | EventBody::PermissionResolved { .. } => EventKind::State,
+        EventBody::Swarm(_) => EventKind::Swarm,
         _ => EventKind::Other,
     }
 }

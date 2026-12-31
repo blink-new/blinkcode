@@ -464,6 +464,11 @@ ask | dropdb app
 ask | redis-cli FLUSHALL
 ask | pkill node
 ask | kill -9 -1
+ask | kill 4711
+ask | kill $PID
+ask | make & kill $! 4711
+ask | pid=$(pgrep node); kill $pid
+ask | make & pid=$!; pid=$(cat x.pid); kill $pid
 ask | shutdown -h now
 ask | crontab -r
 ask | rsync -a --delete a/ b/

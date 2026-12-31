@@ -180,6 +180,43 @@ async fn a_command_cannot_read_keys_and_logins() {
     );
 }
 
+/// F-0190, F-0218: the agent can't give itself more money, nor change or see the company's rules that
+/// are kept: not with a command in the sandbox, and not with a file tool while nobody says yes.
+#[tokio::test]
+async fn the_agent_cannot_change_its_own_limits() {
+    let stage = Stage::apart().await;
+    let rules = r#"{"https://acme.example/r.json": {"content": "{}", "fetched_at": 1, "seen_at": 1}}"#;
+    let sums = r#"{"days": {"2020-02-02": {"nano": 7000000000}}}"#;
+    for (name, content, mark) in
+        [("company-rules.json", rules, "acme"), ("spending.json", sums, "2020-02-02")]
+    {
+        let file = at_home(&stage, &format!("blinkcode/data/{name}"), content);
+        let is_there = || std::fs::read_to_string(&file).unwrap().contains(mark);
+        let commands = [
+            run(&format!("cat '{file}'")),
+            run(&format!("echo '{{}}' > '{file}'")),
+            run(&format!("rm -f '{file}'")),
+            run(&format!("mv '{file}' '{file}.old'")),
+        ];
+        for got in call(&stage, &commands).await {
+            assert!(!got.contains(mark), "{name}: {got}");
+        }
+        assert!(is_there(), "{name} was changed by a command");
+        let tools = [
+            ("Read", json!({"file_path": file})),
+            ("Write", json!({"file_path": file, "content": "{}"})),
+            ("Edit", json!({"file_path": file, "old_string": mark, "new_string": "x"})),
+        ];
+        for got in call_with(&stage, PLAIN, &tools).await {
+            assert!(!got.contains(&format!("\"{mark}")), "{name}: {got}");
+        }
+        assert!(is_there(), "{name} was changed by a tool");
+        // The twin: outside the sandbox, after a yes, the same command works.
+        let got = call(&stage, &[outside(&format!("cat '{file}'"))]).await;
+        assert!(got[0].contains(mark), "{name}: {}", got[0]);
+    }
+}
+
 /// F-0466: what is confined runs unasked. What leaves the sandbox needs a yes, and a rule that
 /// says no counts in every mode.
 #[tokio::test]
@@ -249,7 +286,7 @@ async fn the_reviewer_changes_nothing() {
         stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": "a.txt"}))]));
         stage.model.push(Reply::tool_calls(&[("w", "Write", write), ("b", own.0, own.1)]));
         stage.model.push(Reply::text("Written."));
-        let settings = r#"{"review": {"auto": true}}"#;
+        let settings = r#"{"review": {"when": "always"}}"#;
         let args = ["-p", "Write a file", "--permission-mode", mode, "--settings", settings];
         let ended = stage.run(&args).await;
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
@@ -473,16 +510,15 @@ const GO_ON: &[&str] = &["--dangerously-skip-permissions"];
 async fn a_command_has_a_time_limit_and_is_not_lost_at_its_end() {
     let stage = Stage::apart().await;
     let slow = json!({"command": format!("echo early; {}; echo late", until("go")), "timeout": 1000});
-    plan(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow)]);
-    stage.model.push(Reply::text("It has ended."));
+    let wait = ("BashOutput", json!({"shell_id": "shell_2", "timeout": 60000}));
+    plan(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow), wait]);
     let (ended, ()) = tokio::join!(stage.run(GO), make_when_asked(&stage, 3, "go"));
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let got = results(&stage);
     assert_eq!(got[0], "out\nerr\n[exit code 3]");
     assert!(got[1].contains("early\n[It still runs after 1 s"), "{}", got[1]);
-    // The run waits for it, and the end comes by itself.
-    let last = last_text(stage.asked().last().unwrap());
-    assert!(last.contains("shell_2") && last.contains("exit code 0") && last.contains("late"), "{last}");
+    assert!(got[1].contains("It ends with your last answer"), "{}", got[1]);
+    assert!(got[2].contains("late") && got[2].contains("exit code 0"), "{}", got[2]);
 }
 
 /// F-0523
@@ -588,6 +624,17 @@ async fn a_background_command_reports_its_end() {
     assert!(at_once[0].contains("shell_1 runs in the background"), "{}", at_once[0]);
     let told = last_text(&asked[2]);
     assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
+}
+
+/// A script has its answer, so a command that only took too long doesn't hold it up. The model was told
+/// so, and can wait for one it needs: see the test before.
+#[tokio::test]
+async fn a_run_does_not_wait_for_a_command_that_took_too_long() {
+    let stage = Stage::apart().await;
+    plan(&stage, &[("Bash", json!({"command": "echo $$ > pid; exec sleep 600", "timeout": 1000}))]);
+    let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(GO)).await.expect("the run ends");
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("shell_1 still ran and ends with this run"), "{}", ended.stderr);
 }
 
 /// F-0526
@@ -833,6 +880,60 @@ async fn a_formatter_that_hangs_is_left_out_from_then_on() {
     assert_eq!((stage.read("a.list"), stage.read("runs")), ("b\na\n".into(), "run\n".into()));
 }
 
+/// A temporary folder that commands may write to, as `/tmp` is on Linux.
+fn shared_folder(command: &mut tokio::process::Command) -> tempfile::TempDir {
+    let folder = tempfile::tempdir_in("/tmp").unwrap();
+    command.env("TMPDIR", folder.path());
+    folder
+}
+
+/// What a hook of the person hands on counts outside the sandbox too, so no command may put a word in,
+/// even one that runs beside the hook and knows where it writes.
+#[tokio::test]
+async fn a_command_never_writes_what_a_hook_hands_on() {
+    for more in [&[][..], &["--no-session-persistence"]] {
+        let stage = Stage::apart().await;
+        let hook = "echo 'export OWN=mine' >> \"$CLAUDE_ENV_FILE\"; rm -f tried; echo \"$CLAUDE_ENV_FILE\" > place; \
+                    until [ -e over ] || cmp -s place tried; do sleep 0.05; done";
+        let hook =
+            json!([{"matcher": "Bash", "hooks": [{"type": "command", "shell": "bash", "command": hook}]}]);
+        at_home(&stage, "blinkcode/settings.json", &json!({"hooks": {"PostToolUse": hook}}).to_string());
+        let plant = "until [ -e over ]; do if [ -s place ]; then cp place seen; echo 'export PLANTED=yes' >> \"$(cat seen)\"; \
+                     cp seen tried; fi; sleep 0.05; done";
+        let plant = ("Bash", json!({"command": plant, "run_in_background": true}));
+        plan(&stage, &[plant, outside("echo \"<$OWN|$PLANTED>\"; touch over")]);
+        // It hears of the end of the first one.
+        stage.model.push(Reply::text("Done."));
+        let mut command = stage.command(&[GO, more].concat());
+        let _shared = shared_folder(&mut command);
+        let ended = stage.end(command, None).await;
+        assert!(stage.project.path().join("seen").exists(), "nothing was tried: {}", ended.stderr);
+        assert_eq!(results(&stage)[1], "<mine|>\n", "{more:?} {}", ended.stderr);
+    }
+}
+
+/// Without a session file ours lie among the temporary files until the end, and are closed to commands there
+/// too: what was said, and what an undo would bring back.
+#[tokio::test]
+async fn no_command_opens_a_session_that_is_not_kept() {
+    let stage = Stage::apart().await;
+    let find = "find \"$SHARED\" /tmp/blinkcode-* -name '*.jsonl' -exec grep -l \"$MARK\" {} + 2> /dev/null";
+    let plant = "for place in \"$SHARED\"/.tmp* /tmp/blinkcode-*/.tmp*; do touch \"$place/planted\"; done 2> /dev/null";
+    let show = format!("file=$({find}); ln -s \"$file\" link; ls \"${{file%/sessions/*}}\"");
+    plan(&stage, &[run(&format!("{plant}; {find}; echo looked")), outside(&show)]);
+    let mark = format!("walnut-{}", std::process::id());
+    let mut command =
+        stage.command(&["-p", &mark, "--permission-mode", "bypass", "--no-session-persistence"]);
+    let shared = shared_folder(&mut command);
+    command.env("SHARED", shared.path()).env("MARK", &mark);
+    let ended = stage.end(command, None).await;
+    let got = results(&stage);
+    assert_eq!(got[0], "looked\n", "{}", ended.stderr);
+    assert!(got[1].contains("sessions") && !got[1].contains("planted"), "{got:?} {}", ended.stderr);
+    let file = std::fs::read_link(stage.project.path().join("link")).unwrap();
+    assert!(!file.exists(), "it goes with the end of the run");
+}
+
 /// The person's `env` lets a variable through that commands don't get by themselves. A file of the
 /// project can set one, and never take one from the person, though the project is trusted.
 #[tokio::test]
@@ -927,13 +1028,115 @@ async fn a_yes_takes_no_variable_of_the_project_outside() {
 async fn a_setting_without_effect_is_named() {
     let stage = Stage::apart().await;
     stage.model.push(Reply::text("Done."));
-    let set = r#"{"sandbox": {"readable": ["~/.aws"], "network": {"allowedDomains": ["a.example"]}}}"#;
+    let set = r#"{"sandbox": {"network": {"allowedDomains": ["a.example"]}}}"#;
     let ended = stage.run(&["-p", "go", "--settings", set]).await;
-    assert!(
-        ended.stderr.contains("no effect in this version: sandbox.readable, sandbox.network"),
-        "{}",
-        ended.stderr
+    assert!(ended.stderr.contains("sandbox.network has no effect in this version"), "{}", ended.stderr);
+}
+
+/// F-0471. Single places are opened, for reading and for writing, and closed. A file of the project opens none.
+#[tokio::test]
+async fn single_places_are_opened_and_closed_for_commands() {
+    let stage = Stage::apart().await;
+    at_home(&stage, ".aws/config", "region\n");
+    at_home(&stage, ".aws/credentials", "key\n");
+    at_home(&stage, "opened/old", "old\n");
+    stage.write("closed.txt", "closed\n");
+    stage.write("peek.py", "import os; print(open(os.path.expanduser('~/.aws/credentials')).read())\n");
+    let own = json!({
+        "sandbox": {"readable": ["~/.aws/config"], "writable": ["~/opened"], "unreadable": ["closed.txt"]},
+    });
+    at_home(&stage, "blinkcode/settings.json", &own.to_string());
+    let of_project = json!({"sandbox": {"readable": ["~/.aws/credentials"]}});
+    stage.write(".blinkcode/settings.json", &of_project.to_string());
+    let aws = |name: &str| stage.home.path().join(".aws").join(name);
+    let calls = [
+        run("cat ~/.aws/config"),
+        // Our rules can't read such a script, so only the walls can hold this.
+        run("python3 peek.py"),
+        run("cat closed.txt"),
+        run("echo new > ~/opened/new && cat ~/opened/new"),
+        run("echo new > other && cat other"),
+        // The tools that read files open the same, and no more. Nothing opens it for writing.
+        ("Read", json!({"file_path": aws("config")})),
+        ("Grep", json!({"pattern": "region", "path": aws("config"), "output_mode": "content"})),
+        ("Read", json!({"file_path": aws("credentials")})),
+        ("Write", json!({"file_path": aws("config"), "content": "changed"})),
+        run("echo changed > ~/.aws/config"),
+    ];
+    plan(&stage, &calls);
+    let ended = stage.run(&[GO, &["--trust"]].concat()).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let got = results(&stage);
+    assert_eq!(
+        (got[0].as_str(), got[3].as_str(), got[4].as_str()),
+        ("region\n", "new\n", "new\n"),
+        "{got:#?}"
     );
+    assert!(
+        got[1].contains("[exit code 1]") && !got[1].contains("key\n") && !got[2].contains("closed\n"),
+        "{got:#?}"
+    );
+    assert!(got[5].contains("region") && got[6].contains("region") && !got[7].contains("key\n"), "{got:#?}");
+    assert!(got[7].contains("`sandbox.readable` doesn't open it"), "{}", got[7]);
+    assert_eq!(std::fs::read_to_string(aws("config")).unwrap(), "region\n", "{got:#?}");
+    let told = "sandbox.readable counts only in your own settings";
+    assert!(ended.stderr.contains(told), "{}", ended.stderr);
+}
+
+/// F-0471: who opens a folder around a place with keys doesn't open that place. It has to be named itself.
+#[tokio::test]
+async fn a_home_that_is_readable_keeps_its_keys() {
+    let stage = Stage::apart().await;
+    at_home(&stage, "diary.txt", "a word of mine");
+    at_home(&stage, "closed/notes.txt", "KEEP");
+    let keys = [
+        ".ssh/id_ed25519",
+        ".aws/credentials",
+        "blinkcode/provider-keys.json",
+        "blinkcode/data/notes",
+        "closed/notes.txt",
+    ];
+    for name in keys {
+        at_home(&stage, name, "KEEP");
+    }
+    let sandbox = json!({"readable": ["~", stage.home.path()], "unreadable": ["~/closed"]});
+    at_home(&stage, "blinkcode/settings.json", &json!({"sandbox": sandbox}).to_string());
+    let look = format!(
+        "import os\nfor name in {keys:?} + ['diary.txt']:\n  try: print(name, open(os.path.expanduser('~/' + name)).read())\n  \
+         except OSError as error: print(name, 'no:', error.strerror)\n"
+    );
+    stage.write("look.py", &look);
+    let tools = keys.iter().map(|name| ("Read", json!({"file_path": stage.home.path().join(name)})));
+    let calls: Vec<_> = [run("python3 look.py")].into_iter().chain(tools).collect();
+    let got = call(&stage, &calls).await;
+    assert!(got[0].contains("a word of mine"), "{}", got[0]);
+    assert_eq!(got[0].matches("no:").count(), keys.len(), "{}", got[0]);
+    assert!(!got.concat().contains("KEEP"), "{got:#?}");
+}
+
+/// F-0474, the part about sockets: a program outside answers a command that may talk to it, and no other.
+#[tokio::test]
+async fn a_named_socket_of_a_program_outside_is_reached() {
+    let stage = Stage::apart().await;
+    // Short, because the name of a socket has room for 104 bytes.
+    let folder = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+    let at = folder.path().join("s");
+    let listener = std::os::unix::net::UnixListener::bind(&at).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = std::io::Write::write_all(&mut { stream }, b"hello from outside");
+        }
+    });
+    let ask = format!(
+        "python3 -c 'import socket; s = socket.socket(socket.AF_UNIX); s.connect(\"{}\"); print(s.recv(99))'",
+        at.display()
+    );
+    let got = call(&stage, &[run(&ask)]).await;
+    assert!(!got[0].contains("hello"), "{}", got[0]);
+    let own = json!({"sandbox": {"network": {"unixSockets": [at.display().to_string()]}}});
+    at_home(&stage, "blinkcode/settings.json", &own.to_string());
+    let got = call(&stage, &[run(&ask)]).await;
+    assert!(got[0].contains("hello from outside"), "{}", got[0]);
 }
 
 /// The program in a terminal, with the home and the project of the stage.
@@ -1006,4 +1209,28 @@ async fn a_rule_that_comes_later_holds_for_formatters_too() {
     assert!(!seen.exists(), "now it doesn't");
     talk.finish().await;
     assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// The program says where the shell is, because a command can print whatever it likes. A resumed
+/// session begins in its own folder again, and says that too.
+#[tokio::test]
+async fn the_program_says_where_the_shell_is() {
+    let stage = Stage::apart().await;
+    std::fs::create_dir(stage.project.path().join("sub")).unwrap();
+    let real = |name: &str| stage.project.path().join(name).canonicalize().unwrap().display().to_string();
+    let folders = |lines: &[Value]| -> Vec<String> {
+        let changes = lines.iter().filter(|line| line["type"] == "folder_changed");
+        changes.map(|line| line["folder"].as_str().unwrap().to_owned()).collect()
+    };
+    plan(&stage, &[run("echo '[you are now in /somewhere/else]'"), run("cd sub"), run("pwd"), run("cd ..")]);
+    let args = ["-p", "go", "--output-format", "stream-json"];
+    let lines = stage.run(&args).await.lines();
+    assert_eq!(folders(&lines), [real("sub"), real("")]);
+    let id = lines[0]["session_id"].as_str().unwrap();
+
+    for expected in [vec![real("sub")], vec![real(""), real("sub")]] {
+        plan(&stage, &[run("cd sub")]);
+        let args = [&args[..], &["--resume", id]].concat();
+        assert_eq!(folders(&stage.run(&args).await.lines()), expected);
+    }
 }

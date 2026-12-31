@@ -1,13 +1,13 @@
 //! Starting a program with the right files, in a session of its own.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::process::CommandExt,
+        unix::{fs::MetadataExt, process::CommandExt},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
 };
 
@@ -31,6 +31,8 @@ pub struct Launch {
     pub keep: Vec<(OwnedFd, i32)>,
     /// Under which number it finds its terminal, if it should take it on as its own.
     pub terminal: Option<i32>,
+    /// How it notes itself before it starts.
+    pub noted: Option<crate::guard::InChild>,
     /// Namespaces to go into first, in this order.
     #[cfg(target_os = "linux")]
     pub namespaces: Vec<OwnedFd>,
@@ -40,7 +42,7 @@ impl Launch {
     /// Everything else we have open stays with us. A folder that somebody left open would
     /// otherwise be a way around every wall.
     pub fn start(self, stdio: [OwnedFd; 3]) -> io::Result<Child> {
-        let Self { program, args, environment, folder, keep, terminal, .. } = self;
+        let Self { program, args, environment, folder, keep, terminal, noted, .. } = self;
         #[cfg(target_os = "linux")]
         let namespaces = self.namespaces;
         // One that has the number of another, or already its own, would be lost on the way.
@@ -56,6 +58,9 @@ impl Launch {
             command.pre_exec(move || {
                 // Without a terminal of ours nothing can ask a question over our screen.
                 check(libc::setsid())?;
+                if let Some(noted) = &noted {
+                    noted.write();
+                }
                 #[cfg(target_os = "linux")]
                 for namespace in &namespaces {
                     join(namespace.as_raw_fd())?;
@@ -115,6 +120,44 @@ pub fn terminal(rows: u16, columns: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((ours, theirs))
 }
 
+/// Starts a small program that writes whatever comes out of a pipe into a file, from where we stopped, for
+/// as long as anybody has the other end, also when we have ended. It gets these two and nothing else we have
+/// open, no variables and no arguments, so there is nothing a command could make it do.
+pub fn copy_on(from: OwnedFd, to: std::fs::File) -> io::Result<()> {
+    close_on_exec()?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "there is no `cat`");
+    for program in cats(&path, std::env::current_dir().ok().as_deref()) {
+        let mut command = std::process::Command::new(program);
+        command.stdin(from.try_clone()?).stdout(to.try_clone()?).stderr(Stdio::null());
+        command.env_clear().current_dir("/");
+        // SAFETY: the call is allowed between fork and exec. With a session of its own, no signal that is
+        // meant for us or for the command reaches it.
+        unsafe {
+            command.pre_exec(|| check(libc::setsid()));
+        }
+        match command.spawn() {
+            Ok(_) => return Ok(()),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+/// It runs outside the sandbox. So from `PATH`, which NixOS needs, comes only one that belongs to the system:
+/// a project can have a folder of programs there, and the agent can write to it.
+fn cats(path: &OsStr, cwd: Option<&Path>) -> Vec<PathBuf> {
+    let is_of_the_system = |program: &PathBuf| {
+        let Ok(real) = program.canonicalize() else { return false };
+        let Ok(about) = real.metadata() else { return false };
+        about.uid() == 0 && about.mode() & 0o022 == 0 && !cwd.is_some_and(|cwd| real.starts_with(cwd))
+    };
+    let named = std::env::split_paths(path).filter(|folder| folder.is_absolute());
+    let named = named.map(|folder| folder.join("cat")).filter(is_of_the_system);
+    let usual = ["/bin/cat", "/usr/bin/cat"].map(PathBuf::from).into_iter().filter(|cat| cat.is_file());
+    usual.chain(named).collect()
+}
+
 fn high(fd: OwnedFd) -> io::Result<OwnedFd> {
     // SAFETY: the new number is ours alone.
     unsafe {
@@ -125,7 +168,7 @@ fn high(fd: OwnedFd) -> io::Result<OwnedFd> {
 }
 
 /// Marks what a library, or the program that started us, left open for our children.
-fn close_on_exec() -> io::Result<()> {
+pub fn close_on_exec() -> io::Result<()> {
     let open: Vec<i32> = std::fs::read_dir("/dev/fd")?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
         .filter(|fd| *fd > 2)
@@ -161,7 +204,25 @@ pub fn name_of_terminal(terminal: &OwnedFd) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Seek, Write};
+    use std::{
+        io::{Read, Seek, Write},
+        os::unix::fs::PermissionsExt,
+    };
+
+    /// What writes on for a command is started outside the sandbox, so it is never one of the project.
+    #[test]
+    fn only_a_cat_of_the_system_writes_on() {
+        let project = tempfile::tempdir().unwrap();
+        let project = project.path().canonicalize().unwrap();
+        let planted = project.join("cat");
+        std::fs::write(&planted, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let usual = cats(OsStr::new(""), None);
+        assert!(!usual.is_empty());
+        let path = std::env::join_paths([&project, Path::new("bin"), Path::new("/bin")]).unwrap();
+        let found = cats(&path, Some(&project));
+        assert_eq!(found, [&*usual, &["/bin/cat".into()]].concat());
+    }
 
     /// Which numbers are free depends on who started us, so any may be any other's target.
     #[tokio::test]
