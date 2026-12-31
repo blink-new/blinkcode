@@ -167,7 +167,9 @@ impl<'a> Check<'a> {
                 }
             },
             (Kind::Object(_), Shape::Object(fields)) => return Some(self.object(node, fields, key)),
-            (Kind::Object(_), Shape::Map(item)) => {
+            // `["a", "b"]`, or one name alone, where nothing else is said about them.
+            (Kind::List(_) | Kind::Text(_), Shape::Names(_)) => return Some(self.names(node, key, who)),
+            (Kind::Object(_), Shape::Map(item) | Shape::Names(item)) => {
                 let Kind::Object(members) = node.kind else { return None };
                 let kept = members.into_iter().filter_map(|member| {
                     let before = self.wrong;
@@ -204,10 +206,37 @@ impl<'a> Check<'a> {
             (_, Shape::Text) => "text in double quotes",
             (_, Shape::Choice(_)) => "one word",
             (_, Shape::List(_)) => "a list, `[ … ]`",
+            (_, Shape::Names(_)) => "a list of names, or an object, `{ … }`",
             (_, Shape::Map(_) | Shape::Object(_)) => "an object, `{ … }`",
         };
         self.wrong(&node, key, who, wanted);
         None
+    }
+
+    /// A list of names as the object it stands for.
+    fn names(&mut self, node: Node, key: &str, who: Who) -> Node {
+        let around = Node { kind: Kind::Object(Vec::new()), ..node };
+        let items = match node.kind {
+            Kind::List(items) => items,
+            kind => vec![Node { kind, ..around }],
+        };
+        let mut members: Vec<Member> = Vec::with_capacity(items.len());
+        for item in items {
+            let Kind::Text(name) = &item.kind else {
+                self.wrong(&item, key, who, "a list of names");
+                continue;
+            };
+            if !members.iter().any(|there| there.key == *name) {
+                let (key, start, line) = (name.clone(), item.start, item.line);
+                members.push(Member {
+                    key,
+                    start,
+                    line,
+                    value: Node { kind: Kind::Object(Vec::new()), ..item },
+                });
+            }
+        }
+        Node { kind: Kind::Object(members), ..around }
     }
 
     fn wrong(&mut self, node: &Node, key: &str, who: Who, wanted: &str) {
@@ -240,7 +269,7 @@ impl<'a> Check<'a> {
         Some(match (node.kind, &field.shape) {
             // Its own fields were checked one by one.
             (kind, _) if is_group(field) => Node { kind, ..node },
-            (Kind::Object(members), Shape::Map(item)) => {
+            (Kind::Object(members), Shape::Map(item) | Shape::Names(item)) => {
                 let kept = members.into_iter().filter_map(|member| {
                     let key = join(key, &clean(&member.key));
                     let value = match (member.value.kind, item) {
