@@ -158,6 +158,29 @@ async fn a_call_in_place_of_a_summary_is_not_run() {
     assert!(stage.requests()[1].messages[0].plain_text().contains("We talked."));
 }
 
+/// Some models write a call as text when no tool is offered. That is no summary either.
+#[tokio::test]
+async fn a_call_as_text_is_no_summary() {
+    let scrap = "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"bash\">\ncat notes.md";
+    let stage = small([say("one"), say("two")]).summarises([say(scrap), say("We talked.")]);
+    let session = stage.start();
+    session.send(prompt_of("hello")).await;
+    until_turn_ends(&session).await;
+    session.send(Command::Compact { instructions: None }).await;
+    session.idle().await;
+    let asked: Vec<String> = stage.model.summary_requests.lock().unwrap().iter().map(last_words).collect();
+    let is_told = |text: &String| text.contains("There are no tools here");
+    assert_eq!(asked.iter().map(is_told).collect::<Vec<_>>(), [false, true]);
+    session.send(prompt_of("go on")).await;
+    until_turn_ends(&session).await;
+    let start = stage.requests()[1].messages[0].plain_text();
+    assert!(start.contains("We talked.") && !start.contains("DSML"), "{start}");
+}
+
+fn last_words(request: &blinkcode_protocol::ModelRequest) -> String {
+    request.messages.last().map(|message| message.plain_text()).unwrap_or_default()
+}
+
 /// CC-738, MODEL-208
 #[tokio::test]
 async fn the_person_can_ask_for_it_and_say_what_to_keep() {

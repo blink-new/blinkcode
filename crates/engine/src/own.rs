@@ -147,6 +147,10 @@ impl SessionHost for ForPerson {
         self.0.find_tools(query)
     }
 
+    fn folder_changed(&self, folder: &std::path::Path) {
+        self.0.folder_changed(folder);
+    }
+
     async fn sent_to_background(&self, call_id: &str) {
         self.0.sent_to_background(call_id).await;
     }
