@@ -13,6 +13,8 @@ mod extensions;
 mod facts;
 mod files;
 mod ground;
+mod live;
+mod notes;
 pub mod offered;
 mod parts;
 mod prompt;
@@ -28,7 +30,7 @@ mod tools;
 mod trial;
 mod walls;
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
@@ -41,6 +43,7 @@ use crate::{exit::Exit, headless::args::RunArgs, out};
 use draft::{Draft, Handles};
 pub use facts::{brings_filters, run_git};
 use ground::Ground;
+pub use live::Live;
 use provider::{connect, other_provider};
 
 /// Why a session can't start, in words for the person.
@@ -107,6 +110,8 @@ pub struct Assembled {
     /// Who answers, for what is worked out before a session goes on.
     pub client: Client,
     pub model: String,
+    /// The same settings, as they are at any moment of the session.
+    pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
     /// Skills and the person's own commands.
@@ -123,7 +128,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { notes, saved, config, waits, found, provider, .. } = ground;
+    let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
@@ -133,6 +138,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         config,
         client: provider.client,
         model: provider.model,
+        live,
         held: waits,
         skills: found.skills().to_vec(),
         handles,
