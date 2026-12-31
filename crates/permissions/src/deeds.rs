@@ -369,7 +369,7 @@ fn scripts(part: &Judged, folder: &Path) -> Vec<Script> {
         let path = paths::real(&path);
         Script { hash: hash(&path), path: shown(&path) }
     };
-    let there = |text: &str| Some(paths::join(folder, text)).filter(|path| path.is_file());
+    let there = |text: &str| paths::join(folder, text).filter(|path| path.is_file());
     let base = program.rsplit('/').next().unwrap_or(program);
     let first_there = |names: &[&str]| names.iter().find_map(|name| there(name));
     let mut found = Vec::new();

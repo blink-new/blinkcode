@@ -656,6 +656,7 @@ impl<'e> View<'e> {
                 // The tools leave hidden and ignored files out of a search.
                 partly: true,
                 finds_keys: false,
+                veiled: false,
             };
             let finding = self.file(call.mode, &file, self.tool_allowed(call));
             if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
@@ -1204,6 +1205,14 @@ impl<'e> View<'e> {
             Some(Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook))
         } else if self.engine.careful {
             Some(Finding::careful())
+        } else if let Some(file) = part.files.iter().find(|file| file.veiled)
+            && self.rules(Behavior::Deny).any(|ready| ready.path.is_some())
+        {
+            let why = format!(
+                "it names {}, and only it can follow that. One of your rules may refuse it",
+                file.shown
+            );
+            Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook))
         } else {
             applying(Behavior::Ask, Applies::Perhaps)
                 .or_else(|| part.files.iter().find_map(ask_about))

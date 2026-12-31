@@ -71,6 +71,8 @@ pub(crate) struct FileUse {
     pub partly: bool,
     /// It searches hidden files too, for something that stands in files with keys.
     pub finds_keys: bool,
+    /// Its name is known, and nobody but the command can follow it: `/proc/self/cwd/x`.
+    pub veiled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -662,9 +664,7 @@ impl Judge<'_> {
             let files = self.file(folder, &judged.cwds, false, via);
             judged.files.extend(files.into_iter().map(|file| FileUse { names: true, ..file }));
             judged.cwds = match (folder.literal(), &judged.cwds.0) {
-                (Some(text), Some(cwds)) => {
-                    Cwds(Some(cwds.iter().map(|cwd| paths::join(cwd, text)).collect()))
-                }
+                (Some(text), Some(cwds)) => Cwds(cwds.iter().map(|cwd| paths::join(cwd, text)).collect()),
                 _ => Cwds(None),
             };
         }
@@ -813,6 +813,7 @@ impl Judge<'_> {
                         names: true,
                         partly: false,
                         finds_keys: false,
+                        veiled: false,
                     });
                 }
                 if judged.effect == Effect::Harmless && judged.files.iter().any(|file| file.writes) {
@@ -1065,6 +1066,7 @@ impl Judge<'_> {
                         names: true,
                         partly: false,
                         finds_keys: false,
+                        veiled: false,
                     });
                 }
                 judged.files.iter_mut().for_each(|file| file.names = true);
@@ -1604,7 +1606,9 @@ impl Judge<'_> {
         if word.literal().is_some_and(|text| text == "-" && !writes || text.is_empty()) {
             return Vec::new();
         }
-        let place = self.locate(word, cwds);
+        let place = self.place(word, cwds);
+        let veiled = place.is_none();
+        let place = place.unwrap_or(Where::Unknown);
         if let Where::At(spots) = &place
             && !spots.is_empty()
             && spots.iter().all(|spot| matches!(paths::device(&spot.written), Some(Device::Harmless)))
@@ -1619,14 +1623,20 @@ impl Judge<'_> {
             names: false,
             partly: false,
             finds_keys: false,
+            veiled,
         }]
     }
 
     fn locate(&self, word: &Word, cwds: &Cwds) -> Where {
+        self.place(word, cwds).unwrap_or(Where::Unknown)
+    }
+
+    /// `None`: the name is known, and still nobody can tell which file that is.
+    fn place(&self, word: &Word, cwds: &Cwds) -> Option<Where> {
         if let Some(unknown) = word.unknown() {
             // `<(…)` is a file only this command sees.
             if unknown.number && word.parts.len() == 1 {
-                return Where::At(Vec::new());
+                return Some(Where::At(Vec::new()));
             }
             // Below a known folder a number changes nothing about where it is.
             if word.parts.iter().all(|part| !matches!(part, Part::Unknown(unknown) if !unknown.number)) {
@@ -1638,7 +1648,7 @@ impl Judge<'_> {
                         _ => "0",
                     })
                     .collect();
-                return self.locate(&Word::text(text), cwds);
+                return self.place(&Word::text(text), cwds);
             }
             // `src/{}` with names from `ls src`.
             let in_folder = match word.parts.as_slice() {
@@ -1651,19 +1661,22 @@ impl Judge<'_> {
             };
             let from = unknown.from.filter(|_| in_folder);
             let listed = unknown.listed.clone().filter(|_| in_folder);
-            return listed
-                .or_else(|| from.and_then(|source| self.printed_files(source)))
-                .map_or(Where::Unknown, Where::Listed);
+            let listed = listed.or_else(|| from.and_then(|source| self.printed_files(source)));
+            return Some(listed.map_or(Where::Unknown, Where::Listed));
         }
         let text = word.shown();
         let absolute = Path::new(&text).is_absolute() || text.starts_with('/');
         let folders = match &cwds.0 {
             _ if absolute => vec![PathBuf::from("/")],
             Some(cwds) => cwds.clone(),
-            None => return Where::Unknown,
+            None => return Some(Where::Unknown),
         };
         if !word.is_pattern() {
-            return Where::At(folders.iter().map(|folder| self.spot(&paths::join(folder, &text))).collect());
+            return folders
+                .iter()
+                .map(|folder| self.spot(folder, &text))
+                .collect::<Option<_>>()
+                .map(Where::At);
         }
         // Too many files to look at: whatever is below its fixed folder.
         let fixed: String = match word.parts.first() {
@@ -1677,16 +1690,17 @@ impl Judge<'_> {
             .any(|name| name == ".." || name.starts_with('.') && name.contains(['*', '?', '[']));
         let last = text.rsplit('/').next().unwrap_or_default();
         if leaves || paths::may_name_a_secret(&Pattern::read(last)) {
-            return Where::Unknown;
+            return Some(Where::Unknown);
         }
-        Where::Below(folders.iter().map(|folder| self.spot(&paths::join(folder, &fixed))).collect())
+        folders.iter().map(|folder| self.spot(folder, &fixed)).collect::<Option<_>>().map(Where::Below)
     }
 
     /// The same as [`Spot::new`], for many files in one folder.
-    fn spot(&self, path: &Path) -> Spot {
+    fn spot(&self, folder: &Path, text: &str) -> Option<Spot> {
+        let path = &paths::join(folder, text)?;
         let written = paths::straight(path);
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-            return Spot::from_both(written, paths::real(path));
+            return Some(Spot::from_both(written, paths::real(path)));
         };
         let folder = self
             .folders
@@ -1699,7 +1713,9 @@ impl Judge<'_> {
             Ok(about) if !about.is_symlink() => there,
             _ => paths::real(path),
         };
-        Spot::from_both(written, real)
+        // A link can lead there too. Only Linux has such places.
+        let is_veiled = cfg!(target_os = "linux") && real != written && paths::has_a_link_through_proc(path);
+        (!is_veiled).then(|| Spot::from_both(written, real))
     }
 
     /// Replaces patterns by the files they stand for, as the shell will do.
@@ -1914,11 +1930,12 @@ impl Judge<'_> {
         }
         let text = if whole.parts.is_empty() { ".".to_owned() } else { whole.shown() };
         let folders = cwds.0.clone().unwrap_or_else(|| vec![PathBuf::from("/")]);
-        folders
-            .iter()
-            .map(|folder| self.spot(&paths::join(folder, &text)))
-            .find(|spot| spot.both().any(|path| self.places.holds_everything(path)))
-            .map(|spot| {
+        let Some(spots) = folders.iter().map(|folder| self.spot(folder, &text)).collect::<Option<Vec<_>>>()
+        else {
+            return Some(format!("what it deletes isn't known before it runs: only it can follow `{text}`"));
+        };
+        spots.into_iter().find(|spot| spot.both().any(|path| self.places.holds_everything(path))).map(
+            |spot| {
                 let path = spot.real.display();
                 if self.places.home.as_deref() == Some(&spot.real) {
                     format!("it takes your whole home folder {path}")
@@ -1927,7 +1944,8 @@ impl Judge<'_> {
                 } else {
                     format!("it takes {path} and everything in it, your files included")
                 }
-            })
+            },
+        )
     }
 
     /// Folders that a build or an install fills again.

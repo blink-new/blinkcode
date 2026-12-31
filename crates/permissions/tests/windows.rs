@@ -11,7 +11,10 @@ use blinkcode_permissions::{
     Action::{Allow, Ask, Deny},
     Call, PermissionEngine, RuleSet,
 };
-use blinkcode_protocol::{Access, PermissionMode::AcceptEdits};
+use blinkcode_protocol::{
+    Access,
+    PermissionMode::{AcceptEdits, Bypass},
+};
 use common::World;
 use serde_json::Value;
 
@@ -48,7 +51,9 @@ fn every_name_of_a_file_on_windows() {
             assert_eq!(decide(&engine, "Write", &access(name, "src/new.rs", true)), Allow, "{rule}: {name}");
         }
         let bash = format!("/{}{}", drive.to_lowercase(), slashes(rest).trim_start_matches(':'));
-        for name in [&bash, &slashes(&short), &bash.to_uppercase()] {
+        let ways = ["/cygdrive", "/proc/cygdrive", "/dev/fs", "/proc/self/root", "/usr/.."];
+        let ways: Vec<String> = ways.iter().map(|way| format!("{way}{bash}")).collect();
+        for name in [&bash, &slashes(&short), &bash.to_uppercase()].into_iter().chain(&ways) {
             assert_eq!(
                 world.run(&engine, AcceptEdits, &format!("cat '{name}/docs/a.md'")).action,
                 Deny,
@@ -59,6 +64,13 @@ fn every_name_of_a_file_on_windows() {
                 Allow,
                 "{name}"
             );
+        }
+    }
+    // Where Git is installed nobody here knows, and a rule may be about that place.
+    let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Read(docs/**)"), false);
+    for path in ["/etc/passwd", "/usr/x", "/proc/self/cwd/docs/a.md"] {
+        for mode in [AcceptEdits, Bypass] {
+            assert_eq!(world.run(&engine, mode, &format!("cat {path}")).action, Ask, "{path}");
         }
     }
     let engine = world.engine(RuleSet::new(), false);

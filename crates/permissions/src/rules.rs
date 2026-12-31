@@ -611,11 +611,11 @@ fn same_program(wanted: &str, given: &str, folder: Option<&Path>, cwds: &Option<
         // `./run` is another program in another folder.
         (true, true) => {
             let Some(cwds) = cwds else { return false };
-            let from = |folder: &Path, program: &str| paths::real(&paths::join(folder, program));
+            let from = |folder: &Path, program: &str| Some(paths::real(&paths::join(folder, program)?));
             !cwds.is_empty()
                 && cwds.iter().all(|cwd| {
                     let base = folder.unwrap_or(cwd);
-                    from(cwd, given) == from(base, wanted)
+                    from(cwd, given).is_some_and(|given| Some(given) == from(base, wanted))
                 })
         }
     }

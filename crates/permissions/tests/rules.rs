@@ -865,3 +865,38 @@ fn a_policy_file_checks_its_own_examples() {
     let wrong = PolicyFile::parse("allow Bash(ls)\npermit x", Path::new("/policy")).unwrap_err();
     assert!(wrong.to_string().starts_with("line 2:"), "{wrong}");
 }
+
+/// `/proc/self/cwd` is another folder for the command than for us. A refusal that such a name could
+/// get round is a question, in the mode without questions too.
+#[test]
+fn a_name_that_only_the_command_can_follow_gets_round_no_refusal() {
+    let world = World::new();
+    std::os::unix::fs::symlink("/proc/self/cwd", world.root.join("here")).unwrap();
+    let refuses = || RuleSet::new().with(Behavior::Deny, "Read(docs/**)");
+    for sandbox in [true, false] {
+        let engine = world.engine(refuses(), sandbox);
+        for line in [
+            "cd docs && cat /proc/self/cwd/a.md",
+            "cd docs; cat /proc/thread-self/cwd/*",
+            "cat /proc/$$/cwd/docs/a.md",
+            "cd /proc/self && cat cwd/docs/a.md",
+            "cd docs && cat < /proc/self/cwd/a.md",
+            #[cfg(target_os = "linux")]
+            "cd docs && cat ../here/a.md",
+        ] {
+            for mode in [Default, AcceptEdits, Bypass] {
+                assert_eq!(world.run(&engine, mode, line).action, Ask, "{sandbox} {mode:?}: {line}");
+            }
+        }
+        for line in ["cat /proc/self/root/ROOT/docs/a.md", "cat //proc/self/root//ROOT/docs/a.md"] {
+            assert_eq!(world.run(&engine, Bypass, &world.fill(line)).action, Deny, "{line}");
+        }
+        for line in ["cat /proc/cpuinfo", "cat README.md"] {
+            assert_eq!(world.run(&engine, Bypass, line).action, Allow, "{line}");
+        }
+    }
+    // Without such a rule the mode without questions stays one.
+    let free = world.engine(RuleSet::new(), false);
+    assert_eq!(world.run(&free, Bypass, "cat /proc/self/cwd/docs/a.md").action, Allow);
+    assert_eq!(world.run(&free, Default, "cat /proc/self/cwd/docs/a.md").action, Ask);
+}
