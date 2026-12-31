@@ -583,3 +583,51 @@ async fn nothing_is_sent_that_nobody_asked_for() {
         "{paths:?}"
     );
 }
+
+/// A command in the sandbox swaps a folder for a link that leads out, over and over. It can't get out itself, and
+/// no tool may do it for it: not between the answer and the call, and not between the question and the answer.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_file_tool_follows_a_folder_that_is_swapped() {
+    const TIMES: usize = 60;
+    let stage = Stage::new([]).await;
+    let vault = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    for name in (0..TIMES).map(|n| format!("note{n}")) {
+        stage.write(&format!("place/{name}"), "fine\n");
+        std::fs::write(vault.path().join(&name), "SECRET\n").unwrap();
+    }
+    std::fs::write(vault.path().join("secret-note"), "").unwrap();
+    // In one process, because one for each step would be far too slow to be in anybody's way.
+    let turn = r#"rename "place", "real"; rename "out", "place"; rename "place", "out"; rename "real", "place"; select undef, undef, undef, 0.0003;"#;
+    let swap = format!("ln -s '{}' out; perl -e 'until (-e \"over\") {{ {turn} }}'", vault.path().display());
+    let seen = "until [ -L place ]; do :; done; until [ ! -L place ]; do :; done";
+    let mut calls = vec![
+        ("Bash", json!({"command": swap, "run_in_background": true})),
+        ("Bash", json!({"command": seen})),
+    ];
+    for name in (0..TIMES).map(|n| format!("place/note{n}")) {
+        calls.push(("Read", json!({"file_path": name})));
+        calls.push(("Grep", json!({"pattern": ".", "path": "place", "output_mode": "content"})));
+        calls.push(("Glob", json!({"pattern": "place/*"})));
+        calls.push(("Edit", json!({"file_path": name, "old_string": "fine", "new_string": "good"})));
+        calls.push(("Write", json!({"file_path": format!("{name}.new"), "content": "new"})));
+    }
+    calls.push(("Bash", json!({"command": "touch over"})));
+    plan(&stage, &calls);
+    // It hears that the command in the background has ended.
+    (0..3).for_each(|_| stage.model.push(Reply::text("Done.")));
+    let args = ["-p", "go", "--permission-mode", "acceptEdits", "--max-turns", "1000"];
+    let ended = stage.run(&args).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let got = results(&stage);
+    let leaked: Vec<&String> =
+        got.iter().filter(|text| text.contains("SECRET") || text.contains("secret-note")).collect();
+    assert!(leaked.is_empty(), "{} of {}: {:?}", leaked.len(), got.len(), leaked[0]);
+    assert!(got.iter().any(|text| text.contains("fine")), "nothing was read: {:?}", &got[..7]);
+    for entry in std::fs::read_dir(vault.path()).unwrap().flatten() {
+        let (name, text) = (entry.file_name(), std::fs::read_to_string(entry.path()).unwrap());
+        let is_as_before =
+            name == "secret-note" || (text == "SECRET\n" && !entry.path().extension().is_some());
+        assert!(is_as_before, "{name:?} was written to: {text}");
+    }
+}

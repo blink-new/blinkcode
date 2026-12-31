@@ -27,14 +27,6 @@ struct Work {
     root: PathBuf,
 }
 
-/// The agent reads it, so it knows this version.
-fn read(journal: &ChangeJournal, path: &Path) -> Vec<u8> {
-    let real = path.canonicalize().unwrap();
-    // As the tools do: Windows gives real paths as `\\?\C:\…`.
-    let plain = real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).map(PathBuf::from);
-    journal.read(plain.as_deref().unwrap_or(&real), &fs::File::open(path).unwrap()).unwrap()
-}
-
 impl Work {
     fn new() -> Self {
         Self::with(ChangeLimits::default(), |_| {})
@@ -73,7 +65,7 @@ impl Work {
     fn edit(&self, path: &str, text: &str) -> Result<(), String> {
         let path = self.root.join(path);
         if path.is_file() {
-            read(&self.journal, &path);
+            has_read(&self.journal, &path);
         }
         self.write(vec![(path, Some(text))])
     }
@@ -187,7 +179,7 @@ fn what_subagents_changed_is_taken_back_too() {
     for i in 0..5 {
         let agent = work.journal.for_agent(Some(&format!("agent-{}", i % 2)));
         let path = work.root.join(format!("{i}.txt"));
-        read(&agent, &path);
+        has_read(&agent, &path);
         agent.apply("c", vec![FileChange { path, content: Some(b"new".to_vec()) }]).unwrap();
     }
     let changes = {
@@ -293,14 +285,14 @@ fn an_edit_of_a_file_the_agent_has_not_seen_is_refused() {
     let path = work.root.join("a.txt");
     let refused = work.write(vec![(path.clone(), Some("two"))]).unwrap_err();
     assert!(refused.contains("read it first"), "{refused}");
-    read(&work.journal, &path);
+    has_read(&work.journal, &path);
     // Another file in its place, of the same size.
     fs::write(work.root.join("tmp"), "uno").unwrap();
     fs::rename(work.root.join("tmp"), &path).unwrap();
     let refused = work.write(vec![(path.clone(), Some("two"))]).unwrap_err();
     assert!(refused.contains("read it again"), "{refused}");
     let other = work.journal.for_agent(Some("helper"));
-    read(&other, &path);
+    has_read(&other, &path);
     assert!(work.write(vec![(path.clone(), Some("two"))]).is_err(), "what another agent read doesn't count");
     work.edit("a.txt", "two").unwrap();
     work.edit("a.txt", "three").unwrap();
@@ -320,7 +312,7 @@ fn a_change_of_many_files_is_all_or_nothing() {
     let before = work.picture();
     let all = |last: PathBuf| {
         for file in ["a.txt", "b.txt"] {
-            read(&work.journal, &work.root.join(file));
+            has_read(&work.journal, &work.root.join(file));
         }
         work.write(vec![
             (work.root.join("a.txt"), Some("two")),
@@ -366,7 +358,7 @@ fn nothing_is_written_outside_what_was_allowed() {
         std::os::unix::fs::symlink(outside.join("secret"), work.root.join("link")).unwrap();
         std::os::unix::fs::symlink(outside.join("nothing"), work.root.join("dangling")).unwrap();
         std::os::unix::fs::symlink("loop", work.root.join("loop")).unwrap();
-        read(&work.journal, &work.root.join("link"));
+        has_read(&work.journal, &work.root.join("link"));
         assert!(refuse(work.root.join("link")).contains("outside"));
         refuse(work.root.join("way/secret"));
         refuse(work.root.join("way/new"));
@@ -380,7 +372,7 @@ fn nothing_is_written_outside_what_was_allowed() {
     let real = PathBuf::from(real.to_str().unwrap().trim_start_matches(r"\\?\"));
     work.journal.allow("call", vec![real.clone()]);
     let prompt = work.prompt();
-    read(&work.journal, &real);
+    has_read(&work.journal, &real);
     work.write(vec![(real.clone(), Some("changed"))]).unwrap();
     assert_eq!(fs::read_to_string(&real).unwrap(), "changed");
     work.back(prompt);
