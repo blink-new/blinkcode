@@ -144,8 +144,10 @@ pub fn hooks(
         };
         match action {
             Ok(action) => {
-                let is_own = is_own(found.origin.level);
-                list.push(Hook { is_own, ..hook(found.event, found.matcher, handler, action, own) });
+                let level = found.origin.level;
+                let may_allow = level == Level::Company || !config.policy().company_rules_only();
+                let made = hook(found.event, found.matcher, handler, action, own);
+                list.push(Hook { is_own: is_own(level), may_allow, ..made });
             }
             Err(problem) => left_out(format!("A hook for {} is left out: {problem}", found.event)),
         }
@@ -190,6 +192,7 @@ fn hook(
         status: from.status_message,
         env,
         is_own: false,
+        may_allow: false,
     }
 }
 

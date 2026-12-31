@@ -27,7 +27,7 @@ use crate::{
     crew::{Order, PLAN},
     filling::estimate_spec,
     fit::{fit_message, fit_specs},
-    history::History,
+    history::{History, Withheld},
     hooks::{Moment, Said},
     host::{AgentHost, Input, Wanted},
     listen::{Call, Heard},
@@ -47,6 +47,9 @@ const THOUGHT_AGAIN: u32 = 2;
 const CONTINUE_AGAIN: u32 = 5;
 /// How often the model is told that it wrote a call as text.
 const TEXT_CALL_AGAIN: u32 = 2;
+/// The strictest provider takes a hundred pictures in 32 MB of request. Text needs room too.
+const PICTURES: usize = 80;
+const PICTURE_BYTES: usize = 24 << 20;
 /// For whoever writes a call where none was offered.
 pub(crate) const NO_TOOLS: &str =
     "There are no tools here, so nothing was run. Answer in words, from what you know.";
@@ -102,6 +105,8 @@ pub(crate) struct Agent {
     answered_by: Option<String>,
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
+    /// The end of the last turn, until it is told.
+    end: Option<EventBody>,
     /// Told to the model with the next message.
     pub notes: Vec<String>,
     pub told: Told,
@@ -176,6 +181,7 @@ impl Agent {
             guard: LoopGuard::default(),
             answered_by: None,
             last_error: None,
+            end: None,
             notes: Vec::new(),
             told: Told::default(),
             is_planning: false,
@@ -244,7 +250,7 @@ impl Agent {
     }
 
     /// Works on what is in the inbox until the model is done. With an empty inbox it goes on
-    /// where it stopped.
+    /// where it stopped. Its end is told with [`Self::say_end`].
     pub async fn turn(&mut self, cancel: CancellationToken) -> TurnOutcome {
         let started = Instant::now();
         self.turn += 1;
@@ -283,12 +289,20 @@ impl Agent {
             self.give_receipt(mark).await;
         }
         self.host.is_ending.store(true, Ordering::Relaxed);
-        self.host.emit(EventBody::TurnFinished {
+        self.end = Some(EventBody::TurnFinished {
             turn: self.turn,
             outcome,
             duration_ms: started.elapsed().as_millis() as u64,
         });
         outcome
+    }
+
+    /// Tells everybody that the turn is over. Whoever reads it may send the next prompt at once,
+    /// so it is said by the one who takes prompts, and not before they can.
+    pub fn say_end(&mut self) {
+        if let Some(end) = self.end.take() {
+            self.host.emit(end);
+        }
     }
 
     /// Says what this turn proved, changed and cost. A turn that asked no model has none.
@@ -783,6 +797,7 @@ impl Agent {
         let shared = Arc::clone(&self.host.shared);
         let mut failures = Failures::default();
         let mut overflows = 0;
+        let mut withheld: Option<Withheld> = None;
         loop {
             // Also between two tries, because changing the model is what a person does when a
             // provider is down.
@@ -799,6 +814,11 @@ impl Agent {
                 return Err(Stop::Failed { kind: ErrorKind::Storage, message, url: None });
             }
             self.wait_for_quiet(cancel).await?;
+            if self.history.limit_pictures(PICTURES, PICTURE_BYTES) > 0 {
+                let text =
+                    "There are more pictures here than a provider reads, so the older ones were left out.";
+                self.host.emit(EventBody::Notice { text: text.into() });
+            }
             let input = self.context_tokens();
             let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
             let reservation = tokio::select! {
@@ -815,14 +835,21 @@ impl Agent {
                     self.say_who_answered(model);
                     self.see_where_the_window_ends(reason, usage);
                     self.room.read_by = Some(self.using.clone());
+                    if let Some(withheld) = withheld {
+                        self.say_what_was_withheld(withheld);
+                    }
                     let answer = draft.finish(reason);
                     self.add_answer(&answer, usage);
                     return Ok(answer);
                 }
                 Heard::Interrupted(draft) => {
+                    withheld.into_iter().for_each(|withheld| self.history.give_back(withheld));
                     self.keep_partial(draft);
                     return Err(Stop::Interrupted);
                 }
+                // What a tool read can be refused for ever, and with it every request from now on.
+                Heard::Failed { error: ModelError::Refused { about_content: true, .. }, .. }
+                    if withheld.is_none() && self.withhold_last(&mut withheld) => {}
                 Heard::Failed { error: error @ ModelError::ContextTooLong { .. }, .. }
                     if overflows < OVERFLOWS && self.compaction.auto =>
                 {
@@ -859,6 +886,7 @@ impl Agent {
                             }
                         }
                         Next::GiveUp(more) => {
+                            withheld.into_iter().for_each(|withheld| self.history.give_back(withheld));
                             if let Some(draft) = draft {
                                 self.keep_partial(draft);
                             }
@@ -868,6 +896,24 @@ impl Agent {
                 }
             }
         }
+    }
+
+    fn withhold_last(&mut self, withheld: &mut Option<Withheld>) -> bool {
+        *withheld = self.history.withhold_last();
+        withheld.is_some()
+    }
+
+    /// The provider answered without them, so it was them that it refused.
+    fn say_what_was_withheld(&self, withheld: Withheld) {
+        let tools = self.history.tools_of(&withheld).join(" and ");
+        if let Some(message) = withheld.number {
+            self.host.emit(EventBody::Withheld { message });
+        }
+        let text = format!(
+            "The provider refused to read what {tools} had returned last. The work goes on without it, and the model \
+             knows."
+        );
+        self.host.emit(EventBody::Notice { text });
     }
 
     fn history_was_sent(&self) -> bool {
@@ -1105,7 +1151,9 @@ impl Agent {
 
     /// The model stopped calling. That is the end, unless its own words say otherwise.
     fn check_last_words(&mut self, text: &str, tries: &mut Tries) -> Step {
-        if writes_a_call(text) {
+        // What a tool had read is a quote, and no try to call something.
+        let is_quote = lines_with_calls(text).all(|line| self.history.is_in_results(line));
+        if !is_quote {
             let has_tools = !self.specs.is_empty();
             if tries.text_calls < TEXT_CALL_AGAIN {
                 tries.text_calls += 1;
@@ -1189,6 +1237,10 @@ pub(crate) fn from_program(note: &str) -> String {
 
 /// Whether the text holds a tool call in a maker's own marks. Marks in code are examples.
 pub(crate) fn writes_a_call(text: &str) -> bool {
+    lines_with_calls(text).next().is_some()
+}
+
+fn lines_with_calls(text: &str) -> impl Iterator<Item = &str> {
     const MARKS: [&str; 7] = [
         "<tool_call>",
         "<invoke name=",
@@ -1199,11 +1251,11 @@ pub(crate) fn writes_a_call(text: &str) -> bool {
         "<｜DSML｜",
     ];
     let mut in_block = false;
-    text.lines().any(|line| {
-        if line.trim_start().starts_with("```") {
+    text.lines().map(str::trim).filter(move |line| {
+        if line.starts_with("```") {
             in_block = !in_block;
         }
-        !in_block && MARKS.iter().any(|mark| line.trim_start().starts_with(mark))
+        !in_block && MARKS.iter().any(|mark| line.starts_with(mark))
     })
 }
 

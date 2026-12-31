@@ -141,6 +141,16 @@ pub trait Host: Send + Sync {
         Err("There is no other model here".into())
     }
 
+    /// What the empty prompt can suggest at the start. It may take a moment.
+    fn idea(&self) -> Option<String> {
+        None
+    }
+
+    /// For `/changelog`, in Markdown.
+    fn changelog(&self) -> String {
+        String::new()
+    }
+
     /// What of the project waits for a yes right now. `None` when nothing new is known.
     fn held(&self) -> Option<HeldBack> {
         None

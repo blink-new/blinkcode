@@ -729,7 +729,9 @@ impl Renderer<'_> {
     }
 
     fn put_grid(&mut self, table: &Table, widths: &[usize]) {
-        for (index, row) in table.rows.iter().enumerate() {
+        // Columns without names need no row for them, and no rule below it.
+        let has_no_names = table.rows.first().is_some_and(|head| head.iter().all(Line::is_empty));
+        for (index, row) in table.rows.iter().enumerate().skip(usize::from(has_no_names)) {
             let cells: Vec<Vec<Line>> = widths
                 .iter()
                 .enumerate()

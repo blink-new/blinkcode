@@ -78,12 +78,15 @@ impl App {
                 && (!matches!(panel.what, What::Takeover(..)) || self.agent_list.is_none())
                 && !matches!(panel.what, What::Takeover(_, Some(_)));
         }
-        let floor = self.draw_own_lines(screen, &place);
-        if !self.draw_page(screen, &place, floor)
-            && !self.draw_models(screen, &place, floor)
-            && !self.draw_start(screen, floor)
-        {
-            self.draw_session(screen, &place, floor);
+        let floor = self.own_lines_top(screen);
+        let is_page = self.draw_page(screen, &place, floor) || self.draw_models(screen, &place, floor);
+        if !is_page && self.draw_start(screen, floor) {
+            self.draw_own_lines(screen, &self.start_place(screen), floor);
+        } else {
+            if !is_page {
+                self.draw_session(screen, &place, floor);
+            }
+            self.draw_own_lines(screen, &place, floor);
         }
         self.places.areas.clone_from(&screen.areas);
         self.draw_pointer(screen);
@@ -161,7 +164,7 @@ impl App {
         if self.is_inline || !is_quiet || floor < START || !self.transcript.has_not_begun() {
             return false;
         }
-        let place = start::place(screen.cols(), self.look.text_width.unwrap_or(usize::MAX));
+        let place = self.start_place(screen);
         let head = Head::largest(&place, screen.rows());
         let notes: Vec<Line> = if self.transcript.is_empty() {
             Vec::new()
@@ -272,18 +275,22 @@ impl App {
         4
     }
 
-    /// The person's own lines stand at the very bottom, when there is room for them.
-    fn draw_own_lines(&self, screen: &mut Screen, place: &Place) -> usize {
+    /// The person's own lines stand at the very bottom, when there is room for them. Gives where all else ends.
+    fn own_lines_top(&self, screen: &Screen) -> usize {
         let count = self.own_lines.len();
-        if count == 0 || screen.rows() < 16 + count {
-            return screen.rows();
-        }
-        let top = screen.rows() - count - 1;
-        for (at, line) in self.own_lines.iter().enumerate() {
-            screen.put_line(place.left, top + at, place.right, line);
-        }
         // The line of the meter keeps its place right above, without the blank row between.
-        top + 1
+        if count == 0 || screen.rows() < 16 + count { screen.rows() } else { screen.rows() - count }
+    }
+
+    /// On the same left edge as the line above them.
+    fn draw_own_lines(&self, screen: &mut Screen, place: &Place, floor: usize) {
+        for (at, line) in self.own_lines.iter().enumerate().take(screen.rows() - floor) {
+            screen.put_line(place.left, floor - 1 + at, place.right, line);
+        }
+    }
+
+    fn start_place(&self, screen: &Screen) -> Place {
+        start::place(screen.cols(), self.look.text_width.unwrap_or(usize::MAX))
     }
 
     /// How long the large name has been moving: once, right after the start, until somebody presses a key.

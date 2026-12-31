@@ -740,6 +740,7 @@ impl App {
                 self.effects.push(Effect::SignOut);
             }
             Asked::Status => self.open_status(),
+            Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
             Asked::Wrong(_) | Asked::Unknown => {}
         }

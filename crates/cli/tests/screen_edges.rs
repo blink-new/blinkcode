@@ -10,7 +10,7 @@ use std::{process::Command, time::Duration};
 
 use blinkcode_testkit::{
     Answers, Key, Reply, Terminal,
-    look::{has_begun, is_chosen, is_idle},
+    look::{Marks as _, has_begun, is_chosen, is_idle},
 };
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -269,8 +269,11 @@ async fn a_window_that_is_closed_loses_nothing() {
     assert_eq!(beat(), last, "the command went on");
 
     let terminal = open(&stage, &["--permission-mode", "bypass", "--continue"], &[]);
-    let screen = terminal.wait_for_marked("two").unwrap();
-    assert!(screen.contains("The first answer.") && screen.contains("echo begun"), "{screen}");
+    // The conversation comes back piece by piece.
+    let is_back = |screen: &str| {
+        screen.marks("two") && ["The first answer.", "echo begun"].iter().all(|words| screen.contains(words))
+    };
+    terminal.wait_until("the whole conversation", is_back).unwrap();
     say(&terminal, "go on");
     terminal.wait_for("On again.").unwrap();
     let asked: Value = stage.asked().last().unwrap().clone();

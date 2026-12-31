@@ -138,6 +138,14 @@ impl Paying {
         payer.trouble().await
     }
 
+    /// `Blink Max`, once the account has said so.
+    pub fn plan(&self) -> Option<String> {
+        match &*self.lock() {
+            State::Blink(held) => held.payer.plan(),
+            _ => None,
+        }
+    }
+
     /// The session could not start for want of a sign-in or a key.
     pub fn no_start(words: &str) -> Help {
         with_ways(words, Answer::SignIn)

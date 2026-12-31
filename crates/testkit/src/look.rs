@@ -3,7 +3,8 @@
 
 /// The prompt is empty, and nothing is going on.
 pub fn is_idle(screen: &str) -> bool {
-    screen.contains("What should we work on?") || screen.contains("Ask a follow-up")
+    // The second one names something of the folder, as soon as it was found.
+    ["What should we work on?", "Try \"", "Ask a follow-up"].iter().any(|words| screen.contains(words))
 }
 
 /// The session of the test's model has begun: its name stands beside the folder, or in the last line.

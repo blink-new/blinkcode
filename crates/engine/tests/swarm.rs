@@ -581,6 +581,7 @@ async fn a_hook_can_stop_the_check_of_a_part() {
         status: None,
         env: Vec::new(),
         is_own: true,
+        may_allow: true,
     }];
     world.worker("a", [writes("w1", "a.txt", "ok"), say("Did a.")]);
     world.worker("b", [writes("w2", "b.txt", "ok"), say("Did b.")]);

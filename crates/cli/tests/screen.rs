@@ -610,3 +610,39 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
     assert!(terminal.screen().contains("It is three."), "{}", terminal.screen());
     assert_eq!(stage.read("count.txt"), "two\n");
 }
+
+/// The first screen suggests a question about the file that was changed last, and says once what is new since
+/// the version before. `/changelog` opens it all, and nothing of that stays in the conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_screen_suggests_something_real_and_says_what_is_new() {
+    let stage = Stage::new([]).await;
+    stage.write("src/dates.ts", "export const now = 1;\n");
+    let open_it = || {
+        let terminal = open(&stage, ASKS, &[]);
+        terminal.wait_for("Try \"").unwrap();
+        terminal
+    };
+    let first = open_it();
+    let screen = first.wait_for("Try \"what is in this folder?\"").unwrap();
+    assert!(!screen.contains("Updated:"), "nothing was here before: {screen}");
+    drop(first);
+
+    std::fs::create_dir(stage.project.path().join(".git")).unwrap();
+    let data = stage.home.path().join("blinkcode/data");
+    std::fs::write(data.join("version"), "0.1.0").unwrap();
+    let second = open_it();
+    let screen = second.wait_for("Updated: ").unwrap();
+    let news = screen.lines().find(|row| row.contains("Updated: ")).unwrap();
+    assert!(news.contains("new things") && news.contains("/changelog"), "{screen}");
+    second.wait_for("src/dates.ts").unwrap();
+    say(&second, "/changelog");
+    let page = second.wait_for("What is new").unwrap();
+    assert!(page.contains(env!("CARGO_PKG_VERSION")), "{page}");
+    second.press(Key::Escape).unwrap();
+    let screen = second.wait_until("the page to close", |screen| !screen.contains("What is new")).unwrap();
+    assert!(is_idle(&screen) && !screen.contains("› /changelog"), "{screen}");
+    drop(second);
+
+    let screen = open_it().wait_for("src/dates.ts").unwrap();
+    assert!(!screen.contains("Updated:"), "once is enough: {screen}");
+}

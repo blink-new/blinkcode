@@ -263,7 +263,7 @@ async fn a_session_of_claude_code_goes_on_with_one_key() {
         "Refunds are paid twice",
         "1 file changed",
         "pytest -q: expected 1 refund, got 2",
-        "$0.0",
+        "tokens, less than a cent",
         "to 127.0.0.1",
         "only after your yes",
     ];

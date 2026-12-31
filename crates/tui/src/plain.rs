@@ -167,7 +167,7 @@ impl Plain {
             EventBody::AgentStarted { name, task, .. } => {
                 self.say(format!("Agent {} starts: {}", text::exact(name), text::prose(task)));
             }
-            EventBody::AgentFinished { id, ok, summary } => {
+            EventBody::AgentFinished { id, ok, summary, .. } => {
                 let how = if *ok { "is done" } else { "failed" };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
@@ -421,6 +421,7 @@ impl Plain {
                 | Asked::Trust
                 | Asked::Switch(_)
                 | Asked::Theme(_)
+                | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
                 | Asked::Line(_)
