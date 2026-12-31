@@ -46,6 +46,8 @@ pub struct Replay {
     /// How many agents were started, also in turns that were rewound, so that new ones get
     /// names of their own.
     pub agents: u64,
+    /// The same agents one by one, also those of rewound turns, in the order they began.
+    pub crew: Vec<AgentLeft>,
     /// Everything that was spent in this session, rewound turns and subagents included, by
     /// model. A budget goes on counting from here. What a fork copied was paid for in the
     /// session it comes from, and is not in it.
@@ -55,6 +57,20 @@ pub struct Replay {
     /// The last swarm of the session, whoever's conversation this is. A fork has none: its copies of
     /// the project belong to the session it comes from.
     pub swarm: Option<Swarm>,
+}
+
+/// An agent as the events leave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentLeft {
+    pub id: String,
+    pub name: String,
+    /// The name of its definition. Absent in sessions of older versions.
+    pub kind: Option<String>,
+    /// Where it worked, when that was a copy and not the project.
+    pub folder: Option<PathBuf>,
+    pub model: String,
+    /// False for one that was at work when the session or the program ended.
+    pub is_done: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -173,6 +189,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     let mut started = Vec::new();
     let mut finished = BTreeMap::new();
     let mut messages = Vec::new();
+    let (mut numbers, mut withheld) = (Vec::new(), Vec::new());
     for &at in &positions[start..] {
         let wanted = matches!(
             reader.kind(at),
@@ -207,6 +224,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                             path.is_file().then(|| path.display().to_string())
                         });
                     }
+                    numbers.push(record.seq);
                     answers += usize::from(message.role == Role::Assistant);
                     messages.push(message);
                 }
@@ -215,6 +233,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             Some(EventBody::ToolFinished { call_id, .. }) => {
                 finished.insert((answers, call_id.clone()), record);
             }
+            Some(EventBody::Withheld { message }) => withheld.push(*message),
             Some(EventBody::TurnStarted { .. }) => state.open_permissions.clear(),
             Some(body @ EventBody::PermissionRequested { .. }) => state.open_permissions.push(body.clone()),
             Some(EventBody::PermissionResolved { request_id, .. }) => {
@@ -222,6 +241,11 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                 state.open_permissions.retain(|body| !answered(body));
             }
             _ => {}
+        }
+    }
+    for (message, number) in messages.iter_mut().zip(&numbers) {
+        if withheld.contains(number) {
+            message.withhold();
         }
     }
     let result_of = |answer: usize, call: &ToolCall| {
@@ -342,7 +366,25 @@ impl Replay {
                 self.model = Some(model.clone());
                 self.permission_mode = Some(*permission_mode);
             }
-            Some(EventBody::AgentStarted { .. }) => self.agents += 1,
+            Some(EventBody::AgentStarted { id, name, model, kind, folder, .. }) => {
+                self.agents += 1;
+                match self.crew.iter_mut().find(|agent| agent.id == *id) {
+                    // It goes on, and stays what it was.
+                    Some(agent) => agent.is_done = false,
+                    None => self.crew.push(AgentLeft {
+                        id: id.clone(),
+                        name: name.clone(),
+                        kind: kind.clone(),
+                        folder: folder.as_ref().map(PathBuf::from),
+                        model: model.clone(),
+                        is_done: false,
+                    }),
+                }
+            }
+            Some(EventBody::AgentFinished { id, cut_off, .. }) => {
+                let of_it = self.crew.iter_mut().filter(|agent| agent.id == *id);
+                of_it.for_each(|agent| agent.is_done = !cut_off);
+            }
             Some(EventBody::Scheduled { schedule }) => {
                 self.schedules.retain(|known| known.id != schedule.id);
                 self.schedules.push(schedule.clone());
