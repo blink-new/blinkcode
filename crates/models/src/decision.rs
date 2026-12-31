@@ -108,7 +108,7 @@ impl DecisionRequest {
             Value::String(text) => text.parse::<f64>().ok(),
             value => value.as_f64(),
         });
-        let cost = usd.filter(|usd| usd.is_finite() && *usd >= 0.0).map(|usd| Cost::reported(usd));
+        let cost = usd.filter(|usd| usd.is_finite() && *usd >= 0.0).map(Cost::reported);
         Ok(Decided { answers, usage, cost })
     }
 }

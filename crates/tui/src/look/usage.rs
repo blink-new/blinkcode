@@ -1,8 +1,8 @@
 //! How much is left, how full the conversation is, and what it cost: bars first, numbers below them.
 
-use super::signs::GAP;
+use super::signs::{GAP, POINT};
 use crate::{
-    format::{self, credits, dollars, in_credits},
+    format::{self, Spent, credits, dollars, in_credits},
     meter::Meter,
     style::{ACCENT, BAD, FAINT, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
@@ -151,7 +151,7 @@ impl Page<'_> {
     fn spent(&self) -> String {
         let spent = self.meter.spent;
         let mark = if self.meter.reported || spent.usd == 0.0 { "" } else { "about " };
-        format!("{mark}{}", spent.text())
+        in_short(spent, mark)
     }
 
     /// Always three rows.
@@ -178,7 +178,7 @@ impl Page<'_> {
             bars.push("  ", TEXT);
             labels.push("  ", TEXT);
         }
-        let total = spent.text();
+        let total = in_short(*spent, "");
         // An amount is never cut. Where there is no place for it beside the bars it stands before the models.
         let is_beside = self.names + bars.width() + 1 + text::width(&total) <= self.width;
         if is_beside {
@@ -313,6 +313,12 @@ fn extra_words(extra: Option<f64>) -> Option<String> {
     extra.filter(|extra| *extra > 0.0).map(|extra| format!("{} extra", credits(extra)))
 }
 
+/// Of a fraction of a cent "$0.00" would say that it was free.
+fn in_short(spent: Spent, mark: &str) -> String {
+    let is_little = spent.credits == 0.0 && spent.usd > 0.0 && spent.usd < 0.01 && !spent.has_unknown;
+    if is_little { "less than a cent".to_owned() } else { format!("{mark}{}", spent.text()) }
+}
+
 /// A balance to the cent. An amount above nothing is never shown as nothing.
 fn money(balance: f64) -> String {
     if balance > 0.0 && balance < 0.01 { "less than $0.01".to_owned() } else { format!("${balance:.2}") }
@@ -423,11 +429,12 @@ pub fn status(
     };
     let is_account = |name: &str| name == "Sign-in";
     // Of what comes from outside, these belong to the first look.
-    const FIRST: [&str; 3] = ["Session", "Come back", "Instructions"];
+    const FIRST: [&str; 4] = ["Session", "Come back", "Instructions", "Company"];
+    let is_note = |name: &str| matches!(name, "Problem" | "Note");
     if status.has_details {
-        let rest = more
-            .iter()
-            .filter(|(name, value)| !is_account(name) && !FIRST.contains(&&**name) && !value.is_empty());
+        let rest = more.iter().filter(|(name, value)| {
+            !is_account(name) && !is_note(name) && !FIRST.contains(&&**name) && !value.is_empty()
+        });
         return rest.flat_map(|(name, value)| rows_of(name, value)).collect();
     }
     let mut out: Vec<Line> = own
@@ -442,12 +449,25 @@ pub fn status(
     };
     out.extend(rows_of("Account", &account));
     let first = more.iter().filter(|(name, value)| FIRST.contains(&&**name) && !value.is_empty());
-    out.extend(first.flat_map(|(name, value)| rows_of(name, value)));
+    out.extend(first.flat_map(|(name, value)| match &**name {
+        // It can be a whole prompt, and its beginning says which one it is.
+        "Session" => rows_of(name, &text::shorten(value, width.saturating_sub(page.names))),
+        _ => rows_of(name, value),
+    }));
     if !servers.is_empty() {
         out.extend(rows_of("Servers", servers));
     }
     out.push(Line::default());
     out.extend(page.context());
+    // Whoever comes from `/doctor` wants these.
+    let mut notes = more.iter().filter(|(name, _)| is_note(name)).peekable();
+    if notes.peek().is_some() {
+        out.extend([Line::default(), Line::new("Notes about your set-up", TEXT.bold())]);
+    }
+    for (_, note) in notes {
+        let point = Line::new(&format!("{POINT} "), SOFT);
+        wrap(&Line::new(&text::prose(note), TEXT), width, &point, &Line::new("  ", SOFT), &mut out);
+    }
     out
 }
 
