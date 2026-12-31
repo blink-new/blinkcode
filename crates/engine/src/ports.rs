@@ -320,18 +320,18 @@ impl Verdict {
     /// secret, also when a new mode or rule would let the command through by itself.
     pub(crate) fn opens_as_much_as(&self, now: &Self) -> bool {
         let (shown, now) = (self.opens(), now.opens());
-        now.is_some() && (shown == now || shown == Some(None))
+        now.is_some() && (shown == now || shown == Some(Confinement::None))
     }
 
-    /// The places a yes opens, `Some(None)` for a command without walls, `None` for a refusal.
-    fn opens(&self) -> Option<Option<(Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>, bool)>> {
+    /// What the command gets, without the places that are hidden or kept from being written to: more or
+    /// fewer of those open nothing. `None` for a refusal.
+    fn opens(&self) -> Option<Confinement> {
         let (Self::Allow { confinement, .. } | Self::Ask { confinement, .. }) = self else { return None };
-        Some(match confinement {
-            Confinement::None => None,
-            Confinement::Sandbox { writable, readable, unix_sockets, network, .. } => {
-                Some((writable.clone(), readable.clone(), unix_sockets.clone(), *network))
-            }
-        })
+        let mut opens = confinement.clone();
+        if let Confinement::Sandbox { unreadable, read_only, .. } = &mut opens {
+            (*unreadable, *read_only) = (Vec::new(), Vec::new());
+        }
+        Some(opens)
     }
 }
 
