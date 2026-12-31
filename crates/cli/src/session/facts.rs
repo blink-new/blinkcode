@@ -10,7 +10,7 @@ use blinkcode_engine::Opening;
 use blinkcode_protocol::cut::cut;
 use tokio::task::spawn_blocking;
 
-use super::{Draft, Ground};
+use super::{Draft, Ground, Note};
 
 const GIT_LINES: usize = 20;
 /// A subject line that is longer is no example to follow.
@@ -21,7 +21,12 @@ const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blin
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     // A bare run reads none on purpose, so there is nothing to say about them.
     if !ground.cli.bare {
-        ground.instructions.problems().into_iter().for_each(|text| ground.notes.add(text));
+        // The person counts on what they wrote, so they hear when the model doesn't get all of it.
+        let too_large = ground.instructions.too_large();
+        for text in ground.instructions.problems() {
+            let speaks_up = too_large.contains(&text);
+            ground.notes.take(Note { text, speaks_up });
+        }
     }
     let model = &ground.provider.model;
     let own = ground.config.settings().models.get(model).and_then(|own| own.context_window);
@@ -29,7 +34,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (opening, shortened) = Beginning::of(ground).text(&ground.instructions, &ground.config, window);
     for file in shortened {
         let file = file.display();
-        ground.notes.add(format!(
+        ground.notes.speak_up(format!(
             "{file} is too long for {model}. It gets the start and the end, and can open the file."
         ));
     }

@@ -148,6 +148,11 @@ pub trait Files: Send + Sync {
     /// The journal for one agent: what one has read, another has not seen.
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
 
+    /// Somebody who may decide it has said yes to a call that changes these files. For this one call of
+    /// this agent they may lie outside the folders of the session. Called again without any when the
+    /// call is over, however it ended.
+    fn allow(&self, _agent_id: Option<&str>, _call_id: &str, _places: &[PathBuf]) {}
+
     /// Called before a command runs that may write. `None` when it can't be watched.
     fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
 
@@ -218,9 +223,9 @@ pub trait Surroundings: Send + Sync {
         None
     }
 
-    /// Whether the person should hear that their own set-up adds so much to every request. It
-    /// remembers the answer: once is enough, until it has grown.
-    fn tells_setup(&self, _tokens: u64) -> bool {
+    /// Takes a note about the person's own set-up, such as a hook that did not work, to show it
+    /// when they ask. False when nobody keeps it, and then it is told at once.
+    fn keeps_note(&self, _text: &str) -> bool {
         false
     }
 

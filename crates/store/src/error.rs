@@ -29,6 +29,8 @@ pub enum StoreError {
     LockUnsupported,
     #[error("another program wrote to this session while it was open here; fork it to go on")]
     WrittenByOther,
+    #[error("this session was given up")]
+    Discarded,
     #[error("this session was made by a newer version of Blink Code (format {found}, this version knows {known}); update to {}", if *.readable { "add to it" } else { "read it" })]
     NewerFormat { found: u32, known: u32, readable: bool },
     #[error("not a session file: {}", .0.display())]

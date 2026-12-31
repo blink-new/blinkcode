@@ -207,11 +207,16 @@ async fn a_mistake_never_switches_a_refusal_off() {
         office.stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
         office.stage.model.push(Reply::text("I couldn't."));
         let ended = office.run(&["-p", "read it", "--allowed-tools", "Read"]).await;
-        let named = format!("{}{line}", file.display());
+        let named = format!("{}{line}", short(&office.stage, &file));
         assert!(ended.stderr.contains(&named), "{what}: {}", ended.stderr);
         let told = office.stage.asked().last().unwrap().to_string();
         assert!(!told.contains("the secret plan"), "{what}: {told}");
     }
+}
+
+/// How a notice names a file in the home folder.
+fn short(stage: &Stage, file: &Path) -> String {
+    file.display().to_string().replace(&stage.home.path().display().to_string(), "~")
 }
 
 /// A mistake in one key leaves all others in use.
@@ -221,7 +226,7 @@ async fn the_rest_of_a_file_with_a_mistake_counts() {
     let file = office.put("blinkcode/settings.json", "{\"model\": \"a/b\",\n\"effort\": 7}");
     let ended = office.run(&["-p", "hi"]).await;
     assert_eq!((ended.code, office.model().as_str()), (Some(0), "a/b"));
-    assert!(ended.stderr.contains(&format!("{}:2", file.display())), "{}", ended.stderr);
+    assert!(ended.stderr.contains(&format!("{}:2", short(&office.stage, &file))), "{}", ended.stderr);
 }
 
 /// F-0101: a project sends nothing of the person's to another address, also when it is trusted, and
@@ -600,7 +605,7 @@ async fn a_company_file_that_breaks_makes_the_session_careful() {
     };
     let (ended, ()) = tokio::join!(office.run(&["-p", "read it"]), edit);
     assert!(!last_text(&office.stage.asked()[1]).contains("the plan"));
-    assert!(ended.stderr.contains(&company.display().to_string()), "{}", ended.stderr);
+    assert!(ended.stderr.contains(&short(&office.stage, &company)), "{}", ended.stderr);
 }
 
 /// The walls of a session stand from its start. Whoever makes them stricter in the middle hears

@@ -22,8 +22,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     exit::Exit,
-    out::{error, note},
-    session::{self, Assembled, Failure, Held, Live, Request},
+    out::{self, error, note},
+    plan_credits,
+    session::{self, Assembled, Failure, Held, Live, Request, payer::Payer},
 };
 
 pub mod args;
@@ -133,6 +134,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         max_time: args.max_time,
         keep_running: false,
         background: handles.background,
+        payer: handles.payer,
         session_id,
         start,
         live,
@@ -158,6 +160,8 @@ struct Run {
     /// Background commands live on by themselves, so nothing waits for them.
     keep_running: bool,
     background: Background,
+    /// Who pays, when that is a Blink account.
+    payer: Option<Payer>,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
@@ -537,7 +541,7 @@ impl Report {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
-            EventBody::Context { report } => self.answer = context::table(report),
+            EventBody::Context { report } => self.answer = out::short(&context::table(report)),
             EventBody::Usage { report } => self.answer = context::costs(report),
             EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
             EventBody::Beside { answer, .. } => {
@@ -611,7 +615,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         return;
     }
     match &event.body {
-        EventBody::Notice { text } => note(text),
+        EventBody::Notice { text } => {
+            plan_credits::once(text, "blinkcode usage").iter().for_each(|text| note(&out::short(text)));
+        }
         EventBody::Goal { goal } if goal.rounds == 0 => {
             note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));
         }
@@ -651,8 +657,13 @@ async fn finish(
     if report.is_told && exit == report.exit() {
         return;
     }
+    let step = next_step(run, report, exit).await;
     if run.format != OutputFormat::Text {
-        printer.line(result(session, run, report, exit, took, &answer).to_string()).await;
+        let mut result = result(session, run, report, exit, took, &answer);
+        if let Some(step) = &step {
+            result["error"]["next_step"] = step.as_str().into();
+        }
+        printer.line(result.to_string()).await;
     } else if exit.is_done() {
         printer.line(answer).await;
     }
@@ -664,7 +675,14 @@ async fn finish(
         if let Some((_, _, Some(url))) = &report.error {
             note(url);
         }
+        step.iter().for_each(|step| note(step));
     }
+}
+
+/// What helps when the account is why the run failed.
+async fn next_step(run: &Run, report: &Report, exit: Exit) -> Option<String> {
+    let (kind, ..) = report.error.as_ref().filter(|_| !exit.is_done())?;
+    run.payer.as_ref()?.in_words(*kind).await
 }
 
 /// Why the run did not end well, in words.

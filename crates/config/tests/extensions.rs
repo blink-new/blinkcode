@@ -9,8 +9,8 @@ use std::{
 };
 
 use blinkcode_config::{
-    Config, Extensions, FillContext, FillError, FilledPart, Kind, Level, MemoryScope, Skill, State, Switch,
-    unknown_tools,
+    Config, Extensions, FillContext, FillError, FilledPart, Instructions, Kind, Level, MemoryScope, Severity,
+    Skill, State, Switch, unknown_tools,
 };
 use blinkcode_protocol::PermissionMode;
 use common::World;
@@ -417,4 +417,31 @@ fn two_thousand_skills_are_found_quickly() {
         "{loaded:?} {:?}",
         start.elapsed()
     );
+}
+
+/// An agent may be called `reader`, which is nearly `readme`. Heads of files are shared with other programs. Their keys are no mistake, and a list of forbidden
+/// tools counts also when its name has a typing mistake.
+#[test]
+fn keys_of_other_programs_are_only_worth_knowing() {
+    let world = World::new();
+    world.write(
+        "home/.agents/skills/mail/SKILL.md",
+        "---\ndescription: mails\ninputs:\n  - name: to\nreferences: [a.md]\nauthor: x\ndeny: y\ndescripton: z\n---\nBody",
+    );
+    world.write(
+        "home/.claude/agents/reader.md",
+        "---\nname: reader\ndescription: reads\nprovenance: us\ndissallowedTools: [Bash]\n---\nRead.",
+    );
+    world.write("home/.claude/rules/style.md", "---\nalwaysApply: true\nowner: x\n---\nShort names.");
+    let config = world.load();
+    let found = config.find_extensions(&[]);
+    let (hints, wrong): (Vec<_>, Vec<_>) =
+        found.problems().iter().partition(|problem| problem.severity == Severity::Hint);
+    assert_eq!(hints.len(), 6, "{}", told(&found));
+    assert!(told(&found).contains("`descripton` isn't a key of ours. Did you mean `description`?"));
+    assert_eq!(wrong.len(), 1, "{}", told(&found));
+    assert!(wrong[0].message.contains("It is read as `disallowedTools`"), "{}", wrong[0].message);
+    let reader = found.agents().iter().find(|agent| agent.entry.name == "reader").unwrap();
+    assert_eq!(reader.disallowed_tools, ["Bash"]);
+    assert_eq!(Instructions::load(&config, &|_| false).problems(), [""; 0]);
 }

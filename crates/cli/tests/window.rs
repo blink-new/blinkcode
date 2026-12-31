@@ -262,9 +262,9 @@ async fn instructions_larger_than_the_window(window: u64) -> Problems {
     if !last.contains("AGENTS.md") || !(last.contains("left out") || last.contains("cut")) {
         problems.push("the model isn't told that they were cut".into());
     }
-    let told = person.events.iter().any(|e| e["type"] == "notice" && e.to_string().contains("AGENTS.md"));
-    let told = told || person.events[0].to_string().contains("AGENTS.md");
-    if !told {
+    let said = lock(&person.said).clone();
+    let names_it = |line: &str| line.contains("is too long for") || line.contains("Only the first");
+    if !said.lines().any(|line| line.contains("AGENTS.md") && names_it(line)) {
         problems.push("the person isn't told that they were cut".into());
     }
     problems

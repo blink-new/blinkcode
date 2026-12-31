@@ -64,6 +64,8 @@ pub struct Transcript {
     /// The items before this one are in the terminal's scrollback, where nothing changes.
     printed: usize,
     undone: Option<Undone>,
+    /// What the model was told before the first prompt, which it will stand with.
+    told_before: Vec<String>,
 }
 
 /// What the last step back took away, for the step that returns to it.
@@ -100,6 +102,9 @@ enum Body {
         /// Where it came from elsewhere, in bytes.
         brought: Vec<Range<usize>>,
         images: usize,
+        /// What the program told the model with it and after it. Shown when the person opens it.
+        told: Vec<String>,
+        open: bool,
     },
     Answer(Document),
     Thinking {
@@ -117,6 +122,7 @@ enum Body {
         receipt: Box<Receipt>,
         ms: u64,
         since: u64,
+        open: bool,
     },
     Counted {
         count: u64,
@@ -259,7 +265,7 @@ impl Transcript {
     }
 
     pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
-        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now });
+        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: false });
     }
 
     /// A model call begins: what comes now is live until its message arrives.
@@ -347,7 +353,7 @@ impl Transcript {
 
     /// A call that a rule refused, or that needed a person when nobody was there.
     pub fn refused(&mut self, call: &ToolCall, reason: &str) {
-        if self.tool(&call.id).is_none() {
+        if self.open_tool(&call.id).is_none() {
             self.push(Body::Tool(Box::new(self.new_tool(call, ""))));
         }
         // Its `ToolFinished` still comes, and says no more than this.
@@ -378,7 +384,9 @@ impl Transcript {
 
     pub fn tool_delta(&mut self, call_id: &str, name: &str, now: u64) {
         self.end_thinking(now);
-        if self.tool(call_id).is_none() {
+        // Many models count their calls from the start in every answer, so an old one doesn't count.
+        let is_it = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.call_id == call_id);
+        if !self.live().iter().any(is_it) {
             let call = ToolCall { id: call_id.to_owned(), name: name.to_owned(), arguments: String::new() };
             self.push(Body::Tool(Box::new(self.new_tool(&call, ""))));
         }
@@ -391,19 +399,50 @@ impl Transcript {
             .find(|item| matches!(&item.body, Body::Tool(tool) if tool.call_id == call_id))
     }
 
+    /// The program told the model something between two prompts, so it stands with the first.
+    fn tell(&mut self, more: Vec<String>) {
+        let last = self.items.iter_mut().rev().find_map(|item| match &mut item.body {
+            Body::Prompt { told, .. } => Some((told, &mut item.rows)),
+            _ => None,
+        });
+        match last {
+            Some((told, rows)) => {
+                told.extend(more);
+                *rows = None;
+            }
+            None => self.told_before.extend(more),
+        }
+    }
+
+    /// All that the program told the model by itself. It is never kept from a person who asks.
+    pub fn told(&self) -> impl Iterator<Item = &str> {
+        let with_prompts = self.items.iter().filter_map(|item| match &item.body {
+            Body::Prompt { told, .. } => Some(told),
+            _ => None,
+        });
+        with_prompts.flatten().chain(&self.told_before).map(String::as_str)
+    }
+
+    /// The same for one that isn't over: its id may have been used before.
+    fn open_tool(&mut self, call_id: &str) -> Option<&mut Item> {
+        let is_open = |state| matches!(state, State::Waiting | State::Running { .. });
+        self.tool(call_id).filter(|item| matches!(&item.body, Body::Tool(tool) if is_open(tool.state)))
+    }
+
     /// A finished message replaces the live pieces it was made of.
     pub fn message(&mut self, message: &Message, now: u64) {
         match message.role {
             Role::User => {
                 let parts = own_parts(&message.parts);
                 let images = parts.iter().filter(|part| matches!(part, Part::Image { .. })).count();
-                if let Some(told) = told(&message.parts) {
-                    self.note(&told, SOFT);
-                }
-                if !parts.is_empty() {
+                let told = told(&message.parts);
+                if parts.is_empty() {
+                    self.tell(told);
+                } else {
                     let words = Words::of(&parts);
                     let brought = words.ranges().to_vec();
-                    self.add(Body::Prompt { text: words.into_text(), brought, images });
+                    let told = std::mem::take(&mut self.told_before).into_iter().chain(told).collect();
+                    self.add(Body::Prompt { text: words.into_text(), brought, images, told, open: false });
                 }
                 return;
             }
@@ -470,7 +509,7 @@ impl Transcript {
         }
         tool.state = State::Running { since: now };
         let body = Body::Tool(Box::new(tool));
-        match self.tool(&call.id) {
+        match self.open_tool(&call.id) {
             Some(item) => (item.body, item.rows) = (body, None),
             None => self.push(body),
         }
@@ -904,6 +943,8 @@ impl Transcript {
         let has_more = match body {
             Some(Body::Tool(tool)) => !matches!(tool.detail, Detail::None),
             Some(Body::Thinking { .. }) => true,
+            // It has no row that stands for all of it.
+            Some(Body::Receipt { receipt, .. }) => return receipt::hides(receipt),
             _ => false,
         };
         has_more && self.is_first_row(point)
@@ -928,7 +969,9 @@ impl Transcript {
                     _ => !tool.is_open(),
                 });
             }
+            Body::Prompt { told, open, .. } if !told.is_empty() => *open = !*open,
             Body::Thinking { open, .. } => *open = !*open,
+            Body::Receipt { receipt, open, .. } if receipt::hides(receipt) => *open = !*open,
             _ => return false,
         }
         *rows = None;
@@ -955,9 +998,10 @@ impl Transcript {
 
     pub fn holds(&self, item: usize, wanted: &str) -> bool {
         self.items.get(item).is_some_and(|item| match &item.body {
-            Body::Prompt { text, .. } | Body::Thinking { text, .. } | Body::Note { text, .. } => {
-                search::contains(text, wanted)
+            Body::Prompt { text, told, .. } => {
+                search::contains(text, wanted) || told.iter().any(|told| search::contains(told, wanted))
             }
+            Body::Thinking { text, .. } | Body::Note { text, .. } => search::contains(text, wanted),
             Body::Answer(document) => search::contains(document.source(), wanted),
             Body::Tool(tool) => {
                 search::contains(&tool.object, wanted)
@@ -993,7 +1037,7 @@ impl Transcript {
             }
             Body::Receipt { receipt, ms, .. } => {
                 let mut rows = Vec::new();
-                receipt::rows(receipt, *ms, 80, &mut rows);
+                receipt::rows(receipt, *ms, true, 80, &mut rows);
                 ("the receipt", rows.iter().skip(1).map(|row| format!("{}\n", row.text)).collect())
             }
             Body::Counted { count, .. } => ("the line", counted(*count).text),
@@ -1212,7 +1256,7 @@ impl Item {
 impl Body {
     fn rows(&self, width: usize, out: &mut Vec<Line>) {
         match self {
-            Self::Prompt { text, images, .. } => {
+            Self::Prompt { text, images, told, open, .. } => {
                 let text = text::prose(text);
                 let (first, rest) = (Line::default(), Line::default());
                 for line in text.trim_end().split('\n') {
@@ -1220,6 +1264,13 @@ impl Body {
                 }
                 if *images > 0 {
                     out.push(Line::new(&format::plural(*images, "image", "images"), SOFT));
+                }
+                for told in told.iter().filter(|_| *open) {
+                    out.push(Line::new("Told the model:", SOFT));
+                    let indent = Line::new("  ", TEXT);
+                    for line in text::prose(told).split('\n') {
+                        wrap(&Line::new(line, SOFT), width, &indent, &indent, out);
+                    }
                 }
             }
             Self::Answer(_) => {}
@@ -1240,7 +1291,7 @@ impl Body {
                 }
             }
             Self::Tool(tool) => tool.rows(width, out),
-            Self::Receipt { receipt, ms, .. } => receipt::rows(receipt, *ms, width, out),
+            Self::Receipt { receipt, ms, open, .. } => receipt::rows(receipt, *ms, *open, width, out),
             Self::Counted { count, .. } => out.push(counted(*count)),
             Self::Todos(todos) => {
                 for todo in todos {
@@ -1283,15 +1334,13 @@ fn is_note(part: &Part) -> bool {
     matches!(part, Part::Text { text } if text.starts_with(PROGRAM_NOTE))
 }
 
-/// What the program told the model by itself, in one line. It is never kept from the person.
-fn told(parts: &[Part]) -> Option<String> {
-    let text = parts.iter().filter(|part| is_note(part)).find_map(|part| match part {
+/// What the program told the model by itself.
+fn told(parts: &[Part]) -> Vec<String> {
+    let notes = parts.iter().filter(|part| is_note(part)).filter_map(|part| match part {
         Part::Text { text } => Some(text.trim_start_matches(PROGRAM_NOTE)),
         _ => None,
-    })?;
-    let text = text.trim().trim_end_matches("</program-note>").trim();
-    // Its beginning says what it is about, and that is enough for a row.
-    Some(format!("Told the model: {}", text::shorten(&one_line(text), 60)))
+    });
+    notes.map(|text| text.trim().trim_end_matches("</program-note>").trim().to_owned()).collect()
 }
 
 /// One row of the ledger.
@@ -1429,6 +1478,8 @@ impl Tool {
 /// The end of what a command printed: that is where it says what went wrong.
 fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
     let indent = Line::new(&" ".repeat(VERBS), TEXT);
+    // Instead of saying that one line is hidden, it can stand there itself.
+    let limit = if lines == limit + 1 { lines } else { limit };
     let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
     if say_more && lines > kept.len() {
         let mut line = indent.clone();
@@ -1629,7 +1680,16 @@ mod tests {
         transcript.message(&Message { role: Role::User, parts: vec![note(), part("go on")] }, 0);
         transcript.message(&Message { role: Role::User, parts: vec![note()] }, 0);
         let shown = text(&mut transcript);
-        assert_eq!(shown.matches("Told the model: The hook said no …").count(), 2, "{shown}");
+        assert!(!shown.contains("Told the model") && !shown.contains("The hook said no"), "{shown}");
+        assert_eq!(transcript.told().collect::<Vec<_>>(), ["The hook said no\nand more"; 2]);
+        let last = transcript.items.len() - 1;
+        assert!(transcript.holds(last, "hook said") && transcript.toggle(last));
+        let opened = text(&mut transcript);
+        assert_eq!(
+            opened.matches("Told the model:\n  The hook said no\n  and more\n").count(),
+            2,
+            "{opened}"
+        );
         assert!(shown.contains("\ngo on\n") && !shown.contains("program-note"), "{shown}");
         assert!(!shown.contains("Be careful"), "{shown}");
         assert!(shown.starts_with("fix it\n") && shown.contains("<environment>\nmine"), "{shown}");
@@ -1648,6 +1708,23 @@ mod tests {
     }
 
     /// TUI-094
+    /// A model that begins to count again: the new call is on the screen while it is written.
+    #[test]
+    fn an_id_that_comes_again_is_another_call() {
+        let call = ToolCall { id: "0".into(), name: "Read".into(), arguments: String::new() };
+        let mut transcript = Transcript::default();
+        for (turn, calls) in [(1, 1), (2, 2)] {
+            transcript.tool_delta("0", "Read", turn);
+            transcript.tool_delta("0", "Read", turn);
+            assert_eq!(text(&mut transcript).matches("Read").count(), calls);
+            transcript
+                .message(&Message { role: Role::Assistant, parts: vec![Part::ToolCall(call.clone())] }, turn);
+            transcript.tool_started(&call, &Access::None, "", turn);
+            transcript.tool_finished("0", &ToolResult::ok("0", "one"), 5, None);
+            assert_eq!(text(&mut transcript).matches("1 line").count(), calls);
+        }
+    }
+
     #[test]
     fn a_broken_answer_is_replaced_by_the_next_try() {
         let mut transcript = Transcript::default();

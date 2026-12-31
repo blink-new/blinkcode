@@ -371,22 +371,27 @@ fn nothing_is_written_outside_what_was_allowed() {
         refuse(work.root.join("loop"));
     }
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
-    // The person says yes, to this file and this call.
+    // Somebody says yes, to this file and this call.
     let real = outside.join("secret");
     #[cfg(windows)]
     let real = PathBuf::from(real.to_str().unwrap().trim_start_matches(r"\\?\"));
     work.journal.allow("call", vec![real.clone()]);
     let prompt = work.prompt();
     has_read(&work.journal, &real);
-    work.write(vec![(real.clone(), Some("changed"))]).unwrap();
-    assert_eq!(fs::read_to_string(&real).unwrap(), "changed");
-    // It was for one call. The next one can have the same id, and so can one of another agent.
-    assert!(work.write(vec![(real.clone(), Some("again"))]).unwrap_err().contains("outside"));
-    work.journal.allow("call", vec![real.clone()]);
+    // One of another agent can have the same id at the same time. It opens nothing, and takes nothing away.
     let other = work.journal.for_agent(Some("a1"));
     has_read(&other, &real);
-    let change = FileChange { path: real.clone(), content: Some(b"theirs".to_vec()) };
-    assert!(other.apply("call", vec![change]).is_err());
+    let theirs = |text: &str| vec![FileChange { path: real.clone(), content: Some(text.into()) }];
+    assert!(other.apply("call", theirs("theirs")).unwrap_err().to_string().contains("outside"));
+    other.allow("call", vec![outside.join("another")]);
+    // A formatter writes once more in the same call.
+    for text in ["change", "changed"] {
+        work.write(vec![(real.clone(), Some(text))]).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&real).unwrap(), "changed");
+    // The next call can have the same id again.
+    work.journal.allow("call", Vec::new());
+    assert!(work.write(vec![(real.clone(), Some("again"))]).unwrap_err().contains("outside"));
     work.back(prompt);
     assert_eq!(fs::read_to_string(&real).unwrap(), "keep");
 }

@@ -1584,7 +1584,9 @@ fn parts_of(plugin: &Plugin) -> Parts {
             let events: BTreeMap<String, Vec<HookGroup>> =
                 serde_json::from_value(node.to_value()).unwrap_or_default();
             let unknown = events.keys().filter_map(|event| crate::config::unknown_event(event));
-            parts.problems.extend(unknown.map(|message| problem_at(&origin.file, message)));
+            let problems =
+                unknown.map(|(severity, message)| Problem { severity, ..problem_at(&origin.file, message) });
+            parts.problems.extend(problems);
             for (event, groups) in events {
                 for group in groups {
                     parts.hooks.extend(group.hooks.into_iter().map(|handler| Hook {

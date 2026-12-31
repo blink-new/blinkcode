@@ -8,7 +8,10 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Severity, Start};
+use blinkcode_config::{
+    Config, Extensions, GUARDING_EVENTS, HookHandler, HookKind, Level, Program, Refusal, Severity, Start,
+    is_event,
+};
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
     Started,
@@ -19,7 +22,8 @@ use blinkcode_protocol::{Effort, PermissionMode};
 use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
-use super::{Draft, Failure, Ground, Notes, draft::measures, facts::Beginning, usage};
+use super::{Draft, Failure, Ground, Note, Notes, draft::measures, facts::Beginning, live, usage};
+use crate::out;
 
 /// More agents at once than this need a yes, when the settings say nothing.
 const MANY_AGENTS: usize = 8;
@@ -28,7 +32,7 @@ const MANY_AGENTS: usize = 8;
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, found, notes) = (&ground.config, &*ground.found, &ground.notes);
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
-        notes.add(format!("{}: {}", problem.origin, problem.message));
+        notes.take(live::note_on(problem.severity, &problem.origin, &problem.message));
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
     let mut hooks =
@@ -100,8 +104,15 @@ pub fn hooks(
         if bare && found.origin.level != Level::Company {
             continue;
         }
+        // A guard that is missing is a gap, and the company counts on its own.
+        let speaks_up =
+            GUARDING_EVENTS.contains(&found.event.as_str()) || found.origin.level == Level::Company;
+        let left_out = |text| notes.take(Note { text, speaks_up });
         if !EVENTS.contains(&found.event.as_str()) {
-            notes.add(format!("Hooks for {} never run in this version.", found.event));
+            // An event that is nowhere known is a mistake in the file, and named with its line.
+            if is_event(&found.event) {
+                left_out(format!("Hooks for {} never run in this version.", found.event));
+            }
             continue;
         }
         let mut own = Variables::new();
@@ -128,10 +139,27 @@ pub fn hooks(
                 let is_own = is_own(found.origin.level);
                 list.push(Hook { is_own, ..hook(found.event, found.matcher, handler, action, own) });
             }
-            Err(problem) => notes.add(format!("A hook for {} is left out: {problem}", found.event)),
+            Err(problem) => left_out(format!("A hook for {} is left out: {problem}", found.event)),
         }
     }
     Hooks { list, env, net: Some(net), ..Hooks::default() }
+}
+
+/// The hooks that count, for somebody who asks: the moment, and what runs then and by whose word.
+/// With `bare` only those of the company.
+pub fn in_words(config: &Config, extensions: &Extensions, bare: bool) -> Vec<(String, String)> {
+    let counts = |hook: &blinkcode_config::Hook| {
+        EVENTS.contains(&hook.event.as_str()) && (!bare || hook.origin.level == Level::Company)
+    };
+    let row = |found: blinkcode_config::Hook| {
+        let only = found.matcher.as_deref().filter(|only| !only.is_empty());
+        let event = only.map_or_else(|| found.event.clone(), |only| format!("{} {only}", found.event));
+        let handler = found.handler();
+        let what = handler.command.or(handler.url).unwrap_or_default();
+        let by = found.plugin.as_ref().map(|(id, _)| format!("the plugin {id}"));
+        (event, out::short(&format!("{what}, from {}", by.unwrap_or_else(|| found.origin.to_string()))))
+    };
+    config.hooks(extensions).into_iter().filter(counts).map(row).collect()
 }
 
 fn hook(
@@ -273,7 +301,7 @@ pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
             match filled(own.value.as_str().unwrap_or_default(), |name| value_of(&values, name)) {
                 Ok(value) => all.own.push((name.clone(), value)),
                 Err(missing) => {
-                    notes.add(format!("env.{name} is left out, because {missing} isn't set."));
+                    notes.set_up(format!("env.{name} is left out, because {missing} isn't set."));
                 }
             }
         }
@@ -282,7 +310,7 @@ pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
         }
         match filled(value, |_| None) {
             Ok(value) => all.of_project.push((name.clone(), value)),
-            Err(_) => notes.add(format!(
+            Err(_) => notes.set_up(format!(
                 "env.{name} is left out: a file of the project can't take values from your environment."
             )),
         }

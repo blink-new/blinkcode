@@ -75,14 +75,14 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     own["budget"] = Value::Object(budget);
     options.command_line.push(("<command line>".into(), own.to_string()));
     let config = Config::load(options).map_err(usage)?;
-    live::said(&config).for_each(|text| notes.add(text));
+    live::said(&config).into_iter().for_each(|note| notes.take(note));
     company::may_start(&config).map_err(usage)?;
-    company::not_applied(&config).into_iter().for_each(|text| notes.add(text));
+    company::not_applied(&config).into_iter().for_each(|text| notes.speak_up(text));
     own_models::check(cli, &config, notes);
     if !cli.bare
         && let Some(text) = import::found_new(&config, !cli.no_session_persistence)
     {
-        notes.add(text);
+        notes.set_up(text);
     }
     Ok(config)
 }
@@ -110,8 +110,9 @@ pub fn load(config: Config, cli: &RunArgs, notes: &Notes) -> Result<Loaded, Fail
     if cli.trust {
         let trusted = loaded.config.trust_project_with(&more, false).map_err(usage)?;
         // What counts only now can have mistakes too.
-        let known: Vec<String> = live::said(&loaded.config).collect();
-        live::said(&trusted).filter(|text| !known.contains(text)).for_each(|text| notes.add(text));
+        let known = live::said(&loaded.config);
+        let new = live::said(&trusted).into_iter().filter(|note| !known.contains(note));
+        new.for_each(|note| notes.take(note));
         return Ok(read(trusted));
     }
     // With a person there, the screen asks.
@@ -121,7 +122,7 @@ pub fn load(config: Config, cli: &RunArgs, notes: &Notes) -> Result<Loaded, Fail
             waiting.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
         names.truncate(5);
         let more = if waiting.len() > 5 { format!(" and {} more", waiting.len() - 5) } else { String::new() };
-        notes.add(format!(
+        notes.speak_up(format!(
             "This folder isn't trusted, so what it brings is left out: {}{more}. With --trust it counts for this run.",
             names.join(", ")
         ));

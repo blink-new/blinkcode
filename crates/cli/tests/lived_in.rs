@@ -1,0 +1,212 @@
+//! The program in a home folder somebody has worked in for years. An empty one hides what is said
+//! about files.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::{fs, path::Path};
+
+use blinkcode_testkit::{Key, Reply, Terminal};
+use serde_json::json;
+use support::{person::*, *};
+
+const SKILLS: usize = 60;
+/// Keys that other programs have in the head of a skill.
+const FOREIGN: [&str; 6] = [
+    "inputs:\n  - name: topic\n    required: true\nreferences:\n  - notes.md",
+    "author: somebody\nprovenance_id: 4f1c",
+    "hidden: true\nversion: 2.1.0",
+    "tags: [mail, letters]\ncategory: writing",
+    "globs: \"*.ts\"\nalwaysApply: false",
+    "triggers:\n  - when asked\ncolour: blue",
+];
+
+fn put(folder: &Path, name: &str, text: &str) {
+    let file = folder.join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+/// Skills made for several agents, hooks that talk and one that fails, long instructions, a server
+/// that is gone, a mistake in the settings, and the sign-in of another program of ours.
+fn live_in(home: &Path) {
+    for number in 0..SKILLS {
+        let foreign = FOREIGN[number % FOREIGN.len()];
+        let folder = if number % 2 == 0 { ".agents" } else { ".claude" };
+        put(
+            home,
+            &format!("{folder}/skills/skill-{number}/SKILL.md"),
+            &format!(
+                "---\nname: skill-{number}\ndescription: Does thing {number}.\n{foreign}\n---\nDo it.\n"
+            ),
+        );
+    }
+    let hook = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
+    let settings = json!({
+        "$schema": "https://example.com/settings.json",
+        "hooks": {
+            "SessionStart": hook("echo '<shared-memory> Read this first. </shared-memory>'"),
+            "UserPromptSubmit": hook("echo 'It is a quiet day.'"),
+            "Stop": hook("echo 'no such notifier' >&2; exit 3"),
+        },
+        "permissions": {"allow": ["Bash(git status)"], "deny": ["Read(~/.ssh/**)"]},
+    });
+    put(home, ".claude/settings.json", &settings.to_string());
+    put(home, ".claude/CLAUDE.md", &"- Name every function after what it gives back.\n".repeat(700));
+    let own = json!({
+        "modle": "somebody/something",
+        "mcpServers": {"gone": {"command": "/no/such/program"}},
+    });
+    put(home, "blinkcode/settings.json", &own.to_string());
+    put(home, ".config/blink/config.toml", "[default]\napi_key = \"blnk_ak_1111111111111111old1\"\n");
+}
+
+/// What stands on the screen in a home folder with nothing in it, too, is ours by design. So are the
+/// folder and the line that shows how full the window is.
+fn more_than(lived_in: &str, empty: &str) -> Vec<String> {
+    let known: Vec<&str> = empty.lines().map(str::trim).collect();
+    let rows = lived_in.lines().map(str::trim).filter(|row| !known.contains(row));
+    rows.filter(|row| {
+        !row.contains('$') && !row.contains('─') && !row.contains('/') || row.contains("/doctor")
+    })
+    .map(str::to_owned)
+    .collect()
+}
+
+/// A long path breaks a sentence somewhere else on each computer.
+fn in_one_line(screen: &str) -> String {
+    screen.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Without a count of tokens, which would have to fit the request.
+fn good_morning() -> Reply {
+    let delta = json!({"content": "Good morning."});
+    Reply::chunks(vec![json!({"choices": [{"delta": delta, "finish_reason": "stop"}]})])
+}
+
+fn ask(terminal: &Terminal) -> String {
+    say(terminal, "hello");
+    terminal.wait_for("Good morning.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap()
+}
+
+/// F-0208: nothing is said that doesn't need the person. What there is to say about their files is one
+/// line, and all of it is there for somebody who asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_that_was_lived_in_starts_in_silence() {
+    let stages = [Stage::new([]).await, Stage::new([]).await];
+    let [empty, stage] = &stages;
+    live_in(stage.home.path());
+    let terminals = [empty, stage].map(|stage| {
+        stage.model.push(good_morning());
+        let terminal = open(stage, ASKS, &[]);
+        terminal.wait_for("Asks first").unwrap();
+        terminal
+    });
+    let [first, terminal] = &terminals;
+    let screen = terminal.wait_for("about your set-up · /doctor").unwrap();
+    let home = stage.home.path().to_str().unwrap();
+    assert_eq!(more_than(&screen, &first.screen()), ["2 notes about your set-up · /doctor"], "{screen}");
+    assert!(!screen.contains("SKILL.md") && !screen.contains(home), "{screen}");
+
+    let screen = ask(terminal);
+    let more = more_than(&screen, &ask(first));
+    assert_eq!(
+        more,
+        ["2 notes about your set-up · /doctor"],
+        "the first answer comes with nothing: {screen}"
+    );
+    let request = &stage.asked()[0]["messages"].to_string();
+    assert!(
+        request.contains("shared-memory") && request.contains("It is a quiet day."),
+        "the model hears it"
+    );
+
+    // The details key opens what the model was told with the prompt.
+    terminal.press(Key::Ctrl('o')).unwrap();
+    go_up_to(terminal, "hello");
+    terminal.press(Key::Enter).unwrap();
+    let screen = terminal.wait_for("Told the model:").unwrap();
+    assert!(screen.contains("shared-memory"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+
+    say(terminal, "/hooks");
+    let screen = terminal.wait_for("What the model was told beside your words").unwrap();
+    let text = in_one_line(&screen);
+    assert!(text.contains("SessionStart") && text.contains("from ~/.claude/settings.json"), "{screen}");
+    say(terminal, "/context");
+    let screen = terminal.wait_for("Your own set-up adds about").unwrap();
+    let text = in_one_line(&screen);
+    assert!(text.contains("~/.claude/CLAUDE.md") && text.contains("the list of skills"), "{screen}");
+    say(terminal, "/doctor");
+    let screen = terminal.wait_for("no such notifier").unwrap();
+    let text = in_one_line(&screen);
+    for words in ["modle isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
+    {
+        assert!(text.contains(words), "{words}: {screen}");
+    }
+    assert!(!screen.contains("inputs") && !screen.contains(home), "{screen}");
+}
+
+/// The same for somebody who hears the screen, and in `blinkcode doctor`, which also says that keys
+/// of other programs mean nothing here.
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_lines_and_doctor_say_as_little() {
+    let stage = Stage::new([good_morning()]).await;
+    live_in(stage.home.path());
+    let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
+    terminal.wait_for("2 notes about your set-up · /doctor").unwrap();
+    terminal.type_text("hello\r").unwrap();
+    let screen = terminal.wait_for("Good morning.").unwrap();
+    assert!(!screen.contains("shared-memory") && !screen.contains("SKILL.md"), "{screen}");
+    terminal.type_text("/doctor\r").unwrap();
+    terminal.wait_for("`modle` isn't a setting").unwrap();
+    drop(terminal);
+
+    let doctor = stage.run(&["doctor"]).await.stdout;
+    let foreign: Vec<&str> = doctor.lines().filter(|line| line.contains("isn't a key of ours")).collect();
+    assert_eq!(foreign.len(), 1, "{doctor}");
+    assert!(foreign[0].starts_with("note") && foreign[0].contains("more like it."), "{doctor}");
+}
+
+/// A hook that guards is a wall like a `deny` rule. One that is missing or broken is named by itself, once,
+/// and so is a setting that closes nothing. Others stay in the one line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guard_that_does_not_work_speaks_up() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let hook = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
+    let settings = json!({
+        "hooks": {
+            "PreToolUse": hook("echo 'guard fell' >&2; exit 3"),
+            "PostToolUse": hook("echo 'bell fell' >&2; exit 3"),
+            "PermisionRequest": hook("true"),
+            "Bell": hook("true"),
+        },
+        "sandbox": {"network": {"deniedDomains": ["a.example"], "allowedDomains": ["b.example"]}},
+    });
+    put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
+    for call in ["c1", "c2"] {
+        stage.model.push(Reply::tool_calls(&[(call, "Read", json!({"file_path": "a.txt"}))]));
+    }
+    stage.model.push(good_morning());
+    let terminal = open(&stage, ASKS, &[]);
+    // An unknown event, and a list of domains that opens nothing.
+    let screen = terminal.wait_for("2 notes about your set-up · /doctor").unwrap();
+    let text = in_one_line(&screen);
+    for words in [
+        "There is no event `PermisionRequest`, so its hooks never run. Did you mean `PermissionRequest`?",
+        "sandbox.network.deniedDomains has no effect in this version.",
+    ] {
+        assert!(text.contains(words), "{words}: {screen}");
+    }
+    assert!(!text.contains("Bell"), "{screen}");
+
+    let screen = ask(&terminal);
+    assert_eq!(screen.matches("for PreToolUse did not work").count(), 1, "once, not at each call: {screen}");
+    assert!(!screen.contains("bell fell"), "{screen}");
+    say(&terminal, "/doctor");
+    terminal.wait_for("bell fell").unwrap();
+}

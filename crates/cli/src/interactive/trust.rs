@@ -7,11 +7,14 @@ use std::{
 };
 
 use blinkcode_config::{Config, HeldBack, RunFile};
-use blinkcode_tui::{self as tui, Trusted};
-use serde_json::Value;
+use blinkcode_tui::{self as tui, ServerOrder, Trusted};
 use similar::TextDiff;
+use tokio::sync::Notify;
 
-use super::status;
+use super::{
+    servers::Desk,
+    status::{self, About},
+};
 
 /// Longer than any session takes to start. It only keeps a thread from waiting for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -23,27 +26,62 @@ pub struct Waiting(Arc<(Mutex<Option<Held>>, Condvar)>);
 struct Held {
     config: Config,
     things: Vec<HeldBack>,
-    /// The first line of the session.
-    start: Value,
+    about: About,
+    servers: Option<Desk>,
+    /// Rings when the settings were written from the screen.
+    saved: Arc<Notify>,
 }
 
 impl Waiting {
     /// Remember what waits, and say it as the screen shows it.
-    pub fn hold(&self, config: Config, things: Vec<HeldBack>, start: Value) -> tui::HeldBack {
+    pub fn hold(
+        &self,
+        config: Config,
+        things: Vec<HeldBack>,
+        about: About,
+        servers: Option<Desk>,
+        saved: Arc<Notify>,
+    ) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things, start });
+        let held = Held { config, things, about, servers, saved };
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
         self.0.1.notify_all();
         shown
+    }
+
+    /// What the person wants with a server. A sign-in takes as long as it takes, and nothing else
+    /// waits for it.
+    pub fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
+        let waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let desk = waiting.as_ref().and_then(|held| held.servers.clone());
+        drop(waiting);
+        desk.ok_or("There are no servers in this session")?.do_this(name, order)
+    }
+
+    /// The settings were written, and count at once.
+    pub fn saved(&self) {
+        if let Some(held) = self.0.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            held.saved.notify_one();
+        }
     }
 
     /// What `/status` says. Somebody who asks while the session starts gets the answer once it has,
     /// so this belongs on a thread of its own.
     pub fn status(&self) -> Vec<(String, String)> {
+        self.ask(|held| status::rows(&held.about, &held.config))
+    }
+
+    /// The hooks that count, and what runs at which moment.
+    pub fn hooks(&self) -> Vec<(String, String)> {
+        self.ask(|held| held.about.hooks.clone())
+    }
+
+    fn ask(&self, about: impl Fn(&Held) -> Vec<(String, String)>) -> Vec<(String, String)> {
         let (held, started) = &*self.0;
         let held = held.lock().unwrap_or_else(PoisonError::into_inner);
         let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
         let (held, _) = held.unwrap_or_else(PoisonError::into_inner);
-        held.as_ref().map_or_else(Vec::new, |held| status::rows(&held.start, &held.config))
+        held.as_ref().map_or_else(Vec::new, about)
     }
 
     /// The person said yes to these, by their place in what the screen was given.
@@ -77,7 +115,7 @@ fn shown(config: &Config, held: &[HeldBack]) -> tui::HeldBack {
     }
 }
 
-fn thing(held: &HeldBack, root: &Path) -> tui::Held {
+pub fn thing(held: &HeldBack, root: &Path) -> tui::Held {
     // A plugin's or an agent's own rights have the name of who asks for them.
     let kind = match held.kind.as_str() {
         "hooks" => "Hook",

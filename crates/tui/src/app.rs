@@ -1,11 +1,11 @@
 //! The state of the screen. Events and keys go in; frames and commands come out. Nothing
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
-    event::TurnOutcome,
+    Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
+    Takeover, event::TurnOutcome,
 };
 use serde::Deserialize;
 
@@ -14,6 +14,7 @@ mod clicking;
 mod draw;
 mod keys;
 mod own_keys;
+mod paying;
 mod reading;
 mod selecting;
 
@@ -34,11 +35,15 @@ use crate::{
     input::{Code, Input, Key},
     menu::{self, Menu},
     meter::Meter,
+    own_theme::{OwnTheme, ThemeFile},
+    pages, payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
     screen::Screen,
+    servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
+    small::{self, Small},
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     terminal::Copied,
@@ -97,8 +102,12 @@ pub struct Options {
 /// How the person wants the screen to be. It comes from the settings, a moment after the start.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Look {
-    /// One of [`crate::theme::THEMES`]. Empty is `auto`.
+    /// One of [`crate::theme::THEMES`], or one of the person's own. Empty is `auto`.
     pub theme: String,
+    /// The ready parts of the line under the prompt.
+    pub line_parts: Vec<String>,
+    /// The file of that theme, when it is one of the person's own.
+    pub theme_file: Option<ThemeFile>,
     /// No motion at all.
     pub still: bool,
     /// The widest a line of an answer gets.
@@ -171,6 +180,8 @@ pub struct App {
     asked_for_older: bool,
     /// How many panels there have been.
     panels: u64,
+    /// How many notices.
+    notices: u64,
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
@@ -178,6 +189,9 @@ pub struct App {
     held: HeldBack,
     has_no_sandbox: bool,
     look: Look,
+    /// Themes from files, and what was read in each.
+    themes: Vec<(ThemeFile, Result<Arc<OwnTheme>, String>)>,
+    servers: Vec<Server>,
     /// What the person's own command says, under everything else.
     own_lines: Vec<Line>,
     menu: Option<Menu>,
@@ -206,8 +220,8 @@ pub struct App {
     /// The mode that was asked for last, until the engine says which one holds.
     wanted_mode: Option<PermissionMode>,
     focused_at: Option<u64>,
-    /// The window is in the back, as far as the terminal says.
-    is_away: bool,
+    /// The window is in front, or in the back. `None` until the terminal says so.
+    is_in_front: Option<bool>,
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
@@ -216,6 +230,7 @@ pub struct App {
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
     panel: Option<Panel>,
+    paying: paying::Paying,
     /// Commands of the person that run, the newest last.
     own: Vec<own_keys::Running>,
     own_count: u64,
@@ -281,8 +296,23 @@ pub enum Effect {
     },
     /// Find out what changed in the folder; answer with [`App::show_changes`].
     Changes(Since),
+    /// Do this with a server; what came of it is said with [`App::say`].
+    Server {
+        name: String,
+        order: ServerOrder,
+    },
+    /// Hand this picture to the terminal, for the characters that stand for it.
+    ShowPicture(Small),
+    /// Show these parts under the prompt from now on.
+    SaveLine(Vec<String>),
+    /// Have a line like this written; answer with [`App::send_words`].
+    WriteLine(String),
+    /// Read the themes from files; answer with [`App::set_themes`].
+    FindThemes,
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
+    /// Collect the hooks that count; answer with [`App::show_hooks`].
+    Hooks,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
     SaveKey {
         key: String,
@@ -290,6 +320,26 @@ pub enum Effect {
     },
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
+    /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].
+    SignIn,
+    SignOut,
+    /// The person said yes to the workspace that [`App::signed_in`] named. The next command counts
+    /// on it.
+    AcceptPayer,
+    /// Ask what helps after this error; answer with [`App::help`].
+    FindHelp {
+        kind: ErrorKind,
+        url: Option<String>,
+    },
+    /// Look for new money or a plan; answer with [`App::money`].
+    AwaitMoney,
+    /// Choose a model of somebody else, with the terminal given back meanwhile.
+    OtherModel {
+        is_local: bool,
+    },
+    /// Ask once more whether the service answers; the answer is for [`App::looked_again`].
+    LookAgain,
+    StopWaiting,
     /// Draw every cell again.
     Redraw,
 }
@@ -335,6 +385,9 @@ enum What {
     Takeover(Box<Takeover>, Option<takeover::Shown>),
     Undo(RewindPlan),
     Trust(trust::Question),
+    Payer(payer::Question),
+    /// One server, and how far its tools are scrolled.
+    Server(Box<Server>, usize),
 }
 
 impl What {
@@ -344,6 +397,8 @@ impl What {
             Self::Takeover(..) => 3,
             Self::Undo(plan) => undo::choices(plan).len(),
             Self::Trust(question) => question.choices().len(),
+            Self::Payer(question) => question.answers().len(),
+            Self::Server(server, _) => server.choices().0.len(),
         }
     }
 }
@@ -384,11 +439,14 @@ impl App {
             custom: Vec::new(),
             asked_for_older: false,
             panels: 0,
+            notices: 0,
             models: Vec::new(),
             more_models_come: false,
             held: HeldBack::default(),
             has_no_sandbox: false,
             look: Look::default(),
+            themes: Vec::new(),
+            servers: Vec::new(),
             own_lines: Vec::new(),
             menu: None,
             asked: 0,
@@ -405,13 +463,14 @@ impl App {
             escaping_until: 0,
             wanted_mode: None,
             focused_at: None,
-            is_away: false,
+            is_in_front: None,
             places: Places::default(),
             reading: None,
             tokens_this_turn: 0,
             receipt: None,
             redo: None,
             panel: None,
+            paying: paying::Paying::default(),
             own: Vec::new(),
             own_count: 0,
             completing: None,
@@ -621,6 +680,7 @@ impl App {
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
                     self.panel = None;
                 }
+                self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
                 self.tokens_this_turn = 0;
             }
@@ -692,11 +752,13 @@ impl App {
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
             }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
+            EventBody::Context { report } => self.transcript.page(&pages::context(&report)),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
             }
             EventBody::BackgroundFinished { note, .. } => self.transcript_of(None).note(&note, SOFT),
-            EventBody::Error { message, url, .. } => {
+            EventBody::Error { kind, message, url } => {
+                self.note_error(kind, url.as_deref());
                 self.transcript_of(None).end_live(now);
                 self.transcript_of(None).note(&message, BAD);
                 if let Some(url) = url {
@@ -731,6 +793,9 @@ impl App {
                 self.transcript_of(None).receipt(receipt, ms, now)
             };
         }
+        if outcome == TurnOutcome::Failed {
+            self.ask_what_helps();
+        }
         match outcome {
             TurnOutcome::Done => {}
             TurnOutcome::Interrupted => self.transcript_of(None).note(&format!("Stopped after {took}"), WARN),
@@ -740,9 +805,19 @@ impl App {
         }
     }
 
+    /// The window is in the back, as far as the terminal says.
+    pub fn is_away(&self) -> bool {
+        self.is_in_front == Some(false)
+    }
+
+    /// Nobody told us where the person went while another program had the terminal.
+    pub fn forget_focus(&mut self) {
+        self.is_in_front = None;
+    }
+
     /// Only for somebody who looks elsewhere, and once for each thing.
     fn notify(&mut self, text: String) {
-        if self.is_away {
+        if self.is_away() {
             self.effects.push(Effect::Notify(text));
         }
     }
@@ -863,7 +938,8 @@ impl App {
         let Some(files) = files else { return self.draft.paste(text) };
         for file in files {
             match file {
-                Dropped::Image(chip) => {
+                Dropped::Image(chip, small) => {
+                    self.effects.extend(small.map(Effect::ShowPicture));
                     self.draft.attach(chip);
                     self.draft.type_text(" ");
                     self.warn_of_blind_model();
@@ -896,8 +972,11 @@ impl App {
     }
 
     pub fn set_look(&mut self, look: Look) {
-        if theme::Wish::named(&look.theme).is_none() && !look.theme.is_empty() {
-            self.say(&format!("There is no theme {}. /theme lists them", text::exact(&look.theme)));
+        if let Some(file) = &look.theme_file {
+            self.add_theme(file);
+        }
+        if let Err(why) = self.theme_named(&look.theme) {
+            self.say(&why);
         }
         self.options.still |= look.still;
         self.look = look;
@@ -917,11 +996,59 @@ impl App {
         }
     }
 
+    /// All servers as they are now. A view of one that is open changes with it.
+    pub fn set_servers(&mut self, servers: Vec<Server>) {
+        self.servers = servers;
+        if self.is_choosing_server() {
+            self.list_again();
+        }
+        let Some(panel) = &mut self.panel else { return };
+        let What::Server(shown, _) = &mut panel.what else { return };
+        match self.servers.iter().find(|server| server.name == shown.name) {
+            Some(server) if **shown == *server => {}
+            Some(server) => {
+                **shown = server.clone();
+                panel.selected = panel.selected.min(panel.what.count() - 1);
+                // Other choices may stand there now, so it has to be seen again before a key counts.
+                self.panels += 1;
+                (panel.number, panel.quiet) = (self.panels, Quiet::default());
+            }
+            None => self.panel = None,
+        }
+    }
+
     /// The colors to draw with now: while the list of themes is open, those of the marked one.
     pub fn colors(&self) -> theme::Wish {
         let marked = self.menu.as_ref().filter(|_| self.is_choosing_theme()).and_then(Menu::marked);
         let name = marked.map_or(&self.look.theme, |item| &item.label);
-        if name.is_empty() { theme::Wish::default() } else { theme::Wish::named(name).unwrap_or_default() }
+        self.theme_named(name).unwrap_or_default()
+    }
+
+    /// The colors with this name, or why there are none.
+    pub(super) fn theme_named(&self, name: &str) -> Result<theme::Wish, String> {
+        if name.is_empty() {
+            return Ok(theme::Wish::default());
+        }
+        if let Some(wish) = theme::Wish::named(name) {
+            return Ok(wish);
+        }
+        match self.themes.iter().find(|(file, _)| file.name == name) {
+            Some((_, read)) => read.clone().map(theme::Wish::own),
+            None => Err(format!("There is no theme {}. /theme lists them", text::exact(name))),
+        }
+    }
+
+    fn add_theme(&mut self, file: &ThemeFile) {
+        self.themes.retain(|(known, _)| known.name != file.name);
+        self.themes.push((file.clone(), OwnTheme::read(file).map(Arc::new)));
+    }
+
+    /// The answer to [`Effect::FindThemes`]: all files with themes, each name only once.
+    pub fn set_themes(&mut self, files: &[ThemeFile]) {
+        files.iter().for_each(|file| self.add_theme(file));
+        if self.is_choosing_theme() {
+            self.list_again();
+        }
     }
 
     /// The answer to [`Effect::Changes`]: a unified diff, or why there is none.
@@ -947,8 +1074,7 @@ impl App {
         let mut page = String::from("**This session**\n\n| | |\n|---|---|\n");
         let mut row = |name: &str, value: &str| {
             if !value.is_empty() {
-                let value = text::exact(value).replace('|', "\\|").replace('\n', " ");
-                page.push_str(&format!("| {name} | {value} |\n"));
+                page.push_str(&format!("| {name} | {} |\n", pages::cell(value)));
             }
         };
         row("Version", env!("CARGO_PKG_VERSION"));
@@ -958,6 +1084,27 @@ impl App {
         row("Thinking", self.effort.map_or("", draw::effort_name));
         row("Mode", draw::mode_name(self.mode));
         more.iter().for_each(|(name, value)| row(name, value));
+        self.transcript.page(&page);
+    }
+
+    /// The hooks that count, and all that the model was told beside the words of the person.
+    pub fn show_hooks(&mut self, hooks: &[(String, String)]) {
+        let mut page = String::from("**Hooks**\n\n");
+        if hooks.is_empty() {
+            page.push_str("No hook runs in this session.\n");
+        } else {
+            page.push_str("| | |\n|---|---|\n");
+        }
+        for (event, what) in hooks {
+            let [event, what] = [event, what].map(|text| pages::cell(text));
+            page.push_str(&format!("| {event} | {what} |\n"));
+        }
+        for (at, told) in self.transcript.told().enumerate() {
+            if at == 0 {
+                page.push_str("\n**What the model was told beside your words**\n");
+            }
+            page.push_str(&format!("\n{}\n", pages::block(told)));
+        }
         self.transcript.page(&page);
     }
 
@@ -975,6 +1122,19 @@ impl App {
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
         self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));
+        self.notices += 1;
+    }
+
+    /// How much has been said until now, for [`Self::say_unless_newer`].
+    pub fn notices(&self) -> u64 {
+        self.notices
+    }
+
+    /// Something has gone well, a while after somebody wanted it. What was said since then matters more.
+    pub fn say_unless_newer(&mut self, text: &str, notices: u64) {
+        if self.notices == notices || self.said.as_ref().is_none_or(|(_, until)| *until <= self.now) {
+            self.say(text);
+        }
     }
 
     /// When the screen changes although nothing arrives. `None` lets the program sleep.
@@ -986,6 +1146,10 @@ impl App {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        if let Some((left, _)) = self.waits_for_money() {
+            // The minutes that are left.
+            times.push(after(self.now + (left % 60_000).max(1_000)));
         }
         if let Some(own) = self.own.last() {
             times.push(after(own.heard + BEAT_MS));

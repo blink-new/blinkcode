@@ -6,12 +6,18 @@ use blinkcode_config::Config;
 use blinkcode_models::{Client, Fallback};
 use blinkcode_protocol::{Masker, Secret};
 
-use super::{Draft, Failure, Ground, Notes, connect, other_provider, usage};
+use super::{Draft, Failure, Ground, Notes, connect, other_provider, payer::Payer, usage};
 use crate::headless::args::RunArgs;
 
 pub async fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (provider, notes) = (&ground.provider, &ground.notes);
     let found = StandIns::find(ground.cli, &ground.config, notes, (&provider.name, &provider.client)).await;
+    if provider.name == "blink" {
+        let named = ground.cli.profile.as_deref();
+        // Without it the session works as well, and only the help after a refused key is missing.
+        draft.handles.payer =
+            Payer::of(&provider.client, &found.clients, &provider.net, &ground.config, named).ok().flatten();
+    }
     draft.parts.model = Arc::new(Fallback::new(provider.client.clone(), found.clients));
     draft.options.masker = Masker::new(provider.key.iter().cloned().chain(found.keys));
 }
@@ -41,7 +47,7 @@ impl StandIns {
                 let named = client.full_name(named);
                 match config.policy().model(main, client.name_there(&named)) {
                     Ok(()) => found.clients.push((client.clone(), named)),
-                    Err(refusal) => notes.add(format!("{named} can't stand in: {refusal}")),
+                    Err(refusal) => notes.set_up(format!("{named} can't stand in: {refusal}")),
                 }
                 continue;
             }
@@ -56,7 +62,7 @@ impl StandIns {
                     found.clients.push((provider.client, provider.model));
                     found.keys.extend(provider.key);
                 }
-                Err(failure) => notes.add(format!("{named} can't stand in: {}", failure.message)),
+                Err(failure) => notes.set_up(format!("{named} can't stand in: {}", failure.message)),
             }
         }
         found

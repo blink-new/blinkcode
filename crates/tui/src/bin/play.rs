@@ -18,8 +18,8 @@ use std::{
 
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
-    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, Setup,
-    Since, Theme, Trusted, end_by, picture, run, run_plain,
+    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, ServerOrder,
+    Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
@@ -41,6 +41,8 @@ struct Arguments {
     held: Option<String>,
     /// What `/diff` shows in a picture, from a file.
     changes: Option<String>,
+    /// Servers for `/mcp`, from a file.
+    servers: Option<String>,
     /// Lines in words instead of a screen.
     plain: bool,
     /// In the terminal's own scrollback.
@@ -55,6 +57,9 @@ fn main() -> ExitCode {
     let result = arguments().and_then(|arguments| {
         let events = read_events(&arguments.session)?;
         let mut app = App::new(read_options(arguments.options.as_deref())?);
+        if let Some(path) = &arguments.servers {
+            app.set_servers(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
+        }
         if let Some(path) = &arguments.held {
             app.hold(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
         }
@@ -84,6 +89,7 @@ fn arguments() -> Result<Arguments, String> {
         typed: String::new(),
         held: None,
         changes: None,
+        servers: None,
         plain: false,
         inline: false,
         history: None,
@@ -99,6 +105,7 @@ fn arguments() -> Result<Arguments, String> {
             "--plain" => out.plain = true,
             "--inline" => out.inline = true,
             "--agents" => out.agents = true,
+            "--servers" => out.servers = Some(value()?),
             "--held" => out.held = Some(value()?),
             "--changes" => out.changes = Some(value()?),
             "--type" => out.typed = value()?,
@@ -202,8 +209,11 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             let _ = writeln!(log, "{line}");
         }
     };
-    let ended =
-        if arguments.plain { run_plain(&inbox, Vec::new(), send) } else { run(app, &setup, &inbox, send) };
+    let ended = if arguments.plain {
+        run_plain(&inbox, setup.host.as_ref(), Vec::new(), send)
+    } else {
+        run(app, &setup, &inbox, send)
+    };
     match ended.map_err(|error| error.to_string())? {
         Ended::Left => Ok(ExitCode::SUCCESS),
         Ended::Switched(session) => {
@@ -211,6 +221,7 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             let _ = writeln!(std::io::stdout(), "switched to {}", session.as_deref().unwrap_or("a new one"));
             Ok(ExitCode::SUCCESS)
         }
+        Ended::Elsewhere { .. } => Ok(ExitCode::SUCCESS),
         Ended::Signal(signal) => end_by(signal),
         Ended::Gone => Ok(ExitCode::from(1)),
     }
@@ -220,6 +231,10 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
 struct ThisFolder;
 
 impl Host for ThisFolder {
+    fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
+        Ok(format!("{name}: {order:?}"))
+    }
+
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Ok(())
     }

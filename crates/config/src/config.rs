@@ -685,6 +685,10 @@ pub(crate) fn company_texts(paths: &Paths) -> Result<CompanyTexts, PolicyError> 
             found.stamps.push((file.clone(), Stamp::of(&file)));
             match read_text(&file) {
                 Ok(text) => found.texts.push((file, text, index == 0)),
+                // Whatever took the place of the company's rules, it doesn't mean that there are none.
+                Err(Unread::Missing) if file.is_dir() => {
+                    return Err(refuse(&file, "it is a folder, not a file".into()));
+                }
                 Err(Unread::Missing) => {}
                 Err(Unread::Unusable(why)) => return Err(refuse(&file, why)),
             }
@@ -1127,9 +1131,9 @@ impl<'a> Loader<'a> {
         }
         for source in &self.sources {
             for member in source.node.get("hooks").map(Node::members).unwrap_or_default() {
-                if let Some(message) = unknown_event(&member.key) {
+                if let Some((severity, message)) = unknown_event(&member.key) {
                     let origin = Origin { level: source.level, file: source.file.clone(), line: member.line };
-                    self.problems.push(Problem { severity: Severity::Warning, origin, message });
+                    self.problems.push(Problem { severity, origin, message });
                 }
             }
         }
@@ -1253,6 +1257,10 @@ fn remove_at(root: &mut Node, path: &[String]) {
     }
 }
 
+/// At these moments a hook can refuse something. One that is missing there leaves a gap like a missing
+/// `deny` rule.
+pub const GUARDING_EVENTS: [&str; 3] = ["PreToolUse", "PermissionRequest", "UserPromptSubmit"];
+
 /// The moments a hook can wait for.
 const EVENTS: &[&str] = &[
     "PreToolUse",
@@ -1295,12 +1303,20 @@ const EVENTS: &[&str] = &[
 ];
 
 /// A hook under a misspelled event would guard nothing, and nobody would notice.
-pub(crate) fn unknown_event(event: &str) -> Option<String> {
-    if EVENTS.contains(&event) {
+pub(crate) fn unknown_event(event: &str) -> Option<(Severity, String)> {
+    if is_event(event) {
         return None;
     }
-    let hint = nearest(event, EVENTS.iter().copied()).map(|near| format!(" Did you mean `{near}`?"));
-    Some(format!("There is no event `{}`, so its hooks never run.{}", clean(event), hint.unwrap_or_default()))
+    let near = nearest(event, EVENTS.iter().copied());
+    let hint = near.map(|near| format!(" Did you mean `{near}`?")).unwrap_or_default();
+    let guards = near.is_some_and(|near| GUARDING_EVENTS.contains(&near));
+    let severity = if guards { Severity::Gap } else { Severity::Warning };
+    Some((severity, format!("There is no event `{}`, so its hooks never run.{hint}", clean(event))))
+}
+
+/// Whether hooks can wait for it, here or in the program their format comes from.
+pub fn is_event(event: &str) -> bool {
+    EVENTS.contains(&event)
 }
 
 /// A project can't start sessions in a mode that doesn't ask, trusted or not.
