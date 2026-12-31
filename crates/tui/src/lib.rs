@@ -16,7 +16,7 @@ mod code;
 mod commands;
 mod composer;
 mod diff;
-mod format;
+pub mod format;
 mod fuzzy;
 mod history;
 mod input;

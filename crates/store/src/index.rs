@@ -18,7 +18,7 @@ use blinkcode_protocol::{EventBody, Role, Usage};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
 use crate::{
-    ProjectId, Result, SessionId, StoreError, fsio, meta, project,
+    ProjectId, Result, SessionId, StoreError, database, fsio, meta, project,
     session::{EventKind, Imported, Lock, Paths, SessionReader, said_by_person},
 };
 
@@ -205,8 +205,8 @@ impl Index {
         if !self.dir.is_dir() {
             return Err(refused(()));
         }
-        fsio::open_ours(&path, fsio::private_file().read(true).write(true).create(true))
-            .map_err(|_| refused(()))?;
+        let _alone = database::alone(&path);
+        database::make(&path).map_err(|_| refused(()))?;
         let db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         // Never wait for the disk: on a busy one that takes seconds, and holds up the end of
@@ -233,6 +233,11 @@ impl Index {
             db.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT"))?;
         }
         Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn make(&self) -> Result<()> {
+        self.with(|_| Ok(()))
     }
 
     /// Ask the index only when there is one. A plain start never makes it.

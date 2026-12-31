@@ -87,6 +87,14 @@ pub enum Command {
     TakeOver {
         id: String,
     },
+    /// Show what `TakeOver` would send. `TakeoverShown` answers; nothing leaves this machine.
+    ShowTakeover {
+        id: String,
+    },
+    /// Start fresh, and don't offer this session again.
+    DeclineTakeover {
+        id: String,
+    },
     /// Run what the person typed as their own terminal would: outside the sandbox and without a
     /// question. It shows as `EventBody::OwnStarted` and `OwnFinished`, and the next request has
     /// what it printed.
