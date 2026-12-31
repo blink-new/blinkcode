@@ -144,7 +144,7 @@ jobs:
           TMPDIR: /mnt/clones
           BLINKCODE_TEST_CLONES: 1
 
-  # The release build aborts on a panic, so what happens then can only be tested in it.
+  # What a mistake of ours in the screen does to a terminal, in the build that people get.
   release:
     runs-on: ubuntu-latest
     steps:
