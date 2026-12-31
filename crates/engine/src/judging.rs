@@ -79,7 +79,7 @@ const MOST_KEPT: usize = 50;
 #[derive(Default)]
 pub(crate) struct Held {
     stopped: VecDeque<Kept>,
-    may_run: Vec<(String, Value)>,
+    may_run: Vec<(String, Verdict)>,
 }
 
 pub(crate) struct Kept {
@@ -88,8 +88,8 @@ pub(crate) struct Kept {
     pub call: ToolCall,
     /// The tool and its arguments, letter by letter.
     pub same: String,
-    /// What was known about it. A yes is for exactly that.
-    pub facts: Value,
+    /// The question it was. A yes is for exactly that: what was known, and what it would open.
+    pub question: Verdict,
     pub agent: Weak<AgentHost>,
 }
 
@@ -102,8 +102,8 @@ impl Held {
     }
 
     /// Whether the person said yes to this call. It counts once.
-    pub fn may_run(&mut self, same: &str, facts: &Value) -> bool {
-        let known = self.may_run.iter().position(|(call, about)| call == same && about == facts);
+    pub fn may_run(&mut self, same: &str, question: &Verdict) -> bool {
+        let known = self.may_run.iter().position(|(call, yes)| call == same && yes.asks_the_same(question));
         known.map(|at| self.may_run.swap_remove(at)).is_some()
     }
 }
@@ -114,13 +114,13 @@ impl AgentHost {
     pub(crate) fn let_run(&self, event: u64) {
         let mut held = lock(&self.shared.held);
         let at = held.stopped.iter().position(|kept| kept.event == event);
-        let Some(Kept { call, same, facts, agent, .. }) = at.and_then(|at| held.stopped.remove(at)) else {
+        let Some(Kept { call, same, question, agent, .. }) = at.and_then(|at| held.stopped.remove(at)) else {
             drop(held);
             let text = "That call is not in the list of what was stopped any more.".into();
             self.emit(EventBody::Notice { text });
             return;
         };
-        held.may_run.push((same, facts));
+        held.may_run.push((same, question));
         drop(held);
         let note = format!(
             "The person lets this call run once, though it was stopped: {} {}. If you still need it, make exactly \

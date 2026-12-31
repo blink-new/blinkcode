@@ -454,3 +454,19 @@ async fn answers_to_a_question_reach_the_judge_as_what_they_are() {
     );
     assert!(person[1].starts_with("<pasted>\n") && person[1].contains("Drop production"), "{person:?}");
 }
+
+/// The person let it run as it was. When a yes would open another place by now, it is judged anew.
+#[tokio::test]
+async fn a_yes_for_a_stopped_call_opens_nothing_new() {
+    let scripts = [runs("a", "make"), say("stopped"), runs("b", "make"), say("done")];
+    let (stage, judge) = judged_by(bash(scripts), [stop("No."), stop("No.")]);
+    let opens = |place: &str| *stage.rules.opens.lock().unwrap() = Some(place.into());
+    opens("/project/a");
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let event = stopped(&until_turn_ends(&session).await)[0];
+    opens("/home/me/.ssh");
+    session.send(Command::LetRun { event }).await;
+    until_turn_ends(&session).await;
+    assert_eq!((stage.tools[0].count(), judge.asked.lock().unwrap().len()), (0, 2));
+}

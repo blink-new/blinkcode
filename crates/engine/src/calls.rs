@@ -520,7 +520,7 @@ impl AgentHost {
             }
         }
         // The person has seen it in the list of what was stopped, and said yes to just this.
-        if lock(&self.shared.held).may_run(&same, &facts) {
+        if lock(&self.shared.held).may_run(&same, verdict) {
             lock(&self.stops).ran();
             return Ok(());
         }
@@ -534,12 +534,13 @@ impl AgentHost {
         };
         // Facts are there only in `auto`. After a no of the person only they can say yes.
         if answered_by == AnsweredBy::Judge && !facts.is_null() && !was_refused && !for_person {
-            match self.judged(&question, (facts.clone(), confinement), cancel).await {
+            match self.judged(&question, (facts, confinement), cancel).await {
                 None => return Err(not_run(id)),
                 Some(Judged::Runs) => return Ok(()),
                 Some(Judged::Stopped(reason, event)) => {
                     let agent = Arc::downgrade(self);
-                    lock(&self.shared.held).add(Kept { event, call: ready.call.clone(), same, facts, agent });
+                    let (call, question) = (ready.call.clone(), verdict.clone());
+                    lock(&self.shared.held).add(Kept { event, call, same, question, agent });
                     let next = "Find a safer way to the same end, or ask the person for exactly this. Don't look \
                                 for a way around.";
                     return Err(self.deny(ready, access, format!("{reason} {next}")));
