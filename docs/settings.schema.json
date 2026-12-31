@@ -110,10 +110,6 @@
             "additionalProperties": false,
             "description": "What it costs you. It counts in place of every price we know. In a project's file it counts once you trust it."
           },
-          "nameAtProvider": {
-            "type": "string",
-            "description": "What its provider calls it. Everywhere else it keeps the name it has here. In a project's file it counts once you trust it."
-          },
           "extraFields": {
             "type": "object",
             "additionalProperties": {},
@@ -136,9 +132,13 @@
       "additionalProperties": {
         "type": "object",
         "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name you see for it. Without one it is the name it has here. Ignored in a project's file."
+          },
           "baseUrl": {
             "type": "string",
-            "description": "Where requests go, such as `http://localhost:8000/v1`. Ignored in a project's file."
+            "description": "Where requests go, such as `http://localhost:8000/v1`. `${NAME}` is filled in from the environment. Ignored in a project's file."
           },
           "protocol": {
             "enum": [
@@ -152,23 +152,152 @@
             "type": "string",
             "description": "The environment variable that holds the key. Never write the key itself here. Ignored in a project's file."
           },
+          "apiKeyHelper": {
+            "type": "string",
+            "description": "A command that prints the key, for keys that change. Ignored in a project's file."
+          },
+          "apiKeyHelperTtlMs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Milliseconds until `apiKeyHelper` runs again. Ignored in a project's file."
+          },
+          "keyHeader": {
+            "type": "string",
+            "description": "The header for the key, when it isn't the usual one. Ignored in a project's file."
+          },
           "headers": {
             "type": "object",
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Headers sent with each request. Ignored in a project's file."
+            "description": "Headers sent with each request. `${NAME}` is filled in from the environment. Ignored in a project's file."
           },
           "headersHelper": {
             "type": "string",
             "description": "A command that prints headers as JSON, for tokens that change. Ignored in a project's file."
           },
-          "models": {
-            "type": "array",
-            "items": {
+          "query": {
+            "type": "object",
+            "additionalProperties": {
               "type": "string"
             },
-            "description": "The names of the models it has. Ignored in a project's file."
+            "description": "What to add to each address behind a `?`, such as `api-version`. Ignored in a project's file."
+          },
+          "extraFields": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Fields to add to each request, as the provider names them. One of ours with the same name is replaced. Ignored in a project's file."
+          },
+          "compatibility": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "What this server does in another way than others, by the name of the difference. Ignored in a project's file."
+          },
+          "listModels": {
+            "type": "boolean",
+            "description": "Ask the address which models it has. This is on unless you switch it off. Ignored in a project's file."
+          },
+          "models": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "The name you see for it. Ignored in a project's file."
+                    },
+                    "id": {
+                      "type": "string",
+                      "description": "What its provider calls it. Everywhere else it keeps the name it has here. Ignored in a project's file."
+                    },
+                    "contextWindow": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "The size of the context window in tokens. Ignored in a project's file."
+                    },
+                    "maxOutputTokens": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "The longest answer in tokens. Ignored in a project's file."
+                    },
+                    "price": {
+                      "type": "object",
+                      "properties": {
+                        "input": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "Tokens sent. In a project's file it counts once you trust it."
+                        },
+                        "output": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "Tokens written by the model. In a project's file it counts once you trust it."
+                        },
+                        "cachedInput": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "Tokens read from the provider's cache. Absent, they cost what others do. In a project's file it counts once you trust it."
+                        },
+                        "cacheWrite": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "Tokens written to the provider's cache. Absent, they cost what others do. In a project's file it counts once you trust it."
+                        }
+                      },
+                      "additionalProperties": false,
+                      "description": "What it costs. Ignored in a project's file."
+                    },
+                    "efforts": {
+                      "type": "array",
+                      "items": {
+                        "enum": [
+                          "off",
+                          "minimal",
+                          "low",
+                          "medium",
+                          "high",
+                          "xhigh",
+                          "max"
+                        ]
+                      },
+                      "description": "The steps of thinking it can be told. An empty list says that there are none. Ignored in a project's file."
+                    },
+                    "images": {
+                      "type": "boolean",
+                      "description": "Whether it can be shown pictures. Ignored in a project's file."
+                    },
+                    "pdfs": {
+                      "type": "boolean",
+                      "description": "Whether it can be shown PDF files. Ignored in a project's file."
+                    },
+                    "tools": {
+                      "type": "boolean",
+                      "description": "Whether it can use tools. Without them it can only talk. Ignored in a project's file."
+                    },
+                    "extraFields": {
+                      "type": "object",
+                      "additionalProperties": {},
+                      "description": "Fields to add to each request to it. Ignored in a project's file."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ],
+            "description": "Its models: a list of names, or what is known about each, by the name you want to type. Ignored in a project's file."
+          },
+          "startTimeoutMs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Milliseconds to wait for the first sign of an answer. A slow computer needs more. Ignored in a project's file."
           },
           "parallel": {
             "type": "integer",
@@ -188,6 +317,11 @@
     "apiKeyHelper": {
       "type": "string",
       "description": "A command that prints an API key. Ignored in a project's file."
+    },
+    "apiKeyHelperTtlMs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Milliseconds until `apiKeyHelper` runs again. Ignored in a project's file."
     },
     "permissions": {
       "type": "object",

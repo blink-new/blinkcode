@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use blinkcode_models::estimate_tokens;
+use blinkcode_models::estimate::{estimate_picture, estimate_tokens};
 use blinkcode_protocol::{
     EventBody, Part, Role, ToolCall, ToolContent, ToolSpec,
     message::PROGRAM_MARKS,
     report::{ContextKind, ContextPart, ContextReport},
 };
 
-use crate::{agent::Agent, contained::blocking, record::server_of};
+use crate::{agent::Agent, contained::blocking, fit::fit_specs, record::server_of};
 
 /// Our own marks around texts of a kind, and where the name of the text stands.
 const MARKS: [(&str, &str, ContextKind); 7] = [
@@ -21,8 +21,6 @@ const MARKS: [(&str, &str, ContextKind); 7] = [
     ("<earlier-work>", "</earlier-work>", ContextKind::Summary),
     ("<own-command>", "</own-command>", ContextKind::Result),
 ];
-/// A picture costs about this much with most models.
-const PICTURE: u64 = 1_500;
 /// What comes from the person's own files and servers.
 const OWN: [ContextKind; 4] =
     [ContextKind::Instructions, ContextKind::Server, ContextKind::Skills, ContextKind::Notes];
@@ -92,7 +90,7 @@ impl Filling {
 }
 
 /// What a call was about: the tool, and the file or words it was given.
-fn about(call: &ToolCall) -> String {
+pub(crate) fn about(call: &ToolCall) -> String {
     let input = crate::parse_arguments(&call.arguments).unwrap_or_default();
     let given = ["file_path", "notebook_path", "path", "command", "pattern", "url", "query", "description"]
         .iter()
@@ -146,7 +144,7 @@ impl Agent {
     fn filling(&self) -> Filling {
         let mut filling = Filling::default();
         filling.add(ContextKind::Program, "", estimate_tokens(&self.system));
-        for spec in self.host.tools.specs() {
+        for spec in fit_specs(self.host.tools.specs(), self.info().context_window) {
             let tokens = estimate_spec(&spec);
             match server_of(&spec.name) {
                 Some(server) => filling.add(ContextKind::Server, server, tokens),
@@ -171,7 +169,9 @@ impl Agent {
                     (Part::Reasoning { text, .. }, _) => {
                         filling.add(ContextKind::Thinking, "", estimate_tokens(text));
                     }
-                    (Part::Image { .. }, _) => filling.add(ContextKind::Pictures, "", PICTURE),
+                    (Part::Image { data, .. }, _) => {
+                        filling.add(ContextKind::Pictures, "", estimate_picture(data));
+                    }
                     (Part::ToolCall(call), _) => {
                         let name = about(call);
                         filling.add(ContextKind::Result, name.clone(), estimate_tokens(&call.arguments));
@@ -184,8 +184,8 @@ impl Agent {
                                 ToolContent::Text { text } => {
                                     filling.add(ContextKind::Result, name.clone(), estimate_tokens(text));
                                 }
-                                ToolContent::Image { .. } => {
-                                    filling.add(ContextKind::Pictures, "", PICTURE);
+                                ToolContent::Image { data, .. } => {
+                                    filling.add(ContextKind::Pictures, "", estimate_picture(data));
                                 }
                             }
                         }

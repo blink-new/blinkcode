@@ -381,7 +381,7 @@ async fn the_output_limit_fits_into_what_is_left() {
     stage.info.context_window = 12_000;
     stage.play(&"word ".repeat(6_000)).await;
     let limit = stage.requests()[0].max_output_tokens.unwrap();
-    assert!((1_000..5_000).contains(&limit), "{limit}");
+    assert!((1_000..=6_000).contains(&limit), "{limit} beside 6,000 tokens in a window of 12,000");
 }
 
 /// MODEL-223

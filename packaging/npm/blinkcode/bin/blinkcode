@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+// Starts the program of this system, which npm has put beside this package. Nothing runs when the
+// package is installed.
+//
+// The program can't take the place of this file, which would save Node.js at each start: a start
+// that has just opened this file as a script would then read a program. prove.mjs saw it happen.
+'use strict'
+
+const fs = require('fs')
+
+const system = `${process.platform}-${process.arch}`
+const name = `@blinkdotnew/blinkcode-${system}`
+const isWindows = process.platform === 'win32'
+
+function find() {
+  try {
+    return require.resolve(`${name}/bin/blinkcode${isWindows ? '.exe' : ''}`)
+  } catch {
+    const known = Object.keys(require('../package.json').optionalDependencies)
+    console.error(
+      known.includes(name)
+        ? `Blink Code is not complete: ${name} is missing. It is an optional dependency, and this ` +
+            'installation left those out. Install it again with them, such as: ' +
+            'npm install -g --include=optional @blinkdotnew/blinkcode'
+        : `Blink Code has no program for ${system} yet. There is one for: ` +
+            known.map((other) => other.replace('@blinkdotnew/blinkcode-', '')).join(', ')
+    )
+    process.exit(1)
+  }
+}
+
+function start(program, args) {
+  // As it was called: pnpm's links lead to a place that doesn't say who installed it.
+  const env = { ...process.env, BLINKCODE_STARTER: process.argv[1] }
+  // Node.js for Windows has the function too, but it only throws there.
+  if (!isWindows && process.execve) return process.execve(program, ['blinkcode', ...args], env)
+  const child = require('child_process').spawn(program, args, { stdio: 'inherit', env })
+  child.on('error', (error) => {
+    console.error(`Blink Code could not start: ${error.message}`)
+    process.exit(1)
+  })
+  // Ctrl+C reaches the program by itself, and what it means is up to the program.
+  for (const signal of ['SIGINT', 'SIGQUIT']) process.on(signal, () => {})
+  for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal))
+  child.on('exit', (code, signal) => {
+    if (!signal) process.exit(code)
+    process.removeAllListeners(signal)
+    process.kill(process.pid, signal)
+  })
+}
+
+const program = find()
+if (!isWindows) {
+  try {
+    fs.accessSync(program, fs.constants.X_OK)
+  } catch {
+    // Some ways to copy a folder lose this right.
+    try {
+      fs.chmodSync(program, 0o755)
+    } catch {}
+  }
+}
+start(program, process.argv.slice(2))

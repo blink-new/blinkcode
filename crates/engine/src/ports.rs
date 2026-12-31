@@ -11,7 +11,8 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Effort, Event, EventBody, Message, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
+    ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -67,6 +68,10 @@ impl Parts {
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// The window of a model is smaller than was known. It holds until the program ends, for
+    /// every agent.
+    fn learn_window(&self, _model: &str, _window: u64) {}
 
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
     /// the company doesn't allow it.
@@ -184,7 +189,7 @@ pub trait Surroundings: Send + Sync {
 
     /// What a conversation begins with, as the files are now: facts, instructions, notes, skills.
     /// `None` leaves it as it was at the start of the session.
-    fn opening(&self) -> Option<String> {
+    fn opening(&self, _window: u64) -> Option<String> {
         None
     }
 
@@ -279,6 +284,13 @@ pub trait Permissions: Send + Sync {
         true
     }
 
+    /// The files with code that a command runs, for a yes that has to end when one of them changes.
+    /// Shell scripts are followed to those they start. `Err` says why nobody can tell which files
+    /// these are, and then no earlier yes covers the command.
+    fn scripts(&self, _request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
+        Err("this version can't tell which scripts it runs".into())
+    }
+
     /// Keep a rule the person chose with "always allow".
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String>;
 }
@@ -320,22 +332,71 @@ pub enum Verdict {
 
 impl Verdict {
     /// Whether a yes to this question is a yes to the other one too: the reason is the same, and
-    /// so are who may answer, what is known about the call, and the places it opens. What is hidden
-    /// may have changed, because that opens nothing.
+    /// so are who may answer and what is known about the call, and the other opens nothing more.
     pub(crate) fn asks_the_same(&self, other: &Self) -> bool {
-        let question = |verdict: &Self| match verdict {
-            Self::Ask { reason, destructive, answered_by, facts, confinement, .. } => {
-                let opens = match confinement {
-                    Confinement::None => None,
-                    Confinement::Sandbox { writable, readable, unix_sockets, network, .. } => {
-                        Some((writable.clone(), readable.clone(), unix_sockets.clone(), *network))
-                    }
-                };
-                Some((reason.clone(), *destructive, *answered_by, facts.clone(), opens))
+        match (self, other) {
+            (
+                Self::Ask { reason, destructive, answered_by, facts, confinement, suggested_rule: _ },
+                Self::Ask {
+                    reason: other_reason,
+                    destructive: other_destructive,
+                    answered_by: other_answered_by,
+                    facts: other_facts,
+                    confinement: other_confinement,
+                    suggested_rule: _,
+                },
+            ) => {
+                (reason, destructive, answered_by, facts)
+                    == (other_reason, other_destructive, other_answered_by, other_facts)
+                    && opens_no_more(confinement, other_confinement)
             }
-            _ => None,
-        };
-        matches!(self, Self::Ask { .. }) && question(self) == question(other)
+            _ => false,
+        }
+    }
+}
+
+/// Whether a command gets nothing now that it didn't have when somebody said yes to it. What was closed
+/// then has to be closed still. Every field has its name here, so that a new one can't be forgotten.
+pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
+    match (shown, now) {
+        (Confinement::None, _) => true,
+        (Confinement::Sandbox { .. }, Confinement::None) => false,
+        (
+            Confinement::Sandbox {
+                writable,
+                readable,
+                unix_sockets,
+                network,
+                only_hosts,
+                unreadable,
+                read_only,
+            },
+            Confinement::Sandbox {
+                writable: now_writable,
+                readable: now_readable,
+                unix_sockets: now_sockets,
+                network: now_network,
+                only_hosts: now_hosts,
+                unreadable: now_unreadable,
+                read_only: now_read_only,
+            },
+        ) => {
+            let all_in = |some: &[PathBuf], all: &[PathBuf]| some.iter().all(|place| all.contains(place));
+            // Without a list the rules of the session say which hosts there are, and a list only takes away.
+            let hosts_are_in = match (only_hosts, now_hosts) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(before), Some(now)) => now.iter().all(|host| before.contains(host)),
+            };
+            let still_kept = |place| now_read_only.contains(place) || now_unreadable.contains(place);
+            all_in(now_writable, writable)
+                && all_in(now_readable, readable)
+                && all_in(now_sockets, unix_sockets)
+                && (*network || !now_network)
+                && hosts_are_in
+                && all_in(unreadable, now_unreadable)
+                && read_only.iter().all(still_kept)
+        }
     }
 }
 
@@ -346,7 +407,13 @@ pub trait SessionLog: Send + Sync {
 
     /// What an agent of this session had read and said, also in an earlier program. `None` when
     /// nothing was kept.
-    fn conversation_of(&self, _agent_id: &str) -> Option<Vec<Message>> {
+    fn conversation_of(&self, _agent_id: &str) -> Option<Vec<blinkcode_protocol::Message>> {
+        None
+    }
+
+    /// Keeps a text that is too long for the conversation, in a file the model can read. `None`
+    /// when it can't be kept.
+    fn keep(&self, _text: &str) -> Option<PathBuf> {
         None
     }
 
@@ -370,5 +437,67 @@ impl SessionLog for Unrecorded {
 
     fn unsaved(&self) -> Option<String> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F-0691. Between the question and the start the settings can change. Each way to get more is another
+    /// question, and less is none.
+    #[test]
+    fn a_yes_covers_nothing_that_opens_more() {
+        let walls = |change: &dyn Fn(&mut [Vec<PathBuf>; 5], &mut bool)| {
+            let mut places = ["/w", "/r", "/s", "/hidden", "/kept"].map(|place| vec![PathBuf::from(place)]);
+            let mut network = false;
+            change(&mut places, &mut network);
+            let [writable, readable, unix_sockets, unreadable, read_only] = places;
+            let only_hosts = None;
+            Confinement::Sandbox {
+                writable,
+                readable,
+                unix_sockets,
+                unreadable,
+                read_only,
+                network,
+                only_hosts,
+            }
+        };
+        let shown = walls(&|_, _| {});
+        assert!(opens_no_more(&shown, &shown));
+        let is_covered = |change: &dyn Fn(&mut [Vec<PathBuf>; 5], &mut bool)| {
+            let now = walls(change);
+            assert!(opens_no_more(&shown, &now) || opens_no_more(&now, &shown), "one of them is less");
+            opens_no_more(&shown, &now)
+        };
+        for opens in 0..3 {
+            assert!(!is_covered(&|places, _| places[opens].push("/more".into())));
+            assert!(is_covered(&|places, _| places[opens].clear()));
+        }
+        for closes in 3..5 {
+            assert!(is_covered(&|places, _| places[closes].push("/more".into())));
+            assert!(!is_covered(&|places, _| places[closes].clear()));
+        }
+        assert!(!is_covered(&|_, network| *network = true));
+        assert!(is_covered(&|places, _| places[3].append(&mut places[4].clone())), "hidden is kept as well");
+        assert!(opens_no_more(&Confinement::None, &shown) && !opens_no_more(&shown, &Confinement::None));
+
+        let hosts = |hosts: Option<&[&str]>| {
+            let mut walls = walls(&|_, network| *network = true);
+            let Confinement::Sandbox { only_hosts, .. } = &mut walls else { unreachable!() };
+            *only_hosts = hosts.map(|hosts| hosts.iter().map(|host| (*host).to_owned()).collect());
+            walls
+        };
+        let (all, two, one, none) =
+            (hosts(None), hosts(Some(&["a.com", "*.b.com"])), hosts(Some(&["a.com"])), hosts(Some(&[])));
+        for (shown, now) in [(&all, &two), (&two, &one), (&one, &none), (&two, &two), (&all, &all)] {
+            assert!(opens_no_more(shown, now), "{shown:?} {now:?}");
+        }
+        for (shown, now) in [(&two, &all), (&none, &all), (&one, &two), (&none, &one)] {
+            assert!(!opens_no_more(shown, now), "{shown:?} {now:?}");
+        }
+        let other = hosts(Some(&["*.a.com"]));
+        assert!(!opens_no_more(&one, &other) && !opens_no_more(&other, &one), "a domain isn't its host");
     }
 }
