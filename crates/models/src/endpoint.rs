@@ -242,6 +242,8 @@ pub struct Endpoint {
     pub query: BTreeMap<String, String>,
     /// The address that tells what one call cost, with `{id}` for the call.
     pub generation_url: Option<String>,
+    /// Whether it answers yes-or-no questions with probabilities, at `/decisions`.
+    pub decisions: bool,
     /// How long to wait for the first sign of life. The time to send the request is added.
     pub first_byte_seconds: u64,
     /// How long a stream may be silent. A comment counts as life.
@@ -275,6 +277,7 @@ impl fmt::Debug for Endpoint {
             .field("account", &self.account)
             .field("query_names", &self.query.keys().collect::<Vec<_>>())
             .field("generation_url", &self.generation_url.as_deref().map(safe_address))
+            .field("decisions", &self.decisions)
             .field("first_byte_seconds", &self.first_byte_seconds)
             .field("idle_seconds", &self.idle_seconds)
             .field("parallel", &self.parallel)
@@ -300,6 +303,7 @@ impl Default for Endpoint {
             account: None,
             query: BTreeMap::new(),
             generation_url: None,
+            decisions: false,
             first_byte_seconds: 300,
             idle_seconds: 90,
             parallel: None,
@@ -414,6 +418,13 @@ impl Endpoint {
             Format::Chat | Format::Responses if has_no_path(&base) => format!("{base}/v1/{path}"),
             _ => format!("{base}/{path}"),
         }
+    }
+
+    /// Where yes-or-no questions go, or `None` when it doesn't answer any.
+    pub fn decisions_url(&self) -> Option<String> {
+        let base = self.root();
+        let version = if has_no_path(&base) { "/v1" } else { "" };
+        self.decisions.then(|| format!("{base}{version}/decisions"))
     }
 
     /// The address to send to, with variables and the model filled in. The error is the name of
