@@ -5,7 +5,7 @@ use blinkcode_protocol::Effort;
 
 use super::{
     foot::effort_name,
-    frame::{self, Place, choose, put_row, put_rows},
+    frame::{self, Place, choose, put_row},
     signs::{self, GAP},
 };
 use crate::{

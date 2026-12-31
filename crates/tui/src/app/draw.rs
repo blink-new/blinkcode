@@ -228,7 +228,7 @@ impl App {
     }
 
     /// Whose window this is and where it works, when there is room. Gives the first row after it.
-    fn draw_header(&mut self, screen: &mut Screen, place: &Place) -> usize {
+    pub(super) fn draw_header(&mut self, screen: &mut Screen, place: &Place) -> usize {
         if self.is_inline || screen.rows() < HIGH {
             self.transcript.set_head(false);
             return 0;
@@ -275,7 +275,7 @@ impl App {
         top + 1
     }
 
-    fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+    pub(super) fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         // A blank row at the edge of the window, where there is room for one.
         let air = usize::from(screen.rows() >= HIGH);
         let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
@@ -290,7 +290,7 @@ impl App {
         Foot {
             // Better nothing than a mode that turns out to be another.
             mode: self.mode_is_known.then_some(self.mode),
-            model: &self.model_title(model),
+            model: self.model_title(model),
             effort: self.effort.filter(|_| agent.is_none()),
             // Without any question a command may leave it, so nothing is promised.
             sandbox: self.sandbox.filter(|holds| !holds || self.mode != PermissionMode::Bypass),

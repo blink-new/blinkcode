@@ -916,14 +916,13 @@ impl App {
         if is("model", name) {
             // One that has a short name stands there once, with that.
             let mut seen = HashSet::new();
-            let is_new = |choice: &&commands::Choice| {
-                choice.model.as_ref().is_none_or(|model| seen.insert(model.id.as_str()))
-            };
             let row = |choice: &commands::Choice| {
                 let id = choice.model.as_ref().map_or("", |model| &model.id);
                 item(&choice.value, &choice.detail).that_is(id)
             };
-            return self.models.iter().filter(is_new).map(row).collect();
+            let all = self.models.iter();
+            let once = all.filter(|choice| choice.model.as_ref().is_none_or(|model| seen.insert(&model.id)));
+            return once.map(row).collect();
         }
         let forbidden = &self.options.forbidden_modes;
         let is_allowed = |value: &str| match commands::read(&format!("/{name} {value}")) {
@@ -934,12 +933,12 @@ impl App {
         choices.map(|(value, detail)| item(value, detail)).collect()
     }
 
-    fn command_name(&self) -> &str {
+    pub(super) fn command_name(&self) -> &str {
         self.draft.text().trim_start_matches('/').split(' ').next().unwrap_or("")
     }
 
     /// Choosing it would change nothing.
-    fn is_in_use(&self, name: &str, value: &str) -> bool {
+    pub(super) fn is_in_use(&self, name: &str, value: &str) -> bool {
         match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetModel { model }) => {
                 model == self.model || self.model_known_as(&model).is_some_and(|known| known.id == self.model)
@@ -1143,6 +1142,11 @@ impl App {
 
     /// Returns false for keys that go on to the prompt.
     fn menu_key(&mut self, key: Key) -> bool {
+        if matches!(key.code, Code::Left | Code::Right) && self.places.has_models && self.is_choosing_model()
+        {
+            self.next_level(key.code == Code::Right);
+            return true;
+        }
         let Some(menu) = &mut self.menu else { return false };
         let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
         match key.code {
@@ -1150,9 +1154,6 @@ impl App {
             Code::Down => menu.go(true),
             Code::Char('p') if key.ctrl => menu.go(false),
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
-            Code::Left | Code::Right if self.places.has_models && self.is_choosing_model() => {
-                self.next_level(key.code == Code::Right);
-            }
             Code::Escape => {
                 self.menu = None;
                 if is_history {

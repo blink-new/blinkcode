@@ -20,7 +20,7 @@ const BRIEF: usize = 33;
 
 pub struct Foot<'a> {
     pub mode: Option<PermissionMode>,
-    pub model: &'a str,
+    pub model: String,
     pub effort: Option<Effort>,
     pub sandbox: Option<bool>,
     /// How many agents are at work.
@@ -52,7 +52,7 @@ impl Foot<'_> {
         let words = |words: &str, style: Style| Some((words.to_owned(), style));
         // As they stand from left to right, each with how much it matters.
         let parts = [
-            (1, 0, words(&text::exact(self.model), TEXT), list("/model ")),
+            (1, 0, words(&text::exact(&self.model), TEXT), list("/model ")),
             (2, 2, self.effort.and_then(|effort| words(effort_name(effort), SOFT)), list("/effort ")),
             (0, wide, self.mode.and_then(|mode| words(mode_name(mode), mode_style(mode))), list("/mode ")),
             (
