@@ -129,6 +129,11 @@ pub trait Host: Send + Sync {
         Err("there is no place for them here".into())
     }
 
+    /// Begin that file anew. Says where the old one is kept.
+    fn reset_shortcuts(&self) -> Result<String, String> {
+        Err("there is no place for them here".into())
+    }
+
     /// Do this with a server of the session. Says what came of it.
     fn server(&self, _name: &str, _order: ServerOrder) -> Result<String, String> {
         Err("There are no servers here".into())

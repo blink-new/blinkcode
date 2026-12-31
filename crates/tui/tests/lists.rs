@@ -113,7 +113,7 @@ fn a_wait_for_a_new_key_is_seen() {
     person.types("/keys agents");
     person.press(Code::Enter);
     person.waits(60_000);
-    let waits = "Press the new key for agents";
+    let waits = "Press the new key to show agents";
     assert!(person.screen().contains(waits), "{}", person.screen());
     assert!(person.screen().contains("esc cancel"), "{}", person.screen());
     let screen = person.types("hello");
@@ -134,4 +134,29 @@ fn a_wait_for_a_new_key_is_seen() {
     person.press(Code::Escape);
     assert!(!person.screen().contains("rm -r build"), "{}", person.screen());
     assert!(!person.screen().contains(waits), "{}", person.screen());
+}
+
+/// 2K12: an action has one name, in the list of `/keys`, in `?` and in `/help`. It is found by that and by its
+/// name in the file.
+#[test]
+fn an_action_has_one_name_everywhere() {
+    let mut person = Person::new();
+    person.size = (120, 80);
+    let quick = person.types("?");
+    person.press(Code::Escape);
+    let mut names = 0;
+    for action in ["agents", "aside", "background", "mode", "model", "read", "editor", "steps", "effort"] {
+        let list = person.types(&format!("/keys {action}"));
+        let row = list.lines().find(|row| row.contains('›') && !row.contains("/keys")).unwrap().to_owned();
+        let name = row.replace('›', " ");
+        let name = name.trim().split("   ").next().unwrap().to_owned();
+        assert!(quick.contains(&name), "{action}: {name:?} is not in {quick}");
+        names += usize::from(name != action);
+        person.press(Code::Escape);
+    }
+    assert_eq!(names, 9, "none is called as it is in the file");
+    let screen = person.types("/keys show agents");
+    assert!(screen.contains("ctrl+t"), "{screen}");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("Press the new key to show agents"), "{screen}");
 }

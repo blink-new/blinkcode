@@ -25,6 +25,7 @@ mod selecting;
 mod skills_page;
 mod waiting;
 
+pub(crate) use key_page::key_name;
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
 use reading::Reading;
@@ -462,6 +463,8 @@ pub enum Effect {
         key: String,
         action: &'static str,
     },
+    /// All keys as they were at first; answer with [`App::set_shortcuts`].
+    ResetKeys,
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
     /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].
@@ -709,6 +712,7 @@ impl App {
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
         self.waits.hear(&event, self.now);
+        self.meter.hear(&event);
         match &event.body {
             EventBody::SessionStarted { permission_mode: mode, .. } => {
                 self.began_with_all = *mode == PermissionMode::Bypass;
@@ -734,6 +738,7 @@ impl App {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
+                    agent.meter.is_unrecorded = self.meter.is_unrecorded;
                     agent.meter.add(None, &model, usage, cost);
                     (agent.meter.context, agent.meter.window) = (usage.context(), context_window);
                 }

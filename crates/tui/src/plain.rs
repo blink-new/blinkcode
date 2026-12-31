@@ -102,6 +102,7 @@ impl Plain {
     }
 
     pub fn event(&mut self, event: &Event, now: u64) {
+        self.meter.hear(event);
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
         if let Some(said) = self.goals.hear(event) {
@@ -512,6 +513,7 @@ impl Plain {
                 | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
+                | Asked::ResetKeys
                 | Asked::Line(_)
                 | Asked::Skills
                 | Asked::Server(_) => {

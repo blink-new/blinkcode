@@ -167,6 +167,58 @@ async fn a_price_of_ones_own_does_not_hide_that_credits_paid() {
     assert!(screen.contains("Last 7 days: 0.1 credits") && !screen.contains('$'), "{screen}");
 }
 
+/// Moves a session back to a version that didn't write down who paid.
+fn by_an_old_version(folder: &std::path::Path) -> usize {
+    let mut changed = 0;
+    for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+        if path.is_dir() {
+            changed += by_an_old_version(&path);
+        } else if path.extension().is_some_and(|ending| ending == "jsonl") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let own = format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"));
+            assert!(text.contains(&own), "{text}");
+            std::fs::write(&path, text.replace(&own, "\"version\":\"0.1.1\"")).unwrap();
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// 2L1: up to 0.1.2 nobody wrote down who paid. For somebody with credits those were no dollars, and how many
+/// credits it was is not known, so that is said. Whoever has only dollars paid in dollars.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_old_version_did_not_write_down_is_not_made_up() {
+    let usage = json!({"prompt_tokens": 9_000, "completion_tokens": 40, "cost": 0.5});
+    let stage = Stage::new([]).await;
+    let reply = Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "Hello."}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": usage}),
+    ]);
+    stage.model.push(reply);
+    stage.run(&["-p", "hi"]).await;
+    assert_eq!(by_an_old_version(stage.home.path()), 1);
+    let shown = |args: &[&str], words: &str| {
+        let terminal = open(&stage, &[&["--plain", "--permission-mode", "default"], args].concat(), &[]);
+        terminal.wait_for("/help lists the commands").unwrap();
+        terminal.type_text("/usage\r").unwrap();
+        terminal.wait_for(words).unwrap()
+    };
+    stage.model.route("/api/v1/plan", Reply::json(json!({"plan": null})));
+    let dollars = json!({"data": {"remaining": 5.0, "plan_credits": 0}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(dollars));
+    shown(&[], "Last 7 days: $0.50");
+
+    has_plan(&stage, max());
+    let screen = shown(&[], "Last 7 days: ");
+    assert!(screen.contains("Last 7 days: payment not recorded, test/model 100%"), "{screen}");
+    let screen = shown(&["--continue"], "Last 7 days: ");
+    assert!(screen.contains("This session: payment not recorded") && !screen.contains('$'), "{screen}");
+    stage.model.push(paid_in_credits("Hello."));
+    stage.run(&["-p", "hi"]).await;
+    let screen = shown(&[], "Last 7 days: ");
+    assert!(screen.contains("Last 7 days: 0.1 credits, some not recorded"), "{screen}");
+}
+
 /// The same for somebody who hears the screen.
 #[tokio::test(flavor = "multi_thread")]
 async fn plain_lines_have_the_same_numbers() {
