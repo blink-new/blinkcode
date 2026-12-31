@@ -26,6 +26,9 @@ pub struct Meter {
     pub budget: Option<f64>,
     /// The same total by who used it: the agent, or `None` for the main one, and the model.
     parts: Vec<(Option<String>, String, Usage, Spent)>,
+    /// Turns that have ended, and how long they took together.
+    pub prompts: usize,
+    pub worked_ms: u64,
 }
 
 impl Meter {
@@ -52,41 +55,11 @@ impl Meter {
         self.spent.add(cost);
     }
 
-    /// `/usage`: where the tokens and the money went.
-    pub fn page(&self) -> String {
-        let Usage { input, cache_read, cache_write, output, reasoning } = self.total;
-        let fresh = input.saturating_sub(cache_read);
-        let row = |name: &str, tokens: u64| format!("| {name} | {} |\n", format::count(tokens));
-        let mut page = format!(
-            "**{}** in this session{}\n\n| Tokens | |\n|---|--:|\n",
-            self.spent.text(),
-            if self.reported || self.spent.usd == 0.0 { "" } else { ", partly our own estimate" }
-        );
-        page.push_str(&row("Read from the cache", cache_read));
-        page.push_str(&row("Read at the full price", fresh));
-        if cache_write > 0 {
-            page.push_str(&row("Written to the cache", cache_write));
-        }
-        page.push_str(&row("Written by the model", output));
-        if reasoning > 0 {
-            page.push_str(&row("of that, thinking", reasoning));
-        }
-        if self.parts.len() > 1 {
-            let mut parts: Vec<_> = self.parts.iter().collect();
-            parts.sort_by(|a, b| b.3.usd.total_cmp(&a.3.usd));
-            page.push_str("\n| Who | Model | Read | Written | |\n|---|---|--:|--:|--:|\n");
-            for (agent, model, usage, spent) in parts {
-                page.push_str(&format!(
-                    "| {} | {} | {} | {} | {} |\n",
-                    text::exact(agent.as_deref().unwrap_or("you and the main agent")),
-                    text::exact(model.rsplit('/').next().unwrap_or(model)),
-                    format::count(usage.input),
-                    format::count(usage.output),
-                    spent.text()
-                ));
-            }
-        }
-        page
+    /// Who used how much, with which model. Whoever cost the most comes first.
+    pub fn parts(&self) -> Vec<(Option<&str>, &str, &Usage, Spent)> {
+        let mut parts: Vec<_> = self.parts.iter().collect();
+        parts.sort_by(|a, b| b.3.usd.total_cmp(&a.3.usd));
+        parts.into_iter().map(|(who, model, usage, spent)| (who.as_deref(), &**model, usage, *spent)).collect()
     }
 
     fn share_of_context(&self) -> f64 {
@@ -159,7 +132,7 @@ mod tests {
     fn meter() -> Meter {
         let mut meter = Meter { context: 38_400, window: 200_000, budget: Some(2.0), ..Meter::default() };
         let usage = Usage { input: 1_000, cache_read: 910, output: 50, ..Usage::default() };
-        meter.add(None, "a/one", usage, Some(Cost { usd: 0.041, reported: true }));
+        meter.add(None, "a/one", usage, Some(Cost::reported(0.041)));
         meter
     }
 
@@ -184,7 +157,7 @@ mod tests {
     fn usage_says_who_spent_what() {
         let mut meter = meter();
         let usage = Usage { input: 5_000, output: 200, ..Usage::default() };
-        meter.add(Some("reviewer"), "b/two", usage, Some(Cost { usd: 0.5, reported: false }));
+        meter.add(Some("reviewer"), "b/two", usage, Some(Cost::estimated(0.5)));
         insta::assert_snapshot!(meter.page());
     }
 
@@ -194,7 +167,7 @@ mod tests {
         assert!(meter.reported);
         meter.add(Some("reviewer"), "b/two", Usage::default(), None);
         assert!(!meter.reported);
-        meter.add(None, "a/one", Usage::default(), Some(Cost { usd: 1.0, reported: true }));
+        meter.add(None, "a/one", Usage::default(), Some(Cost::reported(1.0)));
         assert!(!meter.reported);
     }
 }

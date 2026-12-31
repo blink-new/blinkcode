@@ -500,7 +500,7 @@ async fn an_answer_is_done_soon_after_its_reason_even_if_the_line_stays_open() {
 async fn a_price_that_comes_twice_counts_once() {
     let usage = |usd| ModelEvent::Usage {
         usage: blinkcode_protocol::Usage { input: 10, output: 5, ..Default::default() },
-        cost: Some(blinkcode_protocol::Cost { usd, reported: true }),
+        cost: Some(blinkcode_protocol::Cost::reported(usd)),
     };
     let twice = Script::raw([
         words("ok"),

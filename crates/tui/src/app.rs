@@ -157,6 +157,8 @@ pub struct App {
     transcript: Transcript,
     questions: Questions,
     meter: Meter,
+    /// The page of `/usage`, while it is open.
+    usage: Option<Usage>,
     turn: Option<Turn>,
     agents: Agents,
     /// The list of agents is on screen.
@@ -336,6 +338,8 @@ pub enum Effect {
     WriteLine(String),
     /// Read the themes from files; answer with [`App::set_themes`].
     FindThemes,
+    /// Ask who pays, how much is left and what was spent; answer with [`App::learn_usage`].
+    Usage,
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
@@ -446,6 +450,7 @@ impl App {
             transcript: Transcript::default(),
             questions: Questions::default(),
             meter,
+            usage: None,
             turn: None,
             agents: Agents::default(),
             agent_list: None,
@@ -717,7 +722,11 @@ impl App {
                 self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
             }
-            EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
+            EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.meter.prompts += 1;
+                self.meter.worked_ms += duration_ms;
+                self.end_turn(outcome, duration_ms)
+            }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => self.transcript_of(None).message(&message, now),
             EventBody::PromptsReturned { prompts } => {

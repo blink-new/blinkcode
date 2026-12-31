@@ -53,6 +53,7 @@ mod text;
 mod theme;
 mod transcript;
 mod trust;
+pub mod usage;
 mod undo;
 mod whole;
 mod words;

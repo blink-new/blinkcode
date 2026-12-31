@@ -571,8 +571,7 @@ impl Report {
         let (sum, paid) = self.models.entry(model.to_owned()).or_default();
         *sum += usage;
         if let Some(cost) = cost {
-            let before = paid.unwrap_or(Cost { usd: 0.0, reported: true });
-            *paid = Some(Cost { usd: before.usd + cost.usd, reported: before.reported && cost.reported });
+            *paid = Some(paid.map_or(cost, |before| before + cost));
         }
     }
 

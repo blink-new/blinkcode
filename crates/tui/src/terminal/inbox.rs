@@ -80,6 +80,8 @@ pub enum Message {
         change: String,
     },
     Status(Vec<(String, String)>),
+    /// For the page of `/usage`.
+    Usage(News),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// Do walls hold the commands of the agent?

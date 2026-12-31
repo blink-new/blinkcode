@@ -371,7 +371,7 @@ impl Client {
             .iter()
             .find_map(|path| answer.at(path)?.as_f64())
             .filter(|usd| usd.is_finite() && *usd >= 0.0);
-        Ok(usd.map(|usd| Cost { usd, reported: true }))
+        Ok(usd.map(|usd| Cost::reported(usd)))
     }
 
     async fn get_json(&self, url: &str, needs_key: bool) -> Result<Value, ModelError> {
