@@ -4,8 +4,12 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use blinkcode_testkit::{Answers, Key, Reply, Terminal};
+use serde_json::json;
 use support::{person::*, *};
+use tokio::sync::Barrier;
 
 async fn ready(replies: impl IntoIterator<Item = Reply>) -> (Stage, Terminal) {
     let stage = Stage::new(replies).await;
@@ -247,17 +251,39 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.press(Key::Up).unwrap();
     terminal.wait_for("› medium").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model medium").unwrap();
+    // This one knows low and high only, and the screen has what is really used.
+    terminal.wait_for("model low").unwrap();
     terminal.wait_for("› half a tho").unwrap();
 
+    // The models of the account, also in the first session, which has to fetch them.
     alt(&terminal, 'p');
-    terminal.wait_for("1M context").unwrap();
+    terminal.wait_for("200k context").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("› half a tho").unwrap();
     terminal.type_text("ught").unwrap();
     terminal.wait_for("› half a thought").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Done.", "half a thought");
+}
+
+/// CC-178: in the first session of all, the account's models come while somebody looks at those the
+/// program knows by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_list_of_models_grows() {
+    let stage = Stage::new([]).await;
+    let gate = Arc::new(Barrier::new(2));
+    let row = json!({"id": "ours/new-one", "type": "language", "context_window": 300_000,
+        "max_tokens": 8_000, "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})).waits_at(&gate));
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    alt(&terminal, 'p');
+    let screen = terminal.wait_for("The models of your account are still coming").unwrap();
+    assert!(screen.contains("1M context") && !screen.contains("ours/new-one"), "{screen}");
+    gate.wait().await;
+    terminal.type_text("new-one").unwrap();
+    let screen = terminal.wait_for("› ours/new-one").unwrap();
+    assert!(!screen.contains("still coming"), "{screen}");
 }
 
 /// F-0416: around once, and the line under the prompt says each.

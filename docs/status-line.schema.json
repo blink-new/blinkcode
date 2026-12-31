@@ -38,7 +38,7 @@
       "required": ["total_cost_usd", "total_duration_ms"],
       "additionalProperties": false,
       "properties": {
-        "total_cost_usd": {"type": "number", "minimum": 0, "description": "Agents included."},
+        "total_cost_usd": {"type": ["number", "null"], "minimum": 0, "description": "Agents included. `null` when nobody knows the price."},
         "total_duration_ms": {"type": "integer", "minimum": 0, "description": "The time of all turns."}
       }
     },

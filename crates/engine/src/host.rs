@@ -531,6 +531,10 @@ fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
 
 #[async_trait::async_trait]
 impl SessionHost for AgentHost {
+    fn lost_outside(&self) -> Vec<String> {
+        lock(&self.shared.hooks.exported).inside.iter().map(|(name, _)| name.clone()).collect()
+    }
+
     fn permission_mode(&self) -> PermissionMode {
         self.mode()
     }

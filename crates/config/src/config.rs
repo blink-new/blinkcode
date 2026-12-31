@@ -617,7 +617,11 @@ struct Loader<'a> {
 impl<'a> Loader<'a> {
     fn new(options: Options, previous: Option<&'a Config>) -> Self {
         let mut problems = Vec::new();
-        let project = Project::find(&options.cwd, options.paths.home.as_deref()).unwrap_or_else(|error| {
+        // It stays the same while a session runs. A command can put a link in the place of the folder
+        // the session works in, and that makes nothing else its project.
+        let known = previous.map(|config| Ok(config.project.clone()));
+        let found = known.unwrap_or_else(|| Project::find(&options.cwd, options.paths.home.as_deref()));
+        let project = found.unwrap_or_else(|error| {
             problems.push(Problem {
                 severity: Severity::Warning,
                 origin: Origin { file: options.cwd.clone(), ..Origin::default() },

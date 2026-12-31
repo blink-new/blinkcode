@@ -219,6 +219,14 @@ impl Bash {
         // The sandbox opens only folders that are there.
         let _ = std::fs::create_dir_all(&options.output_folder);
         let file = options.output_folder.join(format!("{id}.txt"));
+        let is_confined = context.confinement != Confinement::None;
+        let mut lost = Vec::new();
+        if !is_confined {
+            let of_project = options.variables.of_project.iter().map(|(name, _)| name.clone());
+            lost.extend(of_project.chain(context.session.lost_outside()));
+            lost.sort();
+            lost.dedup();
+        }
         // A pipe to us breaks when we end. What must outlive us writes to a file.
         let outlives = shells.keep_running && args.run_in_background && !args.tty;
         let log = if outlives { self.own_log(&id, &context.confinement)? } else { None };
@@ -231,6 +239,8 @@ impl Bash {
                 .iter()
                 .filter(|_| !args.tty)
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .chain(options.variables.own.iter().cloned())
+                .chain(is_confined.then_some(&options.variables.of_project).into_iter().flatten().cloned())
                 .collect(),
             confinement: context.confinement.clone(),
             terminal: args.tty.then_some((40, 120)),
@@ -241,11 +251,12 @@ impl Bash {
             id,
             command: args.command.clone(),
             terminal: args.tty,
-            output: Output::new(options.output_limit, file),
+            output: Output::new(options.output_limit, file, Arc::clone(&options.room)),
             live: Some(context.live.clone()),
             folder_mark: mark.into_bytes(),
             log: log.map(|(_, file)| file),
-            is_confined: context.confinement != Confinement::None,
+            is_confined,
+            lost,
             limit: options.background_limit,
             keep_running: shells.keep_running,
         };
@@ -400,7 +411,12 @@ fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement
 }
 
 /// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
-fn output(text: String, code: Option<i32>, running: &Running) -> ToolOutput {
+fn output(mut text: String, code: Option<i32>, running: &Running) -> ToolOutput {
+    if !running.lost.is_empty() {
+        let names = running.lost.join(", ");
+        let note = format!("[not set outside the sandbox, because a file of the project sets it: {names}]");
+        text = join(&text, &note);
+    }
     let display = json!({
         "kind": "command",
         "shell_id": running.id,
@@ -592,7 +608,8 @@ impl Tool for BashOutput {
         let (fresh, cut) = running.take_fresh();
         let options = &self.shared.options;
         let part = format!("{}-{:08x}.txt", running.id, random() as u32);
-        let mut shown = Output::new(options.output_limit, options.output_folder.join(part));
+        let mut shown =
+            Output::new(options.output_limit, options.output_folder.join(part), Arc::clone(&options.room));
         for line in fresh.lines().filter(|line| filter.as_ref().is_none_or(|filter| filter.is_match(line))) {
             shown.line(line);
         }
