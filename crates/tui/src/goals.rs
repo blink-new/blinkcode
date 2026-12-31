@@ -299,10 +299,10 @@ fn ended(end: GoalEnd, reason: &str, proved: bool) -> Said {
         GoalEnd::Reached if proved => (format!("The goal is reached: {reason}"), GOOD),
         // Nobody but the agent says so, which the person has to see.
         GoalEnd::Reached => (format!("The goal is reached: {reason}"), WARN),
-        GoalEnd::Impossible if reason.is_empty() => {
+        // Why stands right above it, in the agent's answer.
+        GoalEnd::Impossible => {
             ("The goal is not reached: the agent says that nobody can reach it".to_owned(), WARN)
         }
-        GoalEnd::Impossible => (format!("The goal is not reached: {reason}"), WARN),
         GoalEnd::Stopped | GoalEnd::Limit | GoalEnd::Stuck | GoalEnd::Failed => {
             let text = format!("The goal rests: {reason}");
             let says_how = reason.contains("/goal go on");
