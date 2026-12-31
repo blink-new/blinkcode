@@ -13,6 +13,7 @@ async-trait.workspace = true
 blinkcode-api.workspace = true
 blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
+flate2 = "1"
 futures-util = { version = "0.3", default-features = false }
 memchr = "2"
 serde.workspace = true
