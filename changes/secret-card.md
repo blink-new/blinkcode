@@ -4,7 +4,3 @@
 - `--plain` has no hidden field, so it says no by itself and names `--secret-env`, with which you give a secret from the start.
 - A key in a prompt is noticed before it goes out. You can send only its name, such as `$STRIPE_KEY`: the model never sees the key, and a command that needs it asks you first.
 - `/secrets` lists the keys you gave, for how long, and which commands get them, and removes one.
-
-### Fixed
-
-- The answers of a question stay in their place after a first click. The hint "Click it once more" used to push them up, so the second click could land on another answer.
