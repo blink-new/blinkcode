@@ -8,19 +8,24 @@ use std::{
 };
 
 use blinkcode_api::FileJournal;
-use blinkcode_engine::{Files, NOT_SHOWN, RewindWish, Watch, WentBack};
+use blinkcode_engine::{Does, Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    ChangeJournal, ChangedFile, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
+    BaselineState, ChangeJournal, ChangedFile, CommandWatch, FileState, OnConflict, RewindScope,
+    SessionWriter, StoreError,
 };
 use similar::TextDiff;
 
 use crate::presence;
 
-/// How long anybody waits for undo: before a command, after it, and at the end of a turn. What isn't saved
+/// How long a command that destroys a lot waits for the project to be saved once. Without it nothing could
+/// bring back what it deletes.
+const FIRST_LOOK: Duration = Duration::from_secs(10);
+
+/// How long anybody else waits for undo: before a command, after it, and at the end of a turn. What isn't saved
 /// by then can't be taken back for that command, and undo says so.
 fn patience() -> Duration {
     // A test may not depend on how busy the machine is that runs it. No released program asks.
@@ -94,8 +99,16 @@ impl Files for ProjectFiles {
         let _ = self.journal.prepare_aside();
     }
 
-    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>> {
-        let watch = self.journal.for_agent(agent_id).watch_command(call_id, command, patience()).ok()?;
+    fn watch(
+        &self,
+        agent_id: Option<&str>,
+        call_id: &str,
+        command: &str,
+        does: Does,
+    ) -> Option<Box<dyn Watch>> {
+        let is_saved = self.journal.baseline() == BaselineState::Ready;
+        let wait = if does == Does::Destroys && !is_saved { FIRST_LOOK.max(patience()) } else { patience() };
+        let watch = self.journal.for_agent(agent_id).watch_command(call_id, command, wait).ok()?;
         Some(Box::new(Watched { watch, began: Instant::now(), work: self.work.clone() }))
     }
 

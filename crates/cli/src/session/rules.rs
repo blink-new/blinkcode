@@ -9,7 +9,7 @@ use std::{
 
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
-use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
+use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{Action, Call, Evaluation, Hold, Made, PermissionEngine, Places, RuleSet};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver};
@@ -229,8 +229,15 @@ impl Permissions for Rules {
         verdict
     }
 
-    fn only_reads(&self, command: &str, cwd: &Path) -> bool {
-        self.engine().only_reads(command, cwd)
+    fn does(&self, command: &str, cwd: &Path) -> Does {
+        let engine = self.engine();
+        if engine.only_reads(command, cwd) {
+            Does::OnlyReads
+        } else if engine.destroys(command, cwd) {
+            Does::Destroys
+        } else {
+            Does::Anything
+        }
     }
 
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {

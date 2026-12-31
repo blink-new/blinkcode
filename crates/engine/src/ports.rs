@@ -155,8 +155,14 @@ pub trait Files: Send + Sync {
     /// Somebody begins to work here. What can be got ready for `watch` is, beside everything else.
     fn prepare(&self) {}
 
-    /// Called before a command runs that may write. `None` when it can't be watched.
-    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
+    /// Called before a command runs that may write, with what it does. `None` when it can't be watched.
+    fn watch(
+        &self,
+        agent_id: Option<&str>,
+        call_id: &str,
+        command: &str,
+        does: Does,
+    ) -> Option<Box<dyn Watch>>;
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
@@ -313,6 +319,16 @@ pub trait Watch: Send {
     fn finish(self: Box<Self>) -> Option<usize>;
 }
 
+/// What is known about a command before it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    /// It changes no file, for certain. Nothing has to be saved for undo.
+    OnlyReads,
+    /// It can destroy a lot, such as `rm -rf`. It is worth waiting until the project is saved once.
+    Destroys,
+    Anything,
+}
+
 /// Decides what a call may do. Called for every tool call, so it must answer at once.
 pub trait Permissions: Send + Sync {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict;
@@ -323,9 +339,9 @@ pub trait Permissions: Send + Sync {
         true
     }
 
-    /// Whether a command only reads, for certain. Nothing has to be saved for undo then.
-    fn only_reads(&self, _command: &str, _cwd: &Path) -> bool {
-        false
+    /// What a command does to files, for undo.
+    fn does(&self, _command: &str, _cwd: &Path) -> Does {
+        Does::Anything
     }
 
     /// Whether the company and the settings allow a mode at all. The error names who doesn't.

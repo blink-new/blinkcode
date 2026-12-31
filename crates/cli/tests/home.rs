@@ -88,3 +88,46 @@ async fn a_project_in_a_home_is_covered() {
     assert_eq!(receipt["receipt"]["files"]["deleted"], Value::from(1), "{receipt}");
     assert!(known(&stage).iter().all(|name| !Path::new(name).starts_with("Documents")));
 }
+
+/// Before the project was saved once, only a command that destroys a lot waits for that, and its row says so.
+/// What it deletes comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn rm_waits_until_the_project_is_saved_once() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    std::fs::create_dir(stage.project.path().join("src")).unwrap();
+    stage.write("src/a.txt", "keep me\n");
+    // A session that made the folder of the project's history, which begins anew.
+    stage.run(&["-p", "hi"]).await;
+    let changes = stage.home.path().join("blinkcode/data/changes");
+    let history = fs::read_dir(changes).unwrap().next().unwrap().unwrap().path();
+    for ending in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(history.join(format!("undo-v1.sqlite{ending}")));
+    }
+    let busy = fs::File::options().create(true).append(true).open(history.join("look.lock")).unwrap();
+    busy.lock().unwrap();
+
+    for reply in [bash("touch quick.txt"), bash("rm -rf src"), Reply::text("All done.")] {
+        stage.model.push(reply);
+    }
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[("BLINKCODE_TEST_WAITS_FOR_UNDO", "")]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "clean up");
+    terminal.wait_for("Saving the project first").unwrap();
+    assert!(stage.project.path().join("quick.txt").exists(), "this one waited for nobody");
+    assert!(stage.project.path().join("src/a.txt").exists());
+    busy.unlock().unwrap();
+    terminal.wait_for("All done.").unwrap();
+    assert!(!stage.project.path().join("src").exists());
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    say(&terminal, "/undo");
+    let takes_keys = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+    terminal.wait_until("the plan to take keys", takes_keys).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_back = |screen: &str| screen.contains("back") && screen.contains("› clean up");
+    terminal.wait_until("the prompt to be back in the input line", is_back).unwrap();
+    assert_eq!(stage.read("src/a.txt"), "keep me\n");
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    assert_eq!(leave(terminal), 0);
+}

@@ -20,9 +20,9 @@ use blinkcode_api::{
     ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo, Nothing,
-    Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions, Servers,
-    Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, SwarmSetup, ToolSource,
+    Agents, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo,
+    Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions,
+    Servers, Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, SwarmSetup, ToolSource,
     Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
@@ -602,7 +602,7 @@ impl Files for FakeFiles {
         self.allowed.lock().unwrap().push(call);
     }
 
-    fn watch(&self, _: Option<&str>, call_id: &str, _: &str) -> Option<Box<dyn Watch>> {
+    fn watch(&self, _: Option<&str>, call_id: &str, _: &str, _: Does) -> Option<Box<dyn Watch>> {
         let changes =
             self.changing.lock().unwrap().as_ref().is_some_and(|mark| call_id.contains(mark.as_str()));
         self.changed.fetch_add(changes.into(), Ordering::SeqCst);
