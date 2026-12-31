@@ -120,7 +120,8 @@ impl Meter {
 
     /// The context, and what was spent of a limit. The context goes first when there is no room.
     pub fn line(&self, room: usize, has_cost: bool) -> Line {
-        let mut line = self.used(room >= WITH_NAMES);
+        let named = self.used(true);
+        let mut line = if room >= WITH_NAMES || named.width() <= room { named } else { self.used(false) };
         if self.has_money(has_cost) {
             // Money stands at the edge, where the eye finds it without looking.
             let money = self.money(room);

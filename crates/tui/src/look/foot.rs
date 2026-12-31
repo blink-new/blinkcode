@@ -47,6 +47,9 @@ pub struct Foot<'a> {
     pub can_change: bool,
 }
 
+/// The row, and what a click on its parts does.
+type Left = (Line, Vec<(std::ops::Range<usize>, Hit)>);
+
 impl Foot<'_> {
     /// Under the text, so that the column of the signs stays free.
     pub fn draw(&self, screen: &mut Screen, place: &Place, row: usize) {
@@ -54,7 +57,7 @@ impl Foot<'_> {
         for (cols, hit) in areas {
             screen.areas.push(Area::new(row, place.left + cols.start..place.left + cols.end, hit));
         }
-        let right = self.meter(place.width, place.width.saturating_sub(left.width() + GAP.len()));
+        let right = self.meter(place.width, place.width.saturating_sub(left.width() + 2));
         let end = screen.put_line(place.left, row, place.right, &left);
         let start = (place.right.saturating_sub(right.width())).max(end + 1);
         screen.put_line(start, row, place.right, &right);
@@ -69,15 +72,26 @@ impl Foot<'_> {
         }
     }
 
-    /// Everything but the meter, and what a click on each part does.
-    fn left(&self, width: usize) -> (Line, Vec<(std::ops::Range<usize>, Hit)>) {
+    /// Everything but the meter, and what a click on each part does. It stands closer together when only that leaves
+    /// room for how long the model thinks.
+    fn left(&self, width: usize) -> Left {
+        let (left, has_effort) = self.arranged(width, width < TIGHT);
+        if has_effort || width < TIGHT {
+            return left;
+        }
+        let (close, has_effort) = self.arranged(width, true);
+        if has_effort { close } else { left }
+    }
+
+    /// Whether how long the model thinks has found a place, or needs none.
+    fn arranged(&self, width: usize, is_tight: bool) -> (Left, bool) {
         let list = |command| self.can_change.then_some(Hit::List(command));
         let next_mode = Key { shift: true, ..Key::new(Code::Tab) };
-        let is_tight = width < TIGHT;
         let wide = if is_tight { 2 } else { GAP.len() + 1 };
+        let before_meter = if is_tight && width >= TIGHT { 2 } else { GAP.len() };
         // An amount that is cut off is a wrong amount, so all others make room for it.
         let meter = self.meter(width, if width < ROOM_FOR_ALL { 0 } else { BRIEF });
-        let mut room = width.saturating_sub(meter.width() + GAP.len());
+        let mut room = width.saturating_sub(meter.width() + before_meter);
         let mode = self.mode.map(|mode| format!("▸▸ {} on", mode_name(mode)));
         // Every name begins with what it is, so one that is too long loses its end, and takes no room from the rest:
         // how many are at work, and how full the window is.
@@ -136,7 +150,8 @@ impl Foot<'_> {
             line.push(&words, style);
             areas.extend(hit.map(|hit| (from..line.width(), hit)));
         }
-        (line, areas)
+        let has_effort = fits[1] || self.effort.is_none() || !self.has_model;
+        ((line, areas), has_effort)
     }
 
     fn agents(&self) -> Option<(String, Style)> {
