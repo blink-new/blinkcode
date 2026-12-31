@@ -65,3 +65,62 @@ async fn a_goal_goes_on_until_the_tests_pass() {
     assert!(second.contains("Round 2 of the goal.") && second.contains("run_tests.sh"), "{second}");
     assert_eq!(result["receipt"]["checks"][0]["exit_code"], 0, "{result}");
 }
+
+/// AGENT-269: a goal that gets nowhere ends after three rounds in a row, and not at its budget. A round that says
+/// "open" and does nothing gets nowhere. Neither does one that repeats a check, takes its change back, or goes back
+/// to what an earlier round had.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_goal_that_gets_nowhere_ends_after_three_rounds() {
+    type Commands = fn(usize) -> &'static [&'static str];
+    let cases: [(&str, Commands, usize); 5] = [
+        ("says open and does nothing", |_| &[], 3),
+        ("repeats a check that is green", |_| &["sh ./run_tests.sh"], 4),
+        ("repeats a check that fails", |_| &["sh ./run_tests.sh fail"], 4),
+        ("takes its change back", |_| &["echo 11 > price.txt", "echo 12 > price.txt"], 3),
+        (
+            "goes back and forth",
+            |round| if round % 2 == 0 { &["echo 11 > price.txt"] } else { &["echo 12 > price.txt"] },
+            4,
+        ),
+    ];
+    for (what, commands, rounds) in cases {
+        let stage = Stage::new([]).await;
+        stage.write("price.txt", "12\n");
+        let tests = "if [ -z \"$1\" ]; then echo '3 passed in 0.01s'\nelse echo '1 failed, 2 passed in 0.01s'; exit 1; fi\n";
+        stage.write("run_tests.sh", tests);
+        let mut asked = 0;
+        for round in 0..8 {
+            for command in commands(round) {
+                stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({ "command": command }))]));
+                asked += usize::from(round < rounds);
+            }
+            stage.model.push(Reply::text("I am not sure yet.\nGOAL: open"));
+            asked += usize::from(round < rounds);
+        }
+        stage.model.push(Reply::text("Never sent.\nGOAL: impossible"));
+        let ended = stage.run(&["-p", "/goal max $1 the prices are right"]).await;
+        assert_eq!(stage.asked().len(), asked, "{what}: {}", ended.stderr);
+        assert!(ended.stderr.contains("3 rounds in a row brought nothing new"), "{what}: {}", ended.stderr);
+        assert_ne!(ended.code, Some(0), "{what}");
+    }
+}
+
+/// As long as each round brings something, it goes on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_goal_that_gets_on_is_not_ended() {
+    let stage = Stage::new([]).await;
+    for round in 0..6 {
+        let command = format!("echo {round} >> done.txt");
+        stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({ "command": command }))]));
+        // Two rounds that only look are no reason to end it.
+        stage.model.push(Reply::text("GOAL: open"));
+        stage.model.push(Reply::text("I looked.\nGOAL: open"));
+        stage.model.push(Reply::text("I looked again.\nGOAL: open"));
+    }
+    stage.model.push(Reply::text("That is all.\nGOAL: impossible"));
+    let ended = stage.run(&["-p", "/goal max $1 six lines"]).await;
+    assert_eq!(stage.asked().len(), 25, "{}", ended.stderr);
+    assert!(ended.stderr.contains("That is all."), "{}", ended.stderr);
+}
