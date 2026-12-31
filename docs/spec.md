@@ -279,7 +279,7 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 
 ## Files on disk
 
-**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search. It is made from the files, and made again in the background when it is missing or damaged; lists work meanwhile. Prompts, answers and names are searched, not thinking and not tool output. A deleted session leaves lists and search at once, and its files go after 30 days.
+**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search. It is made from the files, and made again in the background when it is missing or damaged; lists work meanwhile. Prompts, answers and names are searched, not thinking and not tool output. A deleted session leaves lists and search at once, and its files go after 30 days. Sessions nobody uses are deleted only when `sessions.keepDays` says after how long, and the person hears how many one start before the first ones go. One with a name, one that is open and one with a planned prompt stay. All this happens in the background after the start.
 
 **Sessions of other agents** are read from where they keep them (Claude Code, Codex, OpenCode) and never changed, not by one byte, also while their program runs. Bringing one in makes a session of ours with the same events as if it had happened here. What we don't know is kept as text.
 
@@ -309,7 +309,7 @@ What a command does is covered for everything in the project, ignored files such
 | Files after the first 200,000 | `command_files` |
 | What the person excludes | `exclude` |
 
-They are named before the command runs and on the undo screen. Nothing can take back network requests, changes in databases and services, a `git push`, or files outside the project; the undo screen says that too. Old contents are kept for 30 days and up to 2 GB for each project, the oldest go first, and the screen says when a change is too old.
+They are named before the command runs and on the undo screen. Nothing can take back network requests, changes in databases and services, a `git push`, or files outside the project; the undo screen says that too. Old contents are kept for 30 days and up to 2 GB for each project, the oldest go first, those of a session that is open last, and the screen says when a change is too old. The limits hold for every project, also for one nobody opens any more.
 
 ## Runs without the screen
 
