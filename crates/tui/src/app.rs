@@ -748,6 +748,8 @@ impl App {
             EventBody::AgentStarted { id, name, model, task, .. } => {
                 let mut agent = Agent::new(id, name, model, task, self.now);
                 agent.transcript.set_folder(&self.folder);
+                let main = if self.shown_agent.is_some() { &self.parked.0 } else { &self.transcript };
+                agent.asked = main.asked_for_agent(&agent.name);
                 self.agents.add(agent);
             }
             EventBody::AgentFinished { id, ok, summary, .. } => {

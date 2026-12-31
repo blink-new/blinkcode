@@ -1386,6 +1386,22 @@ impl Transcript {
         out
     }
 
+    /// What it thinks right now, or thought last.
+    pub fn last_thought(&self) -> Option<&str> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Thinking { text, .. } => Some(text.trim()).filter(|text| !text.is_empty()),
+            _ => None,
+        })
+    }
+
+    /// When the main agent asked for a helper with this name, as the number of the event.
+    pub fn asked_for_agent(&self, name: &str) -> Option<u64> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Tool(tool) if tool.verb == "Agent" && tool.object == name => Some(item.seq),
+            _ => None,
+        })
+    }
+
     /// The last answer with text, and whether it is complete.
     pub fn last_answer(&self) -> Option<(String, bool)> {
         self.items.iter().enumerate().rev().find_map(|(index, item)| match &item.body {
