@@ -119,7 +119,10 @@ async fn tab_completes_a_command_from_earlier_ones_and_paths() {
     stage.write("deep/file with space.txt", "found\n");
     let terminal = begin(&stage);
     run(&terminal, "echo hi");
-    terminal.wait_for("Ask for anything").unwrap();
+    // While it runs, Ctrl+C below would be about the command.
+    let is_over =
+        |screen: &str| screen.lines().any(|row| row.trim() == "hi") && !screen.contains("esc to stop");
+    terminal.wait_until("it to end", is_over).unwrap();
     write(&terminal, "ech");
     terminal.press(Key::Tab).unwrap();
     terminal.wait_until("the earlier one", |screen| last_line(screen, "! echo hi")).unwrap();
