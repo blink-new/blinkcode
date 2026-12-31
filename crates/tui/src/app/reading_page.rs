@@ -134,12 +134,19 @@ impl App {
         let before = call.rows.len();
         let is_at_end = page.scroll > 0 && page.scroll + page.room >= page.height;
         let is_behind = is_at_end || call.gap.is_some_and(|gap| page.scroll > gap);
+        // Somebody was quicker than the file, and looked for something in the part that was there.
+        let is_waiting = call.find.is_on() && call.find.row().is_none();
         call.lay(tool, made.width);
+        // The next key can come before the next frame, and has to know how long the page is now.
+        page.height = call.rows.len();
         if is_behind {
             // What stands there is as far from the end as it was.
             page.scroll = (page.scroll + call.rows.len()).saturating_sub(before);
         }
         call.find.start_at(page.scroll);
+        if let Some(row) = call.find.row().filter(|_| is_waiting) {
+            page.show(row);
+        }
     }
 
     /// The call on the page, as long as the conversation has it.
