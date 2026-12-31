@@ -33,6 +33,10 @@ fn run(command: &str) -> (&'static str, Value) {
 
 async fn play(stage: &Stage, args: &[&str], calls: &[(&str, Value)]) -> (Ended, Vec<String>) {
     plan(stage, calls);
+    // The model hears of it when a command in the background ends after the last answer.
+    if calls.iter().any(|(_, input)| input["run_in_background"] == true) {
+        stage.model.push(Reply::text("Done."));
+    }
     let mut command = stage.command(&[WITH_IT, args].concat());
     command.env("STRIPE_KEY", VALUE);
     let ended = stage.end(command, None).await;
