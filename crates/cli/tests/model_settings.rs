@@ -480,7 +480,9 @@ async fn only_providers_that_keep_nothing() {
     let far = FakeModel::start([Reply::text("Kept by nobody.")]).await.unwrap();
     let small = json!({"data": [{"id": "small", "context_length": 64_000}]});
     // A proxy gets the whole address.
-    far.route("http://lab.example/v1/models", Reply::json(small));
+    for place in ["http://lab.example/v1/models", "/v1/models"] {
+        far.route(place, Reply::json(small.clone()));
+    }
     let provider = |more: Value| {
         let mut provider = json!({"baseUrl": "http://lab.example/v1", "protocol": "chat"});
         provider.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -490,8 +492,11 @@ async fn only_providers_that_keep_nothing() {
         &stage,
         &json!({
             "zeroRetention": true,
-            "models": {MODEL: {"extraFields": {"provider": {"order": ["here"], "zdr": false}}}},
-            "providers": {"lab": provider(json!({})), "ours": provider(json!({"keepsNothing": true}))},
+            "models": {
+                MODEL: {"extraFields": {"provider": {"order": ["here"], "zdr": false}}},
+                "nickname": {"nameAtProvider": OTHER}, "handed-on": {"nameAtProvider": "big:cloud"},
+            },
+            "providers": {"here": {"baseUrl": format!("{}/v1", far.url())}, "lab": provider(json!({})), "ours": provider(json!({"keepsNothing": true}))},
         }),
     );
     // The list is what says who keeps nothing.
@@ -514,6 +519,12 @@ async fn only_providers_that_keep_nothing() {
     assert!(ended.stderr.contains(&why), "{}", ended.stderr);
     let ended = run("lab:small").await;
     assert!(ended.stderr.contains("lab can't be asked to keep nothing"), "{}", ended.stderr);
+    // A name of the person's own hides neither a model without such a provider nor one that the server
+    // on this computer hands on to another.
+    let ended = run("nickname").await;
+    assert!(ended.stderr.contains("No provider of nickname keeps nothing"), "{}", ended.stderr);
+    let ended = run("here:handed-on").await;
+    assert!(ended.stderr.contains("here can't be asked to keep nothing"), "{}", ended.stderr);
     let answers = far.requests().iter().filter(|request| request.method == "POST").count();
     assert_eq!((asked(&stage).len(), answers), (1, 0), "nothing was sent, a list was at most read");
 

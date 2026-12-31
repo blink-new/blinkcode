@@ -767,8 +767,10 @@ impl Client {
         if !self.0.options.zero_retention || endpoint.keeps_nothing {
             return None;
         }
+        // What counts is the model that gets the request, whatever the person calls it.
+        let there = self.name_there(model);
         if !endpoint.dialect.zero_retention {
-            return (!self.stays_here(model)).then(|| {
+            return (!self.stays_here(there)).then(|| {
                 format!(
                     "{} can't be asked to keep nothing, and `zeroRetention` is on. Use Blink, OpenRouter or \
                      a model on this computer. If your contract with it says so, set `keepsNothing` for \
@@ -777,7 +779,7 @@ impl Client {
                 )
             });
         }
-        (self.model(model).zero_retention == Some(false)).then(|| {
+        (self.model(there).zero_retention == Some(false)).then(|| {
             let instead = self.others("These do", |other| {
                 other.zero_retention == Some(true) && other.tools == Some(true) && other.unavailable.is_none()
             });
