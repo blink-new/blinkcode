@@ -23,15 +23,13 @@ use crate::{
     },
     markdown::Document,
     own_folder::without_cd,
+    printed::{Hidden, Printed},
     receipt, search,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
-    terminal::keep_end,
     text::{self, Line},
     words::Words,
 };
 
-/// Bytes of a running command's output that are kept. Its result has the whole.
-const MAX_LIVE: usize = 64 * 1024;
 /// Bytes of output that all commands together may keep. After that the oldest keep only what
 /// a glance needs; the session file has the rest.
 const MAX_OUTPUT: usize = 48 * 1024 * 1024;
@@ -220,11 +218,7 @@ pub enum State {
 #[derive(Debug)]
 pub enum Detail {
     None,
-    /// The end of what was printed, and how many lines there were in all.
-    Output {
-        text: String,
-        lines: usize,
-    },
+    Output(Printed),
     Diff(Diff),
 }
 
@@ -651,12 +645,8 @@ impl Transcript {
             && let Body::Tool(tool) = &mut item.body
         {
             match &mut tool.detail {
-                Detail::Output { text, lines } => {
-                    *lines += output.matches('\n').count();
-                    text.push_str(output);
-                    keep_end(text, MAX_LIVE);
-                }
-                detail => *detail = Detail::output(output),
+                Detail::Output(printed) => printed.push(output),
+                detail => *detail = Detail::output(output, None),
             }
             item.rows = None;
         }
@@ -679,7 +669,13 @@ impl Transcript {
         })));
     }
 
-    pub fn own_finished(&mut self, id: &str, how: OwnEnd, code: Option<i32>, output: &str, ms: u64) {
+    pub fn own_finished(
+        &mut self,
+        id: &str,
+        (how, code): (OwnEnd, Option<i32>),
+        (output, display): (&str, Option<&Value>),
+        ms: u64,
+    ) {
         let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(id) else { return };
         let before = tool.detail.size();
         tool.state = State::Done;
@@ -696,8 +692,13 @@ impl Transcript {
         };
         // What the row says already isn't said again below it.
         let is_said = |line: &&str| !(line.starts_with("[exit code ") || *line == "(no output)");
-        let output = output.lines().filter(is_said).collect::<Vec<_>>().join("\n");
-        tool.detail = if output.trim().is_empty() { Detail::None } else { Detail::output(&output) };
+        let before_that = output.lines().count();
+        let output: Vec<&str> = output.lines().filter(is_said).collect();
+        let (taken, output) = (before_that - output.len(), output.join("\n"));
+        tool.detail = match output.trim().is_empty() {
+            true => Detail::None,
+            false => Detail::Output(Printed::new(&output, display).without_last(taken)),
+        };
         let after = tool.detail.size();
         *rows = None;
         self.output.0 = (self.output.0 + after).saturating_sub(before);
@@ -748,7 +749,7 @@ impl Transcript {
         {
             self.output.1 += 1;
             if let Body::Tool(tool) = &mut item.body
-                && let Detail::Output { text, .. } = &mut tool.detail
+                && let Detail::Output(Printed { text, .. }) = &mut tool.detail
                 && text.len() > GLANCE
             {
                 self.output.0 -= text.len() - end_of(text, GLANCE).len();
@@ -1205,7 +1206,9 @@ impl Transcript {
                     _ if all || tool.is_folded => !tool.is_open(all),
                     // A change that is shown in part opens all the way first.
                     Detail::Diff(ref diff) if tool.open.is_none() => diff.len() > DIFF_PREVIEW,
-                    Detail::Output { lines, .. } if tool.open.is_none() && tool.is_own => lines > OWN_PREVIEW,
+                    Detail::Output(ref printed) if tool.open.is_none() && tool.is_own => {
+                        printed.before(OWN_PREVIEW) != Hidden::Nothing
+                    }
                     _ => !tool.is_open(all),
                 });
             }
@@ -1300,7 +1303,7 @@ impl Transcript {
                 count(&tool.object)
                     + match &tool.detail {
                         Detail::None => 0,
-                        Detail::Output { text, .. } => count(text),
+                        Detail::Output(printed) => count(&printed.text),
                         Detail::Diff(diff) => diff.places(wanted),
                     }
             }
@@ -1318,7 +1321,7 @@ impl Transcript {
             Body::Note { text, .. } => ("the line", text.clone()),
             Body::Tool(tool) => match &tool.detail {
                 Detail::None => ("the line", tool.object.clone()),
-                Detail::Output { text, .. } => ("the output", text::output(text).into_owned()),
+                Detail::Output(printed) => ("the output", text::output(&printed.text).into_owned()),
                 Detail::Diff(diff) => ("the change", diff.to_text()),
             },
             Body::Todos(todos) => {
@@ -1705,7 +1708,7 @@ impl Tool {
         !self.is_open(all)
             || self.is_cut(all)
             || self.is_running()
-            || matches!(&self.detail, Detail::Output { text, .. } if is_wide(text))
+            || matches!(&self.detail, Detail::Output(printed) if is_wide(&printed.text))
     }
 
     /// `Run cargo test`, or only the command when the person ran it.
@@ -1717,7 +1720,7 @@ impl Tool {
     pub fn size(&self) -> (usize, usize) {
         match &self.detail {
             Detail::None => (0, 0),
-            Detail::Output { text, lines } => (*lines, text.len()),
+            Detail::Output(printed) => (printed.lines(), printed.text.len()),
             Detail::Diff(diff) => (diff.len(), 0),
         }
     }
@@ -1736,7 +1739,9 @@ impl Tool {
         let output = if self.verb == "Agent" { report_of(&output).to_owned() } else { output };
         let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
         // What the model reads there also says how it goes on, and that is nothing for a person.
-        let output = shown("words").map_or(output, str::to_owned);
+        let words = shown("words").map(str::to_owned);
+        let about = display.filter(|_| words.is_none());
+        let output = words.unwrap_or(output);
         self.result = match shown("summary") {
             Some(summary) => {
                 let is_new = summary.starts_with('+') && !summary.contains(' ');
@@ -1749,17 +1754,17 @@ impl Tool {
             self.result = diff.summary();
             self.detail = Detail::Diff(diff);
         } else if !output.trim().is_empty() {
-            self.detail = Detail::output(&output);
+            self.detail = Detail::output(&output, about);
         }
         if self.is_declined && result.is_error {
             // What the model is told isn't for the person. Their own words are.
             let words = output.split_once("They said: ").map(|(_, words)| words);
             (self.state, self.result) = (State::Done, Line::new("declined", SOFT));
-            self.detail = words.map_or(Detail::None, Detail::output);
+            self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
             self.open = words.map(|_| true);
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
-            self.detail = Detail::output(reason);
+            self.detail = Detail::output(reason, None);
         } else if result.is_error {
             let what = shown("summary").map_or_else(|| "failed".to_owned(), one_line);
             self.result = Line::new(&what, BAD);
@@ -1779,21 +1784,20 @@ impl Tool {
 }
 
 impl Detail {
-    fn output(output: &str) -> Self {
-        let lines = output.trim_end().matches('\n').count() + 1;
-        Self::Output { text: end_of(output, MAX_LIVE).to_owned(), lines }
+    fn output(output: &str, display: Option<&Value>) -> Self {
+        Self::Output(Printed::new(output, display))
     }
 
     fn size(&self) -> usize {
         match self {
-            Self::Output { text, .. } => text.len(),
+            Self::Output(printed) => printed.text.len(),
             Self::None | Self::Diff(_) => 0,
         }
     }
 }
 
 /// The last `most` bytes, or a few less.
-fn end_of(text: &str, most: usize) -> &str {
+pub fn end_of(text: &str, most: usize) -> &str {
     let from = (text.len().saturating_sub(most)..=text.len()).find(|at| text.is_char_boundary(*at));
     &text[from.unwrap_or(0)..]
 }

@@ -88,6 +88,7 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
         exit_code: None,
         output: String::new(),
         duration_ms: at.saturating_sub(since),
+        display: None,
     });
     let closed = || "the program was closed".to_owned();
     let goal = goal.map(|goal| EventBody::GoalEnded {

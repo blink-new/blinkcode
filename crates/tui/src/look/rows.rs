@@ -7,7 +7,9 @@ use super::{
     signs::{self, VERBS},
 };
 use crate::{
-    format, receipt,
+    format,
+    printed::{Hidden, Printed},
+    receipt,
     style::{ACCENT, BAD, Paper, SOFT, Style, TEXT},
     text::{self, Line, wrap},
     transcript::{Body, Calls, Detail, State, Tool},
@@ -115,7 +117,10 @@ impl Tool {
             && match &self.detail {
                 Detail::None => false,
                 Detail::Diff(diff) => diff.len() > self.limit(DIFF_PREVIEW, all).saturating_add(2),
-                Detail::Output { lines, .. } => *lines > self.limit(FAILURE_PREVIEW, all).saturating_add(1),
+                Detail::Output(printed) => match printed.before(self.limit(FAILURE_PREVIEW, all)) {
+                    Hidden::Nothing | Hidden::Lines(1) => false,
+                    Hidden::Lines(_) | Hidden::Many => true,
+                },
             }
     }
 
@@ -130,17 +135,22 @@ impl Tool {
         match &self.detail {
             Detail::None => {}
             Detail::Diff(diff) => diff.rows(width, usize::MAX, out),
-            Detail::Output { text, lines } => {
-                let text = text::output(text.trim_end());
-                let before = lines.saturating_sub(text.lines().count());
-                if before > 0 {
-                    let said = format!(
-                        "{} before this are only in the session's file",
-                        format::plural(before, "line", "lines")
-                    );
-                    out.extend([Line::new(&said, SOFT), Line::default()]);
+            Detail::Output(printed) => {
+                let text = printed.text.trim_end();
+                let what = match printed.before(text.matches('\n').count() + 1) {
+                    Hidden::Nothing => None,
+                    Hidden::Lines(count) => Some(format::plural(count, "line", "lines") + " before this"),
+                    Hidden::Many => Some("The lines before this".to_owned()),
+                };
+                if let Some(what) = what {
+                    let place = match printed.file() {
+                        Some(file) => format!("in {file}"),
+                        None if printed.has_hole() => "not kept".to_owned(),
+                        None => "only in the session's file".to_owned(),
+                    };
+                    out.extend([Line::new(&format!("{what} are {place}"), SOFT), Line::default()]);
                 }
-                for line in text.split('\n') {
+                for line in text::output(text).split('\n') {
                     wrap(&Line::new(line, TEXT), width, &none, &none, out);
                 }
             }
@@ -168,9 +178,9 @@ impl Tool {
                 wrap(&whole, width, &frame::indent(), &frame::indent(), out);
             }
         }
-        if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
+        if let (State::Running { .. }, Detail::Output(printed)) = (self.state, &self.detail) {
             let limit = self.limit(LIVE_PREVIEW, all);
-            return output_rows(text, *lines, (width, self.margin()), limit, false, out);
+            return output_rows(printed, (width, self.margin()), limit, false, out);
         }
         if !self.is_open(all) {
             return;
@@ -181,9 +191,9 @@ impl Tool {
                 let limit = self.limit(DIFF_PREVIEW, all);
                 diff.rows(width, limit, out);
             }
-            Detail::Output { text, lines } => {
+            Detail::Output(printed) => {
                 let limit = self.limit(FAILURE_PREVIEW, all);
-                output_rows(text, *lines, (width, self.margin()), limit, true, out);
+                output_rows(printed, (width, self.margin()), limit, true, out);
             }
         }
     }
@@ -216,7 +226,11 @@ pub const TO_READ: &str = "ctrl+o to read them";
 
 /// `12 more lines    ctrl+o to read them`
 pub fn more_lines(count: usize, width: usize) -> Line {
-    let mut line = Line::new(&format!("{count} more lines"), SOFT);
+    to_read(&format!("{count} more lines"), width)
+}
+
+fn to_read(what: &str, width: usize) -> Line {
+    let mut line = Line::new(what, SOFT);
     if line.width() + 4 + TO_READ.len() <= width {
         let (key, does) = TO_READ.split_at(6);
         line.push("    ", TEXT);
@@ -228,8 +242,7 @@ pub fn more_lines(count: usize, width: usize) -> Line {
 
 /// The end of what a command printed: that is where it says what went wrong.
 fn output_rows(
-    output: &str,
-    lines: usize,
+    printed: &Printed,
     (width, indent): (usize, Line),
     limit: usize,
     say_more: bool,
@@ -237,11 +250,16 @@ fn output_rows(
 ) {
     let room = width.saturating_sub(indent.width());
     // Instead of saying that one line is hidden, it can stand there itself.
-    let limit = if lines - 1 == limit { lines } else { limit };
-    let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
-    if say_more && lines > kept.len() {
+    let limit = if printed.before(limit) == Hidden::Lines(1) { limit + 1 } else { limit };
+    let kept: Vec<_> = printed.text.trim_end().rsplit('\n').take(limit).collect();
+    let more = match printed.before(kept.len()) {
+        Hidden::Nothing => None,
+        Hidden::Lines(count) => Some(more_lines(count, room)),
+        Hidden::Many => Some(to_read("More lines", room)),
+    };
+    if let Some(more) = more.filter(|_| say_more) {
         let mut line = indent.clone();
-        line.push_line(&more_lines(lines - kept.len(), room));
+        line.push_line(&more);
         out.push(line);
     }
     for line in kept.into_iter().rev() {

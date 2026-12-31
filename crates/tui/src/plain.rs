@@ -138,7 +138,7 @@ impl Plain {
                 self.say(format!("You run: {}. /stop stops it.", one_line(command)));
                 self.titles.push((id.clone(), one_line(command)));
             }
-            EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
+            EventBody::OwnFinished { id, how, exit_code, output, duration_ms, .. } => {
                 self.titles.retain(|(other, _)| other != id);
                 self.say(text::prose(output.trim_end()));
                 let took = format::took(*duration_ms);

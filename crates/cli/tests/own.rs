@@ -67,6 +67,25 @@ async fn a_command_of_the_person_runs_and_the_agent_knows() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Its middle is only in a file. What isn't shown is counted all the same, now and when the session goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_long_output_says_how_much_there_is() {
+    let stage = Stage::new([]).await;
+    let terminal = begin(&stage);
+    run(&terminal, "seq 1 20000");
+    let screen = terminal.wait_for("19984 more lines").unwrap();
+    assert!(screen.contains("19985") && !screen.contains("19984\n"), "{screen}");
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("esc back").unwrap();
+    // To the end, and up again to where the middle is missing.
+    terminal.type_text("/left out").unwrap();
+    let file = |screen: &str| screen.contains("The whole output is in ");
+    terminal.wait_until("the place of the middle, with the file", file).unwrap();
+    drop(terminal);
+    let terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("19984 more lines").unwrap();
+}
+
 /// F-0587: a sign of its own, a history of its own, and the way back.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
