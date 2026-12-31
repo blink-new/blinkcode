@@ -101,6 +101,10 @@ impl Agents {
             Some(known) => {
                 (known.name, known.model, known.task) = (agent.name, agent.model, agent.task);
                 known.called = agent.called;
+                // Or it had ended, and somebody goes on with it.
+                if known.ended.take().is_some() {
+                    (known.started, known.heard, known.was_stopped) = (agent.started, agent.heard, false);
+                }
             }
             // Agents that are asked for together start in any order. Here they stand as in the conversation.
             None => {
