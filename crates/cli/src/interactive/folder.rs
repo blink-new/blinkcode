@@ -123,8 +123,12 @@ impl Host for Folder {
             let hits = store.search(&query).ok()?;
             Some(hits.iter().map(|hit| earlier(&hit.session, Some(&hit.snippet))).collect())
         };
-        // A list that can't be read is an empty one, and the session goes on.
-        find().unwrap_or_default()
+        // A list that can't be read is an empty one, and the session goes on. The one on the screen is no way
+        // to anywhere.
+        let mut found: Vec<Choice> = find().unwrap_or_default();
+        let current = self.waiting.session_id();
+        found.retain(|session| Some(&session.value) != current.as_ref());
+        found
     }
 
     fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
@@ -389,6 +393,12 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     let mut detail = ago(now.saturating_sub(session.used_at));
     if let Some(said) = said.filter(|said| !said.trim().is_empty()) {
         detail.push_str(&format!("   {said}"));
+    } else if session.prompts > 0 {
+        detail.push_str(&format!(
+            "   {} prompt{}",
+            session.prompts,
+            if session.prompts == 1 { "" } else { "s" }
+        ));
     }
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, ..Choice::default() }
 }
