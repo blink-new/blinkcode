@@ -1153,6 +1153,10 @@
           "type": "boolean",
           "description": "Follow new text to the bottom. Ignored in a project's file."
         },
+        "mouse": {
+          "type": "boolean",
+          "description": "Use the mouse. Off leaves it to the terminal, for marking text its own way. Ignored in a project's file."
+        },
         "copyOnSelect": {
           "type": "boolean",
           "description": "Copy text when it is selected with the mouse. Ignored in a project's file."

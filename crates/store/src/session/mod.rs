@@ -12,7 +12,7 @@ mod writer;
 
 use std::{ops::Range, path::PathBuf};
 
-use blinkcode_protocol::{EventBody, Message, Part};
+use blinkcode_protocol::{EventBody, Message, Part, message::as_brought};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -147,7 +147,8 @@ pub struct BrokenLine {
 
 /// What the person said in a message, or `[picture]`. `None` when the program wrote all of it.
 pub(crate) fn said_by_person(message: &Message) -> Option<String> {
-    let words = message.words_of_person().collect::<Vec<_>>().join("\n");
+    let words = message.words_of_person().map(|words| as_brought(words).unwrap_or(words));
+    let words = words.collect::<Vec<_>>().join("\n");
     if !words.trim().is_empty() {
         return Some(words);
     }

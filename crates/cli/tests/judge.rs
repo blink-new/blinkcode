@@ -7,9 +7,9 @@
 mod support;
 
 use blinkcode_judge::{NAMED, Own, questions};
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Key, Reply};
 use serde_json::{Value, json};
-use support::{calls::*, *};
+use support::{calls::*, person::open, *};
 
 const DECISIONS: &str = "/api/v1/ai/decisions";
 /// How the last message of a second look begins, and of nothing else.
@@ -379,6 +379,39 @@ async fn a_paste_is_marked_or_the_person_is_asked() {
             let asked = talk.until("permission_requested").await;
             assert!(asked["reason"].as_str().unwrap().contains("pasted"), "{asked}");
             assert!(cases(&stage).is_empty() && !has_run(&stage));
+        }
+    }
+}
+
+/// At our own screen a long prompt that somebody typed is their word, and in `auto` it asks nothing.
+/// The same text pasted can be anybody's, so what it names waits for the person.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_prompt_is_a_yes_when_it_was_typed_and_none_when_it_was_pasted() {
+    let words = "Tidy up a little before we go on with the shop: there is an old letter that nobody has needed since \
+                 the summer, neither for the taxes nor for the bank, and it only gets in the way when I look for \
+                 something else. So please delete letter.txt and tell me when that is done.";
+    for is_pasted in [false, true] {
+        let stage = Stage::apart().await;
+        let letter = letter(&stage);
+        stage.model.route(DECISIONS, scores(&["destroys", NAMED]));
+        stage.model.answer_to(SECOND_LOOK, opinion("destroys", "all", "delete letter.txt"));
+        plan(&stage, &[delete(&letter)]);
+        let terminal = open(&stage, &["--permission-mode", "auto", "--settings", NO_SANDBOX], &[]);
+        terminal.wait_for("Model    model").unwrap();
+        if is_pasted { terminal.paste(words) } else { terminal.type_text(words) }.unwrap();
+        terminal.wait_for("when that is done.").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        if is_pasted {
+            let screen = terminal.wait_for("No").unwrap();
+            assert!(letter.exists() && screen.contains("rm "), "{screen}");
+            let wrote = &cases(&stage)[0]["the_person_wrote"][0];
+            assert_eq!(
+                (&wrote["typed"], &wrote["brought_along_from_elsewhere"]),
+                (&json!(""), &json!([words]))
+            );
+        } else {
+            terminal.wait_for("Done.").unwrap();
+            assert!(!letter.exists(), "nobody asks for a second yes");
         }
     }
 }

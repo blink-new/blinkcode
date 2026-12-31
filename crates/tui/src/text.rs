@@ -282,8 +282,8 @@ pub struct Line {
     pub text: String,
     pub runs: Vec<Run>,
     pub skip: usize,
-    /// The next row goes on with the same line, so copying joins them.
-    pub wrapped: bool,
+    /// The next row goes on with the same line, after this many spaces that stand in neither.
+    pub wrapped: Option<usize>,
     /// Fills the row to its right edge.
     pub fill: Style,
 }
@@ -371,6 +371,19 @@ impl Line {
     }
 }
 
+/// The byte where the character stands that covers cell `col`, or the end.
+pub fn byte_at(text: &str, col: usize) -> usize {
+    let (mut column, mut at) = (0, 0);
+    for (cluster, width) in cells(text) {
+        column += advance(cluster, width, column);
+        if column > col {
+            return at;
+        }
+        at += cluster.len();
+    }
+    text.len()
+}
+
 /// Break a line into rows of at most `width` cells. Every row starts with a prefix that isn't
 /// part of the text: `first` on the first row, `rest` on the others.
 pub fn wrap(line: &Line, width: usize, first: &Line, rest: &Line, out: &mut Vec<Line>) {
@@ -383,7 +396,7 @@ pub fn wrap(line: &Line, width: usize, first: &Line, rest: &Line, out: &mut Vec<
         row.push_line(prefix);
         row.skip = row.text.len();
         row.push_line(&line.slice(start, end));
-        row.wrapped = next < line.text.len();
+        row.wrapped = (next < line.text.len()).then_some(next - end);
         out.push(row);
         if next >= line.text.len() {
             return;
@@ -564,7 +577,7 @@ mod tests {
         let indent = Line::new("  ", Style::default());
         wrap(&Line::new("one two three", Style::default()), 9, &bullet, &indent, &mut out);
         assert_eq!(out.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["• one two", "  three"]);
-        assert!(out[0].wrapped && !out[1].wrapped);
+        assert_eq!((out[0].wrapped, out[1].wrapped), (Some(1), None));
         assert_eq!(&out[1].text[out[1].skip..], "three");
     }
 }

@@ -28,7 +28,7 @@ use blinkcode_engine::Session;
 use blinkcode_models::Client;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_tools::Background;
-use blinkcode_tui::{App, CustomCommand, Ended, Inbox, Input, Look, Options, Setup, end_by, run_plain};
+use blinkcode_tui::{App, CustomCommand, Ended, Inbox, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
@@ -80,14 +80,17 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     {
         return exit;
     }
-    let look = config.as_ref().map(look::of).unwrap_or_default();
-    let inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
-    let forbidden = config.as_ref().map(look::forbidden_modes).unwrap_or_default();
+    let wanted = Wanted {
+        inline: screen.inline || config.as_ref().is_some_and(look::is_inline),
+        no_mouse: config.as_ref().is_some_and(look::is_without_mouse),
+        look: config.as_ref().map(look::of).unwrap_or_default(),
+        forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
+    };
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, inline, &look, &forbidden, waits.take()) {
+        match one_session(&args, screen, &wanted, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -105,14 +108,16 @@ enum Next {
     Session(Option<String>),
 }
 
-fn one_session(
-    args: &RunArgs,
-    screen: &ScreenArgs,
+/// What the settings say about the screen, read once.
+struct Wanted {
     inline: bool,
-    look: &Look,
-    forbidden: &[PermissionMode],
-    waits: Option<String>,
-) -> Next {
+    no_mouse: bool,
+    look: Look,
+    /// Modes that are not allowed here.
+    forbidden: Vec<PermissionMode>,
+}
+
+fn one_session(args: &RunArgs, screen: &ScreenArgs, wanted: &Wanted, waits: Option<String>) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
     let waiting = Waiting::default();
@@ -123,13 +128,13 @@ fn one_session(
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
-        forbidden_modes: forbidden.to_vec(),
+        forbidden_modes: wanted.forbidden.clone(),
         mode_comes: true,
         ..Options::default()
     });
-    app.set_look(look.clone());
+    app.set_look(wanted.look.clone());
     if let Some(text) = waits {
-        app.input(Input::Paste(text));
+        app.begin_with(&text);
     }
     let mut setup = Setup::from_environment();
     if let Ok(paths) = Paths::from_env()
@@ -139,10 +144,10 @@ fn one_session(
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
     }
     setup.host = Arc::new(folder);
-    setup.inline = inline;
+    (setup.inline, setup.no_mouse) = (wanted.inline, wanted.no_mouse);
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
-    let plain = plain.then(|| forbidden.to_vec());
+    let plain = plain.then(|| wanted.forbidden.clone());
     show(app, &setup, &inbox, plain, first, args.clone(), waiting)
 }
 
@@ -180,14 +185,13 @@ struct Started {
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
     let Assembled { session, session_id, start, notes, scratch, config, model, live, held, skills, handles } =
-        assemble(Request { args, attended: true, has_screen: true, marks_pastes: false }).await?;
+        assemble(Request { args, attended: true, has_screen: true, marks_pastes: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
-    let effort =
-        RealEffort::new(handles.client.clone(), start["model"].as_str().unwrap_or_default(), handles.effort);
+    let effort = RealEffort::new(handles.client.clone(), &start, handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -337,8 +341,17 @@ async fn relay(
     background.is_now(&now.started);
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let mut is_leaving = false;
+    let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     loop {
         tokio::select! {
+            _ = look_again.tick(), if now.started.effort.may_change() => {
+                if let Some(event) = now.started.effort.look_again() {
+                    if now.started.facts.event(&event) {
+                        now.tell.send_replace(now.started.facts.clone());
+                    }
+                    inbox.send(event);
+                }
+            }
             event = now.started.session.next_event() => match event {
                 Some(event) => {
                     for event in now.started.effort.of(event).into_iter().flatten() {
@@ -375,7 +388,8 @@ async fn relay(
                     Command::ShowTakeover { id } => takeover.show(&id, &inbox).await,
                     Command::DeclineTakeover { id } => takeover.decline(&id, &inbox),
                     command => {
-                        if matches!(command, Command::Prompt { .. }) {
+                        // Work in this session, also a command of the person's own, isn't left behind.
+                        if matches!(command, Command::Prompt { .. } | Command::RunOwn(_)) {
                             takeover.too_late();
                         }
                         now.started.session.send(command).await;
