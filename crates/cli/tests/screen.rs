@@ -138,7 +138,12 @@ async fn an_early_esc_is_never_lost() {
 async fn a_yes_to_a_file_outside_the_project_counts_once() {
     let stage = Stage::apart().await;
     // No row has room for all of its name.
-    let folder = stage.home.path().canonicalize().unwrap().join("a folder with quite a long name".repeat(3));
+    let folder = stage
+        .home
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("a folder with quite a long name ".repeat(3).trim_end());
     std::fs::create_dir(&folder).unwrap();
     let file = folder.join("notes.txt");
     std::fs::write(&file, "one\n").unwrap();
@@ -174,8 +179,8 @@ async fn a_yes_to_a_file_outside_the_project_counts_once() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     say(&terminal, "/diff turn");
     let is_named = |screen: &str| {
-        let shown: String = screen.split_whitespace().collect();
-        shown.contains(&file.display().to_string()) && screen.contains("two")
+        let close = |text: &str| text.split_whitespace().collect::<String>();
+        close(screen).contains(&close(&file.display().to_string())) && screen.contains("two")
     };
     terminal.wait_until("the change with the whole name of its file", is_named).unwrap();
     terminal.press(Key::Escape).unwrap();

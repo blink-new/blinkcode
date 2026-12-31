@@ -253,7 +253,7 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     terminal.wait_until("it to go", |screen| !screen.contains("[image")).unwrap();
     // Nobody is asked to wait for the disk, and what follows is no way to leave.
     let kept =
-        || std::fs::read_dir(stage.home.path().join("blinkcode/drafts")).into_iter().flatten().flatten();
+        || std::fs::read_dir(stage.home.path().join("blinkcode/data/drafts")).into_iter().flatten().flatten();
     let is_kept =
         |_: &str| kept().filter(|file| file.path().extension().is_some_and(|end| end == "json")).count() == 2;
     terminal.wait_until("both to be kept", is_kept).unwrap();
