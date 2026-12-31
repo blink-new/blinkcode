@@ -554,7 +554,7 @@ impl App {
     /// The prompts of this session, to go back to before one of them.
     fn open_prompts(&mut self) {
         if self.transcript.prompts().next().is_none() {
-            return;
+            return self.say("No earlier prompts in this session");
         }
         self.unsent = Some(std::mem::take(&mut self.draft));
         self.said = None;

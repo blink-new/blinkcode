@@ -150,3 +150,14 @@ fn an_answer_on_the_first_screen_goes_with_the_next_key() {
     person.press(Code::Char('a'));
     assert!(person.screen().contains("There is no model fake."), "{}", person.screen());
 }
+
+/// 2W5: with nothing to go back to, two times Esc says so.
+#[test]
+fn two_times_esc_without_an_earlier_prompt_says_so() {
+    let mut person = Person::new();
+    let words = "No earlier prompts in this session";
+    assert!(!person.press(Code::Escape).contains(words), "once is what somebody presses to close something");
+    let screen = person.press(Code::Escape);
+    assert!(screen.contains(words), "{screen}");
+    assert!(!person.press(Code::Char('a')).contains(words) || person.screen().contains("a"));
+}
