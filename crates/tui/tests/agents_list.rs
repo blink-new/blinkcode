@@ -76,7 +76,7 @@ fn two_agents_say_what_they_do_beside_each_other() {
     ends(&mut person, "a1", REPORT);
     let screen = person.ctrl('t');
     assert!(screen.contains("The parser is fine. Nothing to repair."), "{screen}");
-    assert!(screen.contains("← → select"), "{screen}");
+    assert!(screen.contains("← → move"), "{screen}");
     // Only one that is at work can be stopped.
     assert!(person.press(Code::Left).contains("Nothing to repair.") && !person.screen().contains("ctrl+x"));
     assert!(person.press(Code::Right).contains("ctrl+x stop this agent"));
