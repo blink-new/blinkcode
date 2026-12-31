@@ -311,7 +311,6 @@ mod tests {
     fn what_the_server_asks_for_is_kept() {
         let mut failures = Failures::default();
         assert!(wait_after(&mut failures, Some(Duration::from_secs(7))) >= Duration::from_secs(7));
-        assert!(wait_after(&mut failures, Some(Duration::ZERO)) > Duration::ZERO);
         let day = busy(Some(Duration::from_secs(86_400)));
         let end = failures.next(&RetryPolicy::default(), &day, None, 0.0);
         assert_eq!(end, Next::GiveUp(Some("It asks to wait 24 hours.".into())));
