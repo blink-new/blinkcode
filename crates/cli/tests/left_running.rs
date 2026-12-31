@@ -18,16 +18,6 @@ use support::{calls::*, *};
 
 const JSON: &[&str] = &["-p", "go", "--permission-mode", "bypass", "--output-format", "json"];
 
-/// Not below `/tmp`, where every command may write, and with a repository of its own: without one, the
-/// project would be the checkout around it, with the home folder of the test in it.
-async fn stage() -> Stage {
-    let place = || tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let stage = Stage { home: place(), project: place(), ..Stage::new([]).await };
-    let git = Command::new("git").args(["init", "-q"]).current_dir(stage.project.path()).status();
-    assert!(git.unwrap().success());
-    stage
-}
-
 fn outside(command: &str) -> (&'static str, Value) {
     ("Bash", json!({"command": command, "unconfined_reason": "others connect to it"}))
 }
@@ -123,7 +113,7 @@ async fn a_server_started_on_purpose_goes_on_when_the_run_is_over() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_daemon_goes_on_too() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let daemon = "setsid sh -c 'echo $$ > pid; while true; do echo beat; echo x >> beats; sleep 0.1; done' &";
     play(&stage, &[outside(daemon)]).await;
     let beats = || stage.read("beats").len();
@@ -135,7 +125,7 @@ async fn a_daemon_goes_on_too() {
 /// In the sandbox it goes on behind the same walls, and nothing opens because we are gone.
 #[tokio::test]
 async fn what_goes_on_in_the_sandbox_stays_there() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let beat = "(while true; do echo beat; echo x >> beats; touch ~/out 2>/dev/null; sleep 0.1; done) &";
     let (result, _) = play(&stage, &[("Bash", json!({"command": beat}))]).await;
     let told = &results(&stage)[0];
@@ -159,7 +149,7 @@ async fn what_goes_on_in_the_sandbox_stays_there() {
 /// The files of such a session go with it, so nothing points there, and what it leaves running can print on.
 #[tokio::test]
 async fn a_run_that_keeps_nothing_names_no_file() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let beat = "(while true; do echo beat; echo beat >> beats; sleep 0.1; done) & echo started";
     plan(&stage, &[("Bash", json!({"command": beat}))]);
     let ended = stage.run(&[JSON, &["--no-session-persistence"]].concat()).await;
