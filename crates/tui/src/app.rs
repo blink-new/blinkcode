@@ -332,6 +332,8 @@ pub struct App {
     given_back: Option<Words>,
     /// How full the conversation was after which event, for the way back.
     contexts: Vec<(u64, u64)>,
+    /// The last plan after which event, for the same.
+    plans: Vec<(u64, Option<(String, bool)>)>,
     panel: Option<Panel>,
     paying: paying::Paying,
     /// Commands of the person that run, the newest last.
@@ -637,6 +639,7 @@ impl App {
             uncounted: 0,
             given_back: None,
             contexts: Vec::new(),
+            plans: Vec::new(),
             panel: None,
             paying: paying::Paying::default(),
             own: Vec::new(),
@@ -716,6 +719,8 @@ impl App {
                 self.notify(said.text);
             }
         }
+        // In a session that goes on, an event tells when it was. The clock only knows when it was read.
+        let happened = if event.at > 0 { event.at.min(self.now) } else { self.now };
         match event.body {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
@@ -801,6 +806,7 @@ impl App {
                     transcript.plan_answered(&plan, approved);
                     transcript.note(note, SOFT);
                     self.plan = Some((plan, approved));
+                    self.plans.push((event.seq, self.plan.clone()));
                 }
             }
             EventBody::PermissionResolved { request_id, allowed, by } => {
@@ -817,16 +823,15 @@ impl App {
                 self.withdraw(&request_id);
             }
             EventBody::AgentStarted { id, name, model, task, .. } => {
-                let mut agent = Agent::new(id, name, model, task, self.now);
+                let mut agent = Agent::new(id, name, model, task, happened);
                 agent.transcript.set_folder(&self.folder);
                 let main = if self.shown_agent.is_some() { &self.parked.0 } else { &self.transcript };
                 agent.called_at = main.asked_for_agent(&agent.name);
                 self.agents.add(agent);
             }
             EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
-                let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
-                    agent.ended = Some((now, ok, transcript::report_of(&summary).to_owned()));
+                    agent.ended = Some((happened, ok, transcript::report_of(&summary).to_owned()));
                     agent.was_stopped = stopped;
                 }
             }
@@ -912,7 +917,11 @@ impl App {
             turn.retry = None;
         }
         match body {
-            EventBody::SessionStarted { cwd, model, permission_mode, .. } => {
+            EventBody::SessionStarted { cwd, model, permission_mode, forked_from, .. } => {
+                if forked_from.is_some() {
+                    // What was used until here belongs to the session this one is a copy of.
+                    self.meter.begin_anew();
+                }
                 self.transcript_of(None).set_folder(&cwd);
                 (self.folder, self.command_folder) = (cwd, None);
                 self.model = model;
@@ -1057,6 +1066,9 @@ impl App {
             let before = self.contexts.iter().rev().find(|(at, _)| *at < to_event);
             self.meter.context = before.map_or(0, |(_, tokens)| *tokens);
             self.contexts.push((seq, self.meter.context));
+            let before = self.plans.iter().rev().find(|(at, _)| *at < to_event);
+            self.plan = before.and_then(|(_, plan)| plan.clone());
+            self.plans.push((seq, self.plan.clone()));
         }
         // After a return everything is as it was, and no note says that something was undone.
         if !is_redo {

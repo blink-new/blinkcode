@@ -458,6 +458,9 @@ impl App {
 
     /// The field to write in ends right above `bottom`. Gives the first row that is used.
     fn draw_prompt(&mut self, screen: &mut Screen, place: &Place, bottom: usize, is_start: bool) -> usize {
+        if let Some(action) = self.rekeying {
+            return self.draw_wait_for_key(screen, place, bottom, action);
+        }
         let rows = self.draft.rows(place.width);
         let (col, row) = self.draft.place(&rows);
         // Long prompts scroll inside their part of the screen, with the cursor in view.
@@ -500,6 +503,24 @@ impl App {
         let above = self.draw_pictures(screen, place, first);
         screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
         above
+    }
+
+    /// The next key is for `/keys` and writes nothing, so there is no prompt and no cursor.
+    fn draw_wait_for_key(
+        &mut self,
+        screen: &mut Screen,
+        place: &Place,
+        bottom: usize,
+        action: &str,
+    ) -> usize {
+        let pad = usize::from(screen.rows() >= HIGH);
+        let first = frame::field(screen, place, bottom, (1, pad), signs::PROMPT);
+        let mut line = Line::new(&format!("Press the new key for {action}"), TEXT);
+        line.push("    esc cancel", SOFT);
+        frame::put_in_field(screen, place, first + pad, &line);
+        self.places.prompt = (first + pad, 1, place.left);
+        self.places.prompt_skipped = 0;
+        first
     }
 
     /// Where a command of the person's own runs, and what can't be seen of it, are known before Enter.
@@ -769,7 +790,8 @@ impl App {
         let mut line = Line::new(&text::shorten(&what, place.width), ACCENT.bold());
         line.push_line(&command);
         if let Some(since) = since {
-            line.push(&format!("    {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
+            let gap = if what.ends_with(" for") { " " } else { "    " };
+            line.push(&format!("{gap}{}", format::elapsed(self.now.saturating_sub(since))), SOFT);
         }
         let mut end = screen.put_line(place.left, row, place.right, &line);
         let back = Key { ctrl: true, ..Key::new(Code::Char('b')) };

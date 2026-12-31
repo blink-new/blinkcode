@@ -32,7 +32,7 @@ use crate::{
     crew::{Crew, TASK, ended_with_the_program},
     goal::{self, After, Pursuit},
     hooks::{Exports, HookSet},
-    host::{AgentHost, Input, Shared, Wanted},
+    host::{AgentHost, Asking, Input, Shared, Wanted},
     lock,
     meter::Meter,
     outbox::Outbox,
@@ -164,6 +164,8 @@ pub struct Resume {
     pub crew: Vec<EarlierAgent>,
     /// Background commands that ran when the program ended, and nobody has heard of that yet.
     pub commands: Vec<EarlierCommand>,
+    /// What the person ran before the first prompt, and what it printed. The model reads it with that prompt.
+    pub own: Vec<(String, String)>,
     /// Its last swarm, which can go on.
     pub swarm: Option<Swarm>,
     /// It was held in another program, so its model has not read `opening`. It goes in front of
@@ -265,6 +267,7 @@ impl Session {
             may_bypass: mode == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
+            asking: Asking::default(),
             last_request: AtomicU64::new(0),
             parts,
         });
@@ -313,6 +316,7 @@ impl Session {
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
             host.tell_cut_off(&resume.crew);
+            host.tell_own(&resume.own);
             if let Some(text) = ended_with_the_program(&resume.commands) {
                 host.emit(EventBody::Notice { text });
             }
@@ -571,7 +575,7 @@ impl Desk {
                 let report = lock(&shared.usage).clone();
                 self.host.emit(EventBody::Usage { report });
             }
-            Command::Context => match &self.resting {
+            Command::Context => match &mut self.resting {
                 Some(agent) => agent.show_filling(),
                 // It looks before its next request.
                 None => self.host.deliver(Input::Look),
@@ -814,6 +818,7 @@ impl Desk {
     fn hear_goal(&mut self, words: &str) {
         let is_running = self.goal.as_ref().is_some_and(|goal| goal.is_running);
         match (goal::wish(words), &mut self.goal) {
+            ("help", _) => self.say(&goal::how()),
             ("" | "stop" | "go on", None) => self.say("There is no goal. Set one: /goal all tests pass"),
             ("", Some(goal)) => {
                 let goal = goal.goal.clone();

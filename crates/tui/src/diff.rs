@@ -2,7 +2,7 @@
 
 use crate::{
     code::{self, Language, Open},
-    look::rows::{DIFF_PREVIEW, more_lines},
+    look::rows::{DIFF_PREVIEW, more_lines, more_of_a_change},
     style::{BAD, GOOD, Paper, SOFT, TEXT},
     text::{self, Line, wrap},
 };
@@ -102,10 +102,43 @@ impl Diff {
         line
     }
 
+    /// The first `most` changed lines without those around them, and how many more there are.
+    pub fn beginning(&self, most: usize, width: usize, out: &mut Vec<Line>) {
+        let mut left = most;
+        let mut begun = Self { path: self.path.clone(), ..Self::default() };
+        for hunk in &self.hunks {
+            let mut lines = Vec::new();
+            for line in &hunk.lines {
+                if line.0 != Change::Same {
+                    if left == 0 {
+                        break;
+                    }
+                    left -= 1;
+                }
+                lines.push(line.clone());
+            }
+            if lines.iter().any(|(change, _)| *change != Change::Same) {
+                begun.hunks.push(Hunk { lines, ..*hunk });
+            }
+            if left == 0 {
+                break;
+            }
+        }
+        begun.draw(width, (usize::MAX, 0), out);
+        let more = (self.added + self.removed).saturating_sub(most - left);
+        if more > 0 {
+            out.push(more_of_a_change(more));
+        }
+    }
+
     /// At most `limit` rows, then a line that says how many are left. A short look at it has one line around
     /// each change.
     pub fn rows(&self, width: usize, limit: usize, out: &mut Vec<Line>) {
         let around = if limit > DIFF_PREVIEW { usize::MAX } else { 1 };
+        self.draw(width, (limit, around), out);
+    }
+
+    fn draw(&self, width: usize, (limit, around): (usize, usize), out: &mut Vec<Line>) {
         // Instead of saying that one or two are hidden, they can stand there.
         let limit = if self.len() <= limit.saturating_add(2) { usize::MAX } else { limit };
         let last = self.hunks.iter().map(|hunk| hunk.old_start.max(hunk.new_start) + hunk.lines.len()).max();

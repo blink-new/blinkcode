@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::{
     all_output::{MOST_BYTES, MOST_LINES},
     terminal::keep_end,
+    transcript::end_of,
 };
 
 /// Bytes that are kept of one output while it comes. The event with the end of it brings no more than some hundred
@@ -22,6 +23,8 @@ pub struct Printed {
     pub text: String,
     /// Lines of the whole text that came, with the sign for the middle.
     lines: usize,
+    /// `text` still has the first line that was printed.
+    begins: bool,
     hole: Option<Hole>,
     /// Where all of it is.
     file: Option<String>,
@@ -68,7 +71,7 @@ impl Printed {
             (saved["bytes"].as_u64().unwrap_or(0), saved["all"].as_bool().unwrap_or(true))
         });
         let notes = display.and_then(|display| display.get("notes")?.as_u64()).unwrap_or(0) as usize;
-        Self { text: output.to_owned(), lines, hole, file, saved, is_gone: false, notes }
+        Self { text: output.to_owned(), lines, begins: true, hole, file, saved, is_gone: false, notes }
     }
 
     /// The same when `count` lines were taken from its end.
@@ -84,7 +87,20 @@ impl Printed {
     pub fn push(&mut self, output: &str) {
         self.lines += output.matches('\n').count();
         self.text.push_str(output);
+        let before = self.text.len();
         keep_end(&mut self.text, MOST);
+        self.begins &= self.text.len() == before;
+    }
+
+    /// Only about the last `most` bytes are kept.
+    pub fn forget(&mut self, most: usize) {
+        self.begins &= self.text.len() <= most;
+        self.text = end_of(&self.text, most).to_owned();
+    }
+
+    /// The first lines, if they are still there.
+    pub fn first(&self, count: usize) -> Vec<&str> {
+        if self.begins { self.text.lines().take(count).collect() } else { Vec::new() }
     }
 
     pub fn lines(&self) -> usize {
@@ -132,7 +148,10 @@ impl Printed {
     /// Where in the text that is here the sign for the middle stands, and how many lines are missing there.
     pub fn sign(&self) -> Option<(usize, Option<usize>)> {
         let Hole { lines, after } = self.hole?;
-        Some((self.lines_here().checked_sub(after + SIGN - 1)?, lines))
+        // A blank row can stand between the sign and what is counted as behind it.
+        let mut near = self.text.trim_end().rsplit('\n').enumerate().skip(after).take(2);
+        let (behind, _) = near.find(|(_, line)| is_sign(line))?;
+        Some((self.lines_here() - 1 - behind, lines))
     }
 
     /// How many lines the command printed after its file had ended, when that has so many bytes and lines. `None`
@@ -162,10 +181,11 @@ impl Printed {
 
 /// How many lines stand behind one like `[… 900 lines, 48 KB left out. …]`.
 fn sign_in(text: &str) -> Option<usize> {
-    let is_sign = |line: &str| {
-        line.len() < 2_000 && line.starts_with('[') && line.ends_with(']') && line.contains(" left out")
-    };
     text.rsplit('\n').position(is_sign)
+}
+
+fn is_sign(line: &str) -> bool {
+    line.len() < 2_000 && line.starts_with('[') && line.ends_with(']') && line.contains(" left out")
 }
 
 #[cfg(test)]

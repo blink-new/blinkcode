@@ -206,6 +206,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         shortcuts: String::new(),
         history: setup.history.clone(),
         title: String::new(),
+        cursor_color: None,
         codes: Vec::new(),
         inline: (kind == Kind::Inline).then(Inline::begin),
         asked: VecDeque::new(),
@@ -298,6 +299,8 @@ struct Window<'a> {
     /// The file with the person's own keys, as it was read last.
     shortcuts: String,
     title: String,
+    /// The color we gave the cursor. `None` is the terminal's own.
+    cursor_color: Option<Rgb>,
     /// Codes that aren't part of the picture. They go out in front of the next frame: written
     /// beside it they could land in the middle of one.
     codes: Vec<u8>,
@@ -1011,6 +1014,9 @@ impl Window<'_> {
         if self.kind.is_modern() {
             self.codes.extend_from_slice(modes::FOCUS_REPORTS);
         }
+        // It was taken back when the terminal was given away.
+        self.cursor_color = None;
+        self.color_cursor();
         self.parser.forget();
         self.asked.clear();
         self.screen.forget();
@@ -1042,6 +1048,7 @@ impl Window<'_> {
             self.theme = theme;
             self.screen.forget();
         }
+        self.color_cursor();
     }
 
     /// Ask for the colors again, and set the modes again that others may have reset.
@@ -1113,6 +1120,15 @@ impl Window<'_> {
         if title != self.title && self.kind.is_modern() {
             self.codes.extend(notify::title(&title));
             self.title = title;
+        }
+    }
+
+    /// The terminal's own cursor was chosen for the terminal's ground, and nobody sees it on another one.
+    fn color_cursor(&mut self) {
+        let color = self.theme.ground().filter(|_| self.theme.paints()).map(|ground| ground.text);
+        if color != self.cursor_color && self.kind.is_modern() {
+            self.codes.extend(modes::cursor_color(color));
+            self.cursor_color = color;
         }
     }
 

@@ -46,6 +46,11 @@ impl AgentHost {
         // change. For Git, which they call most, it is worth a look.
         let only_tells_git = only_tells_git(&command);
         let before = if only_tells_git { self.state_of_files().await } else { None };
+        let files = &self.shared.parts.files;
+        let may_write = self.shared.parts.permissions.does(&command, &self.place.cwd) != Does::OnlyReads;
+        if may_write {
+            files.person_begins();
+        }
         let outcome = self.drive_own(&id, &command, &held.stop).await;
         let was_stopped = held.stop.is_cancelled();
         drop(held);
@@ -58,17 +63,17 @@ impl AgentHost {
             Err(ToolError::Failed(text) | ToolError::Interrupted(text)) => (text, None, None, false),
         };
         let display = display.map(|display| masked(display, &self.shared.masker));
+        if may_write {
+            files.person_ends(goes_on);
+        }
         let output = self.shared.masker.mask(&output).into_owned();
         let how = match (was_stopped, goes_on) {
             (true, _) => OwnEnd::Stopped,
             (false, true) => OwnEnd::InBackground,
             (false, false) => OwnEnd::Ended,
         };
-        let changes = match self.shared.parts.permissions.does(&command, &self.place.cwd) {
-            Does::OnlyReads => false,
-            _ if only_tells_git => before.is_none() || self.state_of_files().await != before,
-            _ => true,
-        };
+        let changes =
+            may_write && (!only_tells_git || before.is_none() || self.state_of_files().await != before);
         match exit_code {
             // Tests the person ran prove as much as those of the model.
             Some(code) => {
@@ -85,6 +90,13 @@ impl AgentHost {
     async fn state_of_files(&self) -> Option<u64> {
         let files = Arc::clone(&self.shared.parts.files);
         spawn_blocking(move || files.state()).await.ok().flatten()
+    }
+
+    /// The program that ran these is gone, and no prompt has taken them along.
+    pub(crate) fn tell_own(&self, commands: &[(String, String)]) {
+        for (command, output) in commands {
+            self.deliver(Input::Own(told(&self.shared.masker.mask(command), output)));
+        }
     }
 
     async fn drive_own(

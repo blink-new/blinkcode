@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{Confinement, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{Confinement, GoesOn, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, AnsweredBy, Decision, EventBody, Masker, PermissionMode, ToolCall, ToolContent, ToolResult,
 };
@@ -233,9 +233,9 @@ impl AgentHost {
         };
         let began = self.shared.evidence.now();
         let started = Instant::now();
-        *lock(&self.waited) = Duration::ZERO;
+        let asked = self.waited.so_far();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
-        let took = started.elapsed().saturating_sub(*lock(&self.waited));
+        let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)
         {
@@ -340,8 +340,12 @@ impl AgentHost {
         match (access, outcome) {
             (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
             (Access::Execute { command, .. }, outcome) => {
+                let goes_on = outcome.as_ref().ok().and_then(|output| output.goes_on.clone());
                 let changed = match watch {
-                    Some(watch) => spawn_blocking(move || watch.finish()).await.ok().flatten(),
+                    Some(watch) => match goes_on {
+                        Some(goes_on) => self.watch_behind(watch, goes_on).await,
+                        None => spawn_blocking(move || watch.finish()).await.ok().flatten(),
+                    },
                     None => Some(0),
                 };
                 lock(&self.touched).ran(changed);
@@ -360,6 +364,38 @@ impl AgentHost {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Its command goes on in the background, and the watch with it.
+    async fn watch_behind(
+        &self,
+        mut watch: Box<dyn Watch>,
+        GoesOn { id, began_there }: GoesOn,
+    ) -> Option<usize> {
+        let (watch, changed) = spawn_blocking(move || {
+            let changed = watch.goes_on(began_there);
+            (watch, changed)
+        })
+        .await
+        .ok()?;
+        lock(&self.behind).insert(id.clone(), watch);
+        // It can have ended meanwhile, and then nobody else ends the watch.
+        if !lock(&self.background).contains_key(&id) {
+            self.end_watch(&id);
+        }
+        changed
+    }
+
+    pub(crate) fn end_watch(&self, id: &str) {
+        if let Some(watch) = lock(&self.behind).remove(id) {
+            let shared = Arc::clone(&self.shared);
+            spawn_blocking(move || {
+                // What was checked before may be worth nothing now.
+                if watch.finish().is_some_and(|changed| changed > 0) {
+                    shared.evidence.changed();
+                }
+            });
         }
     }
 

@@ -343,8 +343,8 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
-    /// The turn is over: its large changes are a row each, and `/diff turn` shows them. Small ones stay as they
-    /// are. Not under the eyes of somebody who reads above.
+    /// The turn is over: of its large changes the first lines stay, and `/diff` shows them. Small ones stay as
+    /// they are. Not under the eyes of somebody who reads above.
     pub fn fold_changes(&mut self) {
         if self.anchor.is_some() {
             return;
@@ -792,11 +792,12 @@ impl Transcript {
         {
             self.output.1 += 1;
             if let Body::Tool(tool) = &mut item.body
-                && let Detail::Output(Printed { text, .. }) = &mut tool.detail
-                && text.len() > GLANCE
+                && let Detail::Output(printed) = &mut tool.detail
+                && printed.text.len() > GLANCE
             {
-                self.output.0 -= text.len() - end_of(text, GLANCE).len();
-                *text = end_of(text, GLANCE).to_owned();
+                let before = printed.text.len();
+                printed.forget(GLANCE);
+                self.output.0 -= before - printed.text.len();
             }
         }
     }
@@ -1748,7 +1749,9 @@ impl Tool {
 
     pub fn is_open(&self, all: bool) -> bool {
         let is_change = matches!(self.detail, Detail::Diff(_)) && !self.is_folded;
-        let is_usually = self.is_own || is_change || self.state == State::Failed;
+        // With a no only what the person wrote is there.
+        let is_no = self.is_declined || self.answer.is_some_and(|answer| answer != "answered");
+        let is_usually = self.is_own || is_change || is_no || self.state == State::Failed;
         self.open.unwrap_or(all || is_usually)
     }
 
@@ -1816,7 +1819,6 @@ impl Tool {
             let words = output.split_once("They said: ").filter(|_| result.is_error).map(|(_, words)| words);
             if answer != "answered" {
                 self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
-                self.open = words.map(|_| true);
             }
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);

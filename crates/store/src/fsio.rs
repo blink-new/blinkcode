@@ -64,6 +64,12 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// What is true of a file now. On Windows the list of a folder has the length and the time from when the file
+/// was last closed, and a session is open for hours.
+pub(crate) fn metadata_now(entry: &fs::DirEntry) -> io::Result<fs::Metadata> {
+    if cfg!(windows) { fs::symlink_metadata(entry.path()) } else { entry.metadata() }
+}
+
 /// Options for a file of ours: private, and never through a link.
 pub(crate) fn private_file() -> OpenOptions {
     let mut options = OpenOptions::new();

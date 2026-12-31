@@ -112,10 +112,14 @@ pub(crate) fn walk(roots: &[PathBuf], limits: &ChangeLimits, known_large: &HashS
         .iter()
         .enumerate()
         .filter(|(i, root)| {
-            !roots
-                .iter()
-                .enumerate()
-                .any(|(j, other)| j != *i && root.starts_with(other) && (*root != other || j < *i))
+            !roots.iter().enumerate().any(|(j, other)| {
+                // From the other one nobody gets there when a folder of our own lies between them.
+                let is_shut = limits.own.iter().any(|own| root.starts_with(own) && own.starts_with(other));
+                j != *i
+                    && root.starts_with(other)
+                    && (*root != other || j < *i)
+                    && (*root == other || !is_shut)
+            })
         })
         .map(|(_, root)| Job { path: root.clone(), ignored: ignore_files(root, above(root)) })
         .collect();

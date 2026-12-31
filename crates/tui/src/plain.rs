@@ -267,6 +267,7 @@ impl Plain {
                     plan.conflicts.len(),
                     plan.uncovered.len()
                 ));
+                plan.notes.iter().for_each(|note| self.say(text::exact(note)));
                 self.commands.push(Command::Rewind {
                     to_event: plan.to_event,
                     files: true,
