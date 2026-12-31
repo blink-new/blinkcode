@@ -512,6 +512,11 @@ mod several_agents {
         app.event(end("interrupted"));
         assert_eq!(app.take_commands(), [], "after a stop nothing goes out by itself");
         app.event(end("done"));
+        assert_eq!(app.take_commands(), [], "and nothing does later");
+
+        let mut app = self::app();
+        queue(&mut app, "first");
+        app.event(end("done"));
         assert!(
             matches!(&app.take_commands()[..], [Command::Prompt { parts }] if format!("{parts:?}").contains("first"))
         );

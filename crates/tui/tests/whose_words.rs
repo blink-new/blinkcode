@@ -32,6 +32,31 @@ fn goes_to_agent(person: &mut Person) -> String {
     person.press(Code::Enter)
 }
 
+/// TUI-267: whatever is being written when the work stops, a queued prompt never goes out by itself after that,
+/// and it isn't lost.
+#[test]
+fn nothing_goes_out_by_itself_after_a_stop() {
+    for outcome in ["interrupted", "failed", "done"] {
+        let mut person = Person::with_agents(0);
+        person.types("delete the old one");
+        person.press(Code::Tab);
+        person.types("wait, wh");
+        person.press(Code::Escape);
+        assert_eq!(person.sent(), [Command::Interrupt]);
+        // It may have been done just then. Somebody wanted it to stop all the same.
+        let screen = ends(&mut person, outcome);
+        assert!(screen.marks("wait, wh") && !screen.contains("Next   "), "{outcome}: {screen}");
+        assert_eq!(prompts(&mut person), Vec::<String>::new(), "{outcome}");
+        person.types("y that one?");
+        person.press(Code::Enter);
+        assert_eq!(prompts(&mut person), ["wait, why that one?"], "{outcome}");
+        person.sees(None, json!({"type": "turn_started", "turn": 2}));
+        ends(&mut person, "done");
+        assert_eq!(prompts(&mut person), Vec::<String>::new(), "{outcome}");
+        assert!(person.ctrl('s').marks("delete the old one"), "{outcome}: {}", person.screen());
+    }
+}
+
 /// An agent has one turn, so nothing can wait for its next one. What waits for the main agent is neither shown
 /// nor taken back in the conversation of another.
 #[test]

@@ -1130,8 +1130,9 @@ impl App {
         } else if outcome != TurnOutcome::Interrupted && outcome != TurnOutcome::Done {
             self.notify("Stopped before the work was done".to_owned());
         }
-        // After a stop nothing goes out by itself: the person had a reason.
-        if outcome == TurnOutcome::Done && !self.queue.is_empty() {
+        // After a stop nothing goes out by itself: the person had a reason. The turn may have been done just then.
+        let was_stopped = self.turn.as_ref().is_some_and(|turn| turn.is_stopping);
+        if outcome == TurnOutcome::Done && !was_stopped && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
             self.send_parts(next.take());
         } else {
