@@ -111,21 +111,45 @@ pub fn places(rows: &[Line], wanted: &str) -> Vec<Found> {
         if !search::contains(&line, wanted) {
             continue;
         }
+        // They come in their order. A letter can stand in a line tens of thousands of times, so no row before the
+        // last place is looked at again, and none is measured twice.
+        let mut first = 0;
+        let mut measured = (usize::MAX, Vec::new());
         for (from, to) in search::fold(&line).find(wanted) {
-            let in_row = |&(row, start): &(usize, usize)| {
-                let words = words_of(&rows[row]);
-                let (low, high) = (from.max(start), to.min(start + words.len()));
-                let before = &rows[row].text[..rows[row].text.len() - words.len()];
-                let column = |at: usize| text::width(before) + text::width(&words[..at - start]);
-                (low < high).then(|| (row, column(low)..column(high)))
-            };
-            let place: Found = starts.iter().filter_map(in_row).collect();
+            while starts.get(first + 1).is_some_and(|(_, start)| *start <= from) {
+                first += 1;
+            }
+            let mut place = Found::new();
+            for &(row, start) in starts[first..].iter().take_while(|(_, start)| *start < to) {
+                let (low, high) = (from.max(start), to.min(start + words_of(&rows[row]).len()));
+                if low >= high {
+                    continue;
+                }
+                if measured.0 != row {
+                    measured = (row, columns(&rows[row]));
+                }
+                place.push((row, measured.1[low - start].0..measured.1[high - start - 1].1));
+            }
             if !place.is_empty() {
                 found.push(place);
             }
         }
     }
     found
+}
+
+/// For each byte of a row without its margin, the columns where its character begins and ends.
+fn columns(row: &Line) -> Vec<(usize, usize)> {
+    let words = words_of(row);
+    let margin = text::width(&row.text[..row.text.len() - words.len()]);
+    // Tabs are counted from where the text begins.
+    let (mut columns, mut column) = (Vec::with_capacity(words.len()), 0);
+    for (cluster, width) in text::cells(words) {
+        let end = column + text::advance(cluster, width, column);
+        columns.resize(columns.len() + cluster.len(), (margin + column, margin + end));
+        column = end;
+    }
+    columns
 }
 
 /// A row without its margin, which is no part of the text.
@@ -161,5 +185,33 @@ mod tests {
         find.start_at(2);
         assert!(find.row().is_some_and(|row| row >= 2));
         assert!(find.leave() && !find.leave());
+    }
+
+    /// Letters of all widths, joined ones and tabs, in windows of every width: a place begins and ends where a
+    /// character does, and it is the one that was looked for.
+    #[test]
+    fn a_place_is_as_wide_as_what_stands_there() {
+        let line = "a\tb\u{4e16}a \u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}a e\u{301}a aa ".repeat(6);
+        for width in 8..40 {
+            let (mut rows, margin) = (Vec::new(), Line::new("  ", TEXT));
+            wrap(&Line::new(&line, TEXT), width, &margin, &margin, &mut rows);
+            for wanted in ["a", "e", "\u{4e16}", "\u{1f467}", "a a"] {
+                let found = places(&rows, wanted);
+                let times = search::fold(&line).find(wanted).len();
+                assert_eq!(found.len(), times, "{wanted} in {width}");
+                for (row, cols) in found.into_iter().flatten() {
+                    let words = words_of(&rows[row]);
+                    let ends = words.char_indices().map(|(at, _)| at).chain([words.len()]);
+                    let mut at_start = ends.clone().filter(|at| 2 + text::width(&words[..*at]) == cols.start);
+                    let mut at_end = ends.filter(|at| 2 + text::width(&words[..*at]) == cols.end);
+                    let (Some(low), Some(high)) = (at_start.next(), at_end.next_back()) else {
+                        panic!("{wanted} in {width}: {cols:?} of {words:?}")
+                    };
+                    let seen = search::query(&words[low..high]);
+                    let is_it = seen.contains(wanted) || wanted == "a a" && seen.contains('a');
+                    assert!(is_it, "{wanted} in {width}: {seen:?} at {cols:?} of {words:?}");
+                }
+            }
+        }
     }
 }
