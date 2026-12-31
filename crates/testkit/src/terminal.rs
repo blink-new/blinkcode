@@ -152,6 +152,9 @@ fn put_to(written: &[u8]) -> Option<(u16, u16)> {
     Some((row.parse().ok()?, col.parse().ok()?))
 }
 
+/// Only catches a hang: CI's machines stand still for seconds now and then.
+const HANGS: Duration = Duration::from_secs(30);
+
 /// A frame of ours begins with this where the terminal can show frames in one piece (mode 2026).
 const BEGIN: &[u8] = b"\x1b[?2026h";
 const END: &[u8] = b"\x1b[?2026l";
@@ -444,21 +447,21 @@ impl Terminal {
 
     /// The screen that passed the check.
     pub fn wait_until(&self, what: &str, check: impl Fn(&str) -> bool) -> Result<String> {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + HANGS;
         loop {
             let screen = self.screen();
             if check(&screen) {
                 return Ok(screen);
             }
             if Instant::now() > deadline {
-                bail!("waited 15 s for {what}. The screen was:\n{screen}");
+                bail!("waited {} s for {what}. The screen was:\n{screen}", HANGS.as_secs());
             }
             thread::sleep(Duration::from_millis(5));
         }
     }
 
     pub fn wait_for_exit(&mut self) -> Result<u32> {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + HANGS;
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait()? {
                 self.wait_for_last_words();
@@ -466,7 +469,7 @@ impl Terminal {
             }
             thread::sleep(Duration::from_millis(5));
         }
-        bail!("the program did not exit within 15 s. The screen was:\n{}", self.screen());
+        bail!("the program did not exit within {} s. The screen was:\n{}", HANGS.as_secs(), self.screen());
     }
 }
 
