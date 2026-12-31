@@ -115,7 +115,7 @@ pub struct ProviderKeys {
 
 impl ProviderKeys {
     /// `file` is the private file for people who choose one, such as
-    /// `~/.config/blinkcode/provider-keys.json`.
+    /// `~/.local/share/blinkcode/provider-keys.json`. Keep it where no command can read.
     pub fn new(environment: Environment, file: impl Into<PathBuf>) -> Self {
         Self::with_keychain(environment, file, Arc::new(SystemKeychain))
     }
@@ -136,6 +136,32 @@ impl ProviderKeys {
     ) -> Self {
         self.clear = Some(Box::new(clear));
         self
+    }
+
+    /// Takes over the keys of a file from an earlier place, and removes that file once they are
+    /// safely in this one. A key that is here already wins. When anything goes wrong the old file
+    /// stays as it was.
+    pub fn take_over(&self, old: &Path) -> Result<(), ProviderKeyError> {
+        if old == self.file || !old.exists() {
+            return Ok(());
+        }
+        let found = read_file(old)?;
+        self.change_file(|keys| {
+            let before = keys.len();
+            for (provider, key) in &found {
+                keys.entry(provider.clone()).or_insert_with(|| key.clone());
+            }
+            keys.len() != before
+        })?;
+        let now = read_file(&self.file)?;
+        if found.keys().all(|provider| now.contains_key(provider)) {
+            match fs::remove_file(old) {
+                // Another start was quicker.
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(file_error(old, &error)),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Whether a provider can have this name.
