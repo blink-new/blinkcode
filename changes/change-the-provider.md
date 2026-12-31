@@ -9,3 +9,7 @@
 ### Changed
 
 - DeepSeek V4.1 Flash thinks at low effort unless you choose another. In public measurements it solves as much as at high, in less time and for less money.
+
+### Fixed
+
+- An open list of thinking levels loses those the model does not have as soon as they are known.

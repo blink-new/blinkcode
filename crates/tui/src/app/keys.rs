@@ -1203,6 +1203,12 @@ impl App {
         if self.draft.has_pictures() {
             self.warn_of_blind_model();
         }
+        if is("effort", self.command_name())
+            && self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument)
+        {
+            // Now it is known which levels the model has.
+            self.list_again();
+        }
         if !is("model", self.command_name()) {
             return;
         }

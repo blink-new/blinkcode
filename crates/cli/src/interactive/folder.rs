@@ -406,19 +406,23 @@ impl Host for Folder {
         // Nobody waits for the sessions to be looked through.
         show(known(&catalog, &[]), true);
         let used = used_lately();
-        let asked = || {
-            let config = config.clone()?;
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-            Some(runtime.block_on(offered(&self.args, &config)))
-        };
         let mut pause = FIRST_PAUSE;
         loop {
-            let all = asked().unwrap_or_default();
+            let mut ask = || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+                let mut tell = |so_far: &[Offered]| {
+                    if so_far.iter().any(|one| !one.models.is_empty()) {
+                        show(chosen(wanted, of_all(so_far, &used)), true);
+                    }
+                };
+                Some(runtime.block_on(offered(&self.args, config.as_ref()?, &mut tell)))
+            };
+            let all = ask().unwrap_or_default();
             // Without an answer of Blink there are still the models the program knows by itself.
             let has_failed = all.iter().any(|one| one.provider == BLINK && one.problem.is_some());
             let has_models = all.iter().any(|one| !one.models.is_empty());
             // Whoever has no key at all keeps the first list, to see what there is.
-            let list = if has_models { chosen(wanted, of_all(all, &used)) } else { known(&catalog, &used) };
+            let list = if has_models { chosen(wanted, of_all(&all, &used)) } else { known(&catalog, &used) };
             show(list, false);
             // On a bad line the one of the account still comes, from here or through the session that fetches it.
             if (has_models && !has_failed) || catalog.age().is_some() || pause > LAST_PAUSE {
@@ -431,11 +435,11 @@ impl Host for Folder {
     }
 }
 
-fn of_all(all: Vec<Offered>, used: &[String]) -> Vec<Choice> {
+fn of_all(all: &[Offered], used: &[String]) -> Vec<Choice> {
     let mut list = Vec::new();
     for one in all {
         if one.provider == BLINK {
-            let models = one.models.into_iter().map(|(_, model)| model).collect();
+            let models = one.models.iter().map(|(_, model)| model.clone()).collect();
             list.extend(of_blink(models, one.asks_behind, used));
         } else {
             let place =

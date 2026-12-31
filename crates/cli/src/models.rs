@@ -15,7 +15,7 @@ pub struct Arguments {
 
 pub fn run(arguments: &Arguments, usual: &RunArgs) -> Exit {
     account::run(|here| async move {
-        let all = offered(usual, &here.config).await;
+        let all = offered(usual, &here.config, |_| {}).await;
         let problems: Vec<&str> = all.iter().filter_map(|one| one.problem.as_deref()).collect();
         let models = || all.iter().flat_map(|one| one.models.iter().map(move |model| (one, model)));
         if arguments.json {

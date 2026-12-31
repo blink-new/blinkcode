@@ -311,8 +311,9 @@ async fn a_key_changes_things_and_the_draft_waits() {
 
     alt(&terminal, 't');
     terminal.wait_for_marked("high").unwrap();
+    // This one knows low and high only, so nothing else is there as soon as the models have come.
+    terminal.wait_until("its own levels", |screen| !screen.contains("minimal")).unwrap();
     terminal.press(Key::Up).unwrap();
-    // This one knows low and high only, so nothing else is there.
     terminal.wait_for_marked("low").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("model  low").unwrap();
