@@ -27,6 +27,7 @@
 //! small write. Call the rest from `spawn_blocking`.
 
 mod changes;
+mod database;
 mod error;
 mod export;
 pub mod foreign;
@@ -39,8 +40,9 @@ mod store;
 
 pub use changes::{
     BEYOND_UNDO, BaselineState, ChangeJournal, ChangeLimits, ChangeSource, ChangedFile, CommandChanges,
-    CommandWatch, Conflict, ContentId, Encoding, FileState, LineEnd, OnConflict, RewindPlan, RewindReport,
-    RewindScope, TextFormat, Uncovered, UncoveredReason,
+    CommandWatch, Conflict, ContentId, Encoding, FileState, Fingerprint, LineEnd, OnConflict, ProjectCopy,
+    RewindPlan, RewindReport, RewindScope, TextFormat, Uncovered, UncoveredReason, copy_project,
+    open_folders,
 };
 pub use error::{Result, StoreError};
 pub use export::{ExportFormat, ExportOptions};

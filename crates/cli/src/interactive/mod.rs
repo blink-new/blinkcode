@@ -13,19 +13,27 @@ mod look;
 mod own_line;
 mod preview;
 mod status;
+mod takeover;
 mod trust;
 
-use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io::IsTerminal,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
+use blinkcode_models::Client;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
-use blinkcode_tui::{
-    App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain,
-};
+use blinkcode_tools::Background;
+use blinkcode_tui::{App, CustomCommand, Ended, Inbox, Input, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
+use serde_json::Value;
+use takeover::Takeover;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use trust::Waiting;
@@ -135,7 +143,7 @@ fn one_session(
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
     let plain = plain.then(|| forbidden.to_vec());
-    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
+    show(app, &setup, &inbox, plain, first, args.clone(), waiting)
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -145,32 +153,41 @@ fn make_folder_of(file: &std::path::Path) -> bool {
 
 /// A session, and what the screen shows before its first event.
 struct Started {
-    session: Session,
+    session: Arc<Session>,
+    session_id: String,
     live: Arc<Live>,
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
-    held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
+    held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// What the project would run, and may not yet.
-    held: HeldBack,
+    held: Vec<blinkcode_config::HeldBack>,
+    /// The first line of the session, with what it has at hand.
+    start: Value,
+    /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
     effort: RealEffort,
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
+    client: Client,
+    model: String,
+    /// The commands of the session.
+    background: Background,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
 
-async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, live, held, skills, handles } =
-        assemble(Request { args: &args, attended: true, has_screen: true }).await?;
+async fn start(args: &RunArgs) -> Result<Started, Failure> {
+    let Assembled { session, session_id, start, notes, scratch, config, model, live, held, skills, handles } =
+        assemble(Request { args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
-    let id = (!args.no_session_persistence).then_some(session_id);
-    let effort = RealEffort::new(handles.client, start["model"].as_str().unwrap_or_default(), handles.effort);
+    let id = (!args.no_session_persistence).then(|| session_id.clone());
+    let effort =
+        RealEffort::new(handles.client.clone(), start["model"].as_str().unwrap_or_default(), handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -185,20 +202,22 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         facts.event(event);
     }
     before.extend(notes.into_iter().map(notice));
-    let held = waiting.hold(config.clone(), held, start);
-    let commands = commands::of(skills);
-    let held_by = handles.held_by;
     Ok(Started {
-        session,
+        session: Arc::new(session),
+        session_id,
         live,
         id,
         before,
-        held_by,
+        held_by: handles.held_by,
         held,
-        commands,
+        commands: commands::of(skills),
         effort,
+        start,
         facts,
         config,
+        client: handles.client,
+        model,
+        background: handles.background,
         _scratch: scratch,
     })
 }
@@ -216,7 +235,8 @@ fn show(
     inbox: &Inbox,
     plain: Option<Vec<PermissionMode>>,
     first: Option<String>,
-    start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
+    args: RunArgs,
+    waiting: Waiting,
 ) -> Next {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
@@ -226,11 +246,14 @@ fn show(
         }
     };
     let (commands, received) = mpsc::channel(COMMAND_QUEUE);
+    let has_task = first.is_some();
     if let Some(text) = first {
         // The channel is new, so there is room.
         let _ = commands.try_send(Command::Prompt { parts: vec![Part::Text { text }] });
     }
-    let session = runtime.spawn(relay(start, inbox.clone(), received));
+    let background = OnScreen::default();
+    let relayed = relay(args, waiting, has_task, inbox.clone(), received, background.clone());
+    let session = runtime.spawn(relayed);
 
     let send = move |command: Command| {
         // Full means that nothing has been taken for a long time, and the screen shows that.
@@ -244,6 +267,9 @@ fn show(
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
     if over.is_err() {
         out::note("Something was still running and has been stopped.");
+    }
+    if let Some(background) = background.take() {
+        runtime.block_on(background.over());
     }
     runtime.shutdown_background();
     let Over { exit, again, cut_off } = over.ok().and_then(Result::ok).unwrap_or_default();
@@ -286,26 +312,31 @@ impl Default for Over {
     }
 }
 
+/// The commands of the session on the screen, which end with the program.
+#[derive(Clone, Default)]
+struct OnScreen(Arc<Mutex<Option<Background>>>);
+
+impl OnScreen {
+    fn is_now(&self, started: &Started) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(started.background.clone());
+    }
+
+    fn take(&self) -> Option<Background> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
 /// Carries commands to the session and events back.
 async fn relay(
-    start: impl Future<Output = Result<Started, Failure>>,
+    args: RunArgs,
+    waiting: Waiting,
+    has_task: bool,
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
+    background: OnScreen,
 ) -> Over {
-    let Started {
-        session,
-        live,
-        id,
-        before,
-        held_by,
-        held,
-        commands: own,
-        mut effort,
-        mut facts,
-        config,
-        _scratch,
-    } = match start.await {
-        Ok(started) => started,
+    let mut now = match start(&args).await {
+        Ok(started) => Current::show(started, &inbox, &waiting),
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
             inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
@@ -314,49 +345,91 @@ async fn relay(
             return Over { exit, again: None, cut_off: 0 };
         }
     };
-    let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
-    before.into_iter().for_each(|event| inbox.send(event));
-    inbox.hold(held);
-    inbox.commands(own);
-    if let Some(held_by) = held_by {
-        let unheld = inbox.clone();
-        tokio::task::spawn_blocking(move || {
-            // Whatever the mode is now: another one is one key away.
-            if held_by() != Held::Sandbox {
-                unheld.without_sandbox();
-            }
-        });
-    }
-    let (tell, told) = watch::channel(facts.clone());
-    tokio::spawn(own_line::keep(config, told, inbox.clone()));
+    background.is_now(&now.started);
+    let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let (mut is_leaving, mut cut_off) = (false, 0);
     loop {
         tokio::select! {
-            event = session.next_event() => match event {
+            event = now.started.session.next_event() => match event {
                 Some(event) => {
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
-                    for event in effort.of(event).into_iter().flatten() {
-                        if facts.event(&event) {
-                            tell.send_replace(facts.clone());
+                    for event in now.started.effort.of(event).into_iter().flatten() {
+                        if now.started.facts.event(&event) {
+                            now.tell.send_replace(now.started.facts.clone());
                         }
                         if let Some((request_id, path, change)) = preview::of(&event.body).await {
                             inbox.preview(request_id, path, change);
                         }
                         inbox.send(event);
                     }
-                    live.news().into_iter().for_each(|text| inbox.send(notice(text)));
+                    now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                 }
                 None => break,
             },
+            card = takeover.found() => inbox.send(card),
             command = commands.recv(), if !is_leaving => {
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
-                was_used |= matches!(command, Command::Prompt { .. });
-                session.send(command).await;
+                now.was_used |= matches!(command, Command::Prompt { .. });
+                match command {
+                    Command::TakeOver { id } => {
+                        if let Some((next, prompt)) = takeover.go_on(&id, &inbox).await {
+                            let next = Current::show(next, &inbox, &waiting);
+                            let old = std::mem::replace(&mut now, next).started;
+                            background.is_now(&now.started);
+                            // Nothing was said in it, so it leaves no trace.
+                            tokio::spawn(takeover::end(old, takeover.store.clone()));
+                            now.was_used = true;
+                            now.started.session.send(prompt).await;
+                        }
+                    }
+                    Command::ShowTakeover { id } => takeover.show(&id, &inbox).await,
+                    Command::DeclineTakeover { id } => takeover.decline(&id, &inbox),
+                    command => {
+                        if matches!(command, Command::Prompt { .. }) {
+                            takeover.too_late();
+                        }
+                        now.started.session.send(command).await;
+                    }
+                }
             }
         }
     }
     inbox.close();
-    Over { exit: Exit::Done, again: id.filter(|_| was_used), cut_off }
+    // The program would end before this does, and leave a session nobody asked for.
+    takeover.withdraw().await;
+    Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used), cut_off }
+}
+
+/// The session on the screen.
+struct Current {
+    started: Started,
+    /// Something was said in it.
+    was_used: bool,
+    /// The facts for the person's own status line.
+    tell: watch::Sender<own_line::Facts>,
+}
+
+impl Current {
+    fn show(mut started: Started, inbox: &Inbox, waiting: &Waiting) -> Self {
+        let before = std::mem::take(&mut started.before);
+        let was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
+        before.into_iter().for_each(|event| inbox.send(event));
+        let held = std::mem::take(&mut started.held);
+        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone()));
+        inbox.commands(std::mem::take(&mut started.commands));
+        if let Some(held_by) = started.held_by.take() {
+            let unheld = inbox.clone();
+            tokio::task::spawn_blocking(move || {
+                // Whatever the mode is now: another one is one key away.
+                if held_by() != Held::Sandbox {
+                    unheld.without_sandbox();
+                }
+            });
+        }
+        let (tell, told) = watch::channel(started.facts.clone());
+        tokio::spawn(own_line::keep(started.config.clone(), told, inbox.clone()));
+        Self { started, was_used, tell }
+    }
 }
