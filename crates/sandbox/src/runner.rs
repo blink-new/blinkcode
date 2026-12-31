@@ -181,7 +181,8 @@ mod unix {
             let proxy = OsString::from(proxy);
             let local = OsString::from("localhost,127.0.0.1,::1");
             self.environment.retain(|(name, _)| !is_about_proxies(name));
-            for name in ["http_proxy", "https_proxy", "all_proxy"] {
+            // Yarn since version 2 reads only its own.
+            for name in ["http_proxy", "https_proxy", "all_proxy", "yarn_http_proxy", "yarn_https_proxy"] {
                 self.environment.push((name.into(), proxy.clone()));
                 self.environment.push((name.to_uppercase().into(), proxy.clone()));
             }
@@ -193,7 +194,16 @@ mod unix {
 
     fn is_about_proxies(name: &OsStr) -> bool {
         let name = name.to_string_lossy().to_lowercase();
-        ["http_proxy", "https_proxy", "all_proxy", "no_proxy", "node_use_env_proxy"].contains(&&*name)
+        [
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+            "node_use_env_proxy",
+            "yarn_http_proxy",
+            "yarn_https_proxy",
+        ]
+        .contains(&&*name)
     }
 
     pub fn why_unconfined() -> Option<&'static str> {

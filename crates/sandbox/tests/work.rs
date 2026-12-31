@@ -107,6 +107,27 @@ async fn cargo_builds_and_tests() {
     assert!(done.ok().contains("1 passed"));
 }
 
+/// It has a folder of its own, where the settings of the person count.
+#[tokio::test]
+async fn gradle_builds_and_leaves_no_daemon() {
+    if !has("gradle", &["--version"]) {
+        return;
+    }
+    let ground = Ground::new();
+    ground.write("settings.gradle", "rootProject.name = 'small'\n");
+    ground.write("build.gradle", "task small { doLast { file('built').text = 'yes' } }\n");
+    let theirs = ground.home.join("gradle");
+    std::fs::create_dir_all(theirs.join("init.d")).unwrap();
+    std::fs::write(theirs.join("init.d/mirror.gradle"), "println 'their settings'\n").unwrap();
+    // Java asks the system for the home folder, and not `HOME`.
+    // SAFETY: nothing else runs in this process yet.
+    unsafe { std::env::set_var("GRADLE_USER_HOME", &theirs) };
+    let done = ground.inside("gradle -q small && cat built && gradle --status").await.ok();
+    assert!(done.contains("their settings") && done.contains("yes"), "{done}");
+    assert!(done.contains("No Gradle daemons are running"), "{done}");
+    assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 1);
+}
+
 /// A server on localhost and a client that talks to it, as most tests of web programs do.
 #[tokio::test]
 async fn npm_test_with_a_server() {

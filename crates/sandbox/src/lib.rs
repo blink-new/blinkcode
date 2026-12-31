@@ -25,6 +25,8 @@ use macos as system;
 #[cfg(unix)]
 mod hello;
 #[cfg(unix)]
+mod java;
+#[cfg(unix)]
 mod neighbours;
 #[cfg(unix)]
 mod plan;
