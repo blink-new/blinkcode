@@ -647,9 +647,9 @@ fn models_that_come_late_show_without_another_key() {
 fn an_answer_to_a_command_waits_for_whoever_asked() {
     let mut person = Person::with_agents(0);
     person.turn_ends();
-    person.types("/mcp nowhere");
+    person.types("/redo");
     let answer = person.press(Code::Enter);
-    let said = "There are no servers here";
+    let said = "Nothing was undone, so there is nothing to return to";
     assert!(answer.contains(said), "{answer}");
     person.waits(600_000);
     assert!(person.screen().contains(said));

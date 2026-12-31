@@ -444,7 +444,8 @@ fn a_server_of_the_person_starts_away_from_every_project() {
     for local in [false, true] {
         world.user("{}").project(if local { "{}" } else { entry }).local(if local { entry } else { "{}" });
         let config = world.load();
-        assert_eq!(only(config.held_back()).name, "memory");
+        // The second time its files are approved already.
+        assert_eq!(config.held_back().len(), usize::from(!local));
         let config = yes(&config);
         let servers = config.mcp_servers(&config.find_extensions(&[]));
         let cleared = config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).unwrap();
