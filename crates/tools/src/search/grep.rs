@@ -106,7 +106,7 @@ impl Tool for Grep {
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let path = input["path"].as_str().filter(|path| !path.trim().is_empty()).unwrap_or(".");
-        Ok(Access::Read { paths: vec![self.shared.ask_for(path, context)?] })
+        Ok(Access::Read { paths: self.shared.ask_for(path, context)? })
     }
 
     fn title(&self, input: &Value) -> String {

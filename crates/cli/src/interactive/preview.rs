@@ -19,7 +19,8 @@ pub async fn of(body: &EventBody) -> Option<(String, String, String)> {
     else {
         return None;
     };
-    let [path] = paths.as_slice() else { return None };
+    // Behind a link the place it leads to is named second.
+    let path = paths.first()?;
     let (path, call) = (path.clone(), call.clone());
     let name = path.display().to_string();
     let work = tokio::task::spawn_blocking(move || change(&path, &call));

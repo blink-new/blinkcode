@@ -95,7 +95,7 @@ impl Tool for Glob {
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let args: Args = parse(&self.spec, input.clone())?;
         let (folder, _) = Self::place(&args);
-        Ok(Access::Read { paths: vec![self.shared.ask_for(&folder.to_string_lossy(), context)?] })
+        Ok(Access::Read { paths: self.shared.ask_for(&folder.to_string_lossy(), context)? })
     }
 
     fn title(&self, input: &Value) -> String {

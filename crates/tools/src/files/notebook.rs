@@ -125,7 +125,7 @@ impl Tool for NotebookEdit {
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let args: Args = parse(&self.spec, input.clone())?;
-        Ok(Access::Write { paths: vec![self.shared.ask_for(&args.file_path, context)?] })
+        Ok(Access::Write { paths: self.shared.ask_for(&args.file_path, context)? })
     }
 
     fn title(&self, input: &Value) -> String {

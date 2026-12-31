@@ -15,6 +15,7 @@ use std::{
     },
 };
 
+use blinkcode_protocol::Access;
 use serde_json::{Value, json};
 use support::{Bench, text};
 
@@ -123,6 +124,23 @@ async fn reading_never_follows_a_link_that_came_later() {
     assert_kept("deep", private.path(), "Read", json!({"file_path": "deep/note.png"})).await;
     let page = json!({"file_path": "deep/long.txt", "offset": 5, "limit": 2});
     assert_kept("deep", private.path(), "Read", page).await;
+}
+
+/// The rules look at the disk themselves, a moment after the tool. So they get the place it will open.
+#[test]
+fn the_place_behind_a_link_is_judged_too() {
+    let (bench, private) = (Bench::new(), private());
+    let root = bench.root();
+    symlink(private.path(), root.join("link")).unwrap();
+    let real = private.path().canonicalize().unwrap().join("notes.txt");
+    let paths = |name: &str, path: &str| match bench.access(name, json!({"file_path": path, "path": path})) {
+        Ok(Access::Read { paths }) => paths,
+        other => panic!("{other:?}"),
+    };
+    for name in ["Read", "Grep"] {
+        assert_eq!(paths(name, "link/notes.txt"), [root.join("link/notes.txt"), real.clone()]);
+        assert_eq!(paths(name, "plain.txt"), [root.join("plain.txt")]);
+    }
 }
 
 #[tokio::test]

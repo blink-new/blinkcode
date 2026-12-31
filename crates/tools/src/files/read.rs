@@ -74,7 +74,7 @@ impl Tool for Read {
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let args: Args = parse(&self.spec, input.clone())?;
-        Ok(Access::Read { paths: vec![self.shared.ask_for(&args.file_path, context)?] })
+        Ok(Access::Read { paths: self.shared.ask_for(&args.file_path, context)? })
     }
 
     fn title(&self, input: &Value) -> String {

@@ -25,8 +25,11 @@ impl Shared {
     }
 
     /// Like [`path`](Self::path), and remember where it really leads for [`Self::claim`].
-    pub(crate) fn ask_for(&self, given: &str, context: &ToolContext) -> Result<PathBuf, ToolError> {
-        self.ask_for_all(&[given], context).map(|mut paths| paths.remove(0))
+    ///
+    /// That place is among the paths when it has another name. Whoever judges the call looks at the disk a moment
+    /// later, when the path may lead elsewhere, and must say yes to the place that will be opened.
+    pub(crate) fn ask_for(&self, given: &str, context: &ToolContext) -> Result<Vec<PathBuf>, ToolError> {
+        self.ask_for_all(&[given], context)
     }
 
     pub(crate) fn ask_for_all(
@@ -34,14 +37,17 @@ impl Shared {
         given: &[&str],
         context: &ToolContext,
     ) -> Result<Vec<PathBuf>, ToolError> {
-        let paths: Vec<PathBuf> =
+        let mut paths: Vec<PathBuf> =
             given.iter().map(|given| self.path(given, context)).collect::<Result<_, _>>()?;
+        let places: Vec<PathBuf> = paths.iter().map(|path| real(path)).collect();
+        let others: Vec<PathBuf> = places.iter().filter(|place| !paths.contains(place)).cloned().collect();
+        paths.extend(others);
         let mut asked = lock(&self.asked);
         // Calls that were refused never come back for theirs.
         if asked.len() > 1000 {
             asked.clear();
         }
-        asked.insert(context.call_id.clone(), paths.iter().map(|path| real(path)).collect());
+        asked.insert(context.call_id.clone(), places);
         Ok(paths)
     }
 

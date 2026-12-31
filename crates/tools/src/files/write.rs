@@ -64,7 +64,7 @@ impl Tool for Write {
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let path = input["file_path"].as_str().unwrap_or_default();
-        Ok(Access::Write { paths: vec![self.shared.ask_for(path, context)?] })
+        Ok(Access::Write { paths: self.shared.ask_for(path, context)? })
     }
 
     fn title(&self, input: &Value) -> String {
