@@ -427,7 +427,7 @@ async fn a_session_that_does_not_begin_can_be_left() {
     let id = "0198f0a0-0000-7000-8000-000000000009";
     assert_eq!(stage.run(&["-p", "hello", "--session-id", id]).await.code, Some(0));
     let mut terminal = open(&stage, &["--session-id", id], &[]);
-    wait_for_words(&terminal, "exists already");
+    wait_for_words(&terminal, "already exists");
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();

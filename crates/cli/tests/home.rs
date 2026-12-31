@@ -61,7 +61,7 @@ async fn a_home_folder_is_never_gone_through() {
     assert_eq!(fs::read_to_string(home.join("list.txt")).unwrap(), "two\n");
 
     say(&terminal, "/undo");
-    let screen = terminal.wait_for("never looked through").unwrap();
+    let screen = terminal.wait_for("never scans").unwrap();
     assert!(screen.contains("list.txt"), "{screen}");
     terminal.wait_until("the plan to take keys", |screen| is_chosen(screen, "1 ")).unwrap();
     terminal.press(Key::Enter).unwrap();

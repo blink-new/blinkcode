@@ -36,8 +36,8 @@ fn stops(id: &str) -> Vec<Command> {
 #[test]
 fn a_goal_that_rests_has_its_row_before_anything_was_said() {
     let mut person = Person::new();
-    let ended =
-        json!({"type": "goal_ended", "goal": goal(0), "end": "stopped", "reason": "the program was closed"});
+    let ended = json!({"type": "goal_ended", "goal": goal(0), "end": "stopped", "reason": "the program was closed",
+        "proved": false});
     person.sees(None, json!({"type": "goal", "goal": goal(0)}));
     person.sees(None, ended);
     let screen = close(&person.screen());
