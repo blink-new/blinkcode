@@ -265,11 +265,6 @@ pub fn fulfil(wish: &SessionWish, session: Option<&str>, here: &Path) -> Result<
             if session == Some(id.to_string().as_str()) {
                 return Err("That is this session".into());
             }
-            if store.is_open(&id) {
-                return Err("It is open in another window. /resume there, or fork it: blinkcode --resume \
-                            its-id --fork-session"
-                    .into());
-            }
             Ok(SessionReply::Go(id.to_string()))
         }
         SessionWish::Fork => {

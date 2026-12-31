@@ -160,6 +160,9 @@ fn make_folder_of(file: &std::path::Path) -> bool {
     file.parent().is_some_and(|folder| std::fs::create_dir_all(folder).is_ok())
 }
 
+const IN_A_COPY: &str = "This session is open in another window. What you say here goes on in a copy, and the \
+                         other window doesn't see it.";
+
 /// A session, and what the screen shows before its first event.
 struct Started {
     session: Arc<Session>,
@@ -183,6 +186,8 @@ struct Started {
     /// The commands of the session.
     background: Background,
     writer: SessionWriter,
+    /// A copy that goes again when nothing was done in it.
+    is_copy: bool,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -210,6 +215,9 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         facts.event(event);
     }
     before.extend(notes.into_iter().map(notice));
+    if handles.is_copy {
+        before.push(notice(IN_A_COPY.into()));
+    }
     Ok(Started {
         session: Arc::new(session),
         live,
@@ -226,6 +234,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         model,
         background: handles.background,
         writer: handles.writer,
+        is_copy: handles.is_copy,
         _scratch: scratch,
     })
 }
@@ -377,6 +386,7 @@ async fn relay(
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
                 now.was_used |= matches!(command, Command::Prompt { .. });
+                now.started.is_copy &= changes_nothing(&command);
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((next, prompt)) = takeover.go_on(&id, &inbox).await {
@@ -405,7 +415,28 @@ async fn relay(
     inbox.close();
     // The program would end before this does, and leave a session nobody asked for.
     takeover.withdraw().await;
-    Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used) }
+    let Started { id, is_copy, writer, .. } = now.started;
+    if is_copy {
+        tokio::task::spawn_blocking(move || writer.discard()).await.ok();
+    }
+    Over { exit: Exit::Done, again: id.filter(|_| now.was_used && !is_copy) }
+}
+
+/// After these alone nobody misses the session. A new one is on the other side: it counts as work.
+fn changes_nothing(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Shutdown
+            | Command::Interrupt
+            | Command::Usage
+            | Command::Context
+            | Command::SetModel { .. }
+            | Command::SetEffort { .. }
+            | Command::SetPermissionMode { .. }
+            | Command::PlanRewind { .. }
+            | Command::ShowTakeover { .. }
+            | Command::DeclineTakeover { .. }
+    )
 }
 
 /// The session on the screen.

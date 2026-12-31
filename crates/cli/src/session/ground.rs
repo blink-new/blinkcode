@@ -65,14 +65,14 @@ impl<'a> Ground<'a> {
             config.may_use_mode(mode).map_err(usage)?;
         }
         let data = config.paths().data.clone();
-        let open = || open_session(cli, &data, cwd.clone());
+        let open = || open_session(cli, &data, cwd.clone(), has_screen);
         // One that goes on says which model it had. A new one leaves no file when nobody answers.
         let earlier = (cli.resume.is_some() || cli.continue_last).then(open).transpose()?;
         let before = earlier.as_ref().and_then(|saved| saved.before.as_ref());
         let provider = match who_answers(cli, &config, before, &notes).await {
             Err(failure) => {
-                if let Some(copy) = earlier.filter(|_| cli.fork_session) {
-                    copy.store.erase(copy.writer.id()).ok();
+                if let Some(copy) = earlier.filter(|saved| cli.fork_session || saved.is_copy) {
+                    copy.writer.discard().ok();
                 }
                 return Err(failure);
             }

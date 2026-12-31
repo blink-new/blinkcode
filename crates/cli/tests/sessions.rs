@@ -299,7 +299,8 @@ async fn two_programs_never_write_one_session() {
     let before = fs::read(file_of(&stage, id)).unwrap();
     let refused = stage.run(&["-p", "me too", "--resume", id]).await;
     assert_eq!(refused.code, Some(2));
-    assert!(refused.stderr.contains("open in another program"), "{}", refused.stderr);
+    let says = |words: &str| refused.stderr.contains(words);
+    assert!(says("open in another program") && says("With --fork-session"), "{}", refused.stderr);
     let copy = say_once(&stage, "me too", "Second.", &["--resume", id, "--fork-session"]).await;
     assert_ne!(copy, id);
     assert_eq!(fs::read(file_of(&stage, id)).unwrap(), before);
@@ -307,6 +308,46 @@ async fn two_programs_never_write_one_session() {
     assert_eq!(deleted.code, Some(1), "{}", deleted.stderr);
     drop(stdin);
     assert_eq!(ended(holder).await.code, Some(0));
+}
+
+/// F-0510: a second window on the same session shows the conversation. Whoever only reads leaves
+/// nothing behind; what is said there is answered in a copy, and a line says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_window_reads_and_goes_on_in_a_copy() {
+    let stage = Stage::new([]).await;
+    let id = say_once(&stage, "the only question", "The only answer.", &[]).await;
+    let first = open(&stage, &["--resume", &id], &[]);
+    first.wait_for("The only answer.").unwrap();
+    let before = fs::read(file_of(&stage, &id)).unwrap();
+    let sessions = || {
+        let folder = file_of(&stage, &id).parent().unwrap().to_owned();
+        let files = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+        files.filter(|path| path.extension().is_some_and(|ending| ending == "jsonl")).count()
+    };
+
+    let second = open(&stage, &["--resume", &id], &[]);
+    second.wait_for("The only answer.").unwrap();
+    second.wait_for("What you say here goes on in a copy").unwrap();
+    assert_eq!(leave(second), 0);
+    assert_eq!(sessions(), 1, "it was only read");
+
+    // From inside a session too, and `-c` means the same one.
+    let second = open(&stage, &["-c"], &[]);
+    second.wait_for("What you say here goes on in a copy").unwrap();
+    stage.model.push(Reply::text("Answered in the copy."));
+    say(&second, "and now?");
+    second.wait_for("Answered in the copy.").unwrap();
+    let asked = all_of(stage.asked().last().unwrap());
+    assert!(asked.contains("the only question") && asked.contains("and now?"), "{asked}");
+    assert_eq!(leave(second), 0);
+    assert_eq!((sessions(), fs::read(file_of(&stage, &id)).unwrap()), (2, before));
+
+    // The first window never noticed.
+    stage.model.push(Reply::text("Still here."));
+    say(&first, "are you there?");
+    first.wait_for("Still here.").unwrap();
+    assert!(!all_of(stage.asked().last().unwrap()).contains("and now?"));
+    assert_eq!(leave(first), 0);
 }
 
 /// F-0511: cut at any byte, a session opens with all its whole lines.

@@ -52,6 +52,8 @@ pub struct Handles {
     pub background: Background,
     /// The session's file, for a session that nobody wants after all.
     pub writer: SessionWriter,
+    /// It is a copy, only because the session itself is open in another program.
+    pub is_copy: bool,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
@@ -143,6 +145,7 @@ impl Draft {
                 held_by: None,
                 background,
                 writer: saved.writer.clone(),
+                is_copy: saved.is_copy,
             },
         })
     }

@@ -17,9 +17,12 @@ pub struct Saved {
     pub resume: Option<Resume>,
     /// What the session had that goes on.
     pub before: Option<Before>,
+    /// The session is open in another program, so this one goes on in a copy that nobody asked for.
+    pub is_copy: bool,
 }
 
-pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, Failure> {
+/// With a screen, a session that is open elsewhere is there to read, and goes on in a copy.
+pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, has_screen: bool) -> Result<Saved, Failure> {
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
@@ -27,7 +30,14 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
             .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
         let store = Store::open(scratch.path()).map_err(failed)?;
         let writer = store.create(new).map_err(failed)?;
-        return Ok(Saved { store, writer, scratch: Some(scratch), resume: None, before: None });
+        return Ok(Saved {
+            store,
+            writer,
+            scratch: Some(scratch),
+            resume: None,
+            before: None,
+            is_copy: false,
+        });
     }
     let store = Store::open(data).map_err(failed)?;
     let project = store.project(&cwd).map_err(failed)?;
@@ -39,15 +49,25 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
     } else {
         None
     };
+    let mut is_copy = false;
     let writer = match &earlier {
         None => store.create(new),
         Some(earlier) if cli.fork_session => store.fork(earlier, ForkPoint::End, new),
-        Some(earlier) => store.resume(earlier),
+        Some(earlier) => match store.resume(earlier) {
+            Err(StoreError::InUse { .. }) if has_screen => {
+                is_copy = true;
+                store.fork(earlier, ForkPoint::End, new)
+            }
+            other => other,
+        },
     }
-    .map_err(failed)?;
+    .map_err(|error| match error {
+        StoreError::InUse { .. } => usage(format!("{error}. With --fork-session it goes on in a copy.")),
+        error => failed(error),
+    })?;
     let replay = earlier.map(|_| writer.reader()?.replay(None)).transpose().map_err(failed)?;
     let before = replay.as_ref().map(Before::of);
-    Ok(Saved { store, writer, scratch: None, resume: replay.map(resume), before })
+    Ok(Saved { store, writer, scratch: None, resume: replay.map(resume), before, is_copy })
 }
 
 pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
