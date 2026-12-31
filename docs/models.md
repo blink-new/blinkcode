@@ -86,7 +86,7 @@ With `"zeroRetention": true` no request to a model goes to somebody who keeps an
 
 - **Blink and OpenRouter** are asked for it with every request (`provider.zdr`). A model that no such provider has is refused before anything is sent, with three that do, and the list of `/model` leaves it out.
 - **A model on this computer** needs nothing. Ollama's `cloud` models run elsewhere and don't count as such.
-- **Every other provider** can't be asked for a single request. It is refused, unless your contract with it promises that and you say so: `"keepsNothing": true` at this provider in your settings. Under a company's rule only the company can say so, in its own file, and only for the address it knows.
+- **Every other provider** can't be asked for a single request. It is refused, unless your contract with it promises that and you say so: `"keepsNothing": true` at this provider in your settings. Under a company's rule only the company can say so, in its own file.
 
 This is about models. What a tool sends, such as a web search or an MCP server, goes where that tool sends it. Under a company's rule there is no web search, because the services behind it may keep what is searched for.
 

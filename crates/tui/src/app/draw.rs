@@ -51,7 +51,7 @@ impl App {
         if let Some(panel) = &mut self.panel {
             // The offer stands where the conversation is, and the others where the prompt is.
             panel.in_frame =
-                is_free && (!matches!(panel.what, What::Takeover(_)) || self.agent_list.is_none());
+                is_free && (!matches!(panel.what, What::Takeover(..)) || self.agent_list.is_none());
         }
         let mut bottom = self.draw_own_lines(screen, &place);
         bottom = self.draw_meter(screen, &place, bottom);

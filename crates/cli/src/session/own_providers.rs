@@ -25,12 +25,11 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
 }
 
 /// Where the company allows only providers that keep nothing, it alone says of which one that is true.
-/// It speaks of the address it knows, so nobody else may lead the provider to another one.
 fn may_say_so(config: &Config, name: &str) -> bool {
-    let level = |field| config.origin_at(&["providers", name, field]).map(|origin| origin.level);
     !config.policy().zero_data_retention_only()
-        || level("keepsNothing") == Some(Level::Company)
-            && level("baseUrl").is_none_or(|level| level == Level::Company)
+        || config
+            .origin_at(&["providers", name, "keepsNothing"])
+            .is_some_and(|origin| origin.level == Level::Company)
 }
 
 fn adjust(endpoint: &mut Endpoint, own: &Provider) {

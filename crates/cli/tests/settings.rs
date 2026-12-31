@@ -486,14 +486,11 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     let elsewhere = "http://lab.example.com/v1";
     let claimed = json!({"baseUrl": elsewhere, "keepsNothing": true});
     let own = json!({"providers": {
-        "here": here, "there": looks_like_it, "claimed": claimed, "contract": {"baseUrl": elsewhere}}});
+        "here": here, "there": looks_like_it, "claimed": claimed}});
     office.put("blinkcode/settings.json", own.to_string());
-    let company = json!({"providers": {"contract": {"keepsNothing": true}},
-        "policy": {"zeroDataRetentionOnly": true, "offlineHours": 5}});
-    office.put("company/managed.json", company.to_string());
-    // Who the person says keeps nothing doesn't count, and neither does an address of their own for
-    // one the company named.
-    for model in ["claimed:m", "contract:m", "there:m", "here:big-cloud", "here:nickname"] {
+    office.put("company/managed.json", r#"{"policy": {"zeroDataRetentionOnly": true, "offlineHours": 5}}"#);
+    // The word of the person for a provider doesn't count here.
+    for model in ["claimed:m", "there:m", "here:big-cloud", "here:nickname"] {
         let ended = office.run(&["-p", "hi", "--model", model]).await;
         assert_eq!(ended.code, Some(2), "{model}: {}", ended.stderr);
         assert!(ended.stderr.contains("only providers that keep nothing"), "{model}: {}", ended.stderr);
