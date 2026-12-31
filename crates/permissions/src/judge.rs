@@ -15,6 +15,7 @@ use crate::{
     Places,
     facts::{CommandFacts, Cwds, Listing, Part, Source, Unknown, Word, facts, is_name},
     glob::{Pattern, Token},
+    ignored,
     paths::{self, Device, Spot},
     project, scripts,
     syntax::{RedirectKind, parse},
@@ -73,6 +74,10 @@ pub(crate) struct FileUse {
     pub finds_keys: bool,
     /// Its name is known, and nobody but the command can follow it: `/proc/self/cwd/x`.
     pub veiled: bool,
+    /// A folder that a tool fills again when it is deleted.
+    pub is_renewed: bool,
+    /// Names are all that comes out, and no other command gets them.
+    pub only_names: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +110,12 @@ pub(crate) struct Judged {
     /// except one that names what `xargs` or `find` starts.
     pub hidden: Option<String>,
     pub destroys: Option<String>,
+    /// All it deletes are folders that a tool fills again.
+    renews: bool,
+    /// It runs once, after what stands before it and before what stands behind it.
+    pub is_in_turn: bool,
+    /// It can need the network, and what it starts is there already.
+    is_there: bool,
     /// Always a question, in every mode.
     pub always: Option<String>,
     /// Never done.
@@ -390,6 +401,19 @@ fn names_inside(word: &Word) -> BTreeSet<String> {
     found
 }
 
+/// `kill -INT $pid` after `pid=$!`, and `kill %1`: what this line started, which runs in the same
+/// sandbox. From in there nothing else can be reached.
+fn ends_its_own(words: &[Word]) -> bool {
+    let is_own = |word: &Word| match word.literal() {
+        Some(text) => text.starts_with('%'),
+        None => matches!(word.parts.as_slice(), [Part::Unknown(unknown)] if unknown.child),
+    };
+    let is_signal = |word: &Word| {
+        word.literal().is_some_and(|text| !text.is_empty() && !text.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    words.iter().any(is_own) && words.iter().all(|word| is_own(word) || is_signal(word))
+}
+
 /// Those in `name=@a,b;type=x` and in `name=<a`, as `curl -F` takes them.
 fn files_of_a_form(value: &Word) -> Vec<Word> {
     let Some(at) = value.start().find('=').map(|at| at + 1) else { return Vec::new() };
@@ -473,6 +497,16 @@ impl Judge<'_> {
             functions: Arc::clone(&command.functions),
             hidden: None,
             destroys: None,
+            renews: false,
+            is_in_turn: {
+                let place = &command.place;
+                !(place.repeated
+                    || place.function
+                    || place.background
+                    || place.feeds_pipe
+                    || place.substitution)
+            },
+            is_there: false,
             always: None,
             refused: None,
             outer: None,
@@ -655,6 +689,12 @@ impl Judge<'_> {
             read_options(entry, own, entry.kind == Kind::Runs)
         };
         self.common(judged, &given, entry);
+        if entry.net && self.is_there(&path, entry, own, &judged.cwds) {
+            (judged.is_there, judged.network) = (true, false);
+        }
+        if name == "kill" && ends_its_own(own) {
+            judged.outside = false;
+        }
         self.starts_later(judged, &name, &words[at.min(words.len())..]);
         if name == "git" {
             self.git(judged, &given.arguments, entry.kind != Kind::Reads);
@@ -696,8 +736,43 @@ impl Judge<'_> {
                     judged.files.iter_mut().for_each(|file| file.finds_keys = true);
                 }
                 self.settle(judged, entry, &path);
+                let lists_files = match path.first().map(String::as_str) {
+                    Some("fd" | "fdfind") => true,
+                    Some("rg") => given.has(&["--files"]),
+                    _ => false,
+                };
+                if lists_files {
+                    self.only_names(judged, command);
+                }
             }
         }
+    }
+
+    /// It looks for files by name. Where the names go only to a person or through a filter, that is all
+    /// anybody learns. A command that gets them could open the files.
+    fn only_names(&self, judged: &mut Judged, command: &CommandFacts) {
+        const FILTERS: [&str; 9] = ["head", "tail", "wc", "sort", "uniq", "grep", "egrep", "cut", "nl"];
+        if judged.effect != Effect::Harmless || command.place.substitution || judged.outer.is_some() {
+            return;
+        }
+        let mut last = command;
+        while last.place.feeds_pipe {
+            let next =
+                self.facts.iter().find(|fact| fact.pipe == command.pipe && fact.stage == last.stage + 1);
+            let Some(next) = next.filter(|next| {
+                let name = next.words.first().and_then(Word::literal);
+                name.is_some_and(|name| FILTERS.contains(&name)) && !next.place.repeated
+            }) else {
+                return;
+            };
+            let mut filter = Vec::new();
+            self.whole(next, &mut filter);
+            if !filter.iter().all(|part| part.effect == Effect::Harmless && part.files.is_empty()) {
+                return;
+            }
+            last = next;
+        }
+        judged.files.iter_mut().for_each(|file| file.only_names = !file.writes);
     }
 
     /// What options mean for every command.
@@ -840,6 +915,7 @@ impl Judge<'_> {
     fn settle(&self, judged: &mut Judged, entry: &Command, path: &[String]) {
         for file in &mut judged.files {
             file.names |= entry.names && !file.writes;
+            file.is_renewed = judged.renews && file.via == Via::Argument;
             file.partly = path.first().is_some_and(|name| {
                 ["grep", "egrep", "fgrep", "ggrep", "zgrep", "rg", "ag", "wc", "cmp", "file"]
                     .contains(&name.as_str())
@@ -849,7 +925,7 @@ impl Judge<'_> {
         judged.refused = judged.refused.take().or_else(|| disk(&judged.files));
         match entry.kind {
             Kind::Network => unsure(judged, GOES_ONLINE, false),
-            Kind::Other if entry.net => {
+            Kind::Other if entry.net && !judged.is_there => {
                 unsure(judged, GOES_ONLINE, false);
             }
             Kind::Other => unsure(judged, "it can change files and start other programs", false),
@@ -877,6 +953,8 @@ impl Judge<'_> {
                         partly: false,
                         finds_keys: false,
                         veiled: false,
+                        is_renewed: false,
+                        only_names: false,
                     });
                 }
                 if judged.effect == Effect::Harmless && judged.files.iter().any(|file| file.writes) {
@@ -1130,6 +1208,8 @@ impl Judge<'_> {
                         partly: false,
                         finds_keys: false,
                         veiled: false,
+                        is_renewed: false,
+                        only_names: false,
                     });
                 }
                 judged.files.iter_mut().for_each(|file| file.names = true);
@@ -1578,6 +1658,9 @@ impl Judge<'_> {
             }
         }
         self.settle(judged, table().command("find").unwrap_or_else(|| unreachable!()), &["find".to_owned()]);
+        if started.is_empty() {
+            self.only_names(judged, command);
+        }
         let found = Part::Unknown(Unknown {
             shown: "{}".into(),
             splits: !in_project,
@@ -1692,6 +1775,8 @@ impl Judge<'_> {
             partly: false,
             finds_keys: false,
             veiled,
+            is_renewed: false,
+            only_names: false,
         }]
     }
 
@@ -1948,9 +2033,10 @@ impl Judge<'_> {
         if judged.always.is_none()
             && matches!(path.first(), Some(&("rm" | "grm")))
             && !targets.is_empty()
-            && targets.iter().all(|word| self.can_be_made_again(word, &judged.cwds))
+            && targets.iter().all(|word| self.is_made_again(word, &judged.cwds))
         {
             judged.destroys = None;
+            judged.renews = true;
         }
     }
 
@@ -2017,34 +2103,54 @@ impl Judge<'_> {
         )
     }
 
-    /// Folders that a build or an install fills again.
-    fn can_be_made_again(&self, word: &Word, cwds: &Cwds) -> bool {
-        const MADE: [&str; 18] = [
-            "node_modules",
-            "dist",
-            "build",
-            "target",
-            "out",
-            ".next",
-            ".nuxt",
-            ".turbo",
-            ".cache",
-            ".parcel-cache",
-            "coverage",
-            "__pycache__",
-            ".pytest_cache",
-            ".mypy_cache",
-            ".ruff_cache",
-            ".vite",
-            ".svelte-kit",
-            "tmp",
-        ];
-        let Some(text) = word.literal() else { return false };
-        let name = text.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-        MADE.contains(&name)
-            && matches!(self.locate(word, cwds), Where::At(spots) if spots.iter().all(|spot| {
-                self.places.in_project(&spot.real) && !self.places.roots.contains(&spot.real)
-            }))
+    /// A folder in the project that a tool fills again. No link on the way, and a name that is
+    /// known before it runs.
+    fn is_made_again(&self, word: &Word, cwds: &Cwds) -> bool {
+        let (Some(text), Some(cwds)) = (word.literal(), &cwds.0) else { return false };
+        !cwds.is_empty()
+            && cwds.iter().all(|cwd| {
+                let Some(path) = paths::join(cwd, text).map(|path| paths::straight(&path)) else {
+                    return false;
+                };
+                let is_in_project = |path: &Path| {
+                    let real = paths::real(path);
+                    self.places.in_project(&real) && !self.places.roots.contains(&real)
+                };
+                let real = paths::real(&path);
+                let project = self.places.roots.iter().filter(|root| real.starts_with(root)).max();
+                is_in_project(&path)
+                    && !path.ancestors().take_while(|path| is_in_project(path)).any(Path::is_symlink)
+                    && project.is_some_and(|project| ignored::is_made_again(&real, project))
+            })
+    }
+
+    /// What it starts is there already, so it can begin in the sandbox. When it wants the network all
+    /// the same, it fails, and only then somebody is asked.
+    fn is_there(&self, path: &[String], entry: &Command, words: &[Word], cwds: &Cwds) -> bool {
+        // What stands behind the program belongs to that.
+        let given = read_options(entry, words, true);
+        match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["uv", "run"] => !given.has(&[
+                "--with",
+                "--with-editable",
+                "--with-requirements",
+                "--python",
+                "-p",
+                "--script",
+            ]),
+            ["npx" | "bunx"] | ["npm", "exec" | "x"] => {
+                let program = words.get(given.first).and_then(Word::literal);
+                let program = program.filter(|program| !program.contains(['/', '\\', '@']));
+                let has = |cwd: &PathBuf, program: &str| {
+                    cwd.ancestors()
+                        .take_while(|folder| self.places.in_project(&paths::real(folder)))
+                        .any(|folder| folder.join("node_modules/.bin").join(program).exists())
+                };
+                matches!((program, &cwds.0), (Some(program), Some(cwds))
+                    if !cwds.is_empty() && cwds.iter().all(|cwd| has(cwd, program)))
+            }
+            _ => false,
+        }
     }
 }
 

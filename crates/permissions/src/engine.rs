@@ -11,7 +11,7 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{
-    Places, RuleSet, ShellParser,
+    Made, Places, RuleSet, ShellParser,
     deeds::{self, Deed, Facts, host},
     facts::Word,
     folders::{Folders, Most, Wanted},
@@ -19,6 +19,7 @@ use crate::{
     judge::{
         Effect, FileUse, GOES_ONLINE, Judged, Via, Where, judge, runs_anything, shown_word, starts_anything,
     },
+    made::clock,
     paths::{self, Device, Guard, Spot},
     rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
     sums,
@@ -171,6 +172,8 @@ pub struct PermissionEngine {
     shell: Shell,
     /// The folders that were looked through for refused files.
     folders: Arc<Mutex<Folders>>,
+    /// What commands of this session made for a while.
+    made: Arc<Made>,
 }
 
 /// A rule with the folders it speaks of.
@@ -275,6 +278,41 @@ impl PermissionEngine {
             excluded: Vec::new(),
             shell: Shell::default(),
             folders: Arc::default(),
+            made: Arc::default(),
+        }
+    }
+
+    /// The same one for each engine of a session, so that nothing is forgotten with new settings.
+    #[must_use]
+    pub fn with_made(self, made: Arc<Made>) -> Self {
+        Self { made, ..self }
+    }
+
+    /// A command that was allowed starts now. What it makes for a while it may delete again.
+    pub fn begins(&self, line: &str, cwd: &Path) {
+        let names_one = |temp: &PathBuf| line.contains(&*temp.to_string_lossy());
+        if !line.contains("tmp") && !self.places.temps().iter().any(names_one) {
+            return;
+        }
+        let Ok(facts) = ShellParser.parse(line, &paths::real(cwd), &self.places) else { return };
+        let judged = judge(&facts, &self.places);
+        let of_each = judged.iter().filter(|part| part.effect != Effect::Harmless);
+        let named =
+            of_each.flat_map(|part| &part.files).filter(|file| file.writes || file.via == Via::Perhaps);
+        let places = named.filter_map(|file| match &file.place {
+            Where::At(spots) => Some(spots.iter().map(|spot| spot.real.clone())),
+            _ => None,
+        });
+        // `mkdir -p` makes the folders above it too.
+        let in_temp = |place: &PathBuf| self.places.in_temp(place);
+        let places: Vec<PathBuf> = places
+            .flatten()
+            .flat_map(|place| {
+                place.ancestors().map(Path::to_path_buf).take_while(in_temp).collect::<Vec<_>>()
+            })
+            .collect();
+        if !places.is_empty() {
+            self.made.begins(places, clock());
         }
     }
 
@@ -671,6 +709,8 @@ impl<'e> View<'e> {
                 partly: true,
                 finds_keys: false,
                 veiled: false,
+                is_renewed: false,
+                only_names: false,
             };
             let finding = self.file(call.mode, &file, self.tool_allowed(call));
             if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
@@ -865,6 +905,7 @@ impl<'e> View<'e> {
 
     fn by_mode(self, mode: PermissionMode, file: &FileUse) -> Finding {
         let places = &self.engine.places;
+        let held = self.engine.sandbox.works && self.engine.sandbox.auto_allow;
         let fine = |inside: fn(&Places, &Path) -> bool| match &file.place {
             Where::At(spots) => spots.iter().all(|spot| inside(places, &spot.real)),
             Where::Below(spots) => !file.writes && spots.iter().all(|spot| inside(places, &spot.real)),
@@ -872,6 +913,10 @@ impl<'e> View<'e> {
             Where::Unknown => false,
         };
         if !file.writes {
+            // The sandbox hides the folders with keys, and shows these names to any command.
+            if held && file.only_names && !self.leaves {
+                return Finding::new(Answer::Fine, "it only shows names");
+            }
             if !fine(Places::may_read) {
                 let why = match file.place {
                     Where::Unknown => {
@@ -894,7 +939,9 @@ impl<'e> View<'e> {
         if edits && fine(in_reach) {
             return Finding::new(Answer::Fine, "this mode allows changes in the project");
         }
-        let held = self.engine.sandbox.works && self.engine.sandbox.auto_allow;
+        if held && file.is_renewed {
+            return Finding::new(Answer::Fine, "a tool fills that folder again");
+        }
         // A project can lie in there too, and that is no temporary file.
         if (edits || held) && fine(|places, path| places.in_temp(path) && !places.in_project(path)) {
             return Finding::new(Answer::Fine, "it writes to the folder for temporary files");
@@ -1342,6 +1389,7 @@ impl<'e> View<'e> {
         if let Some(why) = &part.destroys
             && whole.is_none()
             && !rule.is_some_and(names_destruction)
+            && !self.takes_back(all, index)
         {
             if plan {
                 return Finding::new(Answer::Deny, format!("{why}, {WHILE_PLANNING}"));
@@ -1399,6 +1447,40 @@ impl<'e> View<'e> {
                 self.unless_held(mode, part, Finding::new(Answer::Ask, why))
             }
         }
+    }
+
+    /// `rm -rf /tmp/x`, when a command of this session made that, or when nothing is there and nothing
+    /// before it in the line can have put anything there that leads elsewhere.
+    fn takes_back(self, all: &[Judged], index: usize) -> bool {
+        const MAKE_PLAIN_ONES: [&str; 5] = ["mkdir", "touch", "tee", "rm", "rmdir"];
+        let (part, places) = (&all[index], &self.engine.places);
+        let is_one_of =
+            |part: &Judged, names: &[&str]| part.path.first().is_some_and(|name| names.contains(&&**name));
+        // A pattern can stand for more by the time it runs.
+        let is_rm = is_one_of(part, &["rm", "grm"]) && part.words.iter().all(|word| word.literal().is_some());
+        let is_held = self.engine.sandbox.works && !self.leaves && !all.iter().any(|part| self.leaves(part));
+        // What is moved there is older than the folder.
+        let before = if part.is_in_turn { &all[..index] } else { all };
+        if !is_rm || !is_held || before.iter().any(|part| is_one_of(part, &["mv", "gmv"])) {
+            return false;
+        }
+        let is_plain = before.iter().all(|part| {
+            matches!(part.effect, Effect::Harmless | Effect::Writes)
+                && !is_one_of(part, &["ln", "gln", "cp", "gcp"])
+                || is_one_of(part, &MAKE_PLAIN_ONES)
+        });
+        let is_ours = |spot: &Spot| {
+            places.in_temp(&spot.real)
+                && !places.in_project(&spot.real)
+                && !spot.written.is_symlink()
+                && (self.engine.made.has(&spot.real, places.temps()) || is_plain && !spot.real.exists())
+        };
+        let mut targets =
+            part.files.iter().filter(|file| file.writes && file.via == Via::Argument).peekable();
+        targets.peek().is_some()
+            && targets.all(|file| {
+                matches!(&file.place, Where::At(spots) if !spots.is_empty() && spots.iter().all(is_ours))
+            })
     }
 
     /// A command that only works outside the sandbox. Nothing leaves it without a yes.

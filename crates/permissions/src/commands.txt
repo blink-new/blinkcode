@@ -348,7 +348,7 @@ uv | sub | | --version -Vq --directory=cwd --project=cwd --quiet --offline
 uv pip, uv python, uv tool, uv cache | sub
 uv pip list, uv pip show, uv pip freeze, uv pip check, uv pip tree, uv python list, uv python find, uv tool list, uv cache dir, uv version | reads | none
 uv add, uv sync, uv lock, uv remove, uv pip install, uv pip sync, uv python install, uv tool install, uv tool run | network | text*
-uv run | other net | text* | --with= --python= -p= --with-requirements=read
+uv run | other net | text* | --with= --with-editable= --python= -p= --with-requirements=read --script --group= --extra= --package= --env-file=read --no-sync --frozen --locked --isolated --active --all-extras --all-groups --no-dev
 poetry | sub | | --version -V -C=cwd --directory=cwd
 poetry show, poetry env info, poetry env list, poetry check | reads | text* | -tTa --tree --top-level --all --path
 poetry env | sub
@@ -360,8 +360,8 @@ go | sub | | _C=cwd
 go version, go env, go list, go doc, go help, go mod graph, go mod why, go mod verify, go tool - | reads | text* | -emfcm -f= _json[=] _deps _test _find _versions _retracted _all _src _short _cmd _tags= _changed _mod=
 go mod, go work, go tool | sub
 %gobuild = _toolexec=! _exec=! _vettool=! _overlay=! _modfile=! _pkgdir=! _compiler=! _o=write _outputdir=write _coverprofile=write _cpuprofile=write _memprofile=write _blockprofile=write _mutexprofile=write _trace=write _ldflags= _gcflags= _run= _tags= _count= _timeout= _bench=
-go install, go get, go mod tidy, go mod download, go mod vendor | other net | text* | %gobuild
-go build, go run, go test, go vet, go generate, go fmt, go clean, go fix | other | text* | %gobuild
+go install, go get, go mod download | other net | text* | %gobuild
+go mod tidy, go mod vendor, go build, go run, go test, go vet, go generate, go fmt, go clean, go fix | other | text* | %gobuild
 gofmt, goimports | reads | read* | -ldse -w!write
 cargo | sub | | -Vvq --version --list --verbose --quiet --offline --locked --frozen --color= --help -C=cwd --config=! -Z=!
 %cargo = -vqF -p= --package= --features= --all-features --no-default-features --manifest-path=read --locked --offline --frozen --color= --verbose --quiet --target= --config=! -Z=!

@@ -791,3 +791,64 @@ async fn a_refused_tool_is_refused_under_every_name() {
         assert_eq!(ended.stderr.contains("There is no tool `LS` here"), is_said, "{list}: {}", ended.stderr);
     }
 }
+
+/// A cache that Git ignores goes without a question, and what looks like one but holds work doesn't.
+#[tokio::test]
+async fn a_cache_is_deleted_without_a_question() {
+    let stage = Stage::apart().await;
+    let root = stage.project.path().to_owned();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+        assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "-q"]);
+    for (name, text) in
+        [(".gitignore", "dist\nbuild\n"), ("dist/a", ""), ("build/kept", ""), ("target/a", "")]
+    {
+        stage.write(name, text);
+    }
+    git(&["add", "-f", "build/kept"]);
+    let calls = ["dist", "build", "target"].map(|folder| run(&format!("rm -rf {folder}")));
+    assert_eq!(try_all(&stage, "default", &[], &calls).await, [Ran, Asked, Asked]);
+    assert_eq!(["dist", "build", "target"].map(|folder| root.join(folder).exists()), [false, true, true]);
+}
+
+/// In the folder that all programs share, a session takes back what it made there, and nothing else.
+#[tokio::test]
+async fn a_session_takes_back_its_temporary_folders() {
+    let stage = Stage::apart().await;
+    let theirs = tempfile::Builder::new().prefix("blinkcode-theirs-").tempdir_in("/tmp").unwrap();
+    let ours = theirs.path().display().to_string().replace("theirs", "ours");
+    std::fs::write(theirs.path().join("kept"), "").unwrap();
+    let calls = [
+        run(&format!("mkdir -p {ours}/a {}", theirs.path().display())),
+        run(&format!("echo x > {ours}/a/x && ls {ours}/a")),
+        run(&format!("rm -rf {}", theirs.path().display())),
+        run(&format!("rm -rf {ours}")),
+    ];
+    assert_eq!(try_all(&stage, "default", &[], &calls).await, [Ran, Ran, Asked, Ran]);
+    assert!(theirs.path().join("kept").exists() && !Path::new(&ours).exists());
+    // Another session knows nothing about it.
+    std::fs::create_dir(&ours).unwrap();
+    let came = try_all(&stage, "default", &[], &calls[3..]).await;
+    std::fs::remove_dir(&ours).unwrap();
+    assert_eq!(came, [Asked]);
+}
+
+/// What a line has put in the background it can end without a question. A program that somebody else
+/// started takes one.
+#[tokio::test]
+async fn a_line_ends_what_it_started() {
+    let stage = Stage::apart().await;
+    let mut theirs = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let calls = [
+        run("sleep 60 & pid=$!; kill -INT $pid; kill $pid; wait $pid; echo \"ended with $?\""),
+        run(&format!("kill {}", theirs.id())),
+    ];
+    let results = call_with(&stage, &["-p", "go", "--permission-mode", "default"], &calls).await;
+    let is_alive = theirs.try_wait().unwrap().is_none();
+    theirs.kill().unwrap();
+    theirs.wait().unwrap();
+    assert!(results[0].contains("ended with 143"), "{results:#?}");
+    assert!(came(&results[1]) == Asked && is_alive, "{results:#?}");
+}
