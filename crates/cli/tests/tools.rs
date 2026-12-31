@@ -631,3 +631,28 @@ async fn no_file_tool_follows_a_folder_that_is_swapped() {
         assert!(is_as_before, "{name:?} was written to: {text}");
     }
 }
+
+/// A project that is opened through a link asks no more than before, and neither does a temporary folder, which
+/// is behind one on every Mac.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_that_was_always_there_asks_nothing() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "fine\n");
+    let way = tempfile::tempdir().unwrap();
+    let project = way.path().join("project");
+    std::os::unix::fs::symlink(stage.project.path(), &project).unwrap();
+    let calls = [
+        ("Read", json!({"file_path": project.join("a.txt")})),
+        ("Grep", json!({"pattern": "fine", "path": project})),
+        ("Edit", json!({"file_path": project.join("a.txt"), "old_string": "fine", "new_string": "good"})),
+        ("Write", json!({"file_path": project.join("new/b.txt"), "content": "new"})),
+    ];
+    plan(&stage, &calls);
+    let mut command = stage.command(&["-p", "go", "--permission-mode", "acceptEdits"]);
+    command.current_dir(&project);
+    let ended = stage.end(command, None).await;
+    let got = results(&stage);
+    assert!(got[0].contains("fine") && got[1].contains("a.txt"), "{got:?} {}", ended.stderr);
+    assert_eq!((stage.read("a.txt"), stage.read("new/b.txt")), ("good\n".into(), "new".into()), "{got:?}");
+}

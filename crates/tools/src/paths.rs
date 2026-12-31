@@ -37,11 +37,13 @@ impl Shared {
         given: &[&str],
         context: &ToolContext,
     ) -> Result<Vec<PathBuf>, ToolError> {
-        let mut paths: Vec<PathBuf> =
-            given.iter().map(|given| self.path(given, context)).collect::<Result<_, _>>()?;
-        let places: Vec<PathBuf> = paths.iter().map(|path| real(path)).collect();
-        let others: Vec<PathBuf> = places.iter().filter(|place| !paths.contains(place)).cloned().collect();
-        paths.extend(others);
+        let places = self.places(given, context)?;
+        let mut paths: Vec<PathBuf> = places.iter().map(|place| place.to_path_buf()).collect();
+        for place in &places {
+            if !paths.iter().any(|path| path == place.real()) {
+                paths.push(place.real().to_owned());
+            }
+        }
         let mut asked = lock(&self.asked);
         // Calls that were refused never come back for theirs.
         if asked.len() > 1000 {
@@ -53,17 +55,17 @@ impl Shared {
 
     /// The path of a call that may run now. It must still lead where it led when the person
     /// or a rule allowed it: a folder may have become a symlink in between. What happens after this
-    /// moment changes nothing, because the [`Place`] is opened as it is now.
+    /// moment changes nothing, because the [`Place`] that was judged is opened, and no link on the way.
     pub(crate) fn claim(&self, given: &str, context: &ToolContext) -> Result<Place, ToolError> {
         self.claim_all(&[given], context).map(|mut paths| paths.remove(0))
     }
 
     pub(crate) fn claim_all(&self, given: &[&str], context: &ToolContext) -> Result<Vec<Place>, ToolError> {
-        let given = given.iter().map(|given| self.path(given, context).map(Place::of));
-        let places: Vec<Place> = given.collect::<Result<_, _>>()?;
-        let asked = lock(&self.asked).remove(&context.call_id);
-        for (index, path) in places.iter().enumerate() {
-            if asked.as_ref().and_then(|asked| asked.get(index)).is_none_or(|asked| asked != path.real()) {
+        let now = self.places(given, context)?;
+        // The very ones that were judged. Looking again only shows whether the person would still mean them.
+        let places = lock(&self.asked).remove(&context.call_id).unwrap_or_default();
+        for (index, path) in now.iter().enumerate() {
+            if places.get(index) != Some(path) {
                 let path = path.display();
                 return Err(ToolError::Failed(format!(
                     "{path} leads somewhere else than when this call was allowed. Nothing was done; call again."
@@ -76,10 +78,14 @@ impl Shared {
         Ok(places)
     }
 
-    /// What holds for reading at `path`. Our own data is hidden from commands, and with it the
+    fn places(&self, given: &[&str], context: &ToolContext) -> Result<Vec<Place>, ToolError> {
+        given.iter().map(|given| self.path(given, context).map(Place::of)).collect()
+    }
+
+    /// What holds for reading at a place, by its real path. Our own data is hidden from commands, and with it the
     /// outputs of this session. The model gets their names from us, so it may read those.
-    pub(crate) fn confinement<'a>(&self, path: &Path, context: &'a ToolContext) -> &'a Confinement {
-        if real(path).starts_with(real(&self.options.output_folder)) {
+    pub(crate) fn confinement<'a>(&self, real_path: &Path, context: &'a ToolContext) -> &'a Confinement {
+        if real_path.starts_with(real(&self.options.output_folder)) {
             return &Confinement::None;
         }
         &context.confinement

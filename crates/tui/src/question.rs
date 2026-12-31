@@ -490,11 +490,17 @@ impl Permission {
         self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
     }
 
+    /// The files the call means. Only a patch names several. Behind one that is or lies in a link, the place
+    /// it leads to is named too, and that is no second file.
+    fn named<'a>(&self, paths: &'a [std::path::PathBuf]) -> &'a [std::path::PathBuf] {
+        if self.call.name == "apply_patch" { paths } else { &paths[..paths.len().min(1)] }
+    }
+
     pub fn title(&self, width: usize, more: usize) -> Line {
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
-            Access::Read { paths } => format!("Read {}?", name_files(paths)),
-            Access::Write { paths } => format!("Change {}?", name_files(paths)),
+            Access::Read { paths } => format!("Read {}?", name_files(self.named(paths))),
+            Access::Write { paths } => format!("Change {}?", name_files(self.named(paths))),
             Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
@@ -625,6 +631,20 @@ mod tests {
             may_free_edits: false,
             preview: None,
         }
+    }
+
+    /// On a Mac `/tmp` itself is a link. A file there is still one file.
+    #[test]
+    fn a_file_behind_a_link_is_one_file() {
+        let paths = vec!["/tmp/a.rs".into(), "/private/tmp/a.rs".into()];
+        let title = |name: &str, access: &Access| {
+            let mut question = run("r", "");
+            (question.call.name, question.access) = (name.into(), access.clone());
+            question.title(80, 0).text
+        };
+        assert_eq!(title("Read", &Access::Read { paths: paths.clone() }), "Read a.rs?");
+        assert_eq!(title("Write", &Access::Write { paths: paths.clone() }), "Change a.rs?");
+        assert_eq!(title("apply_patch", &Access::Write { paths }), "Change 2 files?");
     }
 
     fn answered(id: &str, decision: Decision) -> Option<Answered> {

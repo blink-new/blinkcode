@@ -16,6 +16,7 @@ use std::{
 };
 
 use blinkcode_protocol::Access;
+use blinkcode_tools::EditForm;
 use serde_json::{Value, json};
 use support::{Bench, text};
 
@@ -126,26 +127,53 @@ async fn reading_never_follows_a_link_that_came_later() {
     assert_kept("deep", private.path(), "Read", page).await;
 }
 
-/// The rules look at the disk themselves, a moment after the tool. So they get the place it will open.
+/// The rules look at the disk themselves, a moment after the tool. So every tool that names a path hands them the
+/// place it will open, for a file that is to be made as well.
 #[test]
 fn the_place_behind_a_link_is_judged_too() {
-    let (bench, private) = (Bench::new(), private());
-    let root = bench.root();
-    symlink(private.path(), root.join("link")).unwrap();
-    let real = private.path().canonicalize().unwrap().join("notes.txt");
-    let paths = |name: &str, path: &str| {
-        let input = match name {
-            "Read" => json!({"file_path": path}),
-            _ => json!({"pattern": "x", "path": path}),
+    let private = private();
+    let real = private.path().canonicalize().unwrap();
+    for form in [EditForm::Replace, EditForm::Anchors, EditForm::Patch] {
+        let bench = Bench::with(|options| options.edit_form = form);
+        let root = bench.root();
+        symlink(private.path(), root.join("link")).unwrap();
+        let input = |name: &str, path: &str| match name {
+            "Grep" => json!({"pattern": "x", "path": path}),
+            "Glob" => json!({"pattern": "*", "path": path}),
+            "Edit" if form == EditForm::Anchors => {
+                json!({"file_path": path, "edits": [{"from": "1:ab", "text": "x"}]})
+            }
+            "Edit" => json!({"file_path": path, "old_string": "a", "new_string": "b"}),
+            "Write" => json!({"file_path": path, "content": "x"}),
+            "NotebookEdit" => json!({"notebook_path": path, "new_source": "x"}),
+            "apply_patch" => {
+                json!({"patch": format!("*** Begin Patch\n*** Delete File: {path}\n*** End Patch")})
+            }
+            _ => json!({"file_path": path}),
         };
-        match bench.access(name, input) {
-            Ok(Access::Read { paths }) => paths,
-            other => panic!("{other:?}"),
+        let mut seen = 0;
+        for tool in &bench.tools {
+            let name = &*tool.spec().name;
+            let paths = |path: &str| match bench.access(name, input(name, path)) {
+                Ok(Access::Read { paths } | Access::Write { paths }) => Some(paths),
+                Ok(_) => None,
+                Err(error) => panic!("{name}: {error}"),
+            };
+            if !["Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "apply_patch"].contains(&name) {
+                continue;
+            }
+            seen += 1;
+            for file in ["notes.txt", "new/folder/file.txt"] {
+                let given = format!("link/{file}");
+                assert_eq!(paths(&given).unwrap(), [root.join(&given), real.join(file)], "{name}");
+                assert_eq!(
+                    paths(file).unwrap(),
+                    [root.join(file)],
+                    "{name}: one name is enough without a link"
+                );
+            }
         }
-    };
-    for name in ["Read", "Grep"] {
-        assert_eq!(paths(name, "link/notes.txt"), [root.join("link/notes.txt"), real.clone()]);
-        assert_eq!(paths(name, "plain.txt"), [root.join("plain.txt")]);
+        assert_eq!(seen, if form == EditForm::Patch { 5 } else { 6 }, "{form:?}");
     }
 }
 
