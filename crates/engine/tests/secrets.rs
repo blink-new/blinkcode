@@ -168,6 +168,17 @@ fn scene(calls: &[(&str, Value)], safe: Option<Arc<Drawer>>, set: impl FnOnce(&m
     Scene { stage, shell, session, events: Vec::new() }
 }
 
+/// The same in a session that was started without limits and has them now. Only such a one can go back to the mode
+/// that asks about nothing.
+async fn scene_with_a_way_back(calls: &[(&str, Value)], set: impl FnOnce(&mut Stage)) -> Scene {
+    let scene = scene(calls, None, |stage| {
+        stage.mode = PermissionMode::Bypass;
+        set(stage);
+    });
+    scene.session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
+    scene
+}
+
 /// What the person sees.
 #[derive(Debug, Clone, PartialEq)]
 enum Seen {
@@ -235,6 +246,15 @@ impl Scene {
             _ => None,
         });
         asked.collect()
+    }
+
+    /// Whether the last change of the mode led to the one that asks about nothing.
+    fn is_without_limits(&self) -> bool {
+        let last = self.events.iter().rev().find_map(|event| match &event.body {
+            EventBody::PermissionModeChanged { mode } => Some(*mode),
+            _ => None,
+        });
+        last == Some(PermissionMode::Bypass)
     }
 
     fn ran(&self) -> Vec<(String, bool)> {
@@ -369,10 +389,11 @@ async fn nobody_is_asked_in_the_mode_that_never_asks() {
 #[tokio::test]
 async fn a_new_mode_answers_no_question_about_a_secret() {
     let calls = [asks(json!({"command": "one"})), runs("two")];
-    let mut scene = scene(&calls, None, |_| {});
+    let mut scene = scene_with_a_way_back(&calls, |_| {}).await;
     let seen =
         scene.play([Answer::Give(Keep::Session), Answer::Bypass(Decision::Deny { feedback: None })]).await;
     assert_eq!(seen.len(), 2);
+    assert!(scene.is_without_limits(), "the mode didn't change, so this would prove nothing");
     let by = scene.events.iter().find_map(|event| match &event.body {
         EventBody::PermissionResolved { allowed, by, .. } => Some((*allowed, by.clone())),
         _ => None,
@@ -386,14 +407,16 @@ async fn a_new_mode_answers_no_question_about_a_secret() {
 #[tokio::test]
 async fn a_yes_holds_only_for_the_walls_that_were_shown() {
     let calls = [asks(json!({"command": "one"})), runs("one"), runs("two"), runs("three")];
-    let mut scene = scene(&calls, None, |stage| {
+    let mut scene = scene_with_a_way_back(&calls, |stage| {
         stage.rules.asks.lock().unwrap().push("Bash".into());
         *stage.rules.opens.lock().unwrap() = Some("/p".into());
-    });
+    })
+    .await;
     let keep = vec![Keep::Command, Keep::Session];
     let to = |reach| Seen::Question(Some(SecretUse { names: vec!["KEY".into()], reach, keep: keep.clone() }));
     let answers = [Answer::Give(Keep::Session), YES, Answer::Bypass(Decision::Allow), NO];
     let seen = scene.play(answers).await;
+    assert!(scene.is_without_limits());
     assert!(matches!(&seen[0], Seen::Card { reach: Some(Reach::Nowhere), .. }), "{seen:?}");
     assert_eq!(seen[1..], [to(Reach::Nowhere), to(Reach::Nowhere), to(Reach::Anywhere)]);
     assert_eq!(scene.ran(), with(&["one", "two"]));
