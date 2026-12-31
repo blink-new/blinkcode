@@ -107,8 +107,13 @@ impl App {
         let count = self.panel.as_ref().map_or(0, |panel| panel.what.count());
         let height = bottom.saturating_sub(4);
         let armed = self.panel_is_armed();
-        let asks = |screen: &mut Screen, rows, selected| {
-            let top = frame::card(screen, place, bottom, rows, (selected, count));
+        let mut is_cut = false;
+        let mut asks = |screen: &mut Screen, (rows, mark): (Vec<Line>, usize), selected| {
+            // As with the questions of the agent: what has no room can't be read, and takes no answer.
+            is_cut = rows.len() > bottom;
+            let (rows, mark, count) =
+                if is_cut { (choices::too_small(place.width, bottom), 0, 0) } else { (rows, mark, count) };
+            let top = frame::card(screen, place, bottom, (rows, mark), (selected, count));
             put_sign(screen, place, top, signs::QUESTION);
             top
         };
@@ -143,6 +148,9 @@ impl App {
             _ if self.reading.is_some() => self.draw_reading(screen, place, bottom),
             _ => self.draw_prompt(screen, place, bottom, false),
         };
+        if let Some(panel) = self.panel.as_mut().filter(|_| is_cut) {
+            panel.in_frame = false;
+        }
         let above = bottom;
         if !self.queue.is_empty() {
             bottom = self.draw_queue(screen, place, bottom.saturating_sub(1));

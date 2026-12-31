@@ -630,6 +630,15 @@ impl Composer {
         (col, at)
     }
 
+    /// At most so many rows, those around the cursor, and its column and row in them.
+    pub fn rows_at_cursor(&mut self, width: usize, most: usize) -> ((usize, usize), Vec<Line>) {
+        let drawn = self.rows(width);
+        let (col, row) = self.place(&drawn);
+        let most = most.max(1);
+        let from = (row + 1).saturating_sub(most);
+        ((col, row - from), drawn.into_iter().skip(from).take(most).map(|row| row.line).collect())
+    }
+
     /// Lay the text out. Always at least one row, and a last one for a cursor after the edge.
     pub fn rows(&mut self, width: usize) -> Vec<Row> {
         self.width = width;
