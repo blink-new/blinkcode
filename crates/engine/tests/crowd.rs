@@ -171,8 +171,8 @@ async fn an_agent_waits_for_the_agents_it_started_and_gets_their_results() {
 #[tokio::test]
 async fn words_reach_only_the_one_they_are_for() {
     let gate = Arc::new(Notify::new());
-    let stage =
-        stage([tasks(&parts(3)), say("ok"), say("ok")]).with(FakeTool::echo("Read").reads().waits_for(&gate));
+    let stage = stage([tasks(&parts(3))]).with(FakeTool::echo("Read").reads().waits_for(&gate));
+    stage.model.answer_all_else(say("ok"));
     for part in parts(3) {
         when(&stage, &part, [call(&[("r", "Read", "{}")]), say("seen")]);
     }
@@ -183,15 +183,14 @@ async fn words_reach_only_the_one_they_are_for() {
     let huge = "x".repeat(2_000_000);
     session.send(Command::AgentMessage { agent_id: "a1".into(), text: huge }).await;
     wait_for(&session, "a refusal", notice("2000000 bytes, and 400000 are allowed")).await;
-    for _ in 0..3 {
-        gate.notify_one();
-    }
-    until_turn_ends(&session).await;
+    gate.notify_waiters();
+    wait_for_many(&session, 3, |body| matches!(body, EventBody::AgentFinished { .. })).await;
+    session.idle().await;
     for request in requests_with(&stage, "part ") {
         let all = format!("{request:?}");
         assert!(!all.contains("hunter2") && all.len() < 100_000);
     }
-    assert!(format!("{:?}", stage.requests().last().unwrap()).contains("hunter2"));
+    assert!(format!("{:?}", requests_with(&stage, "go").last().unwrap()).contains("hunter2"));
 }
 
 /// AGENT-070

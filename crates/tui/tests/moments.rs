@@ -462,3 +462,20 @@ fn an_open_list_follows_what_it_lists() {
     let screen = person.screen();
     assert!(screen.marks("dark") && screen.contains("night"), "{screen}");
 }
+
+/// The models come a moment after the start. The page is there for whoever is quicker, and says so; they come
+/// into it without another key.
+#[test]
+fn models_that_come_late_show_without_another_key() {
+    let model = |name: &str| blinkcode_tui::Choice { value: name.into(), ..blinkcode_tui::Choice::default() };
+    let mut person = Person::new();
+    let screen = person.types("/model dee");
+    assert!(screen.contains("Choose a model") && screen.contains("still coming"), "{screen}");
+    assert!(!screen.contains("Nothing known fits"), "{screen}");
+    person.app.set_models(vec![model("glm-5.4"), model("deepseek-v4.1")], false);
+    let screen = person.screen();
+    assert!(screen.marks("deepseek-v4.1") && !screen.contains("still coming"), "{screen}");
+    person.press(Code::Escape);
+    person.app.set_models(vec![model("deepseek-v4.1"), model("deepseek-v5")], false);
+    assert!(!person.screen().contains("Choose a model"), "closed is closed: {}", person.screen());
+}
