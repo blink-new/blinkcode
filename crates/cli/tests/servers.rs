@@ -528,7 +528,7 @@ async fn finished(mut child: Child, mut said: Lines<BufReader<ChildStderr>>) -> 
         assert!(child.wait().await.unwrap().success(), "{rest}");
         (result, rest)
     };
-    tokio::time::timeout(Duration::from_secs(20), ends).await.expect("the sign-in ends within 20 s")
+    tokio::time::timeout(HANGS, ends).await.expect("the sign-in ends")
 }
 
 /// F-0336, F-0337
@@ -594,7 +594,7 @@ impl Keychain {
             .spawn()
             .ok()?;
         let mut said = BufReader::new(session.stdout.take().unwrap()).lines();
-        let bus = tokio::time::timeout(Duration::from_secs(20), said.next_line()).await;
+        let bus = tokio::time::timeout(HANGS, said.next_line()).await;
         let bus = bus.expect("the keychain of GNOME starts").unwrap()?;
         Some(Self::Gnome { bus, _session: Box::new(session) })
     }

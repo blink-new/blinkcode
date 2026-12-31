@@ -115,6 +115,12 @@ async fn an_agent_works_in_a_place_of_its_own() {
     assert!(answers[1].contains("Not part of this task."), "{answers:?}");
     // The session's no is final.
     assert!(answers[2].contains("A rule forbids Never."), "{answers:?}");
+    // Whoever reads the session later knows where the work is.
+    let place = |event: &Event| match &event.body {
+        EventBody::AgentStarted { folder, .. } => folder.clone(),
+        _ => None,
+    };
+    assert_eq!(stage.disk.events.lock().unwrap().iter().find_map(place).as_deref(), Some("/copy"));
     // Nobody looks at the project for what happens in a copy.
     assert_eq!(stage.files.changed.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
