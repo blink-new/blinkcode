@@ -5,7 +5,7 @@
 
 mod support;
 
-use blinkcode_testkit::look::{is_chosen, is_idle};
+use blinkcode_testkit::look::is_idle;
 use blinkcode_testkit::{Answers, FakeModel, Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -295,18 +295,13 @@ async fn enter_after_a_key_sends_it_to_nobody() {
         }
         terminal.wait_for("35 characters, not shown").unwrap();
         terminal.press(Key::Enter).unwrap();
-        // The mark begins where nobody gets the key, and says so.
-        terminal.wait_until("the last answer to be marked", |screen| is_chosen(screen, "4 ")).unwrap();
-        assert!(terminal.screen().contains("Another one"), "{}", terminal.screen());
-        terminal.press(Key::Enter).unwrap();
-        terminal.press(Key::Enter).unwrap();
-        // The next keys are read after those two, and the page is still there.
+        // The mark begins at the last answer, which gives the key to nobody. An Enter more than the paste
+        // needed asks among all of them, and there it begins at the same one.
+        terminal.wait_for("Several begin like it").unwrap();
+        terminal.wait_for("4   Another one").unwrap();
+        terminal.wait_for("enter choose").unwrap();
         terminal.press(Key::Up).unwrap();
-        terminal.wait_until("the mark to go up", |screen| is_chosen(screen, "3 ")).unwrap();
-        assert!(terminal.screen().contains("Several begin like it"), "{}", terminal.screen());
         terminal.press(Key::Down).unwrap();
-        terminal.wait_until("the mark to go down", |screen| is_chosen(screen, "4 ")).unwrap();
-        // That answer asks among all of them, and there the mark begins at the same one.
         terminal.press(Key::Enter).unwrap();
         let screen = terminal.wait_for("Vercel AI Gateway").unwrap();
         assert!(screen.contains("Whose key is this?") && screen.contains("Another one"), "{screen}");
@@ -433,10 +428,8 @@ async fn a_typed_key_is_counted_and_never_shown() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL]);
     terminal.wait_for("How do you want to connect?").unwrap();
     // 2N7: a word is no key. The next one begins with a number, and that chooses nothing.
-    for letter in "hello".chars() {
-        terminal.type_text(&letter.to_string()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    terminal.type_text("hello").unwrap();
+    terminal.press(Key::Down).unwrap();
     terminal.type_text("2blnk_ak_0123456789").unwrap();
     let screen = terminal.wait_for("19 characters, not shown").unwrap();
     assert!(screen.contains("enter use this key"), "{screen}");

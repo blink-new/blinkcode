@@ -96,8 +96,9 @@ pub struct Connect {
     page: Page,
     marked: usize,
     key: Option<Field>,
-    /// Typed by hand, and so far the beginning of one of the keys that we know.
-    begun: String,
+    /// What may still become a key, and when its last letter came: so far the beginning of one that we know, or
+    /// too short.
+    begun: (String, u64),
     number: Option<(char, u64)>,
     /// When Enter took a key.
     taken_at: Option<u64>,
@@ -146,7 +147,7 @@ impl Connect {
         self.marked = if page.starts_at_the_end { page.ways.len().saturating_sub(1) } else { 0 };
         (self.page, self.key, self.number) = (page, None, None);
         (self.to_copy, self.copied) = (None, None);
-        self.begun.clear();
+        self.begun.0.clear();
     }
 
     /// What was asked to be copied since the last time.
@@ -222,6 +223,9 @@ impl Connect {
         if !is_letter && let Some(picked) = number.and_then(|number| self.numbered(number)) {
             return Some(picked);
         }
+        if !is_letter {
+            self.begun.0.clear();
+        }
         let is_once_more = self.taken_at.take().is_some_and(|at| now < at + ENTER_OF_KEY_MS);
         match key.code {
             Code::Char('c' | 'd') if key.ctrl => return Some(Picked::Back),
@@ -251,7 +255,7 @@ impl Connect {
             }
             _ if self.page.key.is_some() => {
                 let before: String = number.into_iter().collect();
-                let before = self.begins_a_key(&before, key)?;
+                let before = self.begins_a_key(&before, key, now)?;
                 let field = self.key.get_or_insert_with(Field::hidden);
                 for letter in before.chars() {
                     field.key(Key::new(Code::Char(letter)));
@@ -264,24 +268,27 @@ impl Connect {
     }
 
     /// What stood before this letter, when the two begin a key or go on with one.
-    fn begins_a_key(&mut self, number: &str, key: Key) -> Option<String> {
+    fn begins_a_key(&mut self, number: &str, key: Key, now: u64) -> Option<String> {
         if self.has_key() || self.begins().is_empty() {
             return Some(number.to_owned());
         }
-        let before = std::mem::take(&mut self.begun) + number;
+        let (begun, at) = std::mem::take(&mut self.begun);
+        // A paste that comes later has nothing to do with it.
+        let begun = if key.burst && now > at + TOGETHER_MS { String::new() } else { begun };
+        let before = begun + number;
         let Code::Char(letter) = key.code else { return None };
-        let now = format!("{before}{letter}");
-        if self.begins().contains(&now) || key.burst && is_long_enough(&now) {
+        let text = format!("{before}{letter}");
+        if self.begins().contains(&text) || key.burst && is_long_enough(&text) {
             return Some(before);
         }
         // `ssk-` is a slip of the finger, and the second letter begins again.
         let goes_on = |text: &String| self.begins().iter().any(|begin| begin.starts_with(text.as_str()));
         let begun = if key.burst && !letter.is_whitespace() {
-            Some(now)
+            Some(text)
         } else {
-            [now, letter.to_string()].into_iter().find(goes_on)
+            [text, letter.to_string()].into_iter().find(goes_on)
         };
-        self.begun = begun.unwrap_or_default();
+        self.begun = (begun.unwrap_or_default(), now);
         None
     }
 
@@ -579,10 +586,10 @@ mod tests {
     }
 
     /// So fast that a machine has typed it, as a paste comes in a terminal without marks for one.
-    fn at_once(connect: &mut Connect, text: &str) {
+    fn at_once(connect: &mut Connect, text: &str, now: u64) {
         for letter in text.chars() {
             let key = Key { burst: true, ..Key::new(Code::Char(letter)) };
-            assert_eq!(connect.input(Input::Key(key), 0), None);
+            assert_eq!(connect.input(Input::Key(key), now), None);
         }
     }
 
@@ -726,7 +733,7 @@ mod tests {
             [("hello", false), ("fix the tests in this folder", false), (long, true), ("sk-12", true)]
         {
             let (mut one, mut lines) = (known(), known());
-            at_once(&mut one, text);
+            at_once(&mut one, text, 0);
             lines.input(Input::Burst(format!("{text}\n")), 0);
             assert_eq!((one.has_key(), lines.has_key()), (is_key, is_key), "{text}");
             if is_key {
@@ -736,8 +743,20 @@ mod tests {
         // Its first digit can arrive by itself.
         let mut one = known();
         typed(&mut one, "1");
-        at_once(&mut one, long);
+        at_once(&mut one, long, 0);
         assert_eq!(press(&mut one, Code::Enter, 100), Some(Picked::Key(Secret::new(format!("1{long}")))));
+        // What was typed long before doesn't belong to it.
+        for before in ["s", "hello"] {
+            let mut one = known();
+            typed(&mut one, before);
+            at_once(&mut one, before, 10);
+            at_once(&mut one, "sk-1234", 5_000);
+            assert_eq!(
+                press(&mut one, Code::Enter, 6_000),
+                Some(Picked::Key(Secret::new("sk-1234"))),
+                "{before}"
+            );
+        }
     }
 
     /// 2N3: an address over two rows was two halves for a terminal, and nobody could click or copy it.
