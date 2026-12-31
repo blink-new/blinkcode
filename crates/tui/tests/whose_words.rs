@@ -21,10 +21,34 @@ fn prompts(person: &mut Person) -> Vec<String> {
     person.sent().into_iter().map(prompt).collect()
 }
 
+fn ends(person: &mut Person, outcome: &str) -> String {
+    person.sees(None, json!({"type": "turn_finished", "turn": 1, "outcome": outcome, "duration_ms": 900}));
+    person.screen()
+}
+
 /// From the main conversation into that of the first agent.
 fn goes_to_agent(person: &mut Person) -> String {
     person.ctrl('t');
     person.press(Code::Enter)
+}
+
+/// An agent has one turn, so nothing can wait for its next one. What waits for the main agent is neither shown
+/// nor taken back in the conversation of another.
+#[test]
+fn a_queued_prompt_belongs_to_the_main_agent() {
+    let mut person = Person::with_agents(1);
+    person.types("then run the tests");
+    assert!(person.press(Code::Tab).contains("Next        then run the tests"));
+    let screen = goes_to_agent(&mut person);
+    assert!(!screen.contains("then run the tests"), "{screen}");
+    person.types("be brief");
+    let screen = person.press(Code::Tab);
+    assert!(screen.marks("be brief") && screen.contains("enter send now"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::AgentMessage { agent_id: "a1".into(), text: "be brief".into() }]);
+    person.press(Code::Up);
+    ends(&mut person, "done");
+    assert_eq!(prompts(&mut person), ["then run the tests"]);
 }
 
 /// Whatever lies over a draft when somebody looks at another agent, the draft stays in its own conversation and
