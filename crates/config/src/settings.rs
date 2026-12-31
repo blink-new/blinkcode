@@ -17,6 +17,8 @@ settings! {
         model "model": Option<String> = Replace, Trusted;
         /// A cheaper model for titles, summaries and other small work.
         small_model "smallModel": Option<String> = Replace, Trusted;
+        /// The model that thinks in plan mode. After your yes to the plan, `model` does the work.
+        plan_model "planModel": Option<String> = Replace, Trusted;
         /// Models to try, in order, when the first one is not available.
         fallback_models "fallbackModels": Vec<String> = Replace, Trusted;
         /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max.

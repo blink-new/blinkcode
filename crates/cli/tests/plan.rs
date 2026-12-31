@@ -215,3 +215,33 @@ async fn a_plan_in_plain_lines() {
     line("1");
     terminal.wait_for("Done it.").unwrap();
 }
+
+/// F-0367: `planModel` thinks, and after the yes the usual model works. Without a person there is no
+/// yes, and the result names who answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strong_model_plans_and_a_cheaper_one_works() {
+    let stage = Stage::new([propose("p1", "1. Do it."), Reply::text("It is done.")]).await;
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), json!({"planModel": "test/strong"}).to_string()).unwrap();
+    let terminal = open(&stage, &["--permission-mode", "plan"], &[]);
+    wait_for_bottom(&terminal, "strong");
+    say(&terminal, "think");
+    terminal.wait_for("1. Do it.").unwrap();
+    takes_a_yes(&terminal);
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("It is done.").unwrap();
+    wait_for_bottom(&terminal, "model");
+    turn_ends(&terminal);
+    let models = |stage: &Stage| -> Vec<String> {
+        stage.asked().iter().map(|body| body["model"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(models(&stage), ["test/strong", MODEL]);
+    assert_eq!(leave(terminal), 0);
+
+    stage.model.push(Reply::text("A plan."));
+    let ended = stage.run(&["-p", "think", "--permission-mode", "plan", "--output-format", "json"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let used = ended.result()["modelUsage"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(used, ["test/strong"]);
+}

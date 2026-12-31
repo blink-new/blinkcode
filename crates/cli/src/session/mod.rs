@@ -18,6 +18,7 @@ mod notes;
 pub mod offered;
 mod own_models;
 mod parts;
+mod plan_model;
 mod prompt;
 mod provider;
 mod rules;

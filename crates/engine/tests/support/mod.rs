@@ -564,6 +564,7 @@ pub struct Stage {
     pub opening: Option<String>,
     pub retry: RetryPolicy,
     pub mode: PermissionMode,
+    pub plan_model: Option<String>,
     pub resume: Option<Resume>,
     pub compaction: Compaction,
     pub hooks: Hooks,
@@ -608,6 +609,7 @@ impl Stage {
                 ..RetryPolicy::default()
             },
             mode: PermissionMode::Default,
+            plan_model: None,
             resume: None,
             compaction: Compaction::default(),
             hooks: Hooks::default(),
@@ -662,6 +664,7 @@ impl Stage {
                 conversation: Some("c1".into()),
                 cwd: self.cwd.clone(),
                 model: "main".into(),
+                plan_model: self.plan_model.clone(),
                 effort: None,
                 permission_mode: self.mode,
                 system_prompt: "You are a test.".into(),

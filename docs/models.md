@@ -16,6 +16,10 @@ The strongest of these names it:
 
 `deepseek`, `kimi` and `glm` are short for the newest model of each that was tested here. `provider:model` names a model at another provider than Blink.
 
+## A strong model for the plan, a cheaper one for the work
+
+`"planModel": "zai/glm-5.4"` thinks while the session is in plan mode. After your yes to the plan the next request goes to `model`, which reads the conversation anew; a line says what that costs. `/model` during a plan is your word: it holds for this plan and all others of the session. Agents go by `model`, also while a plan is made. With `-p` nobody says yes, so a run in plan mode stays on `planModel`.
+
 ## Settings for one model
 
 ```jsonc

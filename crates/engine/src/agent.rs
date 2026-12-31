@@ -680,7 +680,12 @@ impl Agent {
 
     /// A changed model or effort counts from here, so one call never has the settings of two.
     pub fn take_over_settings(&mut self) {
-        let wanted = lock(&self.host.wanted).clone();
+        let mut wanted = lock(&self.host.wanted).clone();
+        if self.host.mode() == PermissionMode::Plan
+            && let Some(model) = lock(&self.host.plan_model).clone()
+        {
+            wanted.model = model;
+        }
         let is_new = wanted.model != self.using.model;
         if is_new {
             self.host.emit(EventBody::ModelChanged { model: wanted.model.clone() });

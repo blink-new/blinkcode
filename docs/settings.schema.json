@@ -11,6 +11,10 @@
       "type": "string",
       "description": "A cheaper model for titles, summaries and other small work. In a project's file it counts once you trust it."
     },
+    "planModel": {
+      "type": "string",
+      "description": "The model that thinks in plan mode. After your yes to the plan, `model` does the work. In a project's file it counts once you trust it."
+    },
     "fallbackModels": {
       "type": "array",
       "items": {
