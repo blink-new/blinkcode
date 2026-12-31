@@ -53,7 +53,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{Doing, Point, Transcript, View},
+    transcript::{self, Doing, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
     words::Words,
