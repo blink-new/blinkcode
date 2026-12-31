@@ -150,7 +150,7 @@ impl App {
     /// False when it isn't open, or has no room. Then the list stands at the prompt.
     pub(super) fn draw_models(&mut self, screen: &mut Screen, place: &Place, floor: usize) -> bool {
         self.places.has_models = false;
-        let is_free = self.questions.is_empty() && self.panel.is_none() && !self.is_inline;
+        let is_free = self.list_has_keyboard() && self.panel.is_none() && !self.is_inline;
         let head = if screen.rows() >= HIGH { 4 } else { 0 };
         if !is_free || !self.is_choosing_model() || place.width < 40 || floor < head + LEAST + 3 {
             return false;
