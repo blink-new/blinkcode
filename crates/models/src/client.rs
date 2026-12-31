@@ -14,7 +14,7 @@ use blinkcode_net::{
         header::{HeaderName, HeaderValue},
     },
 };
-use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
+use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Part, Secret, model::Effort};
 use serde_json::{Map, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -614,7 +614,12 @@ impl Client {
             model: request.model.clone(),
             format,
         };
-        let names = Names::new(request.tools.iter().map(|tool| tool.name.as_str()));
+        let late = request.messages.iter().flat_map(|message| &message.parts).filter_map(|part| match part {
+            Part::LateTools { tools, .. } => Some(tools),
+            _ => None,
+        });
+        let tools = request.tools.iter().chain(late.flatten());
+        let names = Names::new(tools.map(|tool| tool.name.as_str()));
         let model = self.model(&request.model);
         let (refused, reasoning_from) = {
             let learned = self.learned();
@@ -634,7 +639,7 @@ impl Client {
             refused: &refused,
             reasoning_from,
             cache_for_an_hour: self.0.options.cache_for_an_hour,
-            zero_retention: self.0.options.zero_retention && endpoint.dialect.zero_retention,
+            zero_retention: self.wants_zero_retention(),
         };
         let mut body = call.body();
         let name = self.name_there(&request.model);
@@ -735,6 +740,11 @@ impl Client {
             true => "Choose another one with /model or --model.".to_owned(),
             false => format!("{title}: {}.", names.join(", ")),
         }
+    }
+
+    /// Each request says that only providers count that keep nothing.
+    pub(crate) fn wants_zero_retention(&self) -> bool {
+        self.0.options.zero_retention && self.0.endpoint.dialect.zero_retention
     }
 
     /// Whether a request for this model never leaves this computer.
@@ -979,6 +989,9 @@ fn refused_field(said: &str, body: &Map<String, Value>) -> Option<String> {
         "reasoning_effort",
         "eager_input_streaming",
         "cache_control",
+        "defer_loading",
+        "tool_reference",
+        "additional_tools",
         "output_config",
         "thinking",
         "display",

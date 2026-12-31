@@ -10,7 +10,7 @@ pub(crate) mod responses;
 
 use std::collections::BTreeSet;
 
-use blinkcode_protocol::{ModelRequest, model::Effort};
+use blinkcode_protocol::{ModelRequest, ToolSpec, model::Effort};
 pub(crate) use emitter::{Emitter, Trouble};
 use serde_json::{Map, Value, json};
 
@@ -81,8 +81,24 @@ impl Call<'_> {
                 self.reasoning_from
             },
             left_out: left_out(&self.request.messages, self.profile.large_pictures),
+            late_tools: self.takes_late_tools(),
         };
         tidy(&self.request.messages, &rules)
+    }
+
+    /// A request without tools can't get any later: Claude refuses a list in which all wait.
+    fn takes_late_tools(&self) -> bool {
+        let is_refused = ["defer_loading", "tool_reference", "additional_tools"];
+        self.endpoint.dialect.late_tools
+            && self.profile.late_tools == Some(self.origin.format)
+            && !self.request.tools.is_empty()
+            && is_refused.iter().all(|field| self.may_send(field))
+    }
+
+    /// The result of a call that loaded tools, where their descriptions go another way.
+    fn names_of(&self, loaded: &[ToolSpec]) -> String {
+        let names: Vec<String> = loaded.iter().map(|tool| self.names.send(&tool.name)).collect();
+        format!("Loaded: {}.", names.join(", "))
     }
 
     pub fn effort(&self) -> ChosenEffort {
@@ -152,6 +168,7 @@ pub(crate) fn rough_size(request: &ModelRequest) -> u64 {
             };
             20 + result.content.iter().map(size).sum::<usize>()
         }
+        Part::LateTools { .. } => 0,
     };
     let messages: usize = request.messages.iter().flat_map(|message| &message.parts).map(part).sum();
     let tools: usize = request

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use blinkcode_api::ModelError;
-use blinkcode_protocol::Usage;
+use blinkcode_protocol::{ToolSpec, Usage};
 use serde_json::{Map, Value, json};
 
 use super::{Call, Decoder, Emitter, Trouble, chat::read_cost, object, string, thinking_budget, tool_schema};
@@ -40,22 +40,18 @@ pub(super) fn body(call: &Call) -> Map<String, Value> {
         let config = body.entry("output_config").or_insert_with(|| json!({}));
         config["format"] = json!({"type": "json_schema", "schema": schema});
     }
-    let mut tools: Vec<Value> = call
-        .request
-        .tools
-        .iter()
-        .map(|tool| {
-            let mut sent = json!({
-                "name": call.names.send(&tool.name),
-                "description": tool.description,
-                "input_schema": tool_schema(&tool.input_schema),
-            });
-            if dialect.eager_tools && call.may_send("eager_input_streaming") {
-                sent["eager_input_streaming"] = json!(true);
-            }
-            sent
-        })
-        .collect();
+    let described = |tool: &ToolSpec| {
+        let mut sent = json!({
+            "name": call.names.send(&tool.name),
+            "description": tool.description,
+            "input_schema": tool_schema(&tool.input_schema),
+        });
+        if dialect.eager_tools && call.may_send("eager_input_streaming") {
+            sent["eager_input_streaming"] = json!(true);
+        }
+        sent
+    };
+    let mut tools: Vec<Value> = call.request.tools.iter().map(described).collect();
     let system = call.request.system.trim();
     if marks
         && system.is_empty()
@@ -63,6 +59,13 @@ pub(super) fn body(call: &Call) -> Map<String, Value> {
     {
         last["cache_control"] = mark(call);
     }
+    let turns = call.turns();
+    // They stand outside what is cached, and a result further down brings each of them in.
+    tools.extend(late_tools(call, &turns).into_iter().map(|tool| {
+        let mut sent = described(tool);
+        sent["defer_loading"] = json!(true);
+        sent
+    }));
     if !tools.is_empty() {
         body.insert("tools".into(), Value::Array(tools));
     }
@@ -74,7 +77,7 @@ pub(super) fn body(call: &Call) -> Map<String, Value> {
         }
         body.insert("system".into(), json!([block]));
     }
-    let mut messages = messages(call);
+    let mut messages = messages(call, turns);
     if marks {
         mark_messages(&mut messages, &mark(call));
     }
@@ -149,13 +152,34 @@ fn mark_messages(messages: &mut [Value], mark: &Value) {
     }
 }
 
-fn messages(call: &Call) -> Vec<Value> {
+/// Each once, as it was described last, without those that are there from the start.
+fn late_tools<'a>(call: &Call, turns: &[Turn<'a>]) -> Vec<&'a ToolSpec> {
+    let mut late: Vec<&ToolSpec> = Vec::new();
+    let outcomes = turns.iter().filter_map(|turn| match turn {
+        Turn::Results(outcomes) => Some(outcomes),
+        _ => None,
+    });
+    for tool in outcomes.flatten().flat_map(|outcome| outcome.loaded) {
+        if call.request.tools.iter().any(|known| known.name == tool.name) {
+            continue;
+        }
+        match late.iter_mut().find(|known| known.name == tool.name) {
+            Some(known) => *known = tool,
+            None => late.push(tool),
+        }
+    }
+    late
+}
+
+fn messages(call: &Call, turns: Vec<Turn>) -> Vec<Value> {
     let mut messages: Vec<Value> = Vec::new();
-    for turn in call.turns() {
+    for turn in turns {
         let (role, blocks) = match turn {
             Turn::System(text) => ("system", vec![json!({"type": "text", "text": text})]),
             Turn::User(shown) => ("user", shown.iter().map(block).collect()),
-            Turn::Results(outcomes) => ("user", outcomes.iter().map(result).collect()),
+            Turn::Results(outcomes) => {
+                ("user", outcomes.iter().map(|outcome| result(call, outcome)).collect())
+            }
             Turn::Assistant(pieces) => {
                 let signed = |piece: &&Piece| match piece {
                     Piece::Reasoning { opaque, .. } => {
@@ -199,8 +223,13 @@ fn block(shown: &Shown) -> Value {
     }
 }
 
-fn result(outcome: &Outcome) -> Value {
-    let content: Vec<Value> = outcome.content.iter().map(block).collect();
+fn result(call: &Call, outcome: &Outcome) -> Value {
+    let reference =
+        |tool: &ToolSpec| json!({"type": "tool_reference", "tool_name": call.names.send(&tool.name)});
+    let content: Vec<Value> = match outcome.loaded {
+        [] => outcome.content.iter().map(block).collect(),
+        loaded => loaded.iter().map(reference).collect(),
+    };
     let mut block = object([
         ("type", string("tool_result")),
         ("tool_use_id", string(&outcome.id)),

@@ -89,6 +89,7 @@ Servers that speak the same protocol differ in small things. The built-in provid
 | `chatCacheMarks` | marks for the cache in Chat Completions: `none`, `everywhere`, `messages`, or `by_model` for the models that need them | `none` | `cacheFormat` |
 | `cacheMarks` | the same in Messages | `true` | |
 | `parallelToolCalls` | several calls at once have to be asked for | `false` | |
+| `lateTools` | tools of servers that are loaded in the middle of a conversation go in the way of the model's maker, where Claude, GPT-6 or Kimi K3 answers. On at Anthropic, OpenAI, Moonshot and Foundry. Whether Blink and OpenRouter hand it on is not measured, so it is off there and the model reads the description as text | `false` | |
 | `outputSchema` | an answer can be held to a schema | `true` | |
 | `refuses` | fields that are never sent | none | |
 | `body` | fields for each request | none | `body` |

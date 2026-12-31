@@ -172,6 +172,8 @@ impl Agent {
                         filling.add(ContextKind::Thinking, "", estimate_tokens(text));
                     }
                     (Part::Image { .. }, _) => filling.add(ContextKind::Pictures, "", PICTURE),
+                    // The result beside it was counted with the same words.
+                    (Part::LateTools { .. }, _) => {}
                     (Part::ToolCall(call), _) => {
                         let name = about(call);
                         filling.add(ContextKind::Result, name.clone(), estimate_tokens(&call.arguments));

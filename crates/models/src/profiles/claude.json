@@ -4,7 +4,8 @@
   "sources": [
     "https://platform.claude.com/docs/en/build-with-claude/effort (2026-12-10): effort words per model, and which ones can't stop thinking",
     "https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking (2026-12-10): models from 4.7 on refuse a token budget and a temperature",
-    "https://platform.claude.com/docs/en/build-with-claude/vision (2026-12-30): with more than 20 pictures in a request no side may be over 3,000 pixels"
+    "https://platform.claude.com/docs/en/build-with-claude/vision (2026-12-30): with more than 20 pictures in a request no side may be over 3,000 pixels",
+    "https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool (2026-12-30): tools with defer_loading stand outside the cached part and come in through a tool_reference in a result, from Claude 4.5 on"
   ],
   "notes": "Thinking blocks hold only in the conversation that made them: history may be added to and never edited.",
   "formats": ["messages", "chat", "responses"],
@@ -21,6 +22,7 @@
   "tool_call_marks": ["<invoke name=", "<function_calls>"],
   "think_tags": false,
   "large_pictures": 20,
+  "late_tools": "messages",
   "variants": [
     {
       "match": ["claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5", "claude-haiku-5"],
@@ -43,6 +45,6 @@
       "temperature": "send",
       "system_midway": false
     },
-    { "match": ["claude-3"], "thinking": "never", "output_tokens": 8192 }
+    { "match": ["claude-3"], "thinking": "never", "output_tokens": 8192, "late_tools": null }
   ]
 }

@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ToolSpec;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -38,6 +40,13 @@ pub enum Part {
     },
     ToolCall(ToolCall),
     ToolResult(ToolResult),
+    /// Tools of servers that were loaded in the middle of a conversation, beside the result of the
+    /// call that loaded them. That result describes them in words; a provider that takes tools late
+    /// gets this instead, in the way of its maker.
+    LateTools {
+        call_id: String,
+        tools: Vec<ToolSpec>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
