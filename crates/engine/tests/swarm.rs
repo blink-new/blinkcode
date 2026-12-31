@@ -326,7 +326,10 @@ async fn a_closed_file_is_closed_in_every_copy() {
         closed: Some(key.clone()),
         confinement: Some(Confinement::Sandbox {
             writable: vec![world.stage.cwd.clone()],
+            read_only: vec![],
             unreadable: vec![key],
+            readable: vec![],
+            unix_sockets: vec![],
             network: false,
         }),
         ..support::Rules::default()
@@ -526,7 +529,10 @@ async fn a_check_is_held_to_its_copy_and_leaks_no_key() {
     world.stage.rules = Arc::new(support::Rules {
         confinement: Some(Confinement::Sandbox {
             writable: vec![project.clone(), "/added".into(), scratch.join("commands")],
+            read_only: vec![],
             unreadable: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
             network: false,
         }),
         ..support::Rules::default()

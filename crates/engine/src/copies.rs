@@ -132,9 +132,14 @@ impl InCopy {
         let check = PermissionCheck { tool: "Bash", input: &input, access: &access, ..*request };
         match self.as_in_project(&check, &access, request.mode) {
             Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. } => confinement,
-            Verdict::Deny { .. } => {
-                Confinement::Sandbox { writable: Vec::new(), unreadable: Vec::new(), network: false }
-            }
+            Verdict::Deny { .. } => Confinement::Sandbox {
+                writable: Vec::new(),
+                read_only: Vec::new(),
+                unreadable: Vec::new(),
+                readable: Vec::new(),
+                unix_sockets: Vec::new(),
+                network: false,
+            },
         }
     }
 
@@ -181,23 +186,41 @@ fn stricter(one: Verdict, other: Verdict) -> Verdict {
 /// What a command in a copy may write: the copy, in place of the project, and what every command
 /// needs for itself. No folder of the person is among it, not even one they opened for the session.
 /// Where it could write nothing of the project, as in plan mode, it can't write in the copy either.
-/// What it may not read in the project stays closed in the copy.
+/// What it may not read or change in the project stays closed in the copy. And it reaches no program
+/// outside through a socket: that one has no walls, and could change the person's folder for it.
 fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Path) -> Confinement {
     match confinement {
         Confinement::None => Confinement::None,
-        Confinement::Sandbox { writable, mut unreadable, network } => {
+        Confinement::Sandbox {
+            writable,
+            mut read_only,
+            mut unreadable,
+            readable,
+            unix_sockets: _,
+            network,
+        } => {
             // Every path begins with an empty one.
             let has_ours = !ours.as_os_str().is_empty();
             let (kept, theirs): (Vec<_>, Vec<_>) =
                 writable.into_iter().partition(|path| has_ours && path.starts_with(ours));
             let root = (!theirs.is_empty()).then(|| copy.root.clone());
-            let twins: Vec<PathBuf> = unreadable
-                .iter()
-                .filter_map(|path| Some(copy.root.join(path.strip_prefix(project).ok()?)))
-                .filter(|path| path.symlink_metadata().is_ok())
-                .collect();
-            unreadable.extend(twins);
-            Confinement::Sandbox { writable: root.into_iter().chain(kept).collect(), unreadable, network }
+            let twins = |paths: &[PathBuf]| -> Vec<PathBuf> {
+                let inside = paths.iter().filter_map(|path| path.strip_prefix(project).ok());
+                inside.map(|inside| copy.root.join(inside)).collect()
+            };
+            let hidden = twins(&unreadable).into_iter().filter(|path| path.symlink_metadata().is_ok());
+            unreadable.extend(hidden);
+            // Also what isn't there: it can't be made either.
+            read_only.extend(twins(&read_only));
+            let writable = root.into_iter().chain(kept).collect();
+            Confinement::Sandbox {
+                writable,
+                read_only,
+                unreadable,
+                readable,
+                unix_sockets: Vec::new(),
+                network,
+            }
         }
     }
 }
@@ -209,8 +232,12 @@ mod tests {
     use super::*;
 
     fn sandbox(writable: &[&str]) -> Confinement {
-        let writable = writable.iter().map(PathBuf::from).collect();
-        Confinement::Sandbox { writable, unreadable: vec!["/keys".into()], network: false }
+        walls(writable.iter().map(PathBuf::from).collect(), vec![], vec!["/keys".into()])
+    }
+
+    fn walls(writable: Vec<PathBuf>, read_only: Vec<PathBuf>, unreadable: Vec<PathBuf>) -> Confinement {
+        let (readable, unix_sockets) = (vec!["/keys/open".into()], vec![]);
+        Confinement::Sandbox { writable, read_only, unreadable, readable, unix_sockets, network: false }
     }
 
     #[test]
@@ -227,6 +254,20 @@ mod tests {
         assert_eq!(free, Confinement::None);
     }
 
+    /// A place that is closed for changes is closed in the copy too, whether it is there or not. And
+    /// nobody outside is asked to do what a worker may not.
+    #[test]
+    fn a_command_in_a_copy_goes_around_no_closed_place() {
+        let copy = Copy { root: "/copy".into(), cwd: "/copy".into(), claims: vec![] };
+        let mut open = walls(vec!["/project".into()], vec!["/project/ci".into(), "/etc/x".into()], vec![]);
+        if let Confinement::Sandbox { unix_sockets, .. } = &mut open {
+            unix_sockets.push("/run/docker.sock".into());
+        }
+        let held = held_to_copy(open, &copy, Path::new("/project"), Path::new(""));
+        let read_only = ["/project/ci", "/etc/x", "/copy/ci"].map(PathBuf::from).to_vec();
+        assert_eq!(held, walls(vec!["/copy".into()], read_only, vec![]));
+    }
+
     /// Rules as the program has them: they know the project by its folder, and nothing of copies.
     struct Theirs {
         project: PathBuf,
@@ -236,11 +277,8 @@ mod tests {
     impl Permissions for Theirs {
         fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
             let secrets = self.project.join("secrets");
-            let confinement = Confinement::Sandbox {
-                writable: vec![self.project.clone()],
-                unreadable: vec!["/keys".into(), secrets.clone()],
-                network: false,
-            };
+            let confinement =
+                walls(vec![self.project.clone()], vec![], vec!["/keys".into(), secrets.clone()]);
             let deny = || Verdict::Deny { reason: "A rule forbids it.".into() };
             let ask = |confinement| Verdict::Ask {
                 reason: "It is not allowed yet.".into(),
@@ -349,7 +387,7 @@ mod tests {
             let Verdict::Allow { confinement, .. } = verdict else { panic!("{verdict:?}") };
             let unreadable = vec!["/keys".into(), folders.project.join("secrets"), root.join("secrets")];
             let writable = vec![root.clone()];
-            assert_eq!(confinement, Confinement::Sandbox { writable, unreadable, network: false });
+            assert_eq!(confinement, walls(writable, vec![], unreadable));
         }
     }
 
