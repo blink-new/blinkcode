@@ -142,8 +142,9 @@ async fn a_dead_orphan_is_dead_also_when_nobody_clears_it_away() {
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", id.trim())).unwrap_or_default();
         stat.contains(") Z ")
     };
-    // One that is stopped with its shell.
-    let job = "sleep 601 & echo $! > stopped; echo ready; wait";
+    // One that is stopped with its shell. A shell that waits could still take note of its end, and it
+    // would be gone. A program in its place never does.
+    let job = "sleep 601 & echo $! > stopped; echo ready; exec sleep 602";
     let mut command = ground.start(job, Confinement::None).await;
     until(&mut command, "ready").await;
     command.stop(LONG).await.expect("it is over");
