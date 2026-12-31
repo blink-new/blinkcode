@@ -45,6 +45,45 @@ pub struct Changed {
     pub diff: Diff,
     /// There is no text to show, as with a picture.
     pub is_binary: bool,
+    /// By its name it holds keys or passwords. It is named, and nothing in it is shown or counted.
+    pub is_private: bool,
+}
+
+impl Changed {
+    pub fn new(verb: &'static str, mut diff: Diff, is_binary: bool) -> Self {
+        let is_private = diff.path.split(" → ").any(holds_secrets);
+        if is_private {
+            diff = Diff { path: diff.path, ..Diff::default() };
+        }
+        Self { verb, diff, is_binary, is_private }
+    }
+}
+
+/// Somebody looks over the shoulder, or the screen is shared.
+fn holds_secrets(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
+    if name == ".env" || name == ".envrc" || name.starts_with(".env.") {
+        return !["example", "sample", "template", "dist"].iter().any(|ending| name.ends_with(ending));
+    }
+    let endings = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".tfvars"];
+    let names = [
+        ".git-credentials",
+        ".htpasswd",
+        ".netrc",
+        ".npmrc",
+        ".pgpass",
+        ".pypirc",
+        "credentials",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "id_rsa",
+    ];
+    let settings = ["credentials.", "secrets.", "service-account"];
+    let is_settings = [".json", ".toml", ".yaml", ".yml"].iter().any(|ending| name.ends_with(ending));
+    names.contains(&&*name)
+        || endings.iter().any(|ending| name.ends_with(ending))
+        || is_settings && settings.iter().any(|start| name.starts_with(start))
 }
 
 /// The files of a unified diff as Git writes it.
@@ -84,7 +123,7 @@ fn file(part: &str) -> Changed {
         None if has("deleted file") => ("Deleted", old.unwrap_or_else(named)),
         None => ("Edit", new.or(old).unwrap_or_else(named)),
     };
-    Changed { verb, diff: Diff::parse(&path, part), is_binary: has("Binary files") || has("GIT binary") }
+    Changed::new(verb, Diff::parse(&path, part), has("Binary files") || has("GIT binary"))
 }
 
 /// Git puts names with odd signs in quotes, and a tab behind names with spaces.
@@ -125,6 +164,25 @@ mod tests {
             ("Moved", "old.rs → new.rs", 0, 0, false),
         ];
         assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn a_file_with_secrets_is_named_and_stays_closed() {
+        let of = |name: &str| {
+            let head =
+                format!("diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n");
+            read(&format!("{head}@@ -0,0 +1 @@\n+TOKEN=abc\n")).remove(0)
+        };
+        for name in
+            [".env", "web/.env.local", ".envrc", "deploy/server.pem", "id_ed25519", "config/secrets.yml"]
+        {
+            let file = of(name);
+            assert_eq!((file.verb, &*file.diff.path, file.is_private), ("New", name, true));
+            assert_eq!((file.diff.added, file.diff.hunks.len()), (0, 0), "{name}");
+        }
+        for name in [".env.example", "id_ed25519.pub", "src/secrets.rs", "keys.md", "environment.ts"] {
+            assert_eq!((of(name).is_private, of(name).diff.added), (false, 1), "{name}");
+        }
     }
 
     #[test]

@@ -1045,7 +1045,7 @@ impl Transcript {
                 (Body::Tool(tool), Some(turn)) if !tool.call_id.is_empty() => {
                     if let Detail::Diff(diff) = &tool.detail {
                         let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
-                        turn.push(Changed { verb, diff: diff.clone(), is_binary: false });
+                        turn.push(Changed::new(verb, diff.clone(), false));
                     }
                 }
                 _ => {}
@@ -1611,12 +1611,16 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
     let count = format::plural(files.len(), "file", "files");
     // A few lines are read at once. Many are a list to choose from.
     let is_open = added + removed <= MOST_OPEN;
-    let row = |Changed { verb, diff, is_binary }: Changed| Tool {
+    let row = |Changed { verb, diff, is_binary, is_private }: Changed| Tool {
         call_id: String::new(),
         verb: verb.to_owned(),
         object: diff.path.clone(),
         state: State::Done,
-        result: if is_binary { Line::new("not text", SOFT) } else { diff.summary() },
+        result: match (is_private, is_binary) {
+            (true, _) => Line::new("may hold secrets, not shown", SOFT),
+            (_, true) => Line::new("not text", SOFT),
+            _ => diff.summary(),
+        },
         detail: if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff) },
         refused: None,
         open: Some(is_open),

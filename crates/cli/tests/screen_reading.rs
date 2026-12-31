@@ -474,6 +474,7 @@ async fn the_changes_of_a_turn_a_commit_and_a_branch() {
         wait_for_the_end(&terminal);
     }
     stage.write("not-known.txt", "brand new\n");
+    stage.write(".env", "PORT=3000\nPASSWORD=nobody-reads-this\n");
     let view = |what: &str, title: &str| {
         terminal.type_text(&format!("/diff {what}")).unwrap();
         terminal.wait_for_marked(&format!("/diff {what}")).unwrap();
@@ -487,10 +488,11 @@ async fn the_changes_of_a_turn_a_commit_and_a_branch() {
     };
     let turn = view("turn 1", "Changed in turn 1: 1 file, +1 −1");
     assert!(turn.contains("+  ONE") && !turn.contains("b.txt"), "{turn}");
-    let commit = view("commit", "Changed since the last commit: 3 files, +3 −2");
+    let commit = view("commit", "Changed since the last commit: 4 files, +3 −2");
     assert!(commit.contains("+  brand new") && commit.contains("+  changed"), "{commit}");
     assert!(!commit.contains("on-branch.txt"), "{commit}");
-    let branch = view("branch", "Changed on this branch: 4 files, +4 −2");
+    assert!(commit.contains(".env") && !commit.contains("nobody-reads-this"), "{commit}");
+    let branch = view("branch", "Changed on this branch: 5 files, +4 −2");
     assert!(branch.contains("on-branch.txt") && branch.contains("+  ONE"), "{branch}");
 }
 
