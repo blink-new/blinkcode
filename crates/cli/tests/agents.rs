@@ -348,3 +348,51 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     assert_eq!((ended.stdout.as_str(), cheap()), ("Two of three.\n", 10), "{}", ended.stderr);
     assert!(stage.asked().last().unwrap()["messages"].to_string().contains("nobody is here to give it"));
 }
+
+/// F-0231: what a rule or a hook refuses to the session is refused to every agent, also when the
+/// rule comes while they work, and a question says which agent asks.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_has_no_more_rights_than_the_session() {
+    let write = |id: &str, name: &str| {
+        Reply::tool_calls(&[(id, "Write", json!({"file_path": name, "content": "x"}))])
+    };
+    let settings = |rules: Value| {
+        let guard = "case \"$(cat)\" in *guarded*) echo 'Not this file.' >&2; exit 2;; esac";
+        let hook = json!([{"matcher": "Write", "hooks": [{"type": "command", "command": guard}]}]);
+        json!({"permissions": rules, "hooks": {"PreToolUse": hook}}).to_string()
+    };
+    let stage = Stage::new([]).await;
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, settings(json!({}))).unwrap();
+    stage.model.push(start(&[task("c1", json!({"prompt": "Write three files."}))]));
+    stage.model.answer_to("Write three files.", write("w1", "guarded.txt"));
+    stage.model.answer_to("Not this file.", write("w2", "asked.txt"));
+    let gate = Arc::new(Barrier::new(2));
+    stage.model.answer_to("Created asked.txt", write("w3", "late.txt").waits_at(&gate));
+    stage.model.answer_to("is refused by", Reply::text("Two were refused."));
+    stage.model.push(Reply::text("Done."));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"];
+    let args = [&args[..], &["--permission-mode", "default"]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+
+    let question = talk.until_any("permission_requested").await;
+    assert_eq!(
+        (question["agent_id"].as_str(), &question["call"]["id"]),
+        (Some("a1"), &json!("w2")),
+        "{question}"
+    );
+    let yes = json!({"type": "permission", "request_id": question["request_id"], "decision": {"decision": "allow"}});
+    talk.say(&yes.to_string()).await;
+    stage.until_asked(4).await;
+    std::fs::write(&file, settings(json!({"deny": ["Write"]}))).unwrap();
+    gate.wait().await;
+    talk.until("result").await;
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+    let there = |name: &str| stage.project.path().join(name).exists();
+    assert_eq!((there("guarded.txt"), there("asked.txt"), there("late.txt")), (false, true, false));
+}
