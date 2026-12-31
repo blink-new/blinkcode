@@ -242,7 +242,9 @@ impl Found<'_> {
     }
 }
 
+/// With the name on the disk, as in the list of files. On a Mac `makefile` finds `Makefile` too.
 fn what_it_starts(path: &Path) -> String {
+    let path = paths::real(path);
     let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     format!("what {name} starts")
 }
