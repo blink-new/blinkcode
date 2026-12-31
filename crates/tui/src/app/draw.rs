@@ -372,7 +372,7 @@ impl App {
             mode: self.mode_is_known.then_some(self.mode),
             model: self.model_title(model),
             effort: self.effort.filter(|_| agent.is_none()),
-            has_no_walls: self.sandbox == Some(false),
+            has_no_walls: matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_))),
             agents: self.agents.running(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
             meter,

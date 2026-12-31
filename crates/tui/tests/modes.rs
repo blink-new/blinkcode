@@ -5,7 +5,7 @@
 mod support;
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
-use blinkcode_tui::{App, Choice, Code, Effect, Key, Model, Options};
+use blinkcode_tui::{App, Choice, Code, Effect, Key, Model, Options, Sandbox};
 use serde_json::json;
 use support::*;
 
@@ -19,7 +19,7 @@ fn starts_with(mode: &str) -> Person {
     person
 }
 
-fn status(mode: &str, sandbox: bool) -> String {
+fn status(mode: &str, sandbox: Sandbox) -> String {
     let mut person = starts_with(mode);
     person.size = (140, 40);
     person.app.set_sandbox(sandbox);
@@ -27,48 +27,38 @@ fn status(mode: &str, sandbox: bool) -> String {
     person.press(Code::Enter)
 }
 
-/// F20: the sandbox can be left with approval in these modes.
+fn one_row(page: &str) -> String {
+    page.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 3W5: `/status` says in one sentence what is true in the mode that is on.
 #[test]
-fn status_explains_approval_for_sandboxed_commands() {
-    for mode in ["default", "accept-edits", "auto"] {
-        let page = status(mode, true);
+fn status_says_what_holds_commands_in_each_mode() {
+    let (free, tight) = (Sandbox::Holds { may_leave: true }, Sandbox::Holds { may_leave: false });
+    let folders =
+        "On. The agent's commands write only to allowed folders, unless you, a rule or a hook allows more";
+    let plan = "On. The agent's commands write only to temporary folders of this session";
+    let rule = "On. Only a rule lets a command of the agent run outside it";
+    let full = "On, but commands may run outside it without asking";
+    let none = "On, and no command of the agent runs outside it";
+    let off = "Off. Any command that runs can read and change anything you can";
+    for (mode, usual, strict) in [
+        ("default", folders, none),
+        ("accept-edits", folders, none),
+        ("auto", folders, none),
+        ("plan", plan, plan),
+        ("dont-ask", rule, none),
+        ("bypass", full, none),
+    ] {
+        for (sandbox, says) in [(&free, usual), (&tight, strict), (&Sandbox::Missing, off)] {
+            let page = one_row(&status(mode, sandbox.clone()));
+            assert!(page.contains(says), "{mode} {sandbox:?}: {page}");
+        }
+        let page = one_row(&status(mode, Sandbox::NothingRuns("This computer has none.".into())));
         assert!(
-            page.contains("On · commands write only to allowed folders unless you or a rule approve more"),
+            page.contains("Not available, so the agent runs no commands. This computer has none."),
             "{page}"
         );
-    }
-}
-
-/// F20: full access can leave the sandbox without asking.
-#[test]
-fn status_explains_full_access() {
-    let page = status("bypass", true);
-    assert!(
-        page.contains("On · commands can leave it without asking, if your settings allow (full access)"),
-        "{page}"
-    );
-}
-
-/// F20: Plan mode limits writes even inside the sandbox.
-#[test]
-fn status_explains_plan_mode() {
-    let page = status("plan", true);
-    assert!(page.contains("On · commands write only to a temporary folder"), "{page}");
-}
-
-/// F20: Allowed only requires a rule instead of asking.
-#[test]
-fn status_explains_allowed_only() {
-    let page = status("dont-ask", true);
-    assert!(page.contains("On · only a rule lets commands leave it"), "{page}");
-}
-
-/// F20: a missing sandbox takes precedence over the permission mode.
-#[test]
-fn status_explains_an_unavailable_sandbox() {
-    for mode in ["default", "bypass"] {
-        let page = status(mode, false);
-        assert!(page.contains("Off · any command that runs can change anything you can"), "{page}");
     }
 }
 
@@ -147,7 +137,7 @@ fn a_mode_says_what_it_does_with_commands() {
     }
     assert!(with.contains("leave the sandbox   in use"), "{with}");
     person.ctrl('u');
-    person.app.set_sandbox(false);
+    person.app.set_sandbox(Sandbox::Missing);
     let without = person.types("/mode ");
     assert!(
         !without.contains("sandboxed") && without.contains("Asks before edits and commands"),

@@ -780,8 +780,8 @@ impl Window<'_> {
                 Message::InFolder(files) => {
                     self.is_dirty |= app.set_in_folder(files);
                 }
-                Message::Sandbox(holds) => {
-                    app.set_sandbox(holds);
+                Message::Sandbox(sandbox) => {
+                    app.set_sandbox(sandbox);
                     self.is_dirty = true;
                 }
                 Message::SetUp(notes) => {
