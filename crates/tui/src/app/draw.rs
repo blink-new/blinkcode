@@ -499,7 +499,10 @@ impl App {
     fn draw_hint(&mut self, screen: &mut Screen, place: &Place, row: usize, is_start: bool) {
         let agent = self.shown_agent.as_deref().and_then(|id| self.agents.get(id));
         let agent = agent.map(|agent| text::exact(&agent.name).into_owned());
-        let hint = if self.draft.is_own() {
+        let is_search = self.menu.as_ref().is_some_and(|menu| menu.title().is_some());
+        let hint = if is_search {
+            "Type to search"
+        } else if self.draft.is_own() {
             "A command of your own, outside the sandbox. esc goes back"
         } else if let Some(name) = &agent {
             &format!("Tell {name} something, esc goes back")
@@ -522,7 +525,7 @@ impl App {
             screen.areas.push(Area::new(row, cols, Hit::Key(Code::Escape.into())));
         }
         // On the first screen they have a row of their own.
-        if self.draft.is_own() || agent.is_some() || is_start {
+        if is_search || self.draft.is_own() || agent.is_some() || is_start {
             return;
         }
         let mut right = place.right.saturating_sub(2);
@@ -573,16 +576,27 @@ impl App {
         let Some(menu) = self.menu.as_ref().filter(|_| self.questions.is_empty()) else { return };
         let (rows, mark) = menu.rows(place.width.saturating_sub(2));
         let is_below = rows.len() + 1 < below.len();
+        // The title and the keys, each with a blank row, where there is room for them.
+        let has_room =
+            |around: &usize| rows.len() + 2 * around < if is_below { below.len() - 1 } else { above };
+        let around = menu.title().map(|_| 2).filter(has_room).unwrap_or(0);
         let (top, end) = if is_below {
             (below.start + 1, below.end)
         } else {
-            (above.saturating_sub(rows.len() + 1), above)
+            (above.saturating_sub(rows.len() + 2 * around + 1), above)
         };
         let skipped = if is_below { 0 } else { rows.len().saturating_sub(above) };
         for row in top.saturating_sub(1)..end {
             screen.paint(0, row, screen.cols(), TEXT);
             screen.areas.retain(|area| area.row != row);
         }
+        if let Some(title) = menu.title().filter(|_| around > 0) {
+            put_row(screen, place, top, &Line::new(&text::shorten(title, place.width), TEXT.bold()));
+            let choose = [("↑↓", "move"), ("enter", "choose"), ("esc", "back")];
+            let keys = choices::keys_of(&choose[if mark.is_some() { 0 } else { 2 }..], place.width);
+            put_row(screen, place, top + around + rows.len() + 1, &keys);
+        }
+        let top = top + around;
         frame::put_rows(screen, place, top, rows.get(skipped..).unwrap_or_default());
         let first = menu.selected - mark.unwrap_or(menu.selected);
         for at in 0..rows.len().saturating_sub(skipped) {

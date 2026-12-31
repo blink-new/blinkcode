@@ -377,6 +377,23 @@ impl Composer {
         self.insert_chip(chip);
     }
 
+    /// Put another one below this one, with its pastes and pictures.
+    pub fn append(&mut self, other: &Self) {
+        self.change(Last::Other);
+        self.now.cursor = self.now.text().len();
+        if !self.is_empty() {
+            self.insert(&"\n".into());
+        }
+        let mut from = 0;
+        for (at, letter) in other.text().char_indices() {
+            let Some(chip) = other.chip(letter) else { continue };
+            self.insert(&other.now.words.slice(from..at));
+            self.insert_chip(chip.clone());
+            from = at + letter.len_utf8();
+        }
+        self.insert(&other.now.words.slice(from..other.text().len()));
+    }
+
     fn insert_chip(&mut self, chip: Chip) {
         let number = FIRST_CHIP + self.chips.len() as u32;
         if let Some(letter) = char::from_u32(number).filter(|_| number <= LAST_CHIP) {
@@ -762,6 +779,27 @@ mod tests {
         composer.attach(image("one.png"));
         assert!(composer.open_chip());
         assert_eq!(composer.full_text(), "/pictures/one.png", "TUI-201: one key makes it text again");
+    }
+
+    /// TUI-268
+    #[test]
+    fn two_become_one_with_their_pastes_and_pictures() {
+        let image = |name: &str| Chip::image(name, &format!("/pictures/{name}"), "image/png", name.into());
+        let mut first = with("look ");
+        first.attach(image("one.png"));
+        let mut second = with("read ");
+        second.paste(&"line\n".repeat(30));
+        second.attach(image("two.png"));
+        second.type_text(" now");
+        first.append(&second);
+        first.type_text("!");
+        assert_eq!(first.for_editor(), "look [image one.png]\nread [pasted 30 lines][image two.png] now!");
+        let pictures = first.parts().into_iter().filter_map(|part| match part {
+            Part::Image { data, .. } => Some(data),
+            _ => None,
+        });
+        assert_eq!(pictures.collect::<Vec<_>>(), ["one.png", "two.png"]);
+        assert_eq!(first.words().pieces().iter().filter(|(_, is_brought)| *is_brought).count(), 1);
     }
 
     /// TUI-235, TUI-236
