@@ -94,6 +94,13 @@ impl Session {
         groups
     }
 
+    /// Whether a command with this view would reach a server of this session on that port.
+    pub fn serves(&self, view: &View, port: u16) -> bool {
+        let all = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        let groups = all.iter().find(|(own, _)| own == view).map(|(_, groups)| groups.get().clone());
+        groups.is_some_and(|groups| servers::groups_on(port).iter().any(|group| groups.contains(group)))
+    }
+
     /// The way to the proxy, which listens from now on.
     async fn open_door(&self, is_open: bool, hosts: &Hosts) -> io::Result<(u16, Pass)> {
         let mut door = if is_open { &self.open } else { &self.closed }.lock().await;
@@ -102,6 +109,11 @@ impl Session {
         }
         door.insert(Door::open()?).way(hosts)
     }
+}
+
+/// Whether anybody listens on it.
+pub fn is_taken(port: u16) -> bool {
+    !servers::groups_on(port).is_empty()
 }
 
 const CALLERS_WAITING: u32 = 128;
@@ -186,6 +198,10 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         policy.servers(&groups)?;
     }
     policy.doors();
+    // The last rule that fits counts, and these ports are named. Never one of ours.
+    for port in confined.local_ports.iter().filter(|port| !DOORS.contains(port)) {
+        let _ = writeln!(policy.rules, "(allow network-outbound (remote tcp \"localhost:{port}\"))");
+    }
     // One with hosts of its own has a port of its own: others could read its password.
     let way = if confined.view.is_none() || confined.network && confined.hosts.has_own() {
         Door::open().and_then(|own| door.insert(own).way(&confined.hosts))

@@ -13,7 +13,7 @@ use std::{
 use blinkcode_api::{CommandRequest, CommandRunner, Confinement, RunningCommand};
 
 use crate::{
-    NetworkPolicy, SandboxOptions, SandboxRunner,
+    Listener, NetworkPolicy, SandboxOptions, SandboxRunner,
     hello::{REFUSED, made::*},
     proxy::{Policy, Request, connect, http, login},
 };
@@ -1050,4 +1050,90 @@ async fn only_commands_that_see_the_same_files_share_a_localhost() {
     let (_, said) =
         session.end(ask(&|places| places[0].insert(0, places[0][0].clone())).await.unwrap()).await;
     assert!(said.contains("SERVED"), "the same places, only named twice: {said}");
+}
+
+/// A database of the person, on a port that they said yes to.
+#[tokio::test]
+async fn one_port_of_a_program_outside_opens_for_one_command() {
+    let session = Session::new(&[]);
+    let serve = |text: &'static [u8]| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            listener.incoming().flatten().for_each(|mut caller| drop(caller.write_all(text)));
+        });
+        port
+    };
+    let (named, other) = (serve(b"NAMED"), serve(b"OTHER"));
+    let ask = |port: u16| ask_port(&port.to_string());
+    let request = |command: &str, ports: &[u16], own: bool| {
+        let mut request = session.request(command, Some(false));
+        let Confinement::Sandbox { local_ports, alone, .. } = &mut request.confinement else {
+            unreachable!()
+        };
+        (*local_ports, *alone) = (ports.to_vec(), own);
+        request
+    };
+    let run = async |command: &str, ports: &[u16], own: bool| {
+        session.end(session.runner.start(request(command, ports, own)).await.unwrap()).await.1
+    };
+    assert!(!run(&ask(named), &[], false).await.contains("NAMED"), "nobody said yes");
+    for own in [false, true] {
+        let said = run(&format!("{}; {}", ask(named), ask(other)), &[named], own).await;
+        assert!(said.contains("NAMED") && !said.contains("OTHER"), "{said}");
+    }
+    // Others of the session run beside it, before it and after it.
+    let wait = format!("echo up; read go; {}", ask(named));
+    let mut earlier = session.start(&wait, Some(false)).await;
+    earlier.output().recv().await.unwrap();
+    let mut goes_on =
+        session.runner.start(request(&format!("{}; read end", ask(named)), &[named], false)).await.unwrap();
+    let said = goes_on.output().recv().await.unwrap().bytes;
+    assert!(String::from_utf8_lossy(&said).contains("NAMED"));
+    earlier.write(b"\n").await.unwrap();
+    let (_, said) = session.end(earlier).await;
+    assert!(!said.contains("NAMED"), "{said}");
+    assert!(!run(&ask(named), &[], false).await.contains("NAMED"));
+    let two = run(&ask(named), &[named], false).await;
+    assert!(two.contains("NAMED"), "two may use it at once: {two}");
+    drop(goes_on);
+    assert!(!run(&ask(named), &[], false).await.contains("NAMED"));
+}
+
+/// Before anybody is asked: a server of the session needs no yes.
+#[tokio::test]
+async fn who_listens_on_a_port_is_known_before_a_command_runs() {
+    let session = Session::new(&[]);
+    let walls = |alone: bool| {
+        let mut request = session.request("", Some(false));
+        let Confinement::Sandbox { alone: own, .. } = &mut request.confinement else { unreachable!() };
+        *own = alone;
+        request.confinement
+    };
+    let who = |port: u16| session.runner.listener(port, &walls(false));
+    let outside = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = outside.local_addr().unwrap().port();
+    assert_eq!(who(port), Listener::Outside);
+    drop(outside);
+    assert_eq!(who(port), Listener::Nobody);
+
+    let mut server = session.start(SERVE, Some(false)).await;
+    let port =
+        String::from_utf8(server.output().recv().await.unwrap().bytes).unwrap().trim().parse().unwrap();
+    assert_eq!(who(port), Listener::Inside);
+    assert_ne!(session.runner.listener(port, &walls(true)), Listener::Inside, "one with a secret");
+    let start = std::time::Instant::now();
+    (0..20).for_each(|_| assert_eq!(who(port), Listener::Inside));
+    assert!(start.elapsed() < Duration::from_millis(400), "{:?} for 20 questions", start.elapsed());
+
+    // It goes before a program outside, and the reason is told.
+    let mut request = session.request("true", Some(false));
+    let Confinement::Sandbox { local_ports, .. } = &mut request.confinement else { unreachable!() };
+    *local_ports = vec![port];
+    if cfg!(target_os = "linux") {
+        let why = session.runner.start(request).await.err().unwrap().to_string();
+        assert!(why.contains("taken in the sandbox by a server that this session started"), "{why}");
+    }
+    server.stop(Duration::from_millis(100)).await.unwrap();
+    assert_eq!(who(port), Listener::Nobody);
 }

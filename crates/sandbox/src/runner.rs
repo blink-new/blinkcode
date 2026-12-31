@@ -33,6 +33,17 @@ struct Session {
     network: crate::proxy::Policy,
 }
 
+/// Who answers on a port of this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// A server that this session started, and that the command may talk to. It goes before a program
+    /// outside.
+    Inside,
+    /// A program that isn't of this session. Only `local_ports` opens the way to it.
+    Outside,
+    Nobody,
+}
+
 impl SandboxRunner {
     pub fn new() -> Self {
         Self::default()
@@ -52,6 +63,24 @@ impl SandboxRunner {
     pub fn set_network_policy(&self, policy: NetworkPolicy) {
         #[cfg(unix)]
         self.session.network.set(policy);
+    }
+
+    /// Who answers a command with these walls on that port of this computer. It only reads lists of the
+    /// system, so it can be asked before each decision.
+    pub fn listener(&self, port: u16, confinement: &blinkcode_api::Confinement) -> Listener {
+        #[cfg(unix)]
+        {
+            let view = unix::View::of(confinement);
+            if view.is_some_and(|view| self.session.here.serves(&view, port)) {
+                return Listener::Inside;
+            }
+            if crate::system::is_taken(port) {
+                return Listener::Outside;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (port, confinement);
+        Listener::Nobody
     }
 
     #[cfg(all(test, unix))]
@@ -162,8 +191,22 @@ mod unix {
     pub struct View([std::collections::BTreeSet<PathBuf>; 5]);
 
     impl View {
-        fn new(places: [&[PathBuf]; 5]) -> Self {
-            Self(places.map(|places| places.iter().cloned().collect()))
+        /// `None` for a command that shares its `localhost` with nobody, or has no walls.
+        pub fn of(confinement: &Confinement) -> Option<Self> {
+            let Confinement::Sandbox {
+                writable,
+                read_only,
+                unreadable,
+                readable,
+                unix_sockets,
+                alone: false,
+                ..
+            } = confinement
+            else {
+                return None;
+            };
+            let places = [writable, read_only, unreadable, readable, unix_sockets];
+            Some(Self(places.map(|places| places.iter().cloned().collect())))
         }
     }
 
@@ -193,6 +236,8 @@ mod unix {
         pub hosts: Policy,
         /// Whoever has the same shares its `localhost`. `None` shares it with nobody.
         pub view: Option<View>,
+        /// Of programs outside.
+        pub local_ports: &'a [u16],
         /// Its way through the proxy, once there is one.
         pub pass: Option<Pass>,
     }
@@ -303,7 +348,7 @@ mod unix {
                 network,
                 only_hosts,
                 alone,
-                local_ports: _,
+                local_ports,
             } = &request.confinement
             else {
                 return Err("it was to run without a sandbox".into());
@@ -320,8 +365,7 @@ mod unix {
             }
             // Zsh puts here-documents beside this name, which is in `/tmp` otherwise.
             variables.push(("TMPPREFIX".into(), temporary.short.join("zsh").into_os_string()));
-            let view =
-                (!*alone).then(|| View::new([writable, read_only, unreadable, readable, unix_sockets]));
+            let view = View::of(&request.confinement);
             // Whoever listens at a socket outside can send things on, and Docker anything.
             let none = std::collections::BTreeSet::new();
             let grants = if *alone { &none } else { &self.session.options.grants };
@@ -385,6 +429,7 @@ mod unix {
                     network: *network,
                     hosts: own.clone(),
                     view: view.clone(),
+                    local_ports,
                     pass: None,
                 };
                 let (launch, setup) = system::launch(&mut confined).await?;

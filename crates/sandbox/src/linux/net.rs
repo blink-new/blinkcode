@@ -2,20 +2,23 @@
 //! session are in the same one, so a server that one started answers the next.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Error},
-    net::{Ipv4Addr, SocketAddrV4},
+    net::Ipv4Addr,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::{net::UnixDatagram, process::CommandExt},
     },
+    path::Path,
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
 
 use tokio::{io::AsyncReadExt, net::unix::pipe, time::timeout};
 
+use super::ports::{self, Port};
 use crate::{
     proxy::Proxy,
     runner::View,
@@ -27,7 +30,11 @@ const LONGEST_SETUP: Duration = Duration::from_secs(30);
 /// The networks of a session, each for the commands with one view of the files. What a command may reach
 /// from there hangs on its password at the proxy.
 #[derive(Debug, Default)]
-pub struct Session(tokio::sync::Mutex<Vec<(View, Arc<Net>)>>);
+pub struct Session {
+    nets: Mutex<Vec<(View, Arc<Net>)>>,
+    /// One at a time makes a new one, or two commands that start together would get one each.
+    making: tokio::sync::Mutex<()>,
+}
 
 /// That nobody uses at the moment. The next command with that view starts a little faster with it.
 const MOST_IDLE: usize = 4;
@@ -38,6 +45,24 @@ pub struct Net {
     user: File,
     net: File,
     proxy: Option<Proxy>,
+    /// The first process of each command that runs in there.
+    commands: Mutex<BTreeSet<i32>>,
+    /// Ports of programs outside that some of them may use.
+    ports: Mutex<BTreeMap<u16, Weak<Port>>>,
+}
+
+/// A command runs in there, as long as this is there.
+#[derive(Debug)]
+pub struct Present(Arc<Net>, i32);
+
+impl Drop for Present {
+    fn drop(&mut self) {
+        lock(&self.0.commands).remove(&self.1);
+    }
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Session {
@@ -45,12 +70,12 @@ impl Session {
     /// finds a server of it, and it finds none. The network goes with it.
     pub async fn net(&self, bwrap: &str, open: bool, view: Option<&View>) -> Result<Arc<Net>, String> {
         let Some(view) = view else { return Net::new(bwrap, open).await.map(Arc::new) };
-        let mut all = self.0.lock().await;
-        let fits = |(own, net): &&(View, Arc<Net>)| own == view && (net.proxy.is_some() || !open);
-        if let Some((_, net)) = all.iter().find(fits) {
-            return Ok(Arc::clone(net));
+        let _one = self.making.lock().await;
+        if let Some(net) = self.find(view).filter(|net| net.proxy.is_some() || !open) {
+            return Ok(net);
         }
         let net = Arc::new(Net::new(bwrap, open).await?);
+        let mut all = lock(&self.nets);
         let mut idle = 0;
         // From the newest on.
         for at in (0..all.len()).rev() {
@@ -61,6 +86,16 @@ impl Session {
         }
         all.push((view.clone(), Arc::clone(&net)));
         Ok(net)
+    }
+
+    /// The newest with this view.
+    fn find(&self, view: &View) -> Option<Arc<Net>> {
+        lock(&self.nets).iter().rev().find(|(own, _)| own == view).map(|(_, net)| Arc::clone(net))
+    }
+
+    /// Whether a command with this view would reach a server of this session on that port.
+    pub fn serves(&self, view: &View, port: u16) -> bool {
+        self.find(view).is_some_and(|net| net.is_taken(port))
     }
 }
 
@@ -101,8 +136,14 @@ impl Net {
             return Err(super::explain(&String::from_utf8_lossy(&words)));
         };
         let space = |kind: &str| File::open(format!("/proc/{pid}/ns/{kind}")).map_err(system);
-        let mut net = Self { user: space("user")?, net: space("net")?, proxy: None };
-        net.proxy = match net.listener().and_then(Proxy::start) {
+        let mut net = Self {
+            user: space("user")?,
+            net: space("net")?,
+            proxy: None,
+            commands: Mutex::default(),
+            ports: Mutex::default(),
+        };
+        net.proxy = match net.listener(0).and_then(Proxy::start) {
             Err(error) if open => return Err(system(error)),
             proxy => proxy.ok(),
         };
@@ -115,6 +156,38 @@ impl Net {
         self.proxy.as_ref()
     }
 
+    pub fn enter(self: &Arc<Self>, first: i32) -> Present {
+        lock(&self.commands).insert(first);
+        Present(Arc::clone(self), first)
+    }
+
+    /// Opens a port of a program outside. Who may use it is said later.
+    pub fn open_port(&self, port: u16) -> Result<Arc<Port>, String> {
+        let mut ports = lock(&self.ports);
+        if let Some(open) = ports.get(&port).and_then(Weak::upgrade) {
+            return Ok(open);
+        }
+        let listener = self.listener(port).map_err(|error| match error.kind() {
+            io::ErrorKind::AddrInUse => {
+                format!("port {port} is taken in the sandbox by a server that this session started, so the program outside can't be reached there")
+            }
+            _ => format!("port {port} can't be opened: {error}"),
+        })?;
+        let open = Arc::new(Port::open(listener, port));
+        ports.insert(port, Arc::downgrade(&open));
+        Ok(open)
+    }
+
+    fn is_taken(&self, port: u16) -> bool {
+        // Then it is us who listen, for a program outside.
+        if lock(&self.ports).get(&port).is_some_and(|open| open.strong_count() > 0) {
+            return false;
+        }
+        // Whoever listens there is alive, and all of them see the same network.
+        let commands = lock(&self.commands).clone();
+        commands.iter().any(|first| ports::is_taken(&Path::new("/proc").join(first.to_string()), port))
+    }
+
     /// In the order they have to be joined in.
     pub fn namespaces(&self) -> io::Result<Vec<OwnedFd>> {
         Ok(vec![self.user.try_clone()?.into(), self.net.try_clone()?.into()])
@@ -122,7 +195,7 @@ impl Net {
 
     /// A socket that listens inside, while whoever accepts from it is outside. A process has to
     /// go in to make it, since a socket belongs to the namespace it was made in.
-    fn listener(&self) -> io::Result<tokio::net::TcpListener> {
+    fn listener(&self, port: u16) -> io::Result<tokio::net::TcpListener> {
         let (ours, theirs) = UnixDatagram::pair()?;
         let (user, net) = (self.user.as_raw_fd(), self.net.as_raw_fd());
         // The one program that is at the same place on every system.
@@ -133,7 +206,7 @@ impl Net {
             errand.pre_exec(move || {
                 spawn::join(user)?;
                 spawn::join(net)?;
-                send(theirs.as_raw_fd(), listen()?)
+                send(theirs.as_raw_fd(), listen(port)?)
             });
         }
         errand.status()?;
@@ -152,16 +225,21 @@ union Control {
 }
 
 /// SAFETY: only makes calls that are allowed after a fork.
-unsafe fn listen() -> io::Result<RawFd> {
-    let any = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+unsafe fn listen(port: u16) -> io::Result<RawFd> {
     // SAFETY: plain numbers, and an address as long as we say.
     unsafe {
         let mut address: libc::sockaddr_in = std::mem::zeroed();
         address.sin_family = libc::AF_INET as libc::sa_family_t;
-        address.sin_addr.s_addr = u32::from_ne_bytes(any.ip().octets());
+        address.sin_addr.s_addr = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+        address.sin_port = port.to_be();
         let size = size_of_val(&address) as libc::socklen_t;
         let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
         spawn::check(socket)?;
+        // A connection that ended a moment ago would keep the port otherwise.
+        let yes: libc::c_int = 1;
+        let length = size_of_val(&yes) as libc::socklen_t;
+        let (level, what) = (libc::SOL_SOCKET, libc::SO_REUSEADDR);
+        spawn::check(libc::setsockopt(socket, level, what, (&raw const yes).cast(), length))?;
         spawn::check(libc::bind(socket, (&raw const address).cast(), size))?;
         spawn::check(libc::listen(socket, 128))?;
         Ok(socket)
