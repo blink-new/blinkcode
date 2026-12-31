@@ -696,7 +696,7 @@ fn session_files(sessions: &Path, project: Option<&ProjectId>) -> Vec<(Paths, u6
             let id =
                 name.to_str().and_then(|name| name.strip_suffix(".jsonl")).and_then(|id| id.parse().ok());
             let Some(id) = id else { continue };
-            let Some(meta) = entry.metadata().ok().filter(fs::Metadata::is_file) else { continue };
+            let Some(meta) = fsio::metadata_now(&entry).ok().filter(fs::Metadata::is_file) else { continue };
             let time = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             all.push((Paths::new(dir.clone(), id), meta.len(), time));
         }
