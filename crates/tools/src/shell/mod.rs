@@ -393,7 +393,7 @@ impl Bash {
         // The engine can run it again after a yes to the hosts it was refused, from where it began.
         let may_run_again = matches!(running.phase(), Phase::Ended(_))
             && failed(running, code)
-            && !running.refused().hosts.is_empty();
+            && !running.missed().hosts.is_empty();
         let mut notes = if may_run_again { String::new() } else { self.moved(running, folder, context) };
         if matches!(running.phase(), Phase::LeftRunning(_))
             && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
@@ -485,10 +485,9 @@ fn finished(
     may_run_again: bool,
 ) -> ToolOutput {
     let said = running.text();
-    let refused = running.refused();
+    let missed = running.missed();
     // Whoever can run it again says what was refused, together with what came of it.
-    let told =
-        refused.told().filter(|_| !may_run_again).map(|told| format!("[{told}]\n")).unwrap_or_default();
+    let told = lines(&missed.told(!may_run_again, code != 0));
     let mut notes = format!("{notes}{told}");
     if code == 0 {
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
@@ -496,7 +495,7 @@ fn finished(
     }
     notes.push_str(&format!("[exit code {code}{}]", meaning(code)));
     // What a program prints counts only for one that doesn't know of our proxy.
-    if matches!(confinement, Confinement::Sandbox { .. }) && refused.all.is_empty() && looks_confined(&said) {
+    if matches!(confinement, Confinement::Sandbox { .. }) && missed.is_empty() && looks_confined(&said) {
         let hosts = wanted::hosts(&said);
         let wanted = if hosts.is_empty() {
             String::new()
@@ -511,7 +510,7 @@ fn finished(
     if let Some(why) = out_of_reach(running, &said, confinement) {
         notes.push_str(why);
     }
-    let refused_hosts = if may_run_again { refused.hosts } else { Vec::new() };
+    let refused_hosts = if may_run_again { missed.hosts } else { Vec::new() };
     let is_error = failed(running, code);
     ToolOutput { is_error, refused_hosts, ..output(join(&said, &notes), Some(code), running) }
 }
@@ -531,6 +530,11 @@ fn out_of_reach(running: &Running, said: &str, confinement: &Confinement) -> Opt
         "\n[If this was a server you started: it is out of reach when the settings have closed or opened a file \
          for commands since then. Start it again.]",
     )
+}
+
+/// Notes of the program, each on a line of its own.
+fn lines(notes: &[String]) -> String {
+    notes.iter().map(|note| format!("[{note}]\n")).collect()
 }
 
 fn failed(running: &Running, code: i32) -> bool {
@@ -774,8 +778,8 @@ impl Tool for BashOutput {
         let seconds = running.started.elapsed().as_secs();
         let state = match phase {
             Phase::Ended(code) => {
-                let refused = running.refused().told().map(|told| format!("[{told}]\n")).unwrap_or_default();
-                format!("{refused}[ended with exit code {code}{}]", meaning(code))
+                let missed = lines(&running.missed().told(true, code != 0));
+                format!("{missed}[ended with exit code {code}{}]", meaning(code))
             }
             Phase::LeftRunning(_) | Phase::Running if text.is_empty() => {
                 format!("[nothing new; it runs since {seconds} s, and you are told when it ends]")

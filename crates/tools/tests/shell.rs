@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_api::{CommandError, CommandOutput, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_api::{CommandError, CommandOutput, CommandRequest, CommandRunner, RunningCommand, Unreached};
 use blinkcode_protocol::{Access, Secret};
 use blinkcode_tools::Background;
 use serde_json::json;
@@ -534,16 +534,16 @@ async fn the_end_is_never_lost_between_looking_and_waking() {
 }
 
 /// Runs commands as they are, says that they were refused these hosts, and that this is their password.
-struct Refusing(Arc<dyn CommandRunner>, Vec<String>);
+struct Refusing(Arc<dyn CommandRunner>, Vec<String>, Vec<(String, Unreached)>);
 
 const PASSWORD: &str = "way-out-4f1c9a7e22b05d";
 
-struct RefusedOne(Box<dyn RunningCommand>, Vec<String>);
+struct RefusedOne(Box<dyn RunningCommand>, Vec<String>, Vec<(String, Unreached)>);
 
 #[async_trait::async_trait]
 impl CommandRunner for Refusing {
     async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
-        Ok(Box::new(RefusedOne(self.0.start(request).await?, self.1.clone())))
+        Ok(Box::new(RefusedOne(self.0.start(request).await?, self.1.clone(), self.2.clone())))
     }
     fn can_confine(&self) -> bool {
         self.0.can_confine()
@@ -570,6 +570,9 @@ impl RunningCommand for RefusedOne {
     fn refused_hosts(&self) -> Vec<String> {
         self.1.clone()
     }
+    fn unreached_hosts(&self) -> Vec<(String, Unreached)> {
+        self.2.clone()
+    }
     fn own_secrets(&self) -> Vec<Secret> {
         vec![Secret::new(PASSWORD)]
     }
@@ -579,9 +582,14 @@ impl RunningCommand for RefusedOne {
 }
 
 fn refusing(hosts: &[&str]) -> Bench {
+    missing(hosts, &[])
+}
+
+fn missing(refused: &[&str], unreached: &[(&str, Unreached)]) -> Bench {
     let mut bench = Bench::new();
-    bench.commands =
-        Arc::new(Refusing(bench.commands.clone(), hosts.iter().map(|host| (*host).to_owned()).collect()));
+    let refused = refused.iter().map(|host| (*host).to_owned()).collect();
+    let unreached = unreached.iter().map(|(host, why)| ((*host).to_owned(), *why)).collect();
+    bench.commands = Arc::new(Refusing(bench.commands.clone(), refused, unreached));
     bench
 }
 
@@ -637,4 +645,35 @@ async fn the_password_of_the_way_out_is_not_shown() {
         assert!(shown.contains("[hidden]") || kept.contains("[hidden]"), "{command}: {shown}");
         assert!(!shown.contains("4f1c9a7e") && !kept.contains("4f1c9a7e"), "{command}: {shown}");
     }
+}
+
+/// Programs show a number for a host they didn't reach, and a model would search for the fault at the server.
+#[tokio::test]
+async fn a_failed_command_says_why_it_reached_no_host() {
+    let bench = missing(
+        &[],
+        &[
+            ("db.corp", Unreached::Private),
+            ("typo.test", Unreached::NotFound),
+            ("slow.test", Unreached::NoAnswer),
+        ],
+    );
+    let failed = json!({"command": "echo 'returned error: 502'; exit 22"});
+    let told = bench.err("Bash", failed.clone()).await;
+    for line in [
+        "[db.corp: led to this computer or a private network, which the sandbox never allows.]",
+        "[typo.test: could not be found.]",
+        "[slow.test: was found and did not answer.]",
+    ] {
+        assert!(told.contains(line), "{told}");
+    }
+    assert!(!told.contains("unconfined_reason"), "leaving the sandbox helps with none of these: {told}");
+    assert_eq!(bench.ok("Bash", json!({"command": "echo fine"})).await, "fine\n", "it got along without");
+    let both = missing(&["a.test"], &[("typo.test", Unreached::NotFound)]);
+    let both = both.call("Bash", failed).await.unwrap();
+    assert_eq!(both.refused_hosts, ["a.test"]);
+    assert!(
+        text(&both).contains("typo.test: could not be found") && !text(&both).contains("a.test"),
+        "{both:?}"
+    );
 }
