@@ -522,7 +522,7 @@ impl Agent {
         let task = self.words.last().cloned().unwrap_or_default();
         let reviewed = tokio::select! {
             biased;
-            () = cancel.cancelled() => return Err(Stop::Interrupted),
+            // It ends with the turn, and before it: nothing goes on after that.
             reviewed = self.host.review(&task, &change, options) => reviewed,
             // The answer is there already. Whoever goes on doesn't wait for a second opinion.
             () = self.host.until_prompt() => {

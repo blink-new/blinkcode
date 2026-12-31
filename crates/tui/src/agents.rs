@@ -16,6 +16,7 @@ pub enum Group {
     NeedsYou,
     Working,
     Failed,
+    Stopped,
     Done,
 }
 
@@ -25,6 +26,7 @@ impl Group {
             Self::NeedsYou => "Needs you",
             Self::Working => "Working",
             Self::Failed => "Failed",
+            Self::Stopped => "Stopped",
             Self::Done => "Done",
         }
     }
@@ -34,6 +36,7 @@ impl Group {
             Self::NeedsYou => signs::NEEDS_YOU,
             Self::Working => signs::DOING,
             Self::Failed => signs::FAILED,
+            Self::Stopped => signs::TO_DO,
             Self::Done => signs::DONE,
         }
     }
@@ -53,6 +56,7 @@ pub struct Agent {
     pub asked: Option<u64>,
     /// When it ended, whether it went well, and what it said.
     pub ended: Option<(u64, bool, String)>,
+    pub was_stopped: bool,
     /// What it used, and how full its own conversation is.
     pub meter: Meter,
     /// When it last sent something.
@@ -147,7 +151,7 @@ impl Agents {
     /// `3 agents   2 working   1 done`
     pub fn totals(&self, waiting: &[String]) -> Line {
         let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
-        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
+        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Stopped, Group::Done] {
             let count = self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
             if count > 0 {
                 let name = group.name().to_lowercase();
@@ -162,6 +166,7 @@ impl Agents {
         match &agent.ended {
             _ if waiting.contains(&agent.id) => Group::NeedsYou,
             None => Group::Working,
+            Some((_, false, _)) if agent.was_stopped => Group::Stopped,
             Some((_, false, _)) => Group::Failed,
             Some((_, true, _)) => Group::Done,
         }
@@ -258,6 +263,7 @@ impl Agent {
             started: now,
             asked: None,
             ended: None,
+            was_stopped: false,
             meter: Meter::default(),
             heard: now,
             needs_you_since: now,
