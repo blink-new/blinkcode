@@ -6,6 +6,8 @@ use blinkcode_config::Paths;
 use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, event::TurnOutcome};
 use blinkcode_store::{Record, RecordBody, SessionId, Store};
 
+use crate::plan_credits;
+
 /// Read this many records at a time.
 const PIECE: usize = 2_000;
 
@@ -23,6 +25,7 @@ pub fn events(session_id: &str) -> Vec<Event> {
         let records = reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default();
         out.extend(records.into_iter().filter_map(to_event));
     }
+    out.retain(|event| !plan_credits::is_old_explanation(&event.body));
     leave_open_requests_out(&mut out);
     end_what_was_cut_off(&mut out);
     out
