@@ -211,6 +211,8 @@ pub struct App {
     /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
     payer: String,
     is_signed_out: bool,
+    /// So many notes about the set-up of the person the start page names.
+    set_up: usize,
     /// What the empty prompt suggests at the start.
     idea: Option<String>,
     /// What came with the version that runs for the first time.
@@ -503,6 +505,7 @@ impl App {
             has_alt: !cfg!(target_os = "macos"),
             payer: String::new(),
             is_signed_out: false,
+            set_up: 0,
             idea: None,
             news: String::new(),
             may_move: false,
@@ -1069,6 +1072,11 @@ impl App {
     /// Whether commands run inside walls. The last line says so for as long as the session lasts.
     pub fn set_sandbox(&mut self, holds: bool) {
         self.sandbox = Some(holds);
+    }
+
+    /// How many notes about their set-up the person finds in `/doctor`. Only the start page says it.
+    pub fn set_up(&mut self, notes: usize) {
+        self.set_up = notes;
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.

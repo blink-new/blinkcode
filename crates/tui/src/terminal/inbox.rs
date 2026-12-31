@@ -93,6 +93,8 @@ pub enum Message {
     Held(HeldBack),
     /// Do walls hold the commands of the agent?
     Sandbox(bool),
+    /// So many notes about the set-up of the person wait in `/doctor`.
+    SetUp(usize),
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
@@ -235,6 +237,11 @@ impl Inbox {
     /// Whether commands run inside a sandbox in this session.
     pub fn sandbox(&self, holds: bool) {
         self.system(Message::Sandbox(holds));
+    }
+
+    /// How many notes about the set-up of the person `/doctor` has, for the start page.
+    pub fn set_up(&self, notes: usize) {
+        self.system(Message::SetUp(notes));
     }
 
     /// Nothing will answer in this session, and this is why and what helps.

@@ -695,6 +695,10 @@ impl Window<'_> {
                     app.set_sandbox(holds);
                     self.is_dirty = true;
                 }
+                Message::SetUp(notes) => {
+                    app.set_up(notes);
+                    self.is_dirty = true;
+                }
                 Message::Preview { request_id, path, change } => {
                     app.preview(request_id, &path, &change);
                     self.is_dirty = true;

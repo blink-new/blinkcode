@@ -216,6 +216,7 @@ impl App {
             effort: self.effort.map_or("", foot::effort_name),
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
+            set_up: self.set_up,
             is_before: false,
             has_alt: self.has_alt,
             news: &self.news,

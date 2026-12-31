@@ -123,8 +123,7 @@ fn trust_shows_what_would_run() {
 #[test]
 fn a_notice_leaves_the_first_screen_there() {
     let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
-    let notice = r#"{"seq":1,"at":1,"type":"notice","text":"3 notes about your set-up · /doctor"}"#;
-    app.event(serde_json::from_str::<Event>(notice).unwrap());
+    app.set_up(3);
     let mut screen = Screen::new(80, 24);
     app.settle_for_picture(&mut screen);
     insta::assert_snapshot!(of_any_version(&screen.text()));

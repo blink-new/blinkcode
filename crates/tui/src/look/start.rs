@@ -10,6 +10,7 @@ use super::{
 use crate::{
     app::PullRequest,
     areas::{Area, Hit},
+    format,
     input::{Code, Key},
     screen::Screen,
     style::{ACCENT, ROSE, SOFT, Style, TEXT, WARN},
@@ -37,6 +38,8 @@ pub struct Start<'a> {
     pub held: Option<String>,
     /// What the program has to say about the start.
     pub notes: Vec<Line>,
+    /// So many notes about the set-up of the person wait in `/doctor`.
+    pub set_up: usize,
 }
 
 /// Where the parts of the first screen stand.
@@ -276,8 +279,18 @@ impl Start<'_> {
             out.push(news);
         }
         out.extend(rows.into_iter().map(Drawn::new));
+        if self.set_up > 0 {
+            let mut row = Drawn::new(Line::default());
+            row.push(&notes_in_words(self.set_up), SOFT, Hit::Run("/doctor"));
+            out.push(row);
+        }
         out
     }
+}
+
+/// `2 notes about your set-up · /doctor`
+pub fn notes_in_words(count: usize) -> String {
+    format!("{} about your set-up · /doctor", format::plural(count, "note", "notes"))
 }
 
 /// How to begin. In a narrow window the last line is missed the least.

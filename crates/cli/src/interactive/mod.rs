@@ -470,6 +470,7 @@ async fn relay(
                         inbox.send(shortened(event));
                     }
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
+                    now.count_notes(&inbox);
                 }
                 None => break,
             },
@@ -525,6 +526,8 @@ struct Current {
     started: Started,
     /// Something was said in it.
     was_used: bool,
+    /// So many notes about the set-up the start page names.
+    notes: usize,
     /// The facts for the person's own status line.
     tell: watch::Sender<own_line::Facts>,
 }
@@ -562,6 +565,17 @@ impl Current {
         let folder = started.facts.folder().to_owned();
         tokio::spawn(pull_request::keep(folder, told.clone(), inbox.clone()));
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
-        Self { started, was_used, tell }
+        let mut current = Self { started, was_used, notes: 0, tell };
+        current.count_notes(inbox);
+        current
+    }
+
+    /// The start page says how many notes about the set-up there are. A conversation that goes on doesn't.
+    fn count_notes(&mut self, inbox: &Inbox) {
+        let count = self.started.live.count_of_notes();
+        if !self.was_used && count != self.notes {
+            self.notes = count;
+            inbox.set_up(count);
+        }
     }
 }
