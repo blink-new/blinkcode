@@ -852,7 +852,7 @@ async fn enter_and_words_in_one_piece_open_the_agent_and_stand_in_its_prompt() {
     terminal.press(Key::Ctrl('t')).unwrap();
     terminal.wait_for("the printer").unwrap();
     terminal.type_text("print").unwrap();
-    terminal.wait_for_marked("print").unwrap();
+    terminal.wait_for("Filter  print").unwrap();
 
     terminal.send(b"\rbe brief").unwrap();
     terminal.wait_for("esc goes back").unwrap();
