@@ -180,7 +180,7 @@ impl Store {
             };
             let ids = names.into_iter().filter_map(move |entry| {
                 let id: SessionId = entry.file_name().to_str()?.strip_suffix(".jsonl")?.parse().ok()?;
-                let changed = entry.metadata().and_then(|meta| meta.modified());
+                let changed = fsio::metadata_now(&entry).and_then(|meta| meta.modified());
                 let wanted = changed.map_or(true, |changed| changed >= since);
                 wanted.then(|| Ok((project.clone(), Paths::new(folder.clone(), id))))
             });
@@ -367,7 +367,7 @@ impl Store {
             let dir = self.sessions().join(project.as_str());
             for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
                 let Ok(name) = entry.file_name().into_string() else { continue };
-                let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+                let modified = fsio::metadata_now(&entry).and_then(|meta| meta.modified()).ok();
                 let age = modified.and_then(|t| t.elapsed().ok()).unwrap_or_default();
                 let Some(id) = name.strip_suffix(".jsonl").and_then(|id| id.parse::<SessionId>().ok()) else {
                     let old = age > Duration::from_secs(24 * 60 * 60);
