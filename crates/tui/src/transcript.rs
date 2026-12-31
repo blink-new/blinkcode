@@ -17,7 +17,7 @@ use crate::{
     changes::Changed,
     diff::Diff,
     find, format,
-    look::rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
+    look::rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, OWN_PREVIEW},
     markdown::Document,
     own_folder::without_cd,
     printed::{Hidden, Printed},
@@ -33,6 +33,8 @@ const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
 /// Changed lines up to which a change stays open when its turn is over.
 const STAY_OPEN: usize = 20;
+/// Changed lines that stay of all changes of a turn: the beginnings of three large ones, or a few small ones.
+const STAY_IN_ALL: usize = 30;
 /// Changed lines up to which a view of changes shows all of them at once.
 const MOST_OPEN: usize = 80;
 
@@ -181,6 +183,14 @@ pub enum Body {
     Todos(Vec<Todo>),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Fold {
+    #[default]
+    Not,
+    ToItsBeginning,
+    ToARow,
+}
+
 #[derive(Debug)]
 pub struct Tool {
     pub call_id: String,
@@ -193,10 +203,12 @@ pub struct Tool {
     pub refused: Option<String>,
     /// The person said no to it. Nothing went wrong then.
     pub is_declined: bool,
+    /// It shows something to the person and waits. This is what came of that until now.
+    pub answer: Option<&'static str>,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
-    /// A large change of a turn that is over is one row.
-    pub is_folded: bool,
+    /// What is left of a change when its turn is over.
+    pub fold: Fold,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
     /// Of a call that started an agent: which kind of agent, and which model works for it.
@@ -343,19 +355,31 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
-    /// The turn is over: of its large changes the first lines stay, and `/diff` shows them. Small ones stay as
-    /// they are. Not under the eyes of somebody who reads above.
+    /// The turn is over. Its last changes stay, a large one with its first lines, as long as they are few together.
+    /// Those before them are a row each: many changes would be a wall in front of the answer. Not under the eyes of
+    /// somebody who reads above.
     pub fn fold_changes(&mut self) {
         if self.anchor.is_some() {
             return;
         }
+        let mut left = Some(STAY_IN_ALL);
         for item in self.items.iter_mut().rev().take_while(|item| !item.body.is_prompt()) {
             let Body::Tool(tool) = &mut item.body else { continue };
-            let is_large =
-                matches!(&tool.detail, Detail::Diff(diff) if diff.added + diff.removed > STAY_OPEN);
-            if !tool.is_own && !tool.call_id.is_empty() && is_large {
-                (tool.is_folded, item.rows) = (true, None);
+            let Detail::Diff(diff) = &tool.detail else { continue };
+            if tool.is_own || tool.call_id.is_empty() {
+                continue;
             }
+            let changed = diff.added + diff.removed;
+            let is_large = changed > STAY_OPEN;
+            let takes = if is_large { FOLDED_PREVIEW } else { changed };
+            // Nothing before one that doesn't fit is shown, so that what stays is the end of the work.
+            left = left.and_then(|left: usize| left.checked_sub(takes));
+            tool.fold = match left {
+                None => Fold::ToARow,
+                Some(_) if is_large => Fold::ToItsBeginning,
+                Some(_) => Fold::Not,
+            };
+            item.rows = None;
         }
     }
 
@@ -480,6 +504,37 @@ impl Transcript {
         if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(call_id) {
             tool.is_declined = true;
             *rows = None;
+        }
+    }
+
+    /// The newest call with this verb shows something to the person, and `answer` is what came of it until now.
+    pub fn waits_for_the_person(&mut self, verb: &str, answer: &'static str) -> Option<usize> {
+        let waits =
+            |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.verb == verb && tool.is_running());
+        let at = self.items.iter().rposition(waits)?;
+        if let Item { body: Body::Tool(tool), rows, .. } = &mut self.items[at] {
+            (tool.answer, *rows) = (Some(answer), None);
+        }
+        Some(at)
+    }
+
+    /// The person said something to a plan, or nothing. The whole of it stays, above the call that showed it, also
+    /// where only prompts and results are shown.
+    pub fn plan_answered(&mut self, plan: &str, approved: bool) {
+        let answer = if approved { "approved" } else { "not approved" };
+        let call = self.waits_for_the_person("Plan", answer);
+        let at = call.unwrap_or(self.live_from).clamp(self.printed.min(self.items.len()), self.items.len());
+        let seq = call.map_or(self.seq, |at| self.items[at].seq);
+        if let Some(Item { body: Body::Tool(tool), .. }) = call.map(|at| &mut self.items[at]) {
+            // Nothing more comes when the program ended here.
+            (tool.state, tool.result) = (State::Done, Line::new(answer, SOFT));
+        }
+        let mut item = Item::new(seq, Body::Answer(Document::new(plan)));
+        item.is_asked_for = true;
+        self.items.insert(at, item);
+        self.live_from += usize::from(at <= self.live_from);
+        if let Some(anchor) = self.anchor.as_mut().filter(|anchor| anchor.item >= at) {
+            anchor.item += 1;
         }
     }
 
@@ -662,8 +717,9 @@ impl Transcript {
             detail: Detail::None,
             refused: None,
             is_declined: false,
+            answer: None,
             open: None,
-            is_folded: false,
+            fold: Fold::Not,
             is_own: true,
             worker: String::new(),
         })));
@@ -1138,7 +1194,12 @@ impl Transcript {
                 (Body::Tool(tool), Some(turn)) if !tool.call_id.is_empty() => {
                     if let Detail::Diff(diff) = &tool.detail {
                         let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
-                        turn.push(Changed::new(verb, diff.clone(), false));
+                        // One file is one row, however often it was edited.
+                        match turn.iter_mut().find(|file| file.diff.path == diff.path) {
+                            Some(file) if !file.is_private => file.diff.follow(diff),
+                            Some(_) => {}
+                            None => turn.push(Changed::new(verb, diff.clone(), false)),
+                        }
                     }
                 }
                 _ => {}
@@ -1221,7 +1282,7 @@ impl Transcript {
             }
             Body::Tool(tool) if !matches!(tool.detail, Detail::None) => {
                 tool.open = Some(match tool.detail {
-                    _ if all || tool.is_folded => !tool.is_open(all),
+                    _ if all || tool.fold != Fold::Not => !tool.is_open(all),
                     // A change that is shown in part opens all the way first.
                     Detail::Diff(ref diff) if tool.open.is_none() => diff.len() > DIFF_PREVIEW,
                     Detail::Output(ref printed) if tool.open.is_none() && tool.is_own => {
@@ -1619,10 +1680,7 @@ impl Item {
 
     fn running_since(&self) -> Option<u64> {
         match &self.body {
-            Body::Tool(tool) => match tool.state {
-                State::Running { since } => Some(since),
-                _ => None,
-            },
+            Body::Tool(tool) => tool.clock(),
             _ => None,
         }
     }
@@ -1645,7 +1703,7 @@ impl Body {
 }
 
 /// The parts of a prompt that the person wrote, without those the program puts beside them.
-fn own_parts(parts: &[Part]) -> Vec<&Part> {
+pub(crate) fn own_parts(parts: &[Part]) -> Vec<&Part> {
     let is_ours = |part: &&Part| match part {
         Part::Text { text } => PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)),
         _ => false,
@@ -1719,10 +1777,19 @@ impl Tool {
             detail: Detail::None,
             refused: None,
             is_declined: false,
+            answer: None,
             open: None,
-            is_folded: false,
+            fold: Fold::Not,
             is_own: false,
             worker: String::new(),
+        }
+    }
+
+    /// Since when it has been working. While it waits for the person it isn't.
+    pub fn clock(&self) -> Option<u64> {
+        match self.state {
+            State::Running { since } if self.answer.is_none() => Some(since),
+            _ => None,
         }
     }
 
@@ -1731,9 +1798,10 @@ impl Tool {
     }
 
     pub fn is_open(&self, all: bool) -> bool {
-        let is_change = matches!(self.detail, Detail::Diff(_)) && !self.is_folded;
+        let is_change = matches!(self.detail, Detail::Diff(_)) && self.fold == Fold::Not;
         // With a no only what the person wrote is there.
-        let is_usually = self.is_own || is_change || self.is_declined || self.state == State::Failed;
+        let is_no = self.is_declined || self.answer.is_some_and(|answer| answer != "answered");
+        let is_usually = self.is_own || is_change || is_no || self.state == State::Failed;
         self.open.unwrap_or(all || is_usually)
     }
 
@@ -1794,11 +1862,14 @@ impl Tool {
         } else if !output.trim().is_empty() {
             self.detail = Detail::output(&output, display);
         }
-        if self.is_declined && result.is_error {
+        let answer = self.answer.or((self.is_declined && result.is_error).then_some("declined"));
+        if let Some(answer) = answer {
+            (self.state, self.result) = (State::Done, Line::new(answer, SOFT));
             // What the model is told isn't for the person. Their own words are.
-            let words = output.split_once("They said: ").map(|(_, words)| words);
-            (self.state, self.result) = (State::Done, Line::new("declined", SOFT));
-            self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
+            let words = output.split_once("They said: ").filter(|_| result.is_error).map(|(_, words)| words);
+            if answer != "answered" {
+                self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
+            }
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
             self.detail = Detail::output(reason, None);
@@ -1878,8 +1949,9 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         detail: if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff) },
         refused: None,
         is_declined: false,
+        answer: None,
         open: Some(is_open),
-        is_folded: false,
+        fold: Fold::Not,
         is_own: false,
         worker: String::new(),
     };

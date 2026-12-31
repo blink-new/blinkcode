@@ -167,6 +167,15 @@ async fn a_wrong_key_and_a_missing_one_are_told_apart() {
     assert!(!wrong.message.contains(KEY) && wrong.message.contains("rejected this key"), "{wrong}");
 }
 
+/// Google answers a wrong key with 400, as others answer a request that isn't whole.
+#[tokio::test]
+async fn a_wrong_key_is_known_by_its_words_where_the_number_says_something_else() {
+    let says = json!({"error": {"code": 400, "message": "Please pass a valid API key"}}).to_string();
+    let host = Host::start(vec![("GET /v1/models", 400, says)], None).await;
+    let wrong = host.look("/v1", true, None).await.unwrap_err();
+    assert!(wrong.kind == Kind::WrongKey && wrong.message.contains("rejected this key"), "{wrong}");
+}
+
 /// A list for everybody, and forms that want a key: it is the key, and not the address.
 #[tokio::test]
 async fn a_list_for_everybody_says_nothing_about_the_key() {

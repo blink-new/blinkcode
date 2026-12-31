@@ -87,7 +87,7 @@ pub enum Message {
     Shortcuts(String, Option<String>),
     Changes {
         since: Since,
-        found: Result<String, String>,
+        found: Result<Option<String>, String>,
     },
     /// The change that a question asks about.
     Preview {

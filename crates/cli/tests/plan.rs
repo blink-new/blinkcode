@@ -8,7 +8,7 @@ use blinkcode_testkit::{
     Key, Reply, Terminal,
     look::{has_choice, is_chosen, is_idle},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{person::*, *};
 
 fn propose(id: &str, plan: &str) -> Reply {
@@ -19,6 +19,12 @@ fn propose(id: &str, plan: &str) -> Reply {
 fn takes_a_yes(terminal: &Terminal) {
     let is_marked = |screen: &str| is_chosen(screen, "1 ");
     terminal.wait_until("the plan to take a yes", is_marked).unwrap();
+}
+
+/// The newest result of a call that this request brings to the model.
+fn result_in(request: &Value) -> String {
+    let messages = request["messages"].as_array().unwrap();
+    text_of(messages.iter().rfind(|message| message["role"] == "tool").unwrap())
 }
 
 fn turn_ends(terminal: &Terminal) {
@@ -66,6 +72,72 @@ async fn a_plan_is_read_sent_back_and_approved() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Esc to think about it, words, and a yes: each plan stays in the conversation to be read as a whole, also when the
+/// session goes on another day. Nothing about a plan has "failed", for the person or for the model.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(target_os = "macos", ignore = "an Esc is lost there now and then, and that is being repaired")]
+async fn a_plan_stays_to_be_read_whatever_was_said_to_it() {
+    let stage = Stage::new([
+        propose("p1", "# Rename the table\n\n1. Change `a.txt`.\n2. Rename it everywhere."),
+        propose("p2", "# Keep the table\n\n1. Add a view."),
+        propose("p3", "# Leave it alone\n\n1. Write down why."),
+        Reply::text("Done it."),
+    ])
+    .await;
+    let id = "0198f0a0-0000-7000-8000-000000000003";
+    let terminal = open(&stage, &["--permission-mode", "plan", "--session-id", id], &[]);
+    terminal.resize(70, 100).unwrap();
+    terminal.wait_for("Plan mode").unwrap();
+    say(&terminal, "rename the table");
+    terminal.wait_for("2. Rename it everywhere.").unwrap();
+    takes_a_yes(&terminal);
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("What should be different?").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Stopped after").unwrap();
+    turn_ends(&terminal);
+    let screen = terminal.screen();
+    for shown in ["1. Change a.txt.", "2. Rename it everywhere.", "not approved", "Plan mode is still on"] {
+        assert!(screen.contains(shown), "{shown} is missing: {screen}");
+    }
+    assert!(!screen.contains("failed") && !screen.contains("partly run"), "{screen}");
+    say(&terminal, "/plan");
+    let screen = terminal.wait_for("The last plan, not approved").unwrap();
+    assert!(screen.contains("2. Rename it everywhere."), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to close", |screen| !screen.contains("The last plan")).unwrap();
+
+    say(&terminal, "think again");
+    terminal.wait_for("1. Add a view.").unwrap();
+    let told = result_in(stage.asked().last().unwrap());
+    assert!(told.contains("did not approve") && !told.contains("partly run"), "{told}");
+    takes_a_yes(&terminal);
+    terminal.type_text("no view please").unwrap();
+    terminal.wait_until("the words", |screen| has_choice(screen, "3 no view please")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("1. Write down why.").unwrap();
+    takes_a_yes(&terminal);
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Done it.").unwrap();
+    turn_ends(&terminal);
+    let all = |screen: &str| {
+        for shown in
+            ["2. Rename it everywhere.", "1. Add a view.", "no view please", "1. Write down why.", "Done it."]
+        {
+            assert!(screen.contains(shown), "{shown} is missing: {screen}");
+        }
+        assert!(!screen.contains("failed"), "{screen}");
+    };
+    all(&terminal.screen());
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &["--resume", id], &[]);
+    terminal.resize(70, 100).unwrap();
+    terminal.wait_for("Done it.").unwrap();
+    all(&terminal.wait_until("an empty prompt", is_idle).unwrap());
+    assert_eq!(leave(terminal), 0);
+}
+
 /// A plan that is longer than the window isn't approved by somebody who only presses Enter.
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(target_os = "macos", ignore = "an Esc is lost there now and then, and that is being repaired")]
@@ -103,7 +175,7 @@ async fn a_long_plan_needs_to_be_read_and_esc_approves_nothing() {
     terminal.wait_for("What should be different?").unwrap();
     assert_eq!(stage.asked().len(), 1);
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Nothing was approved").unwrap();
+    terminal.wait_for("Plan mode is still on").unwrap();
     turn_ends(&terminal);
     assert!(terminal.screen().contains("Plan mode"), "{}", terminal.screen());
     // A small window has no room to say that it works, and leaving waits for the end of that.
@@ -170,8 +242,11 @@ async fn a_plan_nobody_answered_is_not_asked_about_again() {
     terminal.wait_for_marked("change it").unwrap();
     let screen = terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert!(!screen.contains("Yes, and ask"), "{screen}");
+    assert!(screen.contains("1. Change it.") && screen.contains("not approved"), "{screen}");
     say(&terminal, "hello");
     terminal.wait_for("Where were we?").unwrap();
+    let told = result_in(stage.asked().last().unwrap());
+    assert!(told.contains("Nothing was run") && !told.contains("partly run"), "{told}");
     assert_eq!(leave(terminal), 0);
 }
 

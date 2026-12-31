@@ -84,10 +84,12 @@ pub fn find_foreign(places: &Places) -> Vec<Found> {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut look = |tool, file: PathBuf, scope, form: Form| {
         if !matches!(form, Form::ClaudeProject(_)) {
-            if seen.contains(&file) {
+            // The home folder can have two names: by a link, or a short one on Windows.
+            let real = file.canonicalize().unwrap_or_else(|_| file.clone());
+            if seen.contains(&real) {
                 return;
             }
-            seen.push(file.clone());
+            seen.push(real);
         }
         found.extend(read(tool, file, scope, form));
     };

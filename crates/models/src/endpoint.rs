@@ -234,6 +234,8 @@ pub struct Endpoint {
     /// Tells about a key, free of charge. For providers that show their list of models to everybody,
     /// so that reading it says nothing about the key.
     pub key_url: Option<String>,
+    /// The page where a person makes a key.
+    pub keys_page: Option<String>,
     pub key: Key,
     /// The header for the key. Without one it is `Authorization: Bearer …`.
     pub key_header: Option<String>,
@@ -301,6 +303,7 @@ impl Default for Endpoint {
             urls: BTreeMap::new(),
             models_url: None,
             key_url: None,
+            keys_page: None,
             key: Key::None,
             key_header: None,
             headers: BTreeMap::new(),
@@ -360,6 +363,7 @@ impl Endpoint {
         self.urls.clear();
         self.models_url = None;
         self.key_url = None;
+        self.keys_page = None;
         self.generation_url = None;
         // Whatever stands there now may not unpack.
         self.dialect.gzip_up_to = None;

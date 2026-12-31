@@ -46,8 +46,8 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
-    input::Input, own, shortcuts, small, theme::Wish, words::Words,
+    Abilities, App, Depth, Ground, Look, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts,
+    history, input::Input, own, shortcuts, small, theme::Wish, words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -133,7 +133,12 @@ pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
     /// The person wants to go on with that session, or to begin a new one. What they wrote since comes along.
-    Switched { session: Option<String>, draft: Words },
+    Switched {
+        session: Option<String>,
+        draft: Words,
+        /// The next one is on the same screen.
+        look: Look,
+    },
     /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
     /// the last prompt still waits for its answer.
     Elsewhere { draft: Words, goes_on: bool },
@@ -403,7 +408,7 @@ impl Window<'_> {
                     Effect::Quit => return Ok(Ended::Left),
                     Effect::Switch(session) => {
                         let (draft, _) = app.left_behind();
-                        return Ok(Ended::Switched { session, draft });
+                        return Ok(Ended::Switched { session, draft, look: app.look() });
                     }
                     Effect::Session(wish) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -437,7 +442,7 @@ impl Window<'_> {
                     Effect::DropDraft(name) => {
                         self.write_beside_history(move |path| drafts::drop_one(path, &name));
                     }
-                    Effect::Copy { text, what } => self.copy(text, what),
+                    Effect::Copy { text, what } => clipboard::copy_beside(self.inbox, text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -1138,18 +1143,6 @@ impl Window<'_> {
         thread::spawn(move || {
             let said = open::open(&address);
             inbox.system(Message::Said(said));
-        });
-    }
-
-    fn copy(&self, text: String, what: String) {
-        let inbox = self.inbox.clone();
-        thread::spawn(move || {
-            let write = |bytes: &[u8]| {
-                inbox.system(Message::Codes(bytes.to_vec()));
-                Ok(())
-            };
-            let how = clipboard::copy(&text, write);
-            inbox.system(Message::Copied { what, how });
         });
     }
 

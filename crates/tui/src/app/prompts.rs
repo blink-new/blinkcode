@@ -3,13 +3,24 @@
 
 use std::mem::{replace, take};
 
+use blinkcode_protocol::{Message, Role};
+
 use super::*;
 use crate::menu::Kind;
+
+/// What went out and wasn't read yet. The model reads it when it is done with the step it is at.
+#[derive(Debug)]
+pub struct Sent {
+    pub parts: Vec<Part>,
+    /// It went out while the agent worked, so it can take a while.
+    pub waits: bool,
+}
 
 /// The prompt of a conversation that isn't on the screen. That of the other one stands in [`App`].
 #[derive(Debug, Default)]
 pub struct Prompt {
     draft: Composer,
+    sent: Vec<Sent>,
     queue: Vec<Composer>,
     covered: Option<Composer>,
     unsent: Option<Composer>,
@@ -26,6 +37,7 @@ impl App {
     pub(super) fn change_prompt(&mut self, next: Prompt) -> Prompt {
         Prompt {
             draft: replace(&mut self.draft, next.draft),
+            sent: replace(&mut self.sent, next.sent),
             queue: replace(&mut self.queue, next.queue),
             covered: replace(&mut self.covered, next.covered),
             unsent: replace(&mut self.unsent, next.unsent),
@@ -62,6 +74,42 @@ impl App {
     /// Something waits for the end of the turn, also when another conversation is on the screen.
     pub(super) fn has_queue(&self) -> bool {
         !self.queue.is_empty() || !self.parked.1.queue.is_empty()
+    }
+
+    /// What stands over the prompt until the model has read it.
+    pub(super) fn on_its_way(&self) -> impl Iterator<Item = &Sent> {
+        self.sent.iter().filter(|sent| sent.waits && self.turn.is_some())
+    }
+
+    /// The model reads all that has arrived in one message, in its order. A hook or the program can have changed the
+    /// words, so those that aren't found are counted.
+    pub(super) fn was_read(&mut self, message: &Message) {
+        let read = transcript::own_parts(&message.parts);
+        if message.role != Role::User || read.is_empty() {
+            return;
+        }
+        let (mut found, mut from) = (0, 0);
+        let (mut counted, mut left) = (0, read.len());
+        for (at, sent) in self.sent.iter().enumerate() {
+            let first = sent.parts.first();
+            if let Some(place) = read[from..].iter().position(|part| Some(*part) == first) {
+                (found, from) = (at + 1, (from + place + sent.parts.len()).min(read.len()));
+            }
+            if counted == at && sent.parts.len() <= left {
+                (counted, left) = (at + 1, left - sent.parts.len());
+            }
+        }
+        self.sent.drain(..found.max(counted));
+    }
+
+    /// The model won't read these any more.
+    pub(super) fn was_returned(&mut self, prompts: &[Vec<Part>]) {
+        for prompt in prompts {
+            let at = self.sent.iter().position(|sent| sent.parts == *prompt).unwrap_or(0);
+            if at < self.sent.len() {
+                self.sent.remove(at);
+            }
+        }
     }
 
     /// Words of the person come back, because nobody has read them. They go into the empty prompt. What is being

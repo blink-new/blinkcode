@@ -174,7 +174,7 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     app.set_payer(Some("Blink Max".to_owned()));
     app.suggest("how does src/orders.rs work?");
     if let Some(path) = &arguments.changes {
-        app.show_changes(&Since::Commit, Ok(read(path)?));
+        app.show_changes(&Since::Commit, Ok(Some(read(path)?)));
     }
     for letter in arguments.typed.chars() {
         let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
@@ -334,7 +334,7 @@ impl Host for ThisFolder {
         show(known, false);
     }
 
-    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) -> Vec<String> {
         let mut folders = vec![Path::new(".").to_path_buf()];
         while let Some(folder) = folders.pop() {
             let mut piece = Vec::new();
@@ -349,9 +349,10 @@ impl Host for ThisFolder {
                 }
             }
             if !found(piece) {
-                return;
+                break;
             }
         }
+        Vec::new()
     }
 }
 

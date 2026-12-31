@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Duration};
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_idle},
+    look::{has_begun, is_idle, is_over},
 };
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -450,7 +450,8 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "first");
-    terminal.wait_for("One.").unwrap();
+    // No session is left while it works.
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "One.")).unwrap();
     for pause in [0, 5, 30] {
         terminal.type_text("/clear").unwrap();
         terminal.wait_for_marked("/clear").unwrap();

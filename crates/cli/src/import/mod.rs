@@ -183,8 +183,11 @@ fn sources(config: &Config, only: Option<Tool>) -> Vec<Source> {
     for file in profiles {
         add(Tool::Codex, file, Level::User, Form::CodexProfile);
     }
-    // Started in the home folder, its files are the person's.
-    for folder in config.project().folders().into_iter().filter(|folder| *folder != home) {
+    // Started in the home folder, its files are the person's. It can have two names: by a link, or a short
+    // one on Windows.
+    let real = |folder: &Path| folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+    let real_home = real(&home);
+    for folder in config.project().folders().into_iter().filter(|folder| real(folder) != real_home) {
         for file in both(&folder).into_iter().chain(both(&folder.join(".opencode"))) {
             add(Tool::Opencode, file, Level::ProjectLocal, Form::OpenCode);
         }

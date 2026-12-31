@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use blinkcode_testkit::{FakeModel, Key, Reply, Terminal};
 use serde_json::{Value, json};
@@ -119,8 +119,9 @@ async fn the_settings_of_opencode_come_over() {
     assert!(secret.exists());
 }
 
-/// Each server stands there once, below the file it comes from, with what happens to it: also one that several programs have, and also in
-/// the home folder, where the file of the person is the file of the project too.
+/// Each server stands there once, below the file it comes from, with what happens to it: also one that
+/// several programs have, and also in the home folder, where the file of the person is the file of the
+/// project too.
 #[tokio::test]
 async fn a_server_is_listed_once() {
     let stage = Stage::new([]).await;
@@ -142,17 +143,26 @@ enabled = false
         "maps": {"type": "remote", "url": "https://maps.example/mcp", "enabled": false},
     }});
     put(&stage, ".config/opencode/opencode.json", &opencode.to_string());
-    let import = async |more: &str| {
+    let import = async |more: &str, home: &Path| {
         let mut command = stage.command(&["import", more]);
-        command.current_dir(stage.home.path());
+        command.current_dir(home).env("HOME", home).env("USERPROFILE", home);
         let ended = stage.end(command, None).await;
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
         let mut lines: Vec<String> = ended.stdout.lines().map(str::to_owned).collect();
         lines.retain(|line| line.contains("MCP server") || !line.starts_with(' ') && line.contains(", "));
-        let home = stage.home.path().display().to_string();
+        let home = home.display().to_string();
         lines.into_iter().map(|line| line.replace(&home, "~").replace('\\', "/")).collect::<Vec<_>>()
     };
-    let first = import("--yes").await;
+    // The program finds its folder by the real name, whatever name the home folder has.
+    #[cfg(unix)]
+    let home = {
+        let link = stage.project.path().join("link");
+        std::os::unix::fs::symlink(stage.home.path(), &link).unwrap();
+        link
+    };
+    #[cfg(windows)]
+    let home = stage.home.path().to_owned();
+    let first = import("--yes", &home).await;
     assert_eq!(
         first,
         [
@@ -168,7 +178,7 @@ enabled = false
     let mut names: Vec<_> = settings(&stage)["mcpServers"].as_object().unwrap().keys().cloned().collect();
     names.sort();
     assert_eq!(names, ["maps", "notes", "off", "tides"]);
-    let again = import("--dry-run").await;
+    let again = import("--dry-run", &home).await;
     let of_servers: Vec<&String> = again.iter().filter(|line| line.contains("MCP server")).collect();
     assert_eq!(of_servers.len(), 4, "{again:#?}");
     assert!(of_servers.iter().all(|line| line.starts_with("  = ")), "{again:#?}");

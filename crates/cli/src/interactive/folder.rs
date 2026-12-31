@@ -2,10 +2,11 @@
 
 use std::{
     borrow::Cow,
+    collections::HashMap,
     fs,
     io::ErrorKind as IoError,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
+    path::{Component, Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 
 use blinkcode_api::holds_a_home;
@@ -17,7 +18,7 @@ use blinkcode_store::{
 };
 use blinkcode_tui::{
     AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, ServerOrder,
-    SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted,
+    SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted, is_usual_file,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -28,6 +29,8 @@ use crate::{models, presence, usage::spent};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
+/// In a very large project only so many files are asked when they were changed.
+const MOST_DATES: usize = 5_000;
 /// A list that takes longer than this has enough to choose from.
 const LONGEST_WALK: Duration = Duration::from_secs(10);
 
@@ -49,6 +52,36 @@ impl Folder {
     pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
         Self { path, waiting, paying }
     }
+}
+
+/// What lies right in a folder, with `under` in front of each name. Nothing in it is opened or asked for: on a Mac
+/// the system would bring up a question for the documents, the downloads and the like.
+fn listed(folder: &Path, under: &str) -> Vec<(String, fs::DirEntry)> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let name = |entry: fs::DirEntry| {
+        let end = if entry.file_type().is_ok_and(|kind| kind.is_dir()) { "/" } else { "" };
+        (format!("{under}{}{end}", entry.file_name().to_string_lossy()), entry)
+    };
+    entries.filter(|entry| entry.file_name() != ".git").map(name).collect()
+}
+
+/// The files that were changed last, the newest first, and then their folders. Many of one second came with a
+/// checkout, and nobody has worked on those.
+fn lately(mut changed: Vec<(SystemTime, String)>) -> Vec<String> {
+    const TOGETHER: usize = 5;
+    const MOST: usize = 3;
+    let second =
+        |at: &SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let mut count: HashMap<u64, usize> = HashMap::new();
+    changed.iter().for_each(|(at, _)| *count.entry(second(at)).or_default() += 1);
+    changed.retain(|(at, _)| count.get(&second(at)).is_some_and(|count| *count <= TOGETHER));
+    changed.sort_unstable_by(|(one, first), (other, last)| other.cmp(one).then_with(|| first.cmp(last)));
+    let mut names: Vec<String> = changed.into_iter().take(MOST).map(|(_, name)| name).collect();
+    for at in 0..names.len() {
+        let folder = names[at].rsplit_once('/').map(|(folder, _)| format!("{folder}/"));
+        names.extend(folder.filter(|folder| !names.contains(folder)));
+    }
+    names
 }
 
 /// `~/code/orders`
@@ -79,9 +112,21 @@ impl Host for Folder {
         presence::TERMINAL.set(is_front);
     }
 
-    /// What the ignore files hide stays hidden unless the settings say otherwise, and `.git` always. Other dotfiles are shown.
-    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+    /// What the ignore files hide stays hidden unless the settings say otherwise, and `.git` always. The screen
+    /// decides about other dotfiles.
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) -> Vec<String> {
+        if holds_a_home(&self.path) {
+            let all = listed(&self.path, "");
+            let ours = all.iter().filter(|(name, _)| !name.ends_with('/') && is_usual_file(name));
+            let date = |(name, entry): &(String, fs::DirEntry)| {
+                Some((entry.metadata().ok()?.modified().ok()?, name.clone()))
+            };
+            let changed = ours.take(MOST_DATES).filter_map(date).collect();
+            found(all.into_iter().map(|(name, _)| name).collect());
+            return lately(changed);
+        }
         let mut piece = Vec::new();
+        let mut changed = Vec::new();
         let began = Instant::now();
         let settings = look::load(&self.path).ok();
         let hides = settings.is_none_or(|all| all.settings().screen.respect_gitignore != Some(false));
@@ -93,8 +138,6 @@ impl Host for Folder {
             .git_exclude(hides)
             .git_global(hides)
             .parents(hides)
-            // What lies deeper in a home is found by its path.
-            .max_depth(holds_a_home(&self.path).then_some(1))
             .filter_entry(|entry| entry.file_name() != ".git")
             .build();
         // A folder that can't be read has no files to offer.
@@ -109,13 +152,27 @@ impl Host for Folder {
             }
             if entry.file_type().is_some_and(|kind| kind.is_dir()) {
                 name.push('/');
+            } else if changed.len() < MOST_DATES
+                && is_usual_file(&name)
+                && let Some(at) = entry.metadata().ok().and_then(|about| about.modified().ok())
+            {
+                changed.push((at, name.clone()));
             }
             piece.push(name);
             if piece.len() == PIECE && !found(std::mem::take(&mut piece)) {
-                return;
+                return Vec::new();
             }
         }
         found(piece);
+        lately(changed)
+    }
+
+    fn inside(&self, folder: &str) -> Vec<String> {
+        let is_below = Path::new(folder).components().all(|part| matches!(part, Component::Normal(_)));
+        if !is_below || !holds_a_home(&self.path) {
+            return Vec::new();
+        }
+        listed(&self.path.join(folder), folder).into_iter().map(|(name, _)| name).collect()
     }
 
     /// Without words the last used ones, with words those in which they were said.
@@ -151,8 +208,10 @@ impl Host for Folder {
                 .map_err(|why| format!("{why}. /resume and a space lists them")),
             SessionWish::Fork => {
                 let store = store()?;
-                let new = NewSession { cwd: self.path.clone(), ..NewSession::default() };
-                let copy = store.fork(&current(&store)?, ForkPoint::End, new).map_err(said)?;
+                let id = current(&store)?;
+                let title = store.name_of_copy(&id).ok();
+                let new = NewSession { cwd: self.path.clone(), title, ..NewSession::default() };
+                let copy = store.fork(&id, ForkPoint::End, new).map_err(said)?;
                 Ok(SessionReply::Go(copy.id().to_string()))
             }
             SessionWish::Rename(name) => {
@@ -176,7 +235,7 @@ impl Host for Folder {
         })
     }
 
-    fn changes(&self, since: &Since) -> Result<String, String> {
+    fn changes(&self, since: &Since) -> Result<Option<String>, String> {
         changes::of(&self.path, since)
     }
 
@@ -500,7 +559,27 @@ fn facts(model: &ModelInfo) -> Model {
 
 #[cfg(test)]
 mod tests {
-    use super::ago;
+    use std::time::{Duration, SystemTime};
+
+    use super::{ago, lately};
+
+    /// 2F11
+    #[test]
+    fn what_was_worked_on_last_is_known_by_its_date() {
+        let at = |seconds: u64, name: &str| {
+            (SystemTime::UNIX_EPOCH + Duration::from_secs(seconds), name.to_owned())
+        };
+        let mut files: Vec<_> = (0..40).map(|n| at(500, &format!("lib/{n}.js"))).collect();
+        assert!(lately(files.clone()).is_empty(), "a checkout is nobody's work");
+        files.extend([
+            at(90, "old.md"),
+            at(600, "test/a/x.js"),
+            at(700, "lib/new.js"),
+            at(650, "test/a/y.js"),
+        ]);
+        assert_eq!(lately(files), ["lib/new.js", "test/a/y.js", "test/a/x.js", "lib/", "test/a/"]);
+        assert_eq!(lately(vec![at(1, "a.txt")]), ["a.txt"]);
+    }
 
     #[test]
     fn time_is_said_in_words() {

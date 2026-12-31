@@ -84,6 +84,41 @@ fn a_small_change_stays_open_after_its_turn() {
     assert!(format!("{:?}", person.app.take_effects()).contains("Changes"), "a click shows it");
 }
 
+/// Whoever changes many files leaves no wall. Of the last changes something stays, and those before are a row each.
+#[test]
+fn a_turn_with_many_changes_is_no_wall() {
+    let turn = |changes: &[usize]| {
+        let mut person = Person::with_agents(0);
+        person.size = (90, 70);
+        for (at, lines) in changes.iter().enumerate() {
+            writes(&mut person, &format!("c{at}"), &format!("f{at}.txt"), *lines);
+        }
+        person.turn_ends();
+        let screen = person.screen();
+        (person, screen)
+    };
+    let shown = |screen: &str, at: usize| screen.contains(&format!("f{at}.txt line 1\n"));
+
+    let (mut person, screen) = turn(&[26; 5]);
+    assert_eq!([0, 1, 2, 3, 4].map(|at| shown(&screen, at)), [false, false, true, true, true], "{screen}");
+    let rows: Vec<&str> = screen.lines().filter(|row| row.ends_with("+26    /diff")).collect();
+    assert!(rows.len() == 2 && rows[0].contains("f0.txt") && rows[1].contains("f1.txt"), "{screen}");
+    let row = screen.lines().position(|row| row.contains("f0.txt")).unwrap();
+    let col = text_before(rows[0], "/diff") + 1;
+    for kind in [MouseKind::Press, MouseKind::Release] {
+        person.app.input(Input::Mouse(Mouse { kind, col, row }));
+    }
+    assert!(format!("{:?}", person.app.take_effects()).contains("Changes"), "a click shows it");
+
+    // Many small ones are a wall, too.
+    let (_, screen) = turn(&[20; 12]);
+    let open: Vec<usize> = (0..12).filter(|at| shown(&screen, *at)).collect();
+    assert_eq!(open, [11], "{screen}");
+    assert_eq!(screen.lines().filter(|row| row.ends_with("+20    /diff")).count(), 11, "{screen}");
+    let (_, screen) = turn(&[3, 4, 5]);
+    assert!((0..3).all(|at| shown(&screen, at)) && !screen.contains("/diff\n"), "{screen}");
+}
+
 /// Two changes far apart: what stays are changed lines, and only those are counted.
 #[test]
 fn the_beginning_of_a_large_change_is_made_of_changed_lines() {
@@ -137,6 +172,42 @@ fn a_long_output_of_ones_own_shows_its_beginning_and_its_end() {
 /// How many letters stand before a word.
 fn text_before(row: &str, word: &str) -> usize {
     row[..row.find(word).unwrap_or(0)].chars().count()
+}
+
+/// 2N9: one file that was edited four times stood there four times, and counted as four.
+#[test]
+fn one_file_edited_twice_is_one_file_in_the_diff_of_the_turn() {
+    let mut person = Person::with_agents(0);
+    person.size = (90, 40);
+    let edits = |person: &mut Person, id: &str, file: &str, old: &str, new: &str| {
+        let display = json!({"path": file, "diff": format!("@@ -7,1 +7,1 @@\n-{old}\n+{new}\n")});
+        calls(person, id, "Edit", json!({"file_path": file}), "ok", display);
+    };
+    edits(&mut person, "c1", "page.html", "one", "two");
+    edits(&mut person, "c2", "style.css", "red", "blue");
+    edits(&mut person, "c3", "page.html", "two", "three");
+    person.turn_ends();
+    person.types("/diff turn");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("changed files: 2 files, +3 −3"), "{screen}");
+    let page = &screen[screen.find("2 files").unwrap()..];
+    assert_eq!(page.matches("page.html").count(), 1, "{screen}");
+    let at = |words: &str| page.find(words).unwrap_or_else(|| panic!("{words}: {screen}"));
+    assert!(at("one") < at("three") && at("three") < at("blue"), "in the order it was done: {screen}");
+    person.press(Code::Escape);
+
+    // Without Git that is all there is to show, and nobody has to know another command for it.
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(None));
+    assert!(person.screen().contains("changed files: 2 files, +3 −3"), "{}", person.screen());
+}
+
+/// 2N9: and where nothing was changed yet, that is said.
+#[test]
+fn without_git_and_without_an_edit_there_is_nothing_to_show() {
+    let mut person = Person::with_agents(0);
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(None));
+    let screen = person.screen();
+    assert!(screen.contains("isn't in a Git repository, and no file was changed"), "{screen}");
 }
 
 fn own_begins(person: &mut Person, id: &str, command: &str) {

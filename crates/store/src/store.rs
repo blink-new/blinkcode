@@ -241,6 +241,35 @@ impl Store {
         Err(StoreError::NoSuchSession(text.into()))
     }
 
+    /// One session as lists show it.
+    pub fn summary(&self, id: &SessionId) -> Result<SessionSummary> {
+        self.index.summary(&self.locate(id)?).ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
+    }
+
+    /// What a copy of this session is called: `the refund bug (fork)`, or `(fork 2)` when there is one.
+    pub fn name_of_copy(&self, id: &SessionId) -> Result<String> {
+        const LONGEST: usize = 60;
+        let title = self.summary(id)?.title;
+        let is_number = |text: &str| text.chars().all(|c| c.is_ascii_digit() || c == ' ');
+        let first = title
+            .rsplit_once(" (fork")
+            .filter(|(_, rest)| rest.strip_suffix(')').is_some_and(is_number))
+            .map_or(title.as_str(), |(first, _)| first);
+        let mut name: String = first.chars().take(LONGEST).collect();
+        if name.len() < first.len() {
+            name.push('…');
+        }
+        let taken = |name: &str| {
+            let query = ListQuery { title: Some(name.to_owned()), ..ListQuery::default() };
+            self.list(&query).is_ok_and(|page| page.sessions.iter().any(|one| one.title == name))
+        };
+        let numbered = |number: u32| match number {
+            1 => format!("{name} (fork)"),
+            _ => format!("{name} (fork {number})"),
+        };
+        Ok((1..100).map(numbered).find(|name| !taken(name)).unwrap_or_else(|| numbered(1)))
+    }
+
     /// Copy a session up to a point into a new one, which this program then holds. Works
     /// while another program writes the original, and never changes it.
     pub fn fork(&self, id: &SessionId, at: ForkPoint, new: NewSession) -> Result<SessionWriter> {

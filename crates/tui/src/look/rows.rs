@@ -16,13 +16,11 @@ use crate::{
     receipt,
     style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::{Body, Calls, Detail, State, Tool},
+    transcript::{Body, Calls, Detail, Fold, State, Tool},
 };
 
 /// Of what a call is about so much stays, whoever works on it.
 const LEAST_ABOUT: usize = 24;
-/// `59m 59s`
-const CLOCK: usize = 7;
 /// Rows of a change that are shown before it has to be opened.
 pub const DIFF_PREVIEW: usize = 24;
 /// Rows of a failed command that are shown without opening it.
@@ -34,7 +32,9 @@ pub const OWN_PREVIEW: usize = 16;
 /// So many of them are its first ones: `git log` has the newest at the top.
 const OWN_FIRST: usize = 5;
 /// Changed lines that stay of a large change when its turn is over.
-const FOLDED_PREVIEW: usize = 8;
+pub const FOLDED_PREVIEW: usize = 8;
+/// Columns for how long something has been running: `59m 59s`, `100h 00m`.
+const CLOCK: usize = 8;
 /// Rows of an opened block. Longer output has its own view.
 pub const MAX_OPEN: usize = 400;
 
@@ -120,9 +120,7 @@ impl Tool {
 
     /// Who works on it stands before what came of it, as far as what it is about keeps some room.
     fn with_worker(&self, width: usize) -> Cow<'_, Line> {
-        // The clock of one that runs is drawn at the end, and nothing moves when it is done.
-        let result = self.result.width().max(CLOCK);
-        let room = width.saturating_sub(VERBS + result + 2);
+        let room = width.saturating_sub(VERBS + self.result.width() + 2);
         let about = text::width(&self.object).min(LEAST_ABOUT);
         let kind = self.worker.split(" · ").next().unwrap_or_default();
         let fits = |worker: &&str| !worker.is_empty() && about + GAP.len() + text::width(worker) < room;
@@ -130,9 +128,10 @@ impl Tool {
             return Cow::Borrowed(&self.result);
         };
         let mut line = Line::new(worker, SOFT);
-        line.push(GAP, TEXT);
-        line.push(&" ".repeat(result - self.result.width()), TEXT);
-        line.push_line(&self.result);
+        if !self.result.is_empty() {
+            line.push(GAP, TEXT);
+            line.push_line(&self.result);
+        }
         Cow::Owned(line)
     }
 
@@ -178,27 +177,37 @@ impl Tool {
         }
     }
 
+    /// The time stands at the right edge, and is drawn later because it changes.
+    fn free(&self, width: usize) -> usize {
+        width.saturating_sub(if self.clock().is_some() { CLOCK } else { 0 })
+    }
+
     /// What was done, to what, and what came of it.
-    pub fn row(&self, width: usize) -> Line {
+    pub fn row(&self, width: usize, all: bool) -> Line {
         let verb_style = match self.state {
             State::Running { .. } => ACCENT.bold(),
             State::Failed => BAD,
             State::Waiting | State::Done => SOFT,
         };
-        ledger(&self.verb, verb_style, &self.object, TEXT, &self.with_worker(width), width)
+        let mut result = self.with_worker(self.free(width)).into_owned();
+        if self.fold == Fold::ToARow && !self.is_open(all) {
+            result.push_line(&to_diff());
+        }
+        ledger(&self.verb, verb_style, &self.object, TEXT, &result, self.free(width))
     }
 
     pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
+        let row = self.free(width);
         if self.is_own {
             // The person's own words, as a prompt is.
-            let room = width.saturating_sub(self.result.width() + 2);
+            let room = row.saturating_sub(self.result.width() + 2);
             let mut line = Line::new(&text::shorten(&self.object, room), TEXT.bold());
             line.push(&" ".repeat(width.saturating_sub(line.width() + self.result.width())), TEXT);
             line.push_line(&self.result);
             out.push(line.with_fill(BAND).with_sign(signs::OWN_COMMAND));
         } else {
-            out.push(self.row(width));
-            let is_cut = VERBS + text::width(&self.object) + self.with_worker(width).width() + 2 > width;
+            out.push(self.row(width, all));
+            let is_cut = VERBS + text::width(&self.object) + self.with_worker(row).width() + 2 > row;
             if is_cut && (all || self.open == Some(true)) {
                 let whole = Line::new(&text::exact(&self.object), SOFT);
                 wrap(&whole, width, &frame::indent(), &frame::indent(), out);
@@ -210,7 +219,7 @@ impl Tool {
         }
         if !self.is_open(all) {
             if let Detail::Diff(diff) = &self.detail
-                && self.is_folded
+                && self.fold == Fold::ToItsBeginning
                 && self.open.is_none()
             {
                 diff.beginning(FOLDED_PREVIEW, width, out);
@@ -382,10 +391,18 @@ fn to_read(what: &str, object: &str, width: usize) -> Line {
 
 /// What one types or clicks to see the changes of a file.
 pub const DIFF: &str = "/diff";
+pub const BEFORE_DIFF: &str = "    ";
 
 /// `… 18 more lines    /diff`
 pub fn more_of_a_change(count: usize) -> Line {
-    let mut line = Line::new(&format!("… {}    ", format::plural(count, "more line", "more lines")), SOFT);
+    let mut line = Line::new(&format!("… {}", format::plural(count, "more line", "more lines")), SOFT);
+    line.push_line(&to_diff());
+    line
+}
+
+/// Behind a change that isn't shown, or not all of it.
+fn to_diff() -> Line {
+    let mut line = Line::new(BEFORE_DIFF, SOFT);
     line.push(DIFF, ACCENT.bold());
     line
 }
