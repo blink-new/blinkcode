@@ -42,6 +42,8 @@ pub struct Home {
     repo: PathBuf,
     /// The root of the project, and where in it the person works.
     project: PathBuf,
+    /// The same root, written as the session writes its folder: a rule about a file names it so.
+    named: PathBuf,
     inside: PathBuf,
     /// Git can't make two worktrees at the same moment.
     making: Mutex<()>,
@@ -95,6 +97,8 @@ pub struct Conflict {
     pub files: Vec<String>,
     /// The files with both sides in them.
     pub text: String,
+    /// The result with this work on it and both sides in the files, for [`Home::renew`].
+    pub merged: String,
 }
 
 /// A file of the result for the person's folder.
@@ -135,8 +139,8 @@ impl Home {
         made
     }
 
-    fn make_in(folder: &Path, cwd: &Path) -> Outcome<Made> {
-        let cwd = real(cwd)?;
+    fn make_in(folder: &Path, given: &Path) -> Outcome<Made> {
+        let cwd = real(given)?;
         let theirs = Theirs::find(&cwd)?;
         let project = theirs.as_ref().map_or_else(|| cwd.clone(), |theirs| theirs.root.clone());
         let inside = cwd.strip_prefix(&project).unwrap_or(Path::new("")).to_owned();
@@ -144,7 +148,8 @@ impl Home {
             .map_err(|error| no_folder(folder, &error))?;
         let folder = real(folder)?;
         let repo = folder.join("repo");
-        let home = Self { repo, folder, project, inside, making: Mutex::default() };
+        let named = as_given(given, &inside, &project);
+        let home = Self { repo, folder, project, named, inside, making: Mutex::default() };
         home.make_repo(theirs.as_ref())?;
         let (base, left_out) = home.take_in(theirs.as_ref())?;
         home.git(&["update-ref", RESULT, &base])?;
@@ -155,15 +160,22 @@ impl Home {
     /// Goes on with a home that was made earlier, for the project that `cwd` belongs to. Work
     /// that was being brought onto the result when the program ended is taken off it again: it is
     /// still in its worker's copy.
-    pub fn open(folder: &Path, cwd: &Path) -> Outcome<Self> {
+    pub fn open(folder: &Path, given: &Path) -> Outcome<Self> {
         let folder = real(folder)?;
-        let cwd = real(cwd)?;
+        let cwd = real(given)?;
         let project = Theirs::find(&cwd)?.map_or_else(|| cwd.clone(), |theirs| theirs.root);
         let inside = cwd.strip_prefix(&project).unwrap_or(Path::new("")).to_owned();
-        let home = Self { repo: folder.join("repo"), folder, project, inside, making: Mutex::default() };
+        let (repo, named) = (folder.join("repo"), as_given(given, &inside, &project));
+        let home = Self { repo, folder, project, named, inside, making: Mutex::default() };
         home.break_locks();
         home.undo()?;
         Ok(home)
+    }
+
+    /// The root of the project that a folder belongs to: of its repository, or the folder itself.
+    pub fn root_of(cwd: &Path) -> Outcome<PathBuf> {
+        let cwd = real(cwd)?;
+        Ok(Theirs::find(&cwd)?.map_or(cwd, |theirs| theirs.root))
     }
 
     pub fn folder(&self) -> &Path {
@@ -247,8 +259,28 @@ impl Home {
             let shown: String = String::from_utf8_lossy(&content).chars().take(LONGEST_CONFLICT).collect();
             both.push_str(&format!("{name}:\n{shown}\n"));
         }
+        let merged = if files.is_empty() { Err(why) } else { self.as_it_stands() };
         self.undo()?;
-        if files.is_empty() { Err(why) } else { Ok(Err(Conflict { files, text: both })) }
+        Ok(Err(Conflict { files, text: both, merged: merged? }))
+    }
+
+    /// The result's copy with everything in it, also what isn't solved, as a commit on the result.
+    fn as_it_stands(&self) -> Outcome<String> {
+        self.on_result(&["add", "-A", "--", "."])?;
+        let tree = line(self.on_result(&["write-tree"])?);
+        self.commit(&tree, Some(&self.result()?), "both sides")
+    }
+
+    /// Gives a copy everything that has landed, with its own work on top as it is in `merged`, a
+    /// commit whose parent is the result. Without one it had no work. What Git ignores stays.
+    pub fn renew(&self, copy: &str, merged: Option<&str>) -> Outcome<()> {
+        let (state, start) = match merged {
+            Some(merged) => (merged.to_owned(), self.commit_of(&format!("{merged}^"))?),
+            None => (self.result()?, self.result()?),
+        };
+        // Everything in the copy is in a commit already, so nothing is lost here.
+        self.in_copy(copy, &["read-tree", "-u", "--reset", &state])?;
+        self.git(&["update-ref", &start_of(copy), &start]).map(drop)
     }
 
     /// The result is now what stands in its copy.
@@ -378,7 +410,7 @@ impl Home {
         for change in wanted {
             let old = change.old.as_ref().and_then(|_| contents.next());
             let new = change.new.as_ref().and_then(|_| contents.next());
-            let path = self.project.join(&change.path);
+            let path = change.path.split('/').fold(self.named.clone(), |path, name| path.join(name));
             let now = self.now(&change.path)?;
             if now == Now::File(new.clone()) {
                 continue;
@@ -448,7 +480,7 @@ impl Home {
     }
 
     /// Deletes everything of this swarm. Links are removed and never followed.
-    pub fn remove(self) -> Outcome<()> {
+    pub fn remove(&self) -> Outcome<()> {
         if !self.folder.join("ours").is_file() {
             return Err(format!("{} was not made by a swarm, so it stays.", self.folder.display()));
         }
@@ -743,11 +775,19 @@ fn text(path: &Path) -> Outcome<&str> {
 }
 
 /// The one true name of a folder, without the `\\?\` that Git on Windows can't read.
-fn real(path: &Path) -> Outcome<PathBuf> {
+pub fn real(path: &Path) -> Outcome<PathBuf> {
     let real = fs::canonicalize(path).map_err(|error| no_folder(path, &error))?;
     let plain =
         real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|text| !text.starts_with("UNC"));
     Ok(plain.map(PathBuf::from).unwrap_or(real))
+}
+
+/// The root of the project in the words of `given`, a folder that lies `inside` it.
+fn as_given(given: &Path, inside: &Path, project: &Path) -> PathBuf {
+    let root = given.ancestors().nth(inside.components().count());
+    // Behind a link the folders above are others.
+    let root = root.filter(|root| real(root).is_ok_and(|root| root == project));
+    root.unwrap_or(project).to_owned()
 }
 
 fn no_folder(path: &Path, error: &io::Error) -> String {
