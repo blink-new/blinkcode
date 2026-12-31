@@ -565,6 +565,7 @@ dependencies = [
  "image",
  "memchr",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "similar 3.3.0",

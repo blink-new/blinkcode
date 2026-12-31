@@ -45,6 +45,13 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     // The model reads there what was too long for the conversation.
     roots.push(ground.outputs.clone());
     let commands_run_unasked = settings.sandbox.auto_allow != Some(false);
+    // What holds the commands is told by the walls that count at that moment.
+    let (live, usual, careful) = (Arc::clone(&ground.live), build(false), build(true));
+    let attended = ground.attended;
+    draft.handles.held_by = Some(Box::new(move || {
+        let walls = if live.is_careful() { careful } else { usual };
+        walls.held(mode, attended)
+    }));
     draft.parts.permissions = Arc::new(permissions(&ground.live, &roots, commands_run_unasked, build));
 }
 
