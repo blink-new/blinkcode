@@ -463,7 +463,7 @@ async fn a_long_request_goes_packed_where_the_server_takes_it() {
     for (id, letters, is_packed) in [
         ("blink", 50_000, true),
         ("blink", 20, false),
-        ("blink", 1_100_000, false),
+        ("blink", 1_100_000, true),
         ("openrouter", 50_000, false),
     ] {
         let server = FakeModel::start([Reply::text("a")]).await.unwrap();
@@ -476,6 +476,27 @@ async fn a_long_request_goes_packed_where_the_server_takes_it() {
     }
     let company = Endpoint::blink().moved_to("https://gateway.corp/v1");
     assert_eq!(company.dialect.gzip_up_to, None, "nobody knows what stands there");
+}
+
+/// Blink unpacks 8 MB. One byte more goes as it is.
+#[tokio::test]
+async fn the_longest_packed_request_has_eight_megabytes() {
+    let sent = async |letters: usize| {
+        let server = FakeModel::start([Reply::text("a")]).await.unwrap();
+        ask(&client(preset("blink", server.url())), request("m", vec![Message::user("a".repeat(letters))]))
+            .await;
+        let sent = server.requests().remove(0);
+        let size: usize = sent.header("content-length").unwrap().parse().unwrap();
+        let arrived = sent.body["messages"].to_string().matches("aaaaaaaaaa").count() * 10;
+        assert!(arrived >= letters - 9, "{letters}: {arrived}");
+        (sent.header("content-encoding").is_some(), size)
+    };
+    let (is_packed, around) = sent(20).await;
+    assert!(!is_packed, "it is too short for that");
+    let fits = 8_000_000 - (around - 20);
+    let (is_packed, size) = sent(fits).await;
+    assert!(is_packed && size < 100_000, "{size}");
+    assert_eq!(sent(fits + 1).await, (false, 8_000_001));
 }
 
 /// Something on the way may not unpack. Then the same request goes once more as it is, and so do all

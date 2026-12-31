@@ -269,6 +269,18 @@ struct Begun {
     first_byte: Duration,
 }
 
+/// Up to this many bytes are packed at once, in a few milliseconds.
+const QUICK_TO_PACK: usize = 100_000;
+
+/// Megabytes take a good part of a second, and meanwhile nothing else may wait: not a key, and not what another
+/// agent says.
+async fn packed(body: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    if body.len() <= QUICK_TO_PACK {
+        return gzip(&body);
+    }
+    tokio::task::spawn_blocking(move || gzip(&body)).await.map_err(std::io::Error::other)?
+}
+
 fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut packed = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::default());
     packed.write_all(body)?;
@@ -886,7 +898,7 @@ impl Client {
                 && matches!(self.learned().packing, Packing::Untried | Packing::Works)
                 && !self.0.net.is_opened_on_the_way();
         if is_packed {
-            body = gzip(&body).map_err(|error| ModelError::BadRequest {
+            body = packed(body).await.map_err(|error| ModelError::BadRequest {
                 message: format!("Couldn't compress the request: {error}"),
             })?;
         }
