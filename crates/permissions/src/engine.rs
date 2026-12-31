@@ -6,7 +6,7 @@ use std::{
 };
 
 use blinkcode_config::{Behavior, Config, Level, Origin, has_secret};
-use blinkcode_protocol::{Access, AnsweredBy, PermissionMode, ScriptSum};
+use blinkcode_protocol::{Access, AnsweredBy, PermissionMode, Scripts};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization as _;
 
@@ -371,7 +371,7 @@ impl PermissionEngine {
 
     /// The files with code that a command runs, with a sum of what is in each, and those that they
     /// start in turn as far as that can be followed. `Err`: nobody can tell which ones it runs.
-    pub fn scripts(&self, line: &str, cwd: &Path) -> Result<Vec<ScriptSum>, String> {
+    pub fn scripts(&self, line: &str, cwd: &Path) -> Result<Scripts, String> {
         sums::of(line, cwd, &self.places)
     }
 
@@ -418,8 +418,10 @@ impl PermissionEngine {
         shows_text: bool,
     ) -> impl Fn(&Path) -> bool + Send + Sync + use<> {
         let engine = Arc::clone(self);
-        let root = paths::real(root);
-        let has_private = engine.places.private.iter().any(|place| place.starts_with(&root));
+        // What was judged is the path as it is given. A command can lead that folder elsewhere since.
+        let roots = [root.to_path_buf(), paths::real(root)];
+        let is_below = |place: &PathBuf| roots.iter().any(|root| place.starts_with(root));
+        let has_private = engine.places.private.iter().any(is_below);
         let refuses = engine.rules.iter().any(|ready| {
             ready.rule.behavior == Behavior::Deny
                 && matches!(ready.rule.covers, Covers::File { changes: false, .. })

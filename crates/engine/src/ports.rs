@@ -11,8 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
-    ToolSpec,
+    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, Scripts, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -284,10 +283,11 @@ pub trait Permissions: Send + Sync {
         true
     }
 
-    /// The files with code that a command runs, for a yes that has to end when one of them changes.
+    /// The files with code that a command runs, for a yes that has to end when one of them changes, and
+    /// what they start that nobody could follow. The question has to tell both.
     /// Shell scripts are followed to those they start. `Err` says why nobody can tell which files
     /// these are, and then no earlier yes covers the command.
-    fn scripts(&self, _request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
+    fn scripts(&self, _request: &PermissionCheck<'_>) -> Result<Scripts, String> {
         Err("this version can't tell which scripts it runs".into())
     }
 
