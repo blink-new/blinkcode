@@ -91,9 +91,10 @@ impl System {
 
             let (sender, paused) = std::sync::mpsc::channel();
             let reader = Reader { input, wake: pipe[0], inbox: inbox.clone(), paused: sender };
+            // From here on it is given back when this is dropped, also by an error on the way.
             let system = Self { kind, paused, wake_before };
-            system.redirect_errors(log)?;
             system.enter()?;
+            system.redirect_errors(log)?;
             for signal in SIGNALS {
                 handle(signal, on_signal as *const () as libc::sighandler_t)?;
             }
@@ -235,6 +236,13 @@ impl System {
             (result == 0).then_some((usize::from(size.ws_col), usize::from(size.ws_row)))
         };
         super::or_default_size(size)
+    }
+}
+
+/// Whoever closed it has given it back already, and then this does nothing. An error on the way leaves without that.
+impl Drop for System {
+    fn drop(&mut self) {
+        restore();
     }
 }
 

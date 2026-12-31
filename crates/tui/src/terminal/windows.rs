@@ -92,8 +92,9 @@ impl System {
         let code_page = unsafe { GetConsoleOutputCP() };
         BEFORE.get_or_init(|| Before { input: input_mode, output: output_mode, code_page });
         let before = now().replace(inbox.clone());
+        // From here on it is given back when this is dropped, also by an error on the way.
         let system = Self { kind, before };
-        system.enter()?;
+        system.enter().inspect_err(|_| set_before())?;
         // SAFETY: the handler has the right type and lives as long as the program.
         unsafe { check(SetConsoleCtrlHandler(Some(on_close), 1))? };
         // The one before left it paused.
@@ -153,12 +154,12 @@ impl System {
 
     /// After [`Self::close`]: the keys go to whoever had them before. With nobody there, Ctrl+C ends the
     /// program again.
-    pub fn hand_back(self) {
+    pub fn hand_back(mut self) {
         if self.before.is_none() {
             // SAFETY: the same handler as in `open`.
             unsafe { SetConsoleCtrlHandler(Some(on_close), 0) };
         }
-        *now() = self.before;
+        *now() = self.before.take();
     }
 
     pub fn pause(&self) {
@@ -197,6 +198,13 @@ impl System {
             })
         };
         super::or_default_size(size)
+    }
+}
+
+/// As in `unix.rs`.
+impl Drop for System {
+    fn drop(&mut self) {
+        restore();
     }
 }
 
