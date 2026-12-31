@@ -79,14 +79,14 @@ impl Places {
             places.lead(folder);
         }
         let sandbox = &config.settings().sandbox;
-        let mut closed = |list: &[String]| -> Vec<PathBuf> {
-            let named = list.iter().map(|text| paths.resolve(&project.root, text));
-            named.flat_map(|place| [straight(&place), places.lead(place)]).collect()
+        let named = |list: &[String]| -> Vec<PathBuf> {
+            list.iter().map(|text| paths.resolve(&project.root, text)).collect()
         };
-        (places.kept, places.shut) = (closed(&sandbox.read_only), closed(&sandbox.unreadable));
-        let shut = places.shut.clone();
-        let places =
-            places.with_private(shut).with_folder(&project.cwd).with_own(&paths.config).with_own(&paths.data);
+        let places = places
+            .with_closed(named(&sandbox.read_only), named(&sandbox.unreadable))
+            .with_folder(&project.cwd)
+            .with_own(&paths.config)
+            .with_own(&paths.data);
         let added = &config.settings().permissions.additional_directories;
         added.iter().fold(places, |places, folder| places.with_folder(paths.resolve(&project.cwd, folder)))
     }
@@ -163,6 +163,24 @@ impl Places {
             self.private.push(real);
         }
         self
+    }
+
+    /// Places that the settings close for commands: nothing changes the first ones, and nothing reads
+    /// the others.
+    #[must_use]
+    pub fn with_closed(mut self, read_only: Vec<PathBuf>, unreadable: Vec<PathBuf>) -> Self {
+        for place in read_only {
+            self.kept.push(straight(&place));
+            let real = self.lead(place);
+            self.kept.push(real);
+        }
+        for place in &unreadable {
+            self.shut.push(straight(place));
+            let real = self.lead(place.clone());
+            self.shut.push(real);
+        }
+        let shut = self.shut.clone();
+        self.with_private(shut)
     }
 
     /// Whether the settings keep commands from changing it, or from reading it.

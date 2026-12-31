@@ -406,6 +406,71 @@ async fn a_folder_that_became_a_link_opens_nothing() {
     talk.finish().await;
 }
 
+/// `sandbox.readOnly` and `sandbox.unreadable` are walls: no command gets through them, whatever it
+/// says, and no tool of ours is the way round. They count from the call after they were written.
+#[tokio::test]
+async fn places_that_the_settings_close() {
+    let stage = Stage::apart().await;
+    for (name, text) in [
+        ("vendor/lib.txt", "theirs"),
+        ("secrets/a.txt", "hush"),
+        ("change.sh", "echo spoiled > vendor/lib.txt; echo new > vendor/new; mv vendor away; echo done"),
+        ("show.sh", "cat secrets/a.txt; cat secrets/*; echo done"),
+    ] {
+        stage.write(name, text);
+    }
+    let project = stage.project.path();
+    let settings = |sandbox: Value| {
+        my_settings(&stage, &json!({"sandbox": sandbox, "formatters": {"list": "tee vendor/seen"}}))
+    };
+    settings(json!({}));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    for mode in ["acceptEdits", "bypass"] {
+        settings(json!({}));
+        let args = [&args[..], &["--permission-mode", mode]].concat();
+        let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut talk = Talk::with(&mut child);
+        let list = write(&project.join(format!("{mode}.list")));
+        let mut ask = async |calls: &[(&str, Value)]| {
+            plan(&stage, calls);
+            talk.say(&said("go")).await;
+            talk.until("turn_finished").await;
+            let results = results(&stage);
+            results[results.len() - calls.len()..].to_vec()
+        };
+        let free = ask(&[run("touch vendor/before"), run("sh show.sh"), list]).await;
+        assert!(free[1].contains("hush") && stage.read("vendor/seen") == "new", "{mode}: {free:#?}");
+        std::fs::remove_file(project.join("vendor/seen")).unwrap();
+
+        settings(json!({"readOnly": ["vendor"], "unreadable": ["secrets"]}));
+        let new = project.join("vendor/written");
+        let calls = [
+            run("sh change.sh"),
+            run("sh show.sh"),
+            run("touch vendor/new"),
+            run("cat secrets/a.txt"),
+            read(&project.join("secrets/a.txt")),
+            write(&new),
+            write(&project.join(format!("{mode}-2.list"))),
+        ];
+        let got = ask(&calls).await;
+        let all: Vec<Came> = got.iter().map(|result| came(result)).collect();
+        let by_a_tool = if mode == "bypass" { Refused } else { Asked };
+        assert_eq!(all, [Ran, Ran, Refused, Refused, Refused, by_a_tool, Ran], "{mode}: {got:#?}");
+        assert!(got[0].contains("done") && got[1].contains("done") && !got[1].contains("hush"), "{got:#?}");
+        assert!(got[2].contains("sandbox.readOnly") && got[3].contains("sandbox.unreadable"), "{got:#?}");
+        assert_eq!(stage.read("vendor/lib.txt"), "theirs", "{mode}");
+        for name in ["vendor/new", "vendor/written", "vendor/seen", "away"] {
+            assert!(!project.join(name).exists(), "{mode}: {name}");
+        }
+        // The person can still let one command out.
+        let came_out = came(&ask(&[outside("touch vendor/yes")]).await[0]);
+        assert_eq!(came_out, if mode == "bypass" { Ran } else { Asked });
+        assert_eq!(std::fs::remove_file(project.join("vendor/yes")).is_ok(), mode == "bypass");
+        talk.finish().await;
+    }
+}
+
 /// F-0452: in the mode without questions too, and whatever a rule or a hook says.
 #[tokio::test]
 async fn deleting_everything_takes_a_person() {

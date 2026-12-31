@@ -280,8 +280,11 @@ impl PermissionEngine {
     /// Rules and the wishes about the sandbox from the settings. `can_confine`: whether this
     /// computer can enforce one.
     pub fn from_config(config: &Config, places: Places, can_confine: bool) -> Self {
-        Self::new(RuleSet::from_config(config), places)
-            .with_sandbox(Sandbox::from_config(config, can_confine))
+        let engine = Self::new(RuleSet::from_config(config), places);
+        let sandbox = Sandbox::from_config(config, can_confine);
+        // A refusal that can't be read may be one that relies on it, so nothing switches it off then.
+        let works = sandbox.works || can_confine && engine.careful;
+        engine.with_sandbox(Sandbox { works, ..sandbox })
     }
 
     #[must_use]

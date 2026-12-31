@@ -900,3 +900,39 @@ fn a_name_that_only_the_command_can_follow_gets_round_no_refusal() {
     assert_eq!(world.run(&free, Bypass, "cat /proc/self/cwd/docs/a.md").action, Allow);
     assert_eq!(world.run(&free, Default, "cat /proc/self/cwd/docs/a.md").action, Ask);
 }
+
+/// Places that the settings close. In the sandbox a command that names one can't work, so it is
+/// refused with the reason, and without one it takes a yes.
+#[test]
+fn closed_places() {
+    let world = World::new();
+    let engine = |works: bool| {
+        let places = world.places().with_closed(vec![world.root.join("src")], vec![world.root.join("docs")]);
+        let rules = allow(&["Edit(src/**)", "Bash(touch:*)", "Read(docs/**)"]);
+        PermissionEngine::new(rules, places).with_sandbox(Sandbox { works, ..Sandbox::default() })
+    };
+    let (held, open) = (engine(true), engine(false));
+    let (inside, shut) = (world.root.join("src/main.rs"), world.root.join("docs/a.md"));
+    for (mode, in_sandbox, without, by_tool, by_tool_without) in [
+        (Default, Deny, Ask, Ask, Ask),
+        (AcceptEdits, Deny, Ask, Ask, Ask),
+        (Plan, Deny, Deny, Deny, Deny),
+        (Bypass, Deny, Allow, Deny, Allow),
+    ] {
+        for line in ["touch src/x", "echo x > src/main.rs", "rm links/../src/main.rs", "cp README.md src"] {
+            assert_eq!(world.run(&held, mode, line).action, in_sandbox, "{mode:?}: {line}");
+            assert_eq!(world.run(&open, mode, line).action, without, "{mode:?}: {line}");
+        }
+        assert_eq!(touch(&held, "Write", mode, &inside).action, by_tool, "{mode:?}");
+        assert_eq!(touch(&open, "Write", mode, &inside).action, by_tool_without, "{mode:?}");
+        assert_eq!(world.run(&held, mode, "cat src/main.rs").action, Allow, "{mode:?}");
+        for (tool, path) in [("Read", &shut), ("Write", &shut)] {
+            assert_eq!(touch(&held, tool, mode, path).action, Deny, "{mode:?} {tool}");
+        }
+        assert_eq!(world.run(&held, mode, "cat docs/a.md").action, Deny, "{mode:?}");
+    }
+    let reason = world.run(&held, AcceptEdits, "touch src/x").reason;
+    assert_eq!(reason, "It changes src/x, which your settings keep as it is (`sandbox.readOnly`).");
+    let reason = touch(&held, "Read", Default, &shut).reason;
+    assert!(reason.ends_with("which your settings keep from being read (`sandbox.unreadable`)."), "{reason}");
+}

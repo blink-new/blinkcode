@@ -18,7 +18,7 @@ use serde_json::json;
 use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
-    usage,
+    live, usage,
     walls::{self, Closed, Held, Refused, Walls},
 };
 
@@ -75,8 +75,9 @@ struct Rules {
 
 #[derive(Default)]
 struct Now {
-    /// The settings an engine was made from, and whether they could be relied on.
-    made_from: Option<(Arc<Config>, bool)>,
+    /// The settings an engine was made from, whether the company's file could be read, and whether
+    /// the careful walls hold with it.
+    made_from: Option<(Arc<Config>, bool, bool)>,
     engine: Option<Arc<PermissionEngine>>,
     places: Places,
     /// What the person allowed for this session.
@@ -118,15 +119,16 @@ impl Rules {
     /// With the walls that hold now.
     fn engine_for(&self, config: Arc<Config>) -> (Arc<PermissionEngine>, &Walls) {
         let is_broken = self.live.is_broken();
-        let is_careful = is_broken || config.cautious();
-        let walls = if is_careful { &self.walls.careful } else { &self.walls.usual };
+        let walls = |is_careful| if is_careful { &self.walls.careful } else { &self.walls.usual };
         let mut now = self.now();
-        if let (Some((from, was_broken)), Some(engine)) = (&now.made_from, &now.engine)
+        if let (Some((from, was_broken, is_careful)), Some(engine)) = (&now.made_from, &now.engine)
             && Arc::ptr_eq(from, &config)
             && *was_broken == is_broken
         {
-            return (Arc::clone(engine), walls);
+            return (Arc::clone(engine), walls(*is_careful));
         }
+        let is_careful = is_broken || live::careful(&config);
+        let walls = walls(is_careful);
         let places = self.places(&config, Places::from_config_after(&config, &now.places));
         for folder in places.left_out().iter().filter(|folder| !now.places.left_out().contains(folder)) {
             self.live.tell(format!(
@@ -145,7 +147,7 @@ impl Rules {
             let _ = engine.allow(rule, Origin::default());
         }
         let engine = Arc::new(engine);
-        now.made_from = Some((config, is_broken));
+        now.made_from = Some((config, is_broken, is_careful));
         now.engine = Some(Arc::clone(&engine));
         (engine, walls)
     }

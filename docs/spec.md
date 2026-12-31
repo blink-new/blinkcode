@@ -188,7 +188,8 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - In `auto`, a rule that lets anything run, such as `Bash(python3 *)`, doesn't count, because then nothing would be left to judge. What leaves a question open comes with facts: the real words of each command, the files, the other computers, and the scripts it runs with a sum of what is in them.
 - The folders that are open are looked up once, when the session begins. A command that puts a link in the place of one opens nothing with it.
 - `Grep` and `Glob` leave out what a rule refuses, wherever it is, and `Grep` leaves out files with keys unless the call names them.
-- A rule that is added or taken out in an editor counts at the next call.
+- A rule that is added or taken out in an editor counts at the next call. So does a place in `sandbox.readOnly` or `sandbox.unreadable`.
+- `sandbox.readOnly` keeps a place as it is, and `sandbox.unreadable` keeps it from being read. No command in the sandbox gets through, whatever it says, and no formatter. A command that names such a place is refused with the reason. `Edit` and `Write` ask before they change a read-only place, and `bypass` doesn't let them.
 
 **What each mode does with a command**, after refusals, questions and permissions:
 

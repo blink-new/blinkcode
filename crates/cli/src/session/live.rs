@@ -56,7 +56,7 @@ impl Live {
     /// Something that protects the person can't be honoured right now, so every call is asked about.
     pub fn is_careful(&self) -> bool {
         let config = self.now();
-        self.is_broken() || config.cautious()
+        self.is_broken() || careful(&config)
     }
 
     /// Something the person should hear, as soon as there is something else to show.
@@ -77,4 +77,9 @@ pub fn said(config: &Config) -> impl Iterator<Item = String> + '_ {
     let misread: Vec<String> =
         rules.problems().iter().map(|problem| format!("{}: {}", problem.origin, problem.message)).collect();
     problems.map(|problem| format!("{}: {}", problem.origin, problem.message)).chain(misread)
+}
+
+/// Whether one of the settings or rules that protect the person can't be read.
+pub fn careful(config: &Config) -> bool {
+    RuleSet::from_config(config).careful()
 }
