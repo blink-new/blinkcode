@@ -324,3 +324,46 @@ async fn the_page_of_the_hooks() {
     let text = in_one_line(&terminal.wait_for("tidy.sh").unwrap());
     assert!(!text.contains("waits for") && !text.contains("not there"), "{text}");
 }
+
+/// The settings of Claude Code name the mode, and Claude Code itself can change them at any time: it asks
+/// whether another mode shall be the usual one. What a session says about its mode is true from the first
+/// picture to the end, and the next one starts with the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mode_on_the_screen_is_the_one_of_the_session() {
+    let stage = Stage::apart().await;
+    let home = stage.home.path();
+    live_in(home);
+    let name = |mode: &str| {
+        let file = home.join(".claude/settings.json");
+        let mut settings: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        settings["permissions"]["defaultMode"] = mode.into();
+        fs::write(file, settings.to_string()).unwrap();
+    };
+    let shown = |terminal: &Terminal| {
+        let drawn = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+        let modes = ["Ask first", "Accept edits", "Plan mode", "Auto mode", "Allowed only", "Full access"];
+        modes.into_iter().filter(|mode| drawn.contains(mode)).collect::<Vec<_>>()
+    };
+    let own_command = |terminal: &Terminal, nth: usize| {
+        terminal.type_text("!echo it-$((20 + 3))").unwrap();
+        terminal.wait_until("the command", |screen| screen.matches("echo it-").count() == nth).unwrap();
+        // Enter right behind it would be part of a paste.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_until("its output", |screen| screen.matches("it-23").count() == nth).unwrap();
+    };
+
+    name("bypassPermissions");
+    let first = open(&stage, &[], &[]);
+    first.wait_for("Full access on").unwrap();
+    own_command(&first, 1);
+    name("auto");
+    own_command(&first, 2);
+    assert_eq!(shown(&first), ["Full access"], "{}", first.screen());
+
+    let next = open(&stage, &[], &[]);
+    next.wait_for("Auto mode on").unwrap();
+    own_command(&next, 1);
+    assert_eq!(shown(&next), ["Auto mode"], "{}", next.screen());
+}
