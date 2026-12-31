@@ -19,6 +19,29 @@ _UNKNOWN = re.compile(
 )
 
 
+class _Screen(pyte.Screen):
+    """With the two moves of a region that pyte doesn't know. Without them old lines stay where they were."""
+
+    def scroll_up(self, count: int | None = None) -> None:
+        self._scroll(self.index, count, at_end=True)
+
+    def scroll_down(self, count: int | None = None) -> None:
+        self._scroll(self.reverse_index, count, at_end=False)
+
+    def _scroll(self, move: Callable[[], None], count: int | None, *, at_end: bool) -> None:
+        top, bottom = self.margins or (0, self.lines - 1)
+        stood = self.cursor.y
+        self.cursor.y = bottom if at_end else top
+        for _ in range(min(count or 1, self.lines)):
+            move()
+        self.cursor.y = stood
+
+
+class _Stream(pyte.ByteStream):
+    csi = {**pyte.ByteStream.csi, "S": "scroll_up", "T": "scroll_down"}  # noqa: RUF012
+    events = pyte.ByteStream.events | {"scroll_up", "scroll_down"}
+
+
 class Replay:
     def __init__(self, raw: bytes, pieces: Sequence[tuple[int, int]]):
         """`pieces` holds the time and the length of each read."""
@@ -53,8 +76,8 @@ class Replay:
         return "\n".join(line.rstrip() for line in shown).strip("\n")
 
     def _play(self):
-        screen = pyte.Screen(COLUMNS, ROWS)
-        stream = pyte.ByteStream(screen)
+        screen = _Screen(COLUMNS, ROWS)
+        stream = _Stream(screen)
         position, held = 0, b""
         for at, length in self.pieces:
             data = held + self.raw[position : position + length]
