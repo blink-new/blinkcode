@@ -245,8 +245,8 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
-    /// Enter was pressed for a model before anybody knew which there are.
-    enter_waits: bool,
+    /// Enter or Tab came before the list had what fits the words. It counts when that is there.
+    key_waits: Option<Key>,
     /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
     /// unless somebody has set them otherwise.
     has_alt: bool,
@@ -583,7 +583,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
-            enter_waits: false,
+            key_waits: None,
             has_alt: true,
             payer: String::new(),
             is_signed_out: false,

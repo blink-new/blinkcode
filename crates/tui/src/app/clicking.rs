@@ -31,8 +31,8 @@ impl App {
             }
             Hit::Item(at) => {
                 if let Some(menu) = &mut self.menu {
-                    menu.selected = at;
-                    self.take_item(true);
+                    menu.mark(at);
+                    self.menu_key(Key::new(Code::Enter));
                 }
             }
             Hit::Agent(id) => {
