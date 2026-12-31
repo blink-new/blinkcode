@@ -255,6 +255,8 @@ pub struct Person {
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     pub events: Vec<Value>,
+    /// What it wrote to standard error so far.
+    pub said: Arc<Mutex<String>>,
 }
 
 impl Person {
@@ -263,7 +265,16 @@ impl Person {
         all.extend(args);
         let mut child = stage.command(&all).stdin(Stdio::piped()).spawn().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        Self { stdin: child.stdin.take().unwrap(), child, lines, events: Vec::new() }
+        let said = Arc::new(Mutex::new(String::new()));
+        let (mut errors, all) = (BufReader::new(child.stderr.take().unwrap()).lines(), Arc::clone(&said));
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = errors.next_line().await {
+                let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+                all.push_str(&line);
+                all.push('\n');
+            }
+        });
+        Self { stdin: child.stdin.take().unwrap(), child, lines, events: Vec::new(), said }
     }
 
     pub async fn send(&mut self, line: &str) {

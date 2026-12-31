@@ -43,6 +43,8 @@ const MOST_FILES: usize = 1000;
 const UNREAD: &str = "It can't be read";
 const EXCLUDED: &str = "Your settings leave it out.";
 const SAME: &str = "It says the same as ";
+const CUT: &str = "Only the first ";
+const NO_ROOM: &str = "There is no room";
 /// How deep rules folders are searched.
 const RULES_DEPTH: usize = 6;
 
@@ -139,10 +141,23 @@ impl Instructions {
     /// What the person should know: a file was cut, an import leads in a circle, a pattern is
     /// wrong. What they left out themselves isn't among it.
     pub fn problems(&self) -> Vec<String> {
+        self.all_problems().into_iter().map(|(_, text)| text).collect()
+    }
+
+    /// Those of [`Instructions::problems`] that say that a file is too large, so the model doesn't get
+    /// something the person counts on.
+    pub fn too_large(&self) -> Vec<String> {
+        self.all_problems().into_iter().filter(|(is_large, _)| *is_large).map(|(_, text)| text).collect()
+    }
+
+    /// Whether it is about the size of a file, and what to say.
+    fn all_problems(&self) -> Vec<(bool, String)> {
         let mut out = Vec::new();
         for file in &self.files {
             let place = |line: u32| Origin { line, ..file.origin.clone() };
-            out.extend(file.notes.iter().map(|note| format!("{}: {note}", place(0))));
+            out.extend(
+                file.notes.iter().map(|note| (note.starts_with(CUT), format!("{}: {note}", place(0)))),
+            );
             if let InstructionState::LeftOut(why) = &file.state
                 && why != EXCLUDED
                 && !why.starts_with(SAME)
@@ -150,7 +165,8 @@ impl Instructions {
                 let by = file.imported_by.as_ref();
                 let by =
                     by.map(|by| format!(", which {} imports in line {}", by.display(), file.origin.line));
-                out.push(format!("{}{} is left out. {why}", place(0), by.unwrap_or_default()));
+                let text = format!("{}{} is left out. {why}", place(0), by.unwrap_or_default());
+                out.push((why.starts_with(NO_ROOM), text));
             }
         }
         out
@@ -322,7 +338,7 @@ pub fn render(files: &[InstructionFile]) -> String {
                 );
             }
             InstructionState::LeftOut(why)
-                if file.imported_by.is_none() && file.bytes > 0 && why.starts_with("There is no room") =>
+                if file.imported_by.is_none() && file.bytes > 0 && why.starts_with(NO_ROOM) =>
             {
                 left_out.push(name);
             }
@@ -887,7 +903,7 @@ impl Reader {
         if content.is_cut() {
             let (shown, all) = (size(bytes.len() as u64), size(content.length));
             entry.notes.push(format!(
-                "Only the first {shown} of {all} are used. Shorten it, or raise `instructions.maxFileBytes`."
+                "{CUT}{shown} of {all} are used. Shorten it, or raise `instructions.maxFileBytes`."
             ));
             let _ = write!(
                 body,
