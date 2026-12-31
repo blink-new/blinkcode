@@ -5,7 +5,7 @@
 
 use std::{
     io::{self, BufRead, Write},
-    sync::mpsc,
+    sync::{Mutex, PoisonError, mpsc},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -19,8 +19,10 @@ use blinkcode_protocol::{
 
 use crate::{
     commands::{self, Asked, BUILTINS},
-    format::{self, Spent},
+    format,
     goals::{self, Goals},
+    look::usage::read_out,
+    meter::Meter,
     pages, plan,
     question::{Asker, Permission},
     takeover,
@@ -28,6 +30,7 @@ use crate::{
     text,
     transcript::{describe, one_line},
     trust,
+    usage::Usage,
 };
 
 /// An answer that was begun before the question could be read isn't one.
@@ -60,7 +63,7 @@ pub struct Plain {
     titles: Vec<(String, String)>,
     out: Vec<String>,
     commands: Vec<Command>,
-    spent: Spent,
+    meter: Meter,
     last_answer: String,
     is_done: bool,
     /// A list that only the program around it has.
@@ -173,7 +176,12 @@ impl Plain {
                     self.ask_first(now, self.waiting.len());
                 }
             }
-            EventBody::UsageUpdated { cost, .. } => self.spent.add(*cost),
+            EventBody::UsageUpdated { model, usage, cost, context_window } => {
+                self.meter.add(event.agent_id.as_deref(), model, *usage, *cost);
+                if event.agent_id.is_none() {
+                    (self.meter.context, self.meter.window) = (usage.context(), *context_window);
+                }
+            }
             EventBody::Retrying { attempt, max_attempts, reason, .. } => {
                 self.say(format!("Trying again, {attempt} of {max_attempts}: {}", text::exact(reason)));
             }
@@ -229,6 +237,8 @@ impl Plain {
                 }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.meter.prompts += 1;
+                self.meter.worked_ms += duration_ms;
                 let how = match outcome {
                     TurnOutcome::Done => "Finished",
                     TurnOutcome::Interrupted => "Stopped",
@@ -431,11 +441,10 @@ impl Plain {
                 }
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
-                asked @ (Asked::Status | Asked::Hooks) => {
+                asked @ (Asked::Status | Asked::Hooks | Asked::Usage) => {
                     self.wants = Some(asked);
                     return;
                 }
-                Asked::Usage => return self.say(format!("{} so far.", self.spent.text())),
                 Asked::Wrong(why) => return self.say(why),
                 Asked::Login | Asked::Logout => {
                     return self.say("Leave with /exit and run blinkcode login or blinkcode logout. blinkcode --continue comes back here.");
@@ -559,6 +568,13 @@ pub fn run_plain(
         let rows = match plain.wants.take() {
             Some(Asked::Status) => host.status(),
             Some(Asked::Hooks) => host.hooks(),
+            Some(Asked::Usage) => {
+                let usage = Mutex::new(Usage::default());
+                let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);
+                host.usage(true, &|news| lock().learn(news));
+                read_out(&lock(), &plain.meter).into_iter().for_each(|line| plain.say(line));
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         rows.into_iter().for_each(|(name, value)| plain.say(text::prose(&format!("{name}: {value}"))));

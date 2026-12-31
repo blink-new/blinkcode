@@ -77,7 +77,7 @@ mod tests {
             not_reviewed: None,
             files: FileCount { changed: 2, created: 1, lines_added: 5, ..FileCount::default() },
             usage: Usage { input: 100, cache_read: 84, ..Usage::default() },
-            cost: Some(Cost { usd: 0.1234, reported: true }),
+            cost: Some(Cost::reported(0.1234)),
         };
         assert_eq!(
             lines(&receipt),

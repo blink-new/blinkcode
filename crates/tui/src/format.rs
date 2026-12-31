@@ -53,26 +53,64 @@ pub fn dollars(amount: f64) -> String {
     }
 }
 
+/// Credits of a plan, never more than there are: `0.02`, `87.5`, `1,500`.
+pub fn credits(amount: f64) -> String {
+    let amount = amount.max(0.0);
+    if amount >= 100.0 {
+        return thousands(amount as u64);
+    }
+    // A number that is stored in binary can lie just below what it means.
+    let cents = (amount * 100.0 + 1e-6).floor() / 100.0;
+    if cents == 0.0 && amount > 0.0 { "less than 0.01".to_owned() } else { cents.to_string() }
+}
+
+/// `1 credit`, `0.2 credits`.
+pub fn in_credits(amount: f64) -> String {
+    let number = credits(amount);
+    let name = if number == "1" { "credit" } else { "credits" };
+    format!("{number} {name}")
+}
+
 /// What several calls cost together. One whose price nobody knows is never counted as free.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Spent {
     pub usd: f64,
     pub has_unknown: bool,
+    /// Of a plan, for the calls that these paid for.
+    pub credits: f64,
+    /// What was paid in dollars.
+    pub in_dollars: f64,
 }
 
 impl Spent {
     pub fn add(&mut self, cost: Option<Cost>) {
         match cost {
-            Some(cost) => self.usd += cost.usd,
+            Some(cost) => {
+                self.usd += cost.usd;
+                match cost.paid {
+                    Some(paid) => {
+                        self.credits += paid.credits;
+                        // How many dollars the balance gave for the rest isn't said.
+                        self.has_unknown |= !paid.whole;
+                    }
+                    None => self.in_dollars += cost.usd,
+                }
+            }
             None => self.has_unknown = true,
         }
     }
 
+    /// In what the person has paid with: credits, dollars, or both when each paid for other calls.
     pub fn text(self) -> String {
+        let paid = match self {
+            Self { credits: 0.0, .. } => dollars(self.usd),
+            Self { in_dollars: 0.0, .. } => in_credits(self.credits),
+            _ => format!("{} and {}", in_credits(self.credits), dollars(self.in_dollars)),
+        };
         match self {
-            Self { has_unknown: false, usd } => dollars(usd),
-            Self { usd: 0.0, .. } => "no price".to_owned(),
-            Self { usd, .. } => format!("over {}", dollars(usd)),
+            Self { has_unknown: false, .. } => paid,
+            Self { usd: 0.0, credits: 0.0, .. } => "no price".to_owned(),
+            _ => format!("over {paid}"),
         }
     }
 }

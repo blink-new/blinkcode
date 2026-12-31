@@ -336,23 +336,21 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     terminal.type_text("/status").unwrap();
     terminal.wait_for_marked("/status").unwrap();
     terminal.press(Key::Enter).unwrap();
-    let parts = [
-        env!("CARGO_PKG_VERSION"),
-        "test/model",
-        "low",
-        "Askfirst",
-        "BLINK_API_KEY",
-        "1allow,1deny",
-        "settings.json:",
-        "Thinkingsetin",
-    ];
+    let parts =
+        [env!("CARGO_PKG_VERSION"), "test/model", "low", "Askfirst", "BLINK_API_KEY", "blinkcode--resume"];
+    // The rest is one key away.
+    let more = ["1allow,1deny", "settings.json:", "Thinkingsetin"];
     // It opens at once, and what has to be read from files comes a moment later.
-    let is_whole = |screen: &str| {
-        // A long path goes over several rows, in the middle of a word.
-        let joined: String = screen.split_whitespace().collect();
-        parts.iter().all(|part| joined.contains(part))
+    let shows = |parts: &[&str]| {
+        terminal.wait_until(&format!("all of {parts:?}"), |screen| {
+            // A long path goes over several rows, in the middle of a word.
+            let joined: String = screen.split_whitespace().collect();
+            parts.iter().all(|part| joined.contains(part))
+        })
     };
-    let screen = terminal.wait_until(&format!("all of {parts:?}"), is_whole).unwrap();
+    let screen = shows(&parts).unwrap();
+    terminal.type_text("d").unwrap();
+    shows(&more).unwrap();
     assert!(!screen.contains("esc to stop"), "here Esc goes back\n{screen}");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("esc to stop").unwrap();
@@ -651,7 +649,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
         (b"/theme ", "auto"),
         (b"/mode ", "Asks before it writes"),
         (b"/resume ", "/resume"),
-        (b"/usage\r", "Written by the model"),
+        (b"/usage\r", "Last 7 days"),
         (b"/status\r", "This session"),
         (b"/trust\r", "nothing that waits"),
         (b"/diff turn\r", "Nothing changed"),

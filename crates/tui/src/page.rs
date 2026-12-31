@@ -4,7 +4,13 @@
 //! Whoever brings a new page adds what it is about to [`About`], its content to `App::sheet`, and, when there
 //! is something to do on it, that to `App::page_does`. The title, the keys, scrolling and choosing are here.
 
-use crate::{markdown::Document, quiet::Quiet, text::Line, transcript::Tool};
+use crate::{
+    markdown::Document,
+    quiet::Quiet,
+    text::Line,
+    transcript::Tool,
+    usage::{Status, Usage},
+};
 
 #[derive(Debug)]
 pub enum About {
@@ -16,6 +22,10 @@ pub enum About {
     Goal,
     /// The prompts that will come by themselves.
     Planned { only_loops: bool },
+    /// How much is left, and what it cost.
+    Usage(Box<Usage>),
+    /// What the session runs on.
+    Status(Status),
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.

@@ -11,12 +11,12 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{
-    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted,
+    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted, usage::News,
 };
 use ignore::WalkBuilder;
 
 use super::{changes, ideas, look, news, paying::Paying, trust::Waiting};
-use crate::{models, presence};
+use crate::{models, presence, usage::spent};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -28,6 +28,14 @@ pub struct Folder {
 }
 
 impl Folder {
+    /// The name that somebody gave this session, or how it began.
+    fn title_of(&self, id: &str) -> Option<String> {
+        let store = Store::open(&Paths::from_env().ok()?.data).ok()?;
+        let project = Some(store.project(&self.path).ok()?.id);
+        let page = store.list(&ListQuery { project, ..ListQuery::default() }).ok()?;
+        page.sessions.into_iter().find(|session| session.id.to_string() == id).map(|session| session.title)
+    }
+
     pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
         Self { path, waiting, paying }
     }
@@ -125,7 +133,26 @@ impl Host for Folder {
     }
 
     fn status(&self) -> Vec<(String, String)> {
-        self.waiting.status()
+        let mut rows = self.waiting.status();
+        let title = rows.iter().find(|(name, _)| name == "Session").and_then(|(_, id)| self.title_of(id));
+        // The id is what one types to come back, so it stands in the command that does it.
+        for (name, value) in rows.iter_mut().filter(|(name, _)| name == "Session") {
+            (*name, *value) = ("Come back".to_owned(), format!("blinkcode --resume {value}"));
+        }
+        rows.splice(0..0, title.map(|title| ("Session".to_owned(), title)));
+        rows
+    }
+
+    /// The files are on this computer, so nobody waits for the network to see them.
+    fn usage(&self, days: bool, tell: &(dyn Fn(News) + Sync)) {
+        let sign_in = || {
+            let known = self.waiting.status().into_iter().find(|(name, _)| name == "Sign-in");
+            known.map(|(_, value)| value).unwrap_or_default()
+        };
+        std::thread::scope(|scope| {
+            days.then(|| scope.spawn(|| tell(News::Week(spent::week()))));
+            self.paying.usage(sign_in, tell);
+        });
     }
 
     fn hooks(&self) -> Vec<(String, String)> {

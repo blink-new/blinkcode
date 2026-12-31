@@ -7,8 +7,10 @@ use crate::{
     look::{
         frame::{choose, put_row},
         signs::GAP,
+        usage as usage_look,
     },
     page::{About, Did, Page, Sheet},
+    usage::{News, Status},
 };
 
 impl App {
@@ -28,6 +30,71 @@ impl App {
     /// A page of words, in Markdown.
     pub fn open_words(&mut self, title: &str, markdown: &str) {
         self.open_page(Page::words(title, markdown));
+    }
+
+    /// `/usage`. What this session knows is there at once, and the rest is asked for.
+    pub(super) fn show_usage(&mut self) {
+        self.open_page(Page::new("Usage", About::Usage(Box::default())));
+        self.effects.push(Effect::Usage { days: true });
+    }
+
+    /// Something new for that page, when it is still open.
+    pub fn learn_usage(&mut self, mut news: News) {
+        if let News::Week(Some(week)) = &mut news {
+            week.models.iter_mut().for_each(|(model, _)| *model = self.model_title(model));
+        }
+        match self.page.as_mut().map(|page| &mut page.about) {
+            Some(About::Usage(usage)) => usage.learn(news),
+            Some(About::Status(status)) => {
+                if let News::Account(Some(account)) = news {
+                    status.workspace = account.workspace;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn open_status(&mut self) {
+        self.open_page(Page::new("This session", About::Status(Status::default())));
+        self.effects.extend([Effect::Status, Effect::Usage { days: false }]);
+    }
+
+    /// What only the outside knows about the session.
+    pub fn show_status(&mut self, more: Vec<(String, String)>) {
+        if let Some(About::Status(status)) = self.page.as_mut().map(|page| &mut page.about) {
+            status.more = Some(more);
+        }
+    }
+
+    fn status_rows(&self, status: &Status, width: usize) -> Vec<Line> {
+        let mut model = self.model_title(&self.model);
+        if let Some(effort) = self.effort {
+            model.push_str(&format!(", {}", foot::effort_name(effort)));
+        }
+        // What requests call it, too: that is the name to write into a file.
+        model.push_str(&format!(" · {}", self.model));
+        let folder = &self.options.folder;
+        let folder = match &self.options.branch {
+            Some(branch) => format!("{folder} on {branch}"),
+            None => folder.clone(),
+        };
+        let sandbox = match self.sandbox {
+            Some(true) => "On: commands reach only this folder, unless you let one out",
+            Some(false) => "Off: commands reach whatever you can",
+            None => "",
+        };
+        let own = [
+            ("Model", &*model),
+            ("Folder", &folder),
+            ("Mode", foot::mode_name(self.mode)),
+            ("Sandbox", sandbox),
+        ];
+        let servers = match (self.servers.iter().filter(|server| server.works()).count(), self.servers.len())
+        {
+            (_, 0) => String::new(),
+            (works, all) => format!("{works} of {all} connected"),
+        };
+        usage_look::status(status, &own, &servers, &self.meter, width)
     }
 
     /// What stands on it now, in a window with room for so many columns.
@@ -67,6 +134,24 @@ impl App {
                 }
                 sheet
             }
+            About::Usage(usage) => {
+                let has_page = usage.known_account().is_some_and(|account| account.page.is_some());
+                let details = if usage.has_details { "overview" } else { "details" };
+                let mut keys = vec![('d', details)];
+                keys.extend(has_page.then_some(('a', "add money")));
+                Sheet {
+                    rows: usage_look::rows(usage, &self.meter, width),
+                    aside: usage_look::payer(usage),
+                    keys,
+                    ..Sheet::default()
+                }
+            }
+            About::Status(status) => Sheet {
+                rows: self.status_rows(status, width),
+                aside: format!("Blink Code {}", env!("CARGO_PKG_VERSION")),
+                keys: vec![('d', if status.has_details { "overview" } else { "details" })],
+                ..Sheet::default()
+            },
         }
     }
 
@@ -106,7 +191,27 @@ impl App {
                 let marked = self.listed_plans().into_iter().nth(at);
                 self.commands.extend(marked.map(|id| Command::Schedule { words: format!("stop {id}") }));
             }
-            (About::Words(_) | About::Changes(_) | About::Goal | About::Planned { .. }, _) => {}
+            (About::Usage(usage), Did::Key('d', _)) => {
+                usage.has_details = !usage.has_details;
+                page.scroll = 0;
+            }
+            (About::Usage(usage), Did::Key('a', _)) => {
+                let page = usage.known_account().and_then(|account| account.page.clone());
+                self.effects.extend(page.map(Effect::Open));
+            }
+            (About::Status(status), Did::Key('d', _)) => {
+                status.has_details = !status.has_details;
+                page.scroll = 0;
+            }
+            (
+                About::Words(_)
+                | About::Changes(_)
+                | About::Goal
+                | About::Planned { .. }
+                | About::Usage(_)
+                | About::Status(_),
+                _,
+            ) => {}
         }
     }
 

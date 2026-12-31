@@ -21,6 +21,7 @@ use crate::{
     payer::{Help, SignedIn},
     servers::ServerOrder,
     trust::{HeldBack, Trusted},
+    usage::News,
 };
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
@@ -62,6 +63,10 @@ pub trait Host: Send + Sync {
     fn status(&self) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// Tell who pays and what the account says, and with `days` what was spent in the last ones. Each part as
+    /// soon as it is known. It may wait for the network.
+    fn usage(&self, _days: bool, _tell: &(dyn Fn(News) + Sync)) {}
 
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}

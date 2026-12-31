@@ -1,6 +1,6 @@
 //! OpenAI Chat Completions, as spoken by nearly everybody, each a little differently.
 
-use blinkcode_protocol::Usage;
+use blinkcode_protocol::{PaidInCredits, Usage};
 use serde_json::{Map, Value, json};
 
 use super::{Call, Decoder, Emitter, Trouble, data_url, is_closed, object, string, tool_schema};
@@ -612,6 +612,10 @@ pub(super) fn read_cost(usage: &Value, to: &mut Emitter) {
     if let Some(usd) = usage.at("cost").and_then(|cost| cost.as_f64().or_else(|| cost.as_str()?.parse().ok()))
     {
         to.reported_cost(usd);
+    }
+    let credits = usage.at("credits").and_then(Value::as_f64);
+    if let Some(credits) = credits.filter(|credits| credits.is_finite() && *credits > 0.0) {
+        to.paid(PaidInCredits { credits, whole: usage.text("paid_with") != Some("both") });
     }
     if let Some(notice) = usage.text("notice") {
         to.notice(notice);

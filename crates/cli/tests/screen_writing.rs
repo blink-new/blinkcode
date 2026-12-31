@@ -379,7 +379,7 @@ async fn shortcuts_of_ones_own() {
     terminal.type_text("a draft").unwrap();
     terminal.wait_for_marked("a draft").unwrap();
     terminal.send(b"\x1b[15~").unwrap();
-    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("This session").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for_marked("a draft").unwrap();
     terminal.press(Key::Ctrl('k')).unwrap();
@@ -436,7 +436,7 @@ async fn the_key_files_of_other_agents() {
     terminal.press(Key::Ctrl('x')).unwrap();
     terminal.wait_for("Next: u /usage").unwrap();
     terminal.type_text("u").unwrap();
-    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("This session").unwrap();
     terminal.type_text("/keys agents").unwrap();
     terminal.wait_for_marked("agents").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -632,7 +632,7 @@ async fn enter_in_the_list_completes_and_the_next_one_sends() {
     terminal.type_text("/usa").unwrap();
     terminal.wait_for_marked("/usage").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("This session").unwrap();
 }
 
 /// A picture is named in the prompt and can be taken away. In the very first session, a
