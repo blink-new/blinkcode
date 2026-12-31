@@ -81,6 +81,9 @@ impl App {
         if let Some(effort) = self.effort {
             left.push(&format!(" {}", effort_name(effort)), SOFT);
         }
+        if self.has_no_sandbox {
+            left.push("   no sandbox", SOFT);
+        }
         let agents = self.agents.running();
         if agents > 0 {
             left.push("   ", TEXT);
