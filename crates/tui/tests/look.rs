@@ -852,6 +852,15 @@ fn a_page_of_models() {
     insta::assert_snapshot!(screen_after("receipt", (120, 36), ask));
     insta::assert_snapshot!(screen_after("receipt", (80, 24), ask));
     insta::assert_snapshot!(screen_after("receipt", (50, 24), ask));
+    // Where there is little room the whole name is there, and "in use" stands below.
+    let long = |app: &mut App| {
+        let mut models = many_models();
+        models[0].model.as_mut().unwrap().name = "DeepSeek V4.1 Flash 1214".into();
+        app.set_models(models, false);
+        typed(app, "/model ");
+    };
+    let screen = screen_after("receipt", (50, 24), long);
+    assert!(screen.marks("DeepSeek V4.1 Flash 1214") && screen.contains("In use"), "{screen}");
 }
 
 /// F11: the best known first, then the newest, whatever is short to write. Words in any order.
