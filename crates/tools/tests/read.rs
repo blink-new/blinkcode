@@ -334,6 +334,9 @@ async fn a_hidden_file_is_refused() {
     bench.confinement = Confinement::Sandbox {
         writable: vec![bench.root()],
         unreadable: vec![secret.parent().unwrap().to_owned()],
+        read_only: vec![],
+        readable: vec![],
+        unix_sockets: vec![],
         network: false,
     };
     assert!(bench.err("Read", json!({"file_path": "keys/id"})).await.contains("may not be read"));

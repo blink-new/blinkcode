@@ -15,6 +15,7 @@ mod models;
 mod out;
 mod plugin;
 mod provider_key;
+mod report;
 mod review;
 mod secret_field;
 mod servers;
@@ -75,6 +76,8 @@ enum Command {
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
+    /// Report a problem: see all that would be sent, save it, or open the page with it
+    Report(report::Arguments),
     /// Remove Blink Code; your sessions and settings stay unless you say so
     Uninstall(uninstall::Arguments),
 }
@@ -120,6 +123,7 @@ fn main() -> Exit {
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
+        Some(Command::Report(arguments)) => report::run(&arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }
 }

@@ -18,7 +18,7 @@ use std::{
         unix::{ffi::OsStrExt, fs::DirBuilderExt},
     },
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{folders::number, plan::Filler};
@@ -127,18 +127,32 @@ impl Turn {
     /// Removes everything of ours that nobody uses.
     pub fn sweep(&self) {
         let Ok(used) = open(&self.folder.join("used")) else { return };
-        for mark in std::fs::read_dir(self.folder.join("made")).into_iter().flatten().flatten() {
-            let Ok(place) = std::fs::read(mark.path()) else { continue };
-            let place = Path::new(std::ffi::OsStr::from_bytes(&place));
-            if lock(&used, libc::F_WRLCK, byte(place)).unwrap_or(false) {
-                // It stays when the person has put something in it, and is theirs from then on.
-                let is_file = place.symlink_metadata().is_ok_and(|about| about.is_file());
-                if !is_file {
-                    let _ = std::fs::remove_dir(place);
-                } else if std::fs::read(place).is_ok_and(|text| text.is_empty() || text == b".\n") {
-                    let _ = std::fs::remove_file(place);
+        let marks = std::fs::read_dir(self.folder.join("made")).into_iter().flatten().flatten();
+        let mut made: Vec<(PathBuf, PathBuf)> = marks
+            .filter_map(|mark| {
+                let place = std::fs::read(mark.path()).ok()?;
+                Some((PathBuf::from(std::ffi::OsStr::from_bytes(&place)), mark.path()))
+            })
+            .collect();
+        // What lies in a folder before the folder.
+        made.sort_by_key(|(place, _)| std::cmp::Reverse(place.components().count()));
+        for (place, mark) in made {
+            if lock(&used, libc::F_WRLCK, byte(&place)).unwrap_or(false) {
+                // It stays when somebody has written to it or put something in it, and is theirs
+                // from then on.
+                match place.symlink_metadata() {
+                    // The date alone proves nothing: others give it to their files as well.
+                    Ok(about)
+                        if about.is_file()
+                            && about.modified().is_ok_and(|time| time == untouched())
+                            && std::fs::read(&place).is_ok_and(|text| Filler::is_text(&text)) =>
+                    {
+                        let _ = std::fs::remove_file(&place);
+                    }
+                    Ok(about) if about.is_dir() => drop(std::fs::remove_dir(&place)),
+                    _ => {}
                 }
-                let _ = std::fs::remove_file(mark.path());
+                let _ = std::fs::remove_file(mark);
             }
         }
     }
@@ -148,9 +162,17 @@ fn make(place: &Path, filler: Filler) -> io::Result<()> {
     match filler {
         Filler::Folder => std::fs::DirBuilder::new().mode(0o755).create(place),
         Filler::File(text) => {
-            File::options().write(true).create_new(true).open(place)?.write_all(text.as_bytes())
+            let mut file = File::options().write(true).create_new(true).open(place)?;
+            file.write_all(text.as_bytes())?;
+            file.set_modified(untouched())
         }
     }
+}
+
+/// The date of a file that nobody has written to since we made it. Every file of a Nix store has
+/// it too.
+fn untouched() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1)
 }
 
 fn open(path: &Path) -> io::Result<File> {
@@ -249,5 +271,22 @@ mod tests {
         let places = ["gone/.git", "file/.git"].map(|name| (folder.path().join(name), Filler::Folder));
         let held = Placeholders::turn(&folder.path().join("locks")).unwrap().hold(&places).unwrap();
         assert!(held.places.is_empty());
+    }
+
+    /// `cp -p` of a file from a Nix store brings the date that ours have.
+    #[test]
+    fn a_file_with_something_in_it_stays_whatever_its_date() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, place) = (folder.path().join("locks"), folder.path().join("tasks.json"));
+        let held = Placeholders::turn(&locks).unwrap().hold(&[(place.clone(), Filler::File(""))]).unwrap();
+        std::fs::write(&place, "work").unwrap();
+        File::options()
+            .write(true)
+            .open(&place)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&place).ok().as_deref(), Some("work"));
     }
 }
