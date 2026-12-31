@@ -221,7 +221,7 @@ impl World {
                 events.push(session.next_event().await.unwrap());
             }
         };
-        let found = tokio::time::timeout(Duration::from_secs(10), search).await;
+        let found = tokio::time::timeout(support::HANGS, search).await;
         let state = found.unwrap_or_else(|_| panic!("it never came to that: {:#?}", self.state()));
         while let Some(event) = session.try_next_event() {
             events.push(event);

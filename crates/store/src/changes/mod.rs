@@ -94,6 +94,9 @@ pub struct ChangeLimits {
     /// Whether something counts as not there: what the sandbox puts into the project while a command
     /// runs, and nobody made. Asked only about empty folders and very small files.
     pub stands_in: fn(&Path) -> bool,
+    /// It has to outlive a power cut. Without that nobody waits for the disk, which can take many seconds
+    /// while others write to it. For a project that goes away with its undo.
+    pub lasts: bool,
 }
 
 impl Default for ChangeLimits {
@@ -108,6 +111,7 @@ impl Default for ChangeLimits {
             include: Vec::new(),
             exclude: Vec::new(),
             stands_in: |_| false,
+            lasts: true,
         }
     }
 }

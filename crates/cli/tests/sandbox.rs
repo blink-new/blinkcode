@@ -709,7 +709,7 @@ async fn a_stop_ends_everything_a_command_started() {
                 }
             }
         };
-        let silent = tokio::time::timeout(Duration::from_secs(20), silent).await;
+        let silent = tokio::time::timeout(HANGS, silent).await;
         assert!(silent.is_ok(), "something still runs: {args:?}");
     }
 }
