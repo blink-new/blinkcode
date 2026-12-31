@@ -161,6 +161,19 @@ impl SecretPlace {
 
     /// Goes to a file only where there is no keychain, never because one refused.
     pub async fn save(&self, account: &str, secret: &Secret) -> Result<Kept, NotKept> {
+        match self.save_in_keychain(account, secret).await {
+            Ok(()) => Ok(Kept::Keychain),
+            Err(NotKept::Vault(VaultError::Missing)) => {
+                self.files.write(account, secret).map_err(NotKept::File)?;
+                Ok(Kept::File(self.files.path(account)))
+            }
+            Err(refused) => Err(refused),
+        }
+    }
+
+    /// For what must be in no file. `NotKept::Vault(VaultError::Missing)` where there is no keychain,
+    /// and then nothing was written.
+    pub async fn save_in_keychain(&self, account: &str, secret: &Secret) -> Result<(), NotKept> {
         // First, so that nothing is ever in the keychain that nobody knows of.
         let name = self.names.join(account);
         let noted = make_private_folder(&self.names).and_then(|()| fs::write(&name, ""));
@@ -175,19 +188,14 @@ impl SecretPlace {
             vault.delete(&entry)?;
             Err(VaultError::Refused("it gave back something else".into()))
         });
-        match in_vault.await {
-            Ok(()) => {
-                // From a time without a keychain, and older than what is in it now.
-                self.files.delete(account).ok();
-                Ok(Kept::Keychain)
-            }
-            Err(VaultError::Missing) => {
-                fs::remove_file(&name).ok();
-                self.files.write(account, secret).map_err(NotKept::File)?;
-                Ok(Kept::File(self.files.path(account)))
-            }
-            Err(refused) => Err(NotKept::Vault(refused)),
+        let done = in_vault.await;
+        match &done {
+            // From a time without a keychain, and older than what is in it now.
+            Ok(()) => drop(self.files.delete(account)),
+            Err(VaultError::Missing) => drop(fs::remove_file(&name)),
+            Err(VaultError::Refused(_)) => {}
         }
+        done.map_err(NotKept::Vault)
     }
 
     /// Out of both places. An error when it may still be in the keychain.
@@ -203,7 +211,8 @@ impl SecretPlace {
         }
     }
 
-    /// The names of all entries we have in the keychain.
+    /// The names of all entries we have in the keychain, whoever put them there. Each kind of secret
+    /// begins its names with a word of its own, such as `mcp-key-`.
     pub fn names(&self) -> Vec<String> {
         let names = fs::read_dir(&self.names).into_iter().flatten().flatten();
         names.filter_map(|name| name.file_name().into_string().ok()).collect()
@@ -241,5 +250,63 @@ impl SecretPlace {
                 Err(VaultError::Refused(HANGS.into()))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, sync::Mutex};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Memory(Mutex<BTreeMap<String, String>>);
+
+    impl Vault for Memory {
+        fn read(&self, account: &str) -> Result<Option<Secret>, VaultError> {
+            Ok(self.0.lock().unwrap().get(account).map(Secret::new))
+        }
+
+        fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError> {
+            self.0.lock().unwrap().insert(account.into(), secret.expose().into());
+            Ok(())
+        }
+
+        fn delete(&self, account: &str) -> Result<(), VaultError> {
+            self.0.lock().unwrap().remove(account);
+            Ok(())
+        }
+    }
+
+    fn files(folder: &Path) -> Vec<PathBuf> {
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        entries.flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
+    }
+
+    #[tokio::test]
+    async fn only_in_the_keychain_means_in_no_file() {
+        let data = tempfile::tempdir().unwrap();
+        let secret = Secret::new("hunter2");
+        let without = SecretPlace::new(None, data.path());
+        let refused = without.save_in_keychain("agent-a", &secret).await;
+        assert!(matches!(refused, Err(NotKept::Vault(VaultError::Missing))), "{refused:?}");
+        assert!(files(data.path()).is_empty() && without.names().is_empty());
+
+        // A file from before there was a keychain goes once the value is in it.
+        assert!(matches!(without.save("agent-a", &secret).await, Ok(Kept::File(_))));
+        let with = SecretPlace::new(Some(Arc::new(Memory::default())), data.path());
+        with.save_in_keychain("agent-a", &secret).await.unwrap();
+        assert_eq!(with.names(), ["agent-a"]);
+        assert_eq!(with.read("agent-a").await.unwrap().unwrap().expose(), "hunter2");
+        assert!(files(data.path()).iter().all(|file| fs::read(file).unwrap().is_empty()));
+        #[cfg(unix)]
+        {
+            let mode = |path: &Path| {
+                std::os::unix::fs::PermissionsExt::mode(&path.metadata().unwrap().permissions()) & 0o777
+            };
+            assert_eq!(mode(&data.path().join("secrets/kept")), 0o700, "names can tell something too");
+        }
+        with.forget("agent-a").await.unwrap();
+        assert!(files(data.path()).is_empty() && with.names().is_empty());
     }
 }
