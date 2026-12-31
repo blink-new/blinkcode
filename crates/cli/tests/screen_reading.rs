@@ -496,6 +496,50 @@ async fn the_changes_of_a_turn_a_commit_and_a_branch() {
     assert!(branch.contains("on-branch.txt") && branch.contains("+  ONE"), "{branch}");
 }
 
+/// The head counts what `/diff` shows, also after a command: a commit takes the number away.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_head_and_the_page_of_changes_say_the_same() {
+    let stage = Stage::apart().await;
+    let git = "git -c user.name=t -c user.email=t@example.com";
+    stage.write("a.txt", "one\n");
+    let set_up = format!("git init -q -b main . && git add a.txt && {git} commit -qm start");
+    let done =
+        std::process::Command::new("sh").args(["-c", &set_up]).current_dir(stage.project.path()).status();
+    assert!(done.unwrap().success());
+    let path = stage.project.path().join("a.txt");
+    let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+    let commit = json!({"command": format!("{git} commit -qam more")});
+    for calls in [&[("r1", "Read", json!({"file_path": path}))][..], &[("e1", "Edit", edit)]] {
+        stage.model.push(Reply::tool_calls(calls));
+    }
+    stage.model.push(Reply::text("It is changed."));
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", commit)]));
+    stage.model.push(Reply::text("It is committed."));
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let head = |screen: &str| screen.lines().take(3).collect::<String>();
+    say(&terminal, "change it");
+    terminal.wait_for("It is changed.").unwrap();
+    wait_for_the_end(&terminal);
+    let counts = |screen: &str| head(screen).contains("1 file changed  +1 −1   /diff  /undo");
+    terminal.wait_until("the head to count the change", counts).unwrap();
+    // One that Git doesn't know stands on the page, so it counts here as well.
+    stage.write("new.txt", "a\nb\n");
+    say(&terminal, "commit it");
+    terminal.wait_for("It is committed.").unwrap();
+    wait_for_the_end(&terminal);
+    let counts = |screen: &str| head(screen).contains("1 file changed  +2") && !head(screen).contains("−1");
+    terminal.wait_until("only the new file to be left", counts).unwrap();
+    // What the turn before did stands in its receipt again.
+    terminal.wait_for("/undo").unwrap();
+    std::fs::remove_file(stage.project.path().join("new.txt")).unwrap();
+    terminal.type_text("!true").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_quiet = |screen: &str| !head(screen).contains("changed");
+    terminal.wait_until("nothing to be left", is_quiet).unwrap();
+}
+
 /// F-0577: one press doesn't end it. Afterwards the terminal is as it was, and the line that is
 /// left opens the session again.
 #[tokio::test(flavor = "multi_thread")]

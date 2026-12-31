@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_protocol::{Event, EventBody};
+use blinkcode_protocol::{Event, EventBody, report::FileCount};
 
 use super::clipboard::Copied;
 use crate::{
@@ -95,6 +95,7 @@ pub enum Message {
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
+    InFolder(Option<FileCount>),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
     /// The same, found before anybody asked.
@@ -229,6 +230,12 @@ impl Inbox {
     /// The pull request of the branch, or that there is none any more.
     pub fn pull_request(&self, pull: Option<PullRequest>) {
         self.system(Message::PullRequest(pull));
+    }
+
+    /// What isn't committed in the folder, or that Git can't tell. Send it again after each look, also
+    /// when it is the same.
+    pub fn in_folder(&self, files: Option<FileCount>) {
+        self.system(Message::InFolder(files));
     }
 
     /// Whether commands run inside a sandbox in this session.

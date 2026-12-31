@@ -1,5 +1,7 @@
 //! `/diff`: what changed since some moment, file by file.
 
+use blinkcode_protocol::report::FileCount;
+
 use crate::diff::Diff;
 
 /// Since when.
@@ -86,6 +88,21 @@ fn holds_secrets(path: &str) -> bool {
         || is_settings && settings.iter().any(|start| name.starts_with(start))
 }
 
+/// What the page of `/diff` counts, for the head of the window.
+pub fn count(unified: &str) -> FileCount {
+    let mut count = FileCount::default();
+    for file in read(unified) {
+        match file.verb {
+            "New" => count.created += 1,
+            "Deleted" => count.deleted += 1,
+            _ => count.changed += 1,
+        }
+        count.lines_added += file.diff.added as u64;
+        count.lines_removed += file.diff.removed as u64;
+    }
+    count
+}
+
 /// The files of a unified diff as Git writes it.
 pub fn read(unified: &str) -> Vec<Changed> {
     let mut out = Vec::new();
@@ -164,6 +181,8 @@ mod tests {
             ("Moved", "old.rs → new.rs", 0, 0, false),
         ];
         assert_eq!(seen, expected);
+        let expected = FileCount { changed: 3, created: 1, deleted: 1, lines_added: 2, lines_removed: 2 };
+        assert_eq!(count(unified), expected);
     }
 
     #[test]

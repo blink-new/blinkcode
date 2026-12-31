@@ -61,7 +61,7 @@ mod whole;
 mod words;
 
 pub use app::{App, Effect, Look, Options, PullRequest, Sight};
-pub use changes::Since;
+pub use changes::{Since, count as count_changes};
 pub use commands::{Choice, CustomCommand, Model, Price};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};
 pub use format::{count, dollars, elapsed};
