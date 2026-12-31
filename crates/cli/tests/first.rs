@@ -6,7 +6,7 @@
 mod support;
 
 use blinkcode_testkit::look::is_idle;
-use blinkcode_testkit::{FakeModel, Key, Reply, Terminal};
+use blinkcode_testkit::{Answers, FakeModel, Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -220,7 +220,9 @@ async fn the_first_page_in_words() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("It is dropped.").unwrap();
     let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
-    assert!(!raw.contains('\u{1b}') && !raw.contains("abc"), "{raw:?}");
+    // The console of Windows writes codes of its own.
+    let has_codes = raw.contains('\u{1b}') && !cfg!(windows);
+    assert!(!has_codes && !raw.contains("abc"), "{raw:?}");
     assert_eq!(raw.matches("How do you want to connect?").count(), 1, "{raw}");
     terminal.type_text("2").unwrap();
     other.push(Reply::text("Hello."));
@@ -273,6 +275,22 @@ async fn a_session_gets_its_terminal_back_from_the_page() {
         .unwrap();
     terminal.type_text("still here").unwrap();
     terminal.wait_for_marked("still here").unwrap();
+}
+
+/// The window gets another size after the page has opened its screen and before anything is on it. That is a
+/// moment of 30 ms in a terminal that says nothing about itself, and Windows does it each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_size_before_the_first_picture_loses_no_page() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    for cols in [90, 95, 110] {
+        // The console of Windows itself waits for this one answer.
+        let terminal = open_in(Answers::cursor(), &stage, &[], &[NOBODY, NO_LOCAL]);
+        let has_opened = |_: &str| terminal.raw_output().windows(8).any(|code| code == b"\x1b[?1049h");
+        terminal.wait_until("the screen to open", has_opened).unwrap();
+        terminal.resize(35, cols).unwrap();
+        terminal.wait_for("How do you want to connect?").unwrap();
+    }
 }
 
 /// Nothing runs yet. The page says what to start, and goes on by itself when it runs.

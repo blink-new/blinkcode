@@ -327,7 +327,12 @@ pub enum EventBody {
     },
     BackgroundFinished {
         id: String,
+        /// Empty for one that ended with an earlier program.
         note: String,
+    },
+    /// A run ended and left this command running on purpose, as a shell would. Nobody watches it any more.
+    BackgroundLeft {
+        id: String,
     },
     Notice {
         text: String,

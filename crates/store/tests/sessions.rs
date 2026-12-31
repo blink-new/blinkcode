@@ -156,6 +156,23 @@ fn a_cut_call_never_gets_the_result_of_an_earlier_one() {
     assert_eq!(last().0, "built");
 }
 
+/// Which background commands nobody has said the end of. Those of an agent are its own.
+#[test]
+fn background_commands_without_an_end_are_known() {
+    let place = Place::new();
+    let session = place.start();
+    let begin = |id: &str| EventBody::BackgroundStarted { id: id.into(), title: "serve".into(), late: false };
+    for id in ["shell_1", "shell_2", "shell_3"] {
+        add(&session, begin(id));
+    }
+    let _ = session.append(Some("a1"), begin("shell_4")).unwrap();
+    add(&session, EventBody::BackgroundFinished { id: "shell_1".into(), note: "over".into() });
+    add(&session, EventBody::BackgroundLeft { id: "shell_3".into() });
+    let left = session.reader().unwrap().replay(None).unwrap().commands;
+    let left: Vec<_> = left.iter().map(|command| (command.id.as_str(), command.goes_on)).collect();
+    assert_eq!(left, [("shell_2", false), ("shell_3", true)]);
+}
+
 /// STATE-173: a question that was open is still open.
 #[test]
 fn an_open_permission_question_survives() {
