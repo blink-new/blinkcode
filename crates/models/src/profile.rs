@@ -60,6 +60,9 @@ pub struct Profile {
     /// The model writes `<think>…</think>` into its text on servers that don't take it out.
     #[serde(default)]
     pub think_tags: bool,
+    /// With more pictures than this in a request, none may be larger than 3,000 pixels.
+    #[serde(default)]
+    pub large_pictures: Option<usize>,
 }
 
 /// The words this family knows for how hard to think, weakest first.
@@ -138,6 +141,15 @@ impl ChosenEffort {
             Self::Unset => None,
             Self::Off => Some("off"),
             Self::Level(word) => Some(word),
+        }
+    }
+
+    /// The same as one of the levels a person can choose.
+    pub fn level(&self) -> Option<Effort> {
+        match self {
+            Self::Unset => None,
+            Self::Off => Some(Effort::Off),
+            Self::Level(word) => level(word),
         }
     }
 }
@@ -255,6 +267,7 @@ impl Profile {
             review: false,
             tool_call_marks: Vec::new(),
             think_tags: true,
+            large_pictures: None,
         }
     }
 

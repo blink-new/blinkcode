@@ -16,7 +16,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         "model": options.model,
         "provider": provider.name,
         "key_source": provider.key_source,
-        "effort": options.effort,
+        "effort": provider.client.effort(&provider.model, options.effort).level(),
         "permission_mode": options.permission_mode,
         "tools": tools.map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
         "version": options.version,

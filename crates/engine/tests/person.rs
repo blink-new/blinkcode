@@ -339,6 +339,23 @@ async fn a_failing_call_is_sent_again_and_only_the_last_answer_counts() {
     assert!(requests.windows(2).all(|pair| pair[0] == pair[1]));
 }
 
+/// MODEL-057: the network is away for longer than all attempts would last. The person is told,
+/// and the work goes on by itself.
+#[tokio::test]
+async fn work_goes_on_when_the_network_is_back() {
+    let offline =
+        || refuse(blinkcode_api::ModelError::Offline { message: "This computer has no network.".into() });
+    let stage = Stage::new((0..12).map(|_| offline()).chain([say("Back again.")]));
+    let events = stage.play("go").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert_eq!(messages(&events).last().unwrap().plain_text(), "Back again.");
+    let told = count(
+        &events,
+        |body| matches!(body, EventBody::Retrying { reason, .. } if reason == "This computer has no network."),
+    );
+    assert_eq!(told, 12, "four times as often as a call is tried here");
+}
+
 /// MODEL-245, MODEL-248, MODEL-021
 #[tokio::test]
 async fn when_retries_end_the_words_are_kept_and_can_be_sent_again() {

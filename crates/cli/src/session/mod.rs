@@ -17,6 +17,7 @@ mod live;
 mod notes;
 pub mod offered;
 mod outputs;
+mod own_models;
 mod parts;
 mod prompt;
 mod provider;
