@@ -818,8 +818,8 @@ impl Core {
         let real = match fs::symlink_metadata(&full) {
             // Also gives the name its true upper and lower case.
             Ok(_) => project::real(&full).map_err(|e| match e.kind() {
-                ErrorKind::NotFound => failed("it is a link to something that does not exist".into()),
-                _ => failed(format!("it can't be resolved: {e}")),
+                ErrorKind::NotFound => failed("the link target doesn't exist".into()),
+                _ => failed(format!("can't resolve the path: {e}")),
             })?,
             Err(_) => {
                 let there = full
@@ -856,13 +856,13 @@ impl Core {
         let failed = |why: String| ToolError::Failed(format!("{}: {why}", real.display()));
         let read = place::read_open(file, MOST_READ).map_err(|e| match e.kind() {
             ErrorKind::FileTooLarge => {
-                failed("it is too large to read as a whole; read or search a part of it".into())
+                failed("the file is too large to read in full. Read or search part of it.".into())
             }
-            ErrorKind::PermissionDenied => failed("it may not be read".into()),
+            ErrorKind::PermissionDenied => failed("read access denied".into()),
             _ => failed(e.to_string()),
         })?;
         let (bytes, ..) =
-            read.ok_or_else(|| failed("it keeps changing while it is read; try again later".into()))?;
+            read.ok_or_else(|| failed("the file keeps changing during reads. Try again later.".into()))?;
         locked(seen).insert(real.to_owned(), db::hash(&bytes));
         Ok(bytes)
     }
@@ -891,7 +891,7 @@ impl Core {
                 steps.iter().flat_map(|s| &s.saved).map(|s| s.data.as_ref().map_or(0, Vec::len) as u64).sum();
             if needed > room {
                 return Err(ToolError::Failed(
-                    "This change is too large to be kept for undo, so nothing was changed. The person can raise `undo.disk` in the settings.".into(),
+                    "Nothing changed because the edit exceeds the undo storage limit. A higher `undo.disk` setting allows larger edits.".into(),
                 ));
             }
             let change = db.transaction(|db| {
@@ -906,7 +906,7 @@ impl Core {
             return Err(match back.and_then(|()| self.forget(change)) {
                 Ok(()) => ToolError::Failed(format!("{why} Nothing was changed.")),
                 // The next start tries again; until then the person has to know.
-                Err(e) => ToolError::Failed(format!("{why} Taking the first part back failed too: {e}")),
+                Err(e) => ToolError::Failed(format!("{why} Couldn't undo the earlier changes either: {e}")),
             });
         }
         let done = locked(&self.db).db.execute("UPDATE changes SET done = 1 WHERE id = ?1", [change]);
@@ -935,7 +935,7 @@ impl Core {
             let failed = |why: &str| ToolError::Failed(format!("{shown}: {why}. Nothing was changed."));
             let path = self.target(&change.path, allowed)?;
             if steps.iter().any(|step| step.path == path) {
-                return Err(failed("it is named twice in one change; put its changes together"));
+                return Err(failed("the path is named twice, so combine the changes"));
             }
             let now = match fs::symlink_metadata(&path) {
                 Ok(meta) if !meta.is_file() => return Err(failed(place::not_a_file(&meta))),
@@ -951,7 +951,7 @@ impl Core {
                 if known.is_some() {
                     locked(seen).remove(&path);
                     return Err(failed(
-                        "it was deleted after you read it; look at what happened before you write it again",
+                        "the file was deleted after the last read, so check what happened before recreating it",
                     ));
                 }
                 let Some(content) = change.content else {
@@ -976,17 +976,17 @@ impl Core {
                 continue;
             };
             match known {
-                None => return Err(failed("it exists and you have not read it; read it first")),
+                None => return Err(failed("the file already exists, so read it first")),
                 Some(known) if known != db::hash(&old) => {
                     return Err(failed(
-                        "it was changed after you read it; read it again and redo your change",
+                        "the file changed after the last read, so read it again and reapply the change",
                     ));
                 }
                 Some(_) => {}
             }
             let parent = path.parent().and_then(|p| Folder::open(p).ok());
             if !parent.is_some_and(|p| p.may_write(path.file_name().unwrap_or_default())) {
-                return Err(failed("it is read-only"));
+                return Err(failed("the file is read-only"));
             }
             let was = Saved::of(&old).map_err(|e| failed(&e.to_string()))?;
             let mode = stat.mode & 0o777;
@@ -1059,7 +1059,7 @@ impl Core {
             // Somebody may have been faster than us since we looked.
             let now = folder.stat(&name).map_err(failed)?.map(|(_, stat)| stat);
             if now != step.stat {
-                return Err((i, format!("{shown}: it was changed at this very moment; read it again.")));
+                return Err((i, format!("{shown}: the file just changed. Read it again.")));
             }
             let note = || self.note_written_over(change, &step.path);
             match (&step.after.state, &step.bytes) {
@@ -1336,7 +1336,7 @@ impl Core {
             let count = conflicts.len();
             let files = if count == 1 { "1 file was".into() } else { format!("{count} files were") };
             return Err(StoreError::Changes(format!(
-                "{files} changed by somebody else since. Choose whether to keep or overwrite them. Nothing was changed"
+                "{files} changed by someone else, so nothing was undone. Choose which changes to keep or overwrite."
             )));
         }
         let (kept, restores): (Vec<_>, Vec<_>) = restores.into_iter().partition(|r| keep(&r.path));
@@ -1369,9 +1369,7 @@ impl Core {
             // It only adds what is missing, so nothing has to be taken back when it fails.
             locked(&self.repository).bring_back().map_err(|e| {
                 let _ = self.forget(change);
-                StoreError::Changes(format!(
-                    "Git's own folder can't be put back: {e}. Nothing else was changed"
-                ))
+                StoreError::Changes(format!("Couldn't restore the Git folder: {e}. Nothing else changed."))
             })?;
         }
         if let Err(e) = self.restore(&targets) {
@@ -1427,9 +1425,7 @@ impl Core {
             let saved = Saved::of(&bytes)?;
             if saved.id != *content {
                 let shown = restore.path.display();
-                return Err(StoreError::Changes(format!(
-                    "{shown} was changed at this very moment. Nothing was changed"
-                )));
+                return Err(StoreError::Changes(format!("{shown} just changed. Nothing was undone.")));
             }
             locked(&self.db).transaction(|db| saved.put(db))?;
         }
@@ -2081,7 +2077,7 @@ mod tests {
         core.read(&seen, &root.join("a"), &File::open(root.join("a")).unwrap()).unwrap();
         let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
         let error = core.apply(&seen, None, "c", vec![change]).unwrap_err().to_string();
-        assert!(error.contains("too large to be kept for undo"), "{error}");
+        assert!(error.contains("Nothing changed because the edit exceeds the undo storage limit"), "{error}");
         assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "old");
     }
 
