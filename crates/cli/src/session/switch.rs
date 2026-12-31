@@ -1,11 +1,11 @@
 //! Another provider in the middle of a session.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use blinkcode_models::Providers;
 use blinkcode_protocol::{Command, Masker};
 
-use super::{BLINK, Live, Notes, connect, other_provider};
+use super::{BLINK, Live, Notes, connect, other_provider, payer::Payer};
 use crate::headless::args::RunArgs;
 
 /// Gets a provider ready before the engine hears of its model, so that nothing there waits for a
@@ -17,15 +17,33 @@ pub struct Switch {
     pub providers: Providers,
     /// The client of the new provider tells it the new key.
     pub masker: Masker,
+    /// The provider of the model that was chosen last. `None` while it is the first.
+    pub now: Arc<Mutex<Option<String>>>,
+    /// Who pays, when Blink came later than the session.
+    pub payer: Arc<Mutex<Option<Payer>>>,
 }
 
 impl Switch {
+    /// Whether the model of this session is one of Blink.
+    pub fn is_on_blink(&self) -> bool {
+        let now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        now.as_deref().unwrap_or(self.providers.first()) == BLINK
+    }
+
+    /// Who pays since the last change, for whoever has to end that at a sign-out. Gives it once.
+    pub fn new_payer(&self) -> Option<Payer> {
+        self.payer.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
     /// The command as the engine should get it, or why the model stays as it was. Every command
     /// goes through here; only a change to a model of another provider takes time.
     pub async fn ready(&self, command: Command) -> Result<Command, String> {
         let Command::SetModel { model: named } = &command else { return Ok(command) };
         match self.name_of(named).await {
-            Ok(model) => Ok(Command::SetModel { model }),
+            Ok(model) => {
+                *self.now.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.providers.of(&model).0);
+                Ok(Command::SetModel { model })
+            }
             Err(why) => Err(format!("The model stays as it was. {why}")),
         }
     }
@@ -51,6 +69,11 @@ impl Switch {
         // Without a list the window and the price would be guesses.
         if new.client.model(&new.model).context_window.is_none() {
             new.client.refresh_models().await.ok();
+        }
+        if new.name == BLINK {
+            let payer = Payer::of(&new.client, &[], &new.net, &config, self.cli.profile.as_deref());
+            *self.payer.lock().unwrap_or_else(PoisonError::into_inner) =
+                payer.map_err(|failure| failure.message)?;
         }
         let model = self.providers.name(&new.name, &new.model);
         self.providers.add(new.name, new.client);

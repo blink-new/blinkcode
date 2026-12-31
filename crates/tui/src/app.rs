@@ -4,8 +4,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
-    event::TurnOutcome,
+    Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
+    Takeover, event::TurnOutcome,
 };
 use serde::Deserialize;
 
@@ -14,6 +14,7 @@ mod clicking;
 mod draw;
 mod keys;
 mod own_keys;
+mod paying;
 mod reading;
 mod selecting;
 
@@ -35,6 +36,7 @@ use crate::{
     menu::{self, Menu},
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
+    payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
@@ -218,8 +220,8 @@ pub struct App {
     /// The mode that was asked for last, until the engine says which one holds.
     wanted_mode: Option<PermissionMode>,
     focused_at: Option<u64>,
-    /// The window is in the back, as far as the terminal says.
-    is_away: bool,
+    /// The window is in front, or in the back. `None` until the terminal says so.
+    is_in_front: Option<bool>,
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
@@ -228,6 +230,7 @@ pub struct App {
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
     panel: Option<Panel>,
+    paying: paying::Paying,
     /// Commands of the person that run, the newest last.
     own: Vec<own_keys::Running>,
     own_count: u64,
@@ -315,6 +318,26 @@ pub enum Effect {
     },
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
+    /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].
+    SignIn,
+    SignOut,
+    /// The person said yes to the workspace that [`App::signed_in`] named. The next command counts
+    /// on it.
+    AcceptPayer,
+    /// Ask what helps after this error; answer with [`App::help`].
+    FindHelp {
+        kind: ErrorKind,
+        url: Option<String>,
+    },
+    /// Look for new money or a plan; answer with [`App::money`].
+    AwaitMoney,
+    /// Choose a model of somebody else, with the terminal given back meanwhile.
+    OtherModel {
+        is_local: bool,
+    },
+    /// Ask once more whether the service answers; the answer is for [`App::looked_again`].
+    LookAgain,
+    StopWaiting,
     /// Draw every cell again.
     Redraw,
 }
@@ -360,6 +383,7 @@ enum What {
     Takeover(Box<Takeover>, Option<takeover::Shown>),
     Undo(RewindPlan),
     Trust(trust::Question),
+    Payer(payer::Question),
     /// One server, and how far its tools are scrolled.
     Server(Box<Server>, usize),
 }
@@ -371,6 +395,7 @@ impl What {
             Self::Takeover(..) => 3,
             Self::Undo(plan) => undo::choices(plan).len(),
             Self::Trust(question) => question.choices().len(),
+            Self::Payer(question) => question.answers().len(),
             Self::Server(server, _) => server.choices().0.len(),
         }
     }
@@ -437,13 +462,14 @@ impl App {
             escaping_until: 0,
             wanted_mode: None,
             focused_at: None,
-            is_away: false,
+            is_in_front: None,
             places: Places::default(),
             reading: None,
             tokens_this_turn: 0,
             receipt: None,
             redo: None,
             panel: None,
+            paying: paying::Paying::default(),
             own: Vec::new(),
             own_count: 0,
             completing: None,
@@ -653,6 +679,7 @@ impl App {
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
                     self.panel = None;
                 }
+                self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
                 self.tokens_this_turn = 0;
             }
@@ -728,7 +755,8 @@ impl App {
                 self.transcript_of(None).refused(&call, &reason)
             }
             EventBody::BackgroundFinished { note, .. } => self.transcript_of(None).note(&note, SOFT),
-            EventBody::Error { message, url, .. } => {
+            EventBody::Error { kind, message, url } => {
+                self.note_error(kind, url.as_deref());
                 self.transcript_of(None).end_live(now);
                 self.transcript_of(None).note(&message, BAD);
                 if let Some(url) = url {
@@ -763,6 +791,9 @@ impl App {
                 self.transcript_of(None).receipt(receipt, ms, now)
             };
         }
+        if outcome == TurnOutcome::Failed {
+            self.ask_what_helps();
+        }
         match outcome {
             TurnOutcome::Done => {}
             TurnOutcome::Interrupted => self.transcript_of(None).note(&format!("Stopped after {took}"), WARN),
@@ -772,9 +803,19 @@ impl App {
         }
     }
 
+    /// The window is in the back, as far as the terminal says.
+    pub fn is_away(&self) -> bool {
+        self.is_in_front == Some(false)
+    }
+
+    /// Nobody told us where the person went while another program had the terminal.
+    pub fn forget_focus(&mut self) {
+        self.is_in_front = None;
+    }
+
     /// Only for somebody who looks elsewhere, and once for each thing.
     fn notify(&mut self, text: String) {
-        if self.is_away {
+        if self.is_away() {
             self.effects.push(Effect::Notify(text));
         }
     }
@@ -1083,6 +1124,10 @@ impl App {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        if let Some((left, _)) = self.waits_for_money() {
+            // The minutes that are left.
+            times.push(after(self.now + (left % 60_000).max(1_000)));
         }
         if let Some(own) = self.own.last() {
             times.push(after(own.heard + BEAT_MS));

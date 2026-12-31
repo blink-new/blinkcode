@@ -7,11 +7,12 @@ use std::{
 
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, ZeroRetention, short_names};
+use blinkcode_protocol::ErrorKind;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, ServerOrder, Since, ThemeFile, Trusted};
+use blinkcode_tui::{Choice, Help, Host, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
 use ignore::WalkBuilder;
 
-use super::{changes, look, trust::Waiting};
+use super::{changes, look, paying::Paying, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
     models, presence,
@@ -24,12 +25,13 @@ const PIECE: usize = 2_000;
 pub struct Folder {
     path: PathBuf,
     waiting: Waiting,
+    paying: Paying,
     args: RunArgs,
 }
 
 impl Folder {
-    pub fn new(path: PathBuf, waiting: Waiting, args: RunArgs) -> Self {
-        Self { path, waiting, args }
+    pub fn new(path: PathBuf, waiting: Waiting, paying: Paying, args: RunArgs) -> Self {
+        Self { path, waiting, paying, args }
     }
 
     /// `~/code/orders`
@@ -148,6 +150,38 @@ impl Host for Folder {
 
     fn save(&self, key: &str, value: &str) -> Result<(), String> {
         look::save(&self.path, key, value)
+    }
+
+    fn sign_in(&self) -> Result<Option<SignedIn>, String> {
+        self.paying.sign_in()
+    }
+
+    fn accept_payer(&self) {
+        self.paying.accept();
+    }
+
+    fn sign_out(&self) -> Result<String, String> {
+        self.paying.sign_out()
+    }
+
+    fn help(&self, kind: ErrorKind, page: Option<String>) -> Option<Help> {
+        self.paying.help(kind, page)
+    }
+
+    fn await_money(&self) -> Option<Result<(), String>> {
+        self.paying.money()
+    }
+
+    fn stop_waiting(&self) {
+        self.paying.stop_waiting();
+    }
+
+    fn look_again(&self) -> Option<Help> {
+        self.paying.look_again()
+    }
+
+    fn other_model(&self, is_local: bool) -> Result<bool, String> {
+        self.paying.other_model(is_local)
     }
 
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {

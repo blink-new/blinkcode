@@ -15,6 +15,8 @@ pnpm, Yarn and Bun work as well, and `npx blinkcode` starts it without installin
 
 ## Which models
 
+Type `blinkcode`. The first start asks where the models should come from.
+
 - **Blink's gateway:** many models with one balance, after `blinkcode login`. It needs a paid plan. A Free account can't use models through it yet.
 - **Your own key** at Anthropic, OpenAI, OpenRouter, DeepSeek, Google, Moonshot, Z.ai and others: set the usual variable, such as `OPENROUTER_API_KEY`, and name a model: `blinkcode --model openrouter:<model>`.
 - **A model on your computer** with Ollama, LM Studio, llama.cpp or vLLM: `blinkcode --model ollama:<model>`.
@@ -42,7 +44,6 @@ pnpm, Yarn and Bun work as well, and `npx blinkcode` starts it without installin
 ## What doesn't work yet
 
 - **Windows has no sandbox.** After your yes, a command there can do whatever you can.
-- **One gap is known, and the next version is to close it.** A command in the background can swap a folder of your project for a link at the moment in which `/undo` saves or brings back files. Files outside the project can then be read or written.
 - On Linux the sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) 0.5 or newer. Ubuntu also needs [three commands](scripts/dev/allow-sandbox.sh) that allow it. Without a sandbox, commands that only read run at once, and each other one waits for your yes or a rule.
 - A session stays with the provider it began with.
 - There is no list of your rules in the program. What you always allow is written to `.blinkcode/settings.local.json` in the project, and you take it back there.

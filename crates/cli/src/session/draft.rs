@@ -17,6 +17,7 @@ use super::{
     Failure, Ground, Switch, around, cash_desk, extensions, facts, failed,
     files::ProjectFiles,
     parts::{Log, Models},
+    payer::Payer,
     plan_model, prompt, rules, servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
@@ -46,6 +47,8 @@ pub struct Handles {
     pub effort: Option<Effort>,
     /// The MCP servers. `None` when there are none.
     pub servers: Option<crate::servers::Servers>,
+    /// Who pays, when that is a Blink account.
+    pub payer: Option<Payer>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// What still runs when the session is over.
@@ -126,6 +129,8 @@ impl Draft {
             live: Arc::clone(&ground.live),
             providers: providers.clone(),
             masker: ground.notes.masker.clone(),
+            now: Arc::default(),
+            payer: Arc::default(),
         };
         let tools = ToolOptions::new(&ground.outputs);
         let background = tools.background.clone();
@@ -140,6 +145,7 @@ impl Draft {
                 switch,
                 effort,
                 servers: None,
+                payer: None,
                 held_by: None,
                 background,
                 writer: saved.writer.clone(),

@@ -63,6 +63,8 @@ async fn usage(here: Here, json: bool) -> Result<Exit, Failure> {
             as_text(now).iter().for_each(|line| out::line(line));
             if let Some(step) = now.next_step(here.account.hosts()) {
                 out::note(&step.to_string());
+            } else if let Some(advice) = now.advice(here.account.hosts()) {
+                out::note(&advice);
             }
         }
         Err(problem) => out::error(&format!("Your plan and balance can't be shown. {problem}")),
