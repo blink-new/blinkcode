@@ -932,6 +932,8 @@ impl App {
         if outcome == TurnOutcome::Done && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
             self.send_parts(next.take());
+        } else {
+            self.take_back_queue();
         }
     }
 
