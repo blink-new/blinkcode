@@ -129,6 +129,31 @@ async fn a_mistake_in_the_main_agent_ends_the_session_in_order() {
     assert!(sent.contains("Not run: the program stopped before this started."), "{sent}");
 }
 
+/// The report can hold what somebody was working on, so nobody else reads it. It never grows without end.
+#[tokio::test]
+async fn the_report_is_private_and_begins_anew_when_it_is_large() {
+    let stage = Stage::new([]).await;
+    let logs = stage.home.path().join("blinkcode/data/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("mistakes.log"), "x".repeat(5 << 20)).unwrap();
+    for _ in 0..2 {
+        let write = json!({"file_path": "a.txt", "content": "a"});
+        stage.model.push(Reply::tool_calls(&[("w", "Write", write)]));
+        let mut command = stage.command(&EDITS);
+        command.env("BLINKCODE_BREAK", "check@main");
+        assert_eq!(stage.end(command, None).await.code, Some(1));
+    }
+    let report = report(&stage);
+    assert_eq!(report.matches("broken on purpose").count(), 2, "both stand in the new one: {report}");
+    assert!(!report.contains("xxx"));
+    assert_eq!(std::fs::metadata(logs.join("mistakes.old.log")).unwrap().len(), 5 << 20);
+    #[cfg(unix)]
+    {
+        let about = std::fs::metadata(logs.join("mistakes.log")).unwrap();
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&about.permissions()) & 0o777, 0o600);
+    }
+}
+
 /// At a terminal the screen stays as it is, and the next prompt works.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_goes_on_after_a_mistake_in_an_agent() {

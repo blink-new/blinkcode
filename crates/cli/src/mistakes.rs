@@ -15,6 +15,8 @@ use blinkcode_api::contained;
 use blinkcode_config::Paths;
 use blinkcode_protocol::Masker;
 
+use crate::debug_log;
+
 /// Set before anything else runs.
 pub fn write_them_down() {
     let Ok(paths) = Paths::from_env() else { return };
@@ -31,6 +33,9 @@ pub fn write_them_down() {
     }));
 }
 
+/// Then a new file is begun. The one before stays beside it, and no more than that.
+const LARGEST: u64 = 4 << 20;
+
 /// A disk that takes nothing is no reason to break again.
 fn write(file: &Path, info: &PanicHookInfo<'_>) {
     // A message can hold what somebody was working on.
@@ -43,9 +48,10 @@ fn write(file: &Path, info: &PanicHookInfo<'_>) {
         std::env::consts::ARCH,
         Backtrace::force_capture()
     );
-    let folder = file.parent().map(fs::create_dir_all);
-    let opened = fs::OpenOptions::new().create(true).append(true).open(file);
-    if let (Some(Ok(())), Ok(mut opened)) = (folder, opened) {
+    if fs::metadata(file).is_ok_and(|about| about.len() > LARGEST) {
+        fs::rename(file, file.with_extension("old.log")).ok();
+    }
+    if let Ok(mut opened) = debug_log::open(file) {
         opened.write_all(text.as_bytes()).ok();
     }
 }
