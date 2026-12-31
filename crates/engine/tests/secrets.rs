@@ -11,7 +11,7 @@ use std::{
 };
 
 use blinkcode_api::{SecretWant, SecretWish, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_engine::{GivenSecret, Hook, HookAction, KeptSecret, Safe, SecretOptions, Session};
+use blinkcode_engine::{Allowed, GivenSecret, Hook, HookAction, KeptSecret, Safe, SecretOptions, Session};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
     Access, Command, Decision, Event, EventBody, Keep, PermissionMode, Reach, RuleScope, Secret, SecretUse,
@@ -315,6 +315,21 @@ async fn another_command_is_a_question_in_every_mode() {
         assert_eq!(scene.ran()[5], ("free".into(), false));
         scene.assert_nothing_shows();
     }
+}
+
+/// The mode in which nobody is asked asks nobody. What the person has said yes to still runs.
+#[tokio::test]
+async fn nobody_is_asked_in_the_mode_that_never_asks() {
+    let safe = Arc::new(Drawer::default());
+    let allowed = Allowed { command: "one".into(), cwd: "/p".into(), reach: Reach::Anywhere };
+    let kept = KeptSecret { value: Secret::new(VALUE), allowed: vec![allowed] };
+    safe.0.lock().unwrap().insert("KEY".into(), kept);
+    let calls = [runs("one"), runs("two"), asks(json!({"replace": true}))];
+    let mut scene = scene(&calls, Some(safe), |stage| stage.mode = PermissionMode::DontAsk);
+    assert!(scene.play([]).await.is_empty());
+    assert_eq!(scene.ran(), with(&["one"]));
+    let told = scene.told();
+    assert!(told[1].contains("nobody is asked") && told[2].contains("Nobody can be asked"), "{told:?}");
 }
 
 /// F-0691. A question that is open stays open, also when the person stops being asked about the rest.

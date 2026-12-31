@@ -13,7 +13,8 @@ use std::{
 
 use blinkcode_api::{Confinement, SecretWant, SecretWish, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, EventBody, Keep, Masker, Message, Part, Reach, RuleScope, Secret, SecretUse, ToolContent,
+    Access, EventBody, Keep, Masker, Message, Part, PermissionMode, Reach, RuleScope, Secret, SecretUse,
+    ToolContent,
 };
 use tokio::sync::oneshot;
 
@@ -371,9 +372,9 @@ impl Secrets {
                  --secret-env {name}."
             ));
         }
-        if !host.shared.is_attended() {
+        if !host.shared.is_attended() || host.mode() == PermissionMode::DontAsk {
             return failed(
-                "Nobody is here to give it now. Go on without it, and say what is left to do.".into(),
+                "Nobody can be asked for it now. Go on without it, and say what is left to do.".into(),
             );
         }
         if lock(&self.declined).contains(name) {
