@@ -187,7 +187,7 @@ async fn the_first_page_in_words() {
     assert_eq!(raw.matches("How do you want to connect?").count(), 1, "{raw}");
     terminal.type_text("2").unwrap();
     other.push(Reply::text("Hello."));
-    terminal.wait_for("Model z-ai/glm-5.4").unwrap();
+    terminal.wait_for("Type what you want done").unwrap();
     terminal.type_text("hi").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Hello.").unwrap();
@@ -229,12 +229,11 @@ async fn a_session_gets_its_terminal_back_from_the_page() {
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Paste your API key").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for(ENDED).unwrap();
+    terminal.wait_until("the prompt to be back", is_idle).unwrap();
     terminal.resize(70, 30).unwrap();
     terminal
         .wait_until("the new size", |screen| screen.lines().all(|line| line.chars().count() <= 70))
         .unwrap();
-    terminal.press(Key::Escape).unwrap();
     terminal.type_text("still here").unwrap();
     terminal.wait_for_marked("still here").unwrap();
 }
