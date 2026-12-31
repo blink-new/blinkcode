@@ -243,7 +243,7 @@ async fn a_huge_session_opens_scrolls_and_searches_in_the_program() {
         assert!(page < Duration::from_millis(100), "{page:?}");
         let memory = memory_of(stage.home.path());
         println!("memory: {memory} MB");
-        assert!(memory < 400, "{memory} MB");
+        assert!(memory < 200, "{memory} MB");
     }
     let middle = middle(opening);
     println!("start until the last answer of a huge session is on screen: {middle:?} in the middle");
