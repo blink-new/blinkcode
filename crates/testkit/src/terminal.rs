@@ -302,7 +302,7 @@ impl Terminal {
         let reading = Arc::new(Mutex::new(()));
         let (screen_in, raw_in, may_read) = (Arc::clone(&screen), Arc::clone(&raw), Arc::clone(&reading));
         let (say, to_say) = mpsc::channel::<(Instant, Vec<u8>)>();
-        let (pause, voice) = (answers.pause, Arc::clone(&writer));
+        let (pause, voice, writer_in) = (answers.pause, Arc::clone(&writer), Arc::clone(&writer));
         thread::spawn(move || {
             for (due, answer) in to_say {
                 thread::sleep(due.saturating_duration_since(Instant::now()));
@@ -322,25 +322,26 @@ impl Terminal {
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
                 let bytes = &buffer[..count];
                 drop(lock(&may_read));
-                let found = {
-                    // Both together, so that nobody sees the one without the other.
-                    let mut raw = lock(&raw_in);
-                    let cursor = {
-                        let mut screen = lock(&screen_in);
-                        screen.take(bytes);
-                        screen.parser.screen().cursor_position()
-                    };
-                    raw.extend_from_slice(bytes);
-                    let (found, next) = answers.find(&raw, looked_at, cursor);
-                    looked_at = next;
-                    found
-                };
+                // Both together, so that nobody sees the one without the other.
+                let mut raw = lock(&raw_in);
+                let mut screen = lock(&screen_in);
+                screen.take(bytes);
+                let cursor = screen.parser.screen().cursor_position();
+                raw.extend_from_slice(bytes);
+                let (found, next) = answers.find(&raw, looked_at, cursor);
+                looked_at = next;
                 for answer in found {
                     places += u32::from(answer.ends_with(b"R"));
                     if answers.loses_places && answer.ends_with(b"R") && places % 2 == 0 {
                         continue;
                     }
-                    say.send((Instant::now() + answers.delay, answer)).ok();
+                    if answers.delay.is_zero() && answers.pause.is_none() {
+                        // Nobody has seen yet what was asked about, so no key comes before the answer.
+                        let mut writer = lock(&writer_in);
+                        writer.write_all(&answer).and_then(|()| writer.flush()).ok();
+                    } else {
+                        say.send((Instant::now() + answers.delay, answer)).ok();
+                    }
                 }
             }
             lock(&screen_in).is_over = true;
