@@ -10,6 +10,7 @@ use blinkcode_api::Confinement;
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
     Access, AnsweredBy, EventBody, JudgeRuling, Masker, Message, Part, PermissionMode, ToolCall, Usage,
+    cut::is_cut,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -19,7 +20,6 @@ use crate::{
     crew::TASK,
     host::{AgentHost, Input, PermissionQuestion},
     lock,
-    record::LEFT_OUT,
 };
 
 /// So many calls before this one are told whole. The others are counted.
@@ -228,7 +228,7 @@ impl AgentHost {
         }
         let masked = |text: &String| masker.mask(text).into_owned();
         let person: Vec<String> = lock(&self.main().words).iter().map(masked).collect();
-        if person.iter().any(|text| text.contains(LEFT_OUT)) {
+        if person.iter().any(|text| is_cut(text)) {
             return Err("A part of what you wrote in this session is not at hand any more.".into());
         }
         let ran = lock(&self.ran);

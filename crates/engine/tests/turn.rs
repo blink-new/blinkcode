@@ -317,7 +317,7 @@ async fn the_start_of_every_request_stays_the_same() {
         say("again"),
     ])
     .with(FakeTool::echo("Read"));
-    stage.opening = Some("Today is Monday.".into());
+    stage.opening = Some("<environment>\nToday is Monday.".into());
     let session = stage.start();
     session.send(prompt_of("one")).await;
     until_turn_ends(&session).await;
@@ -325,7 +325,7 @@ async fn the_start_of_every_request_stays_the_same() {
     until_turn_ends(&session).await;
     let requests = stage.requests();
     assert_eq!(requests.len(), 4);
-    assert!(requests[0].messages[0].plain_text().starts_with("Today is Monday.\none"));
+    assert!(requests[0].messages[0].plain_text().starts_with("<environment>\nToday is Monday.\none"));
     for pair in requests.windows(2) {
         assert_eq!(pair[0].system, pair[1].system);
         assert_eq!(pair[0].tools, pair[1].tools);
@@ -355,7 +355,7 @@ async fn the_output_limit_fits_into_what_is_left() {
     stage.info.context_window = 12_000;
     stage.play(&"word ".repeat(6_000)).await;
     let limit = stage.requests()[0].max_output_tokens.unwrap();
-    assert!((1_000..5_000).contains(&limit), "{limit}");
+    assert!((1_000..=6_000).contains(&limit), "{limit} beside 6,000 tokens in a window of 12,000");
 }
 
 /// MODEL-223

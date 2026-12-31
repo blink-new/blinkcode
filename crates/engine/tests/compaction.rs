@@ -4,6 +4,7 @@ mod support;
 
 use blinkcode_api::{ModelError, ToolOutput};
 use blinkcode_engine::{Compaction, Resume};
+use blinkcode_models::{estimate_message, estimate_request};
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Message, Role, TurnOutcome};
 use support::*;
 
@@ -58,18 +59,20 @@ async fn old_results_are_cleared_before_anything_is_summarised() {
     let last = requests.last().unwrap();
     let texts: Vec<String> =
         last.messages.iter().filter(|m| m.role == Role::Tool).map(|m| format!("{m:?}")).collect();
-    assert!(texts[0].contains("was cleared to make room") && !texts.last().unwrap().contains("was cleared"));
+    assert!(texts[0].contains("Cleared to make room") && !texts.last().unwrap().contains("Cleared"));
     assert_eq!(last.messages[0], requests[0].messages[0], "the task stays as it was");
     // Whoever replays the file clears exactly the messages before this number.
     let replayed = events.iter().filter_map(|event| match &event.body {
         EventBody::MessageAdded { message } => Some((event.seq, message.clone())),
         _ => None,
     });
+    let mut before: Option<Message> = None;
     let cleared = replayed
         .map(|(number, mut message)| {
             if number < *seq {
-                message.clear_results();
+                message.clear_results(before.as_ref(), &mut |_| None);
             }
+            before = Some(message.clone());
             message
         })
         .take(last.messages.len());
@@ -244,31 +247,107 @@ async fn a_provider_that_says_too_long_leads_to_a_summary_and_one_more_try() {
     assert_eq!(stage.requests().len(), 1);
 }
 
-/// MODEL-193
+/// MODEL-221: who read all of it writes the summary, and the new model begins with that.
 #[tokio::test]
-async fn a_first_message_that_can_not_fit_is_not_sent() {
-    let stage = small([say("never")]);
-    let events = stage.play(&"word ".repeat(30_000)).await;
-    assert!(stage.requests().is_empty());
-    let error = events.iter().find_map(|event| match &event.body {
-        EventBody::Error { kind: ErrorKind::ContextTooLong, message, .. } => Some(message.clone()),
-        _ => None,
-    });
-    assert!(error.unwrap().contains("Save the text as a file"));
+async fn the_old_model_writes_the_summary_for_a_smaller_one() {
+    let long = |n: usize| call(&[("c", "Read", &format!("{{\"n\":{n}}}"))]).counts(0);
+    let mut stage = small((0..5).map(long).chain([say("Read.").counts(0), say("Here I am.").counts(0)]))
+        .summarises([say("Five files were read.")])
+        .with(long_file(6_000));
+    stage.info.context_window = 100_000;
+    stage.windows.insert("small".into(), 20_000);
+    let session = stage.start();
+    session.send(prompt_of("read all")).await;
+    until_turn_ends(&session).await;
+    session.send(Command::SetModel { model: "small".into() }).await;
+    session.send(prompt_of("and now?")).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    let asked = stage.model.summary_requests.lock().unwrap().clone();
+    let last = stage.requests().last().unwrap().clone();
+    assert_eq!((asked.len(), last.model.as_str()), (1, "small"));
+    assert_eq!(asked[0].model, stage.requests()[0].model, "the old model writes it");
+    let results = asked[0].messages.iter().filter(|message| message.role == Role::Tool);
+    assert!(
+        results.clone().count() == 5 && results.clone().all(|m| estimate_message(m) > 5_000),
+        "it reads all"
+    );
+    assert!(last.messages[0].plain_text().contains("Five files were read."));
+    assert!(estimate_request(&last) < 16_000);
 }
 
-/// MODEL-199
+/// A refusal without a number is one step down that is remembered, not the first of many.
+#[tokio::test]
+async fn a_window_nobody_names_is_learned_from_one_refusal() {
+    let too_long = refuse(ModelError::ContextTooLong { message: "Input is too long.".into() });
+    let steps = (0..12).map(|n| say(&format!("{n} {}", "word ".repeat(1_500))).counts(0));
+    let mut stage = small([too_long].into_iter().chain(steps)).summarises((0..9).map(|_| say("So far.")));
+    stage.resume = Some(Resume {
+        messages: vec![Message::user("Go."), Message::assistant("word ".repeat(11_000))],
+        turn: 1,
+        ..Resume::default()
+    });
+    let session = stage.start();
+    for _ in 0..12 {
+        session.send(prompt_of("more")).await;
+        assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    }
+    let sizes: Vec<u64> = stage.requests().iter().map(estimate_request).collect();
+    let after = sizes[1..].iter().max().unwrap();
+    assert!(*after < sizes[0] * 9 / 10, "never again as long as what was refused: {sizes:?}");
+}
+
+/// Also when it is the first message, and only the provider knows that it is too long.
+#[tokio::test]
+async fn a_first_message_that_is_refused_is_sent_shorter() {
+    let too_long = refuse(ModelError::ContextTooLong { message: "Input is too long.".into() });
+    let stage = small([too_long, say("I see.")]);
+    let log = format!("Here is the log.\n{}\nWhat broke?", "word ".repeat(12_000));
+    let events = stage.play(&log).await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let sizes: Vec<u64> = stage.requests().iter().map(estimate_request).collect();
+    assert!(sizes.len() == 2 && sizes[1] < sizes[0] * 3 / 4, "{sizes:?}");
+    assert!(stage.requests()[1].messages[0].plain_text().ends_with("What broke?"));
+}
+
+/// MODEL-193
+#[tokio::test]
+async fn a_first_message_that_can_not_fit_loses_its_middle() {
+    let stage = small([say("I see.")]);
+    let log = format!("Here is the log.\n{}\nWhat broke?", "word ".repeat(30_000));
+    let events = stage.play(&log).await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let said = stage.requests()[0].messages[0].plain_text();
+    assert!(said.contains("Here is the log.") && said.ends_with("What broke?"));
+    assert!(said.contains("left out") && said.contains("Always use tabs."));
+    let notice = events.iter().find_map(|event| match &event.body {
+        EventBody::Notice { text } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(notice.unwrap().contains("the start and the end"), "the person is told");
+}
+
+/// MODEL-199: a result is shortened, and an answer of the model can't be.
 #[tokio::test]
 async fn what_fills_the_context_again_and_again_is_named() {
-    let stage = small((0..40).map(read)).summarises((0..10).map(|_| say("Reading."))).with(long_file(9_000));
-    let events = stage.play("read").await;
+    let long = |n: usize| {
+        call(&[("c", "Write", &format!("{{\"n\":{n},\"text\":\"{}\"}}", "word ".repeat(12_000)))]).counts(0)
+    };
+    let stage = small((0..40).map(long))
+        .summarises((0..20).map(|_| say("Writing.")))
+        .with(FakeTool::new("Write", |_, _| Ok(ToolOutput::text("ok"))));
+    let events = stage.play("write").await;
     assert_eq!(outcome(&events), TurnOutcome::Failed);
     let error = events.iter().find_map(|event| match &event.body {
         EventBody::Error { kind: ErrorKind::ContextTooLong, message, .. } => Some(message.clone()),
         _ => None,
     });
-    assert!(error.as_ref().unwrap().contains("the result of Read"), "{error:?}");
+    assert!(error.as_ref().unwrap().contains("an answer of the model"), "{error:?}");
     assert!(stage.requests().len() < 20);
+
+    // The same with files that are read goes on to its end.
+    let steps = (0..12).map(read).chain([say("done")]);
+    let stage = small(steps).summarises((0..20).map(|_| say("Reading."))).with(long_file(9_000));
+    assert_eq!(outcome(&stage.play("read").await), TurnOutcome::Done);
 }
 
 /// MODEL-207: a long session that was left alone is not touched by itself.
@@ -297,8 +376,8 @@ async fn words_survive_a_restart_and_another_summary() {
     let EventBody::Compacted { start: Some(start), .. } = done.body else { panic!() };
 
     let mut again = small([say("two"), say("three")]).summarises([say("Second.")]);
-    let messages = vec![blinkcode_protocol::Message::user(start)];
-    again.resume = Some(Resume { messages, turn: 1, ..Resume::default() });
+    let (messages, words) = (vec![Message::user(start)], vec!["Never push to main.".into()]);
+    again.resume = Some(Resume { messages, words, turn: 1, ..Resume::default() });
     let session = again.start();
     session.send(prompt_of("Now fix it.")).await;
     until_turn_ends(&session).await;

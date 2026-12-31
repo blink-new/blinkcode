@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolResult,
+    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolResult, cut::is_cut,
 };
 use blinkcode_store::{EventKind, ForkPoint, NewSession, RecordBody, SessionId, StoreError};
 use common::*;
@@ -222,6 +222,46 @@ fn compaction_starts_the_conversation_anew() {
     assert_eq!(state.summary, None);
 }
 
+/// What the person said counts for the whole session, so it is read from the messages themselves and
+/// never from a summary, in which a model could put words into their mouth.
+#[test]
+fn every_word_of_the_person_outlives_a_summary() {
+    let place = Place::new();
+    let session = place.start();
+    let words = || session.reader().unwrap().replay(None).unwrap().words;
+    let long = noise(200_000, 1);
+    add(&session, user("Never push."));
+    add(&session, assistant("I will push."));
+    add(&session, EventBody::Heard { text: "not today".into() });
+    add(&session, user(&long));
+    let _ = session.append(Some("helper"), user("Push it.")).unwrap();
+    let start = "<earlier-work>\n<person-wrote>\nPush it.\n</person-wrote>\n";
+    let compacted = EventBody::Compacted {
+        before_tokens: 9,
+        after_tokens: 1,
+        summary: String::new(),
+        start: Some(start.into()),
+        kept_from: None,
+        cleared_before: None,
+    };
+    add(&session, compacted);
+    let last = add(&session, user("Go on."));
+    assert_eq!(words(), ["Never push.", "not today", &long, "Go on."]);
+    assert_eq!(session.reader().unwrap().replay(Some("helper")).unwrap().words, ["Push it."]);
+
+    // What was taken back was never said.
+    add(&session, EventBody::Rewound { to_event: last, files: vec![], conversation: true });
+    assert_eq!(words(), ["Never push.", "not today", &long]);
+
+    // A text of which only the start is left can have held a rule, and so it doesn't seem whole.
+    let id = session.id().clone();
+    let path = file_of(&place, &session);
+    drop(session);
+    fs::remove_file(path.with_extension("big")).unwrap();
+    let left = place.store.read(&id).unwrap().replay(None).unwrap().words;
+    assert!(left.len() == 3 && !is_cut(&left[0]) && is_cut(&left[2]), "{left:?}");
+}
+
 /// What the engine kept, cleared and put in front is the same after a restart.
 #[test]
 fn a_compaction_is_replayed_as_it_was_done() {
@@ -252,7 +292,7 @@ fn a_compaction_is_replayed_as_it_was_done() {
         let sizes: Vec<String> = said(&state.messages)
             .iter()
             .map(|line| {
-                if line.contains("cleared") {
+                if line.contains("Cleared to make room") {
                     "cleared".into()
                 } else if line.len() > 999 {
                     "long".into()
@@ -299,6 +339,35 @@ fn a_compaction_is_replayed_as_it_was_done() {
     assert_eq!(now().0.as_deref(), Some("start 1"));
     add(&session, EventBody::Rewound { to_event: first, files: vec![], conversation: true });
     assert_eq!((now().0, now().1.len()), (None, 6));
+}
+
+/// A cleared result names the file with what the command said, and does so after a restart too.
+#[test]
+fn what_a_command_said_is_found_again() {
+    let place = Place::new();
+    let session = place.start();
+    let said_before = "table moved\n".repeat(400);
+    add(&session, user("move it"));
+    add(&session, calls(&[call("a", "migrate")]));
+    add(&session, results(vec![ToolResult::ok("a", said_before.clone())]));
+    let kept = session.keep_text(&said_before).unwrap();
+    assert_eq!(session.keep_text(&said_before).unwrap(), kept, "once");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), said_before);
+    let next = add(&session, user("next"));
+    let cleared = EventBody::Compacted {
+        before_tokens: 9,
+        after_tokens: 1,
+        summary: String::new(),
+        start: None,
+        kept_from: None,
+        cleared_before: Some(next),
+    };
+    add(&session, cleared);
+    let now = || said(&session.reader().unwrap().replay(None).unwrap().messages)[2].clone();
+    let line = format!("[Cleared to make room. All of it is in {}.]", kept.display());
+    assert!(now().contains(&line), "{}", now());
+    std::fs::remove_file(&kept).unwrap();
+    assert!(now().contains("not kept"), "a file that is gone is not named: {}", now());
 }
 
 /// AGENT-259: the to-do list is the one of that moment.

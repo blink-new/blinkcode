@@ -431,8 +431,9 @@ impl AgentHost {
             return;
         }
         let is_marked = is_short_paste(words) || as_brought(words).is_some();
-        let words = if is_marked { words.to_owned() } else { brought(words) };
-        lock(&self.main().words).push(words);
+        let text = if is_marked { words.to_owned() } else { brought(words) };
+        lock(&self.main().words).push(text.clone());
+        self.main().emit(EventBody::Heard { text });
     }
 
     /// An answer in the person's own words is theirs. One they picked was written by the agent: it
@@ -508,6 +509,19 @@ impl AgentHost {
     pub fn take_inbox(&self, turn: &CancellationToken) -> Option<Vec<Input>> {
         let mut inbox = lock(&self.inbox);
         (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
+    }
+
+    /// The wishes to make room that wait. Everything else stays for the next turn: a prompt that
+    /// was taken here would never be answered.
+    pub fn take_wishes(&self) -> Vec<Option<String>> {
+        let mut inbox = lock(&self.inbox);
+        let (wishes, others): (Vec<Input>, Vec<Input>) =
+            inbox.drain(..).partition(|input| matches!(input, Input::Compact(_)));
+        inbox.extend(others);
+        wishes
+            .into_iter()
+            .filter_map(|input| if let Input::Compact(wish) = input { Some(wish) } else { None })
+            .collect()
     }
 
     /// Stops the turn and gives back the prompts it had not read. Both happen in one step, so
@@ -712,7 +726,16 @@ impl SessionHost for AgentHost {
 
     fn background_started(&self, id: &str, title: &str) {
         lock(&self.background).insert(id.to_owned(), title.to_owned());
-        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into() });
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: false });
+    }
+
+    fn background_left(&self, id: &str, title: &str) {
+        lock(&self.background).insert(id.to_owned(), title.to_owned());
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: true });
+    }
+
+    fn outlives_the_answer(&self) -> bool {
+        self.shared.attended
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {

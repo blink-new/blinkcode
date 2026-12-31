@@ -18,6 +18,7 @@ mod notes;
 pub mod offered;
 mod outputs;
 mod own_models;
+mod own_providers;
 mod parts;
 mod prompt;
 mod provider;
@@ -45,7 +46,8 @@ use draft::{Draft, Handles};
 pub use facts::{brings_filters, run_git};
 use ground::Ground;
 pub use live::Live;
-use provider::{connect, other_provider};
+use own_providers::other_provider;
+use provider::connect;
 pub use walls::Held;
 
 /// Why a session can't start, in words for the person.

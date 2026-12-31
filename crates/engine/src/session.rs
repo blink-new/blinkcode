@@ -143,6 +143,8 @@ pub struct Agents {
 pub struct Resume {
     /// The conversation, with a result for every call.
     pub messages: Vec<Message>,
+    /// Everything the person said, in order, also what a record in the conversation stands for.
+    pub words: Vec<String>,
     pub todos: Vec<Todo>,
     /// The last plan the person said yes to.
     pub plan: Option<String>,
@@ -260,7 +262,7 @@ impl Session {
             if resume.folder.is_some_and(|folder| folder != begins) {
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
-            agent.resume(resume.messages, resume.turn);
+            agent.resume(resume.messages, resume.words, resume.turn);
         }
         if let Some(look) = options.second_look {
             let (shared, first) = (Arc::downgrade(&shared), options.permission_mode);

@@ -120,6 +120,10 @@ pub enum EventBody {
         request_id: String,
         answers: Vec<String>,
     },
+    /// What the person said beside a no or as an answer. It counts like what they sent as a prompt.
+    Heard {
+        text: String,
+    },
     /// In plan mode: this is what the agent wants to do. Nothing happens before the answer.
     PlanProposed {
         request_id: String,
@@ -313,6 +317,10 @@ pub enum EventBody {
     BackgroundStarted {
         id: String,
         title: String,
+        /// Nobody sent it there: its time was up, or it left something behind that runs. A run without a
+        /// person doesn't wait for it: the first ends with the run, the second goes on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     BackgroundFinished {
         id: String,

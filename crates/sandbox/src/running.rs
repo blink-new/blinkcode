@@ -14,12 +14,16 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandError, CommandOutput, RunningCommand, Stream};
+use blinkcode_api::{CommandError, CommandOutput, LetGo, RunningCommand, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, unix::AsyncFd},
     net::unix::pipe,
     process::Child,
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Notify,
+        mpsc::{Receiver, Sender, channel},
+    },
+    task::JoinHandle,
     time::{Instant, sleep},
 };
 
@@ -40,6 +44,9 @@ pub struct Ends {
     output: Receiver<CommandOutput>,
     input: Input,
     detached: Arc<AtomicBool>,
+    /// Those who read its pipes, and how they are told to stop and give them back.
+    readers: Vec<JoinHandle<Option<pipe::Receiver>>>,
+    stop_reading: Arc<Notify>,
 }
 
 enum Input {
@@ -57,17 +64,27 @@ impl Ends {
             let ours = Arc::new(Terminal::new(ours)?);
             tokio::spawn(read_terminal(Arc::clone(&ours), sender, Arc::clone(&detached)));
             let theirs = [theirs.try_clone()?, theirs.try_clone()?, theirs];
-            return Ok((Self { output, input: Input::Terminal(ours), detached }, theirs));
+            let (readers, stop_reading) = (Vec::new(), Arc::default());
+            return Ok((
+                Self { output, input: Input::Terminal(ours), detached, readers, stop_reading },
+                theirs,
+            ));
         }
         let (input_theirs, input) = spawn::pipe()?;
         let (out, out_theirs) = spawn::pipe()?;
         let (errors, errors_theirs) = spawn::pipe()?;
+        let stop_reading = Arc::<Notify>::default();
+        let mut readers = Vec::new();
         for (stream, from) in [(Stream::Out, out), (Stream::Err, errors)] {
             let from = pipe::Receiver::from_owned_fd(from)?;
-            tokio::spawn(read_pipe(stream, from, sender.clone(), Arc::clone(&detached)));
+            let (to, detached, stop) = (sender.clone(), Arc::clone(&detached), Arc::clone(&stop_reading));
+            readers.push(tokio::spawn(read_pipe(stream, from, to, detached, stop)));
         }
         let input = Input::Pipe(pipe::Sender::from_owned_fd(input)?);
-        Ok((Self { output, input, detached }, [input_theirs, out_theirs, errors_theirs]))
+        Ok((
+            Self { output, input, detached, readers, stop_reading },
+            [input_theirs, out_theirs, errors_theirs],
+        ))
     }
 }
 
@@ -76,11 +93,19 @@ async fn read_pipe(
     mut from: pipe::Receiver,
     to: Sender<CommandOutput>,
     detached: Arc<AtomicBool>,
-) {
+    stop: Arc<Notify>,
+) -> Option<pipe::Receiver> {
     let mut buffer = vec![0; CHUNK];
-    while let Ok(count @ 1..) = from.read(&mut buffer).await {
-        if !pass_on(stream, &buffer[..count], &to, &detached).await {
-            break;
+    loop {
+        // Nothing is lost when this is told to stop: a read that didn't happen took nothing.
+        let count = tokio::select! {
+            biased;
+            () = stop.notified() => return Some(from),
+            count = from.read(&mut buffer) => count,
+        };
+        match count {
+            Ok(count @ 1..) if pass_on(stream, &buffer[..count], &to, &detached).await => {}
+            _ => return None,
         }
     }
 }
@@ -176,6 +201,14 @@ impl Running {
         reached
     }
 
+    /// From now on dropping it ends nothing.
+    fn stay(&self) {
+        self.ends.detached.store(true, Ordering::Release);
+        if let Some(temporary) = &self.temporary {
+            temporary.keep.store(true, Ordering::Release);
+        }
+    }
+
     fn kill(&mut self) {
         if self.is_alive() {
             self.signal(libc::SIGKILL);
@@ -247,10 +280,39 @@ impl RunningCommand for Running {
     }
 
     fn detach(self: Box<Self>) {
-        self.ends.detached.store(true, Ordering::Release);
-        if let Some(temporary) = &self.temporary {
-            temporary.keep.store(true, Ordering::Release);
+        self.stay();
+    }
+
+    async fn let_go(mut self: Box<Self>) -> Option<LetGo> {
+        // The end of a terminal ends what runs in it.
+        if matches!(self.ends.input, Input::Terminal(_)) {
+            return None;
         }
+        let group = u32::try_from(self.group).ok().filter(|_| self.is_alive());
+        let (mut pipes, mut unread) = (Vec::new(), Vec::new());
+        for mut reader in std::mem::take(&mut self.ends.readers) {
+            // One permit for each, whether or not it waits right now.
+            self.ends.stop_reading.notify_one();
+            let pipe = loop {
+                tokio::select! {
+                    pipe = &mut reader => break pipe.ok().flatten(),
+                    // It may wait for room.
+                    Some(chunk) = self.ends.output.recv() => unread.push(chunk),
+                }
+            };
+            pipes.extend(pipe.and_then(|pipe| pipe.into_blocking_fd().ok()));
+        }
+        while let Ok(chunk) = self.ends.output.try_recv() {
+            unread.push(chunk);
+        }
+        if group.is_none() && pipes.is_empty() {
+            return None;
+        }
+        self.stay();
+        let print_to = Box::new(move |file: std::fs::File| {
+            pipes.into_iter().try_for_each(|pipe| spawn::copy_on(pipe, file.try_clone()?))
+        });
+        Some(LetGo { group, unread, print_to })
     }
 }
 

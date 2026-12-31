@@ -98,14 +98,28 @@ pub enum EventKind {
     Usage,
     /// The start of a session or turn, a permission, the to-do list, the model, effort or mode.
     State,
+    /// What the person said beside a no or as an answer.
+    Heard,
 }
 
 impl EventKind {
     fn from_byte(byte: u8) -> Option<Self> {
         use EventKind::*;
-        [Other, Prompt, Message, ToolStarted, ToolFinished, TurnFinished, Compacted, Rewound, Usage, State]
-            .get(usize::from(byte))
-            .copied()
+        [
+            Other,
+            Prompt,
+            Message,
+            ToolStarted,
+            ToolFinished,
+            TurnFinished,
+            Compacted,
+            Rewound,
+            Usage,
+            State,
+            Heard,
+        ]
+        .get(usize::from(byte))
+        .copied()
     }
 }
 

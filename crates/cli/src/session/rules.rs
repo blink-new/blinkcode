@@ -10,27 +10,20 @@ use std::{
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
-use blinkcode_permissions::{Action, Call, Evaluation, Hold, PermissionEngine, Places, RuleSet};
-use blinkcode_protocol::{Access, PermissionMode, RuleScope};
-use blinkcode_tools::PassesOver;
+use blinkcode_permissions::{Action, Call, Evaluation, Hold, Made, PermissionEngine, Places, RuleSet};
+use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
+use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
 
 use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
     live, usage,
-    walls::{self, Held, Refused, Walls},
+    walls::{self, Closed, Held, Refused, Walls},
 };
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
-    let not_applied = live::not_applied(config);
-    if !not_applied.is_empty() {
-        let names = not_applied.join(", ");
-        notes.add(format!(
-            "This version can't apply these settings yet, so it asks about every call: {names}"
-        ));
-    }
     let idle = walls::without_effect(config);
     if !idle.is_empty() {
         notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
@@ -40,14 +33,6 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
             .trusting(config, ground.waits.is_empty())
     };
     let (usual, careful) = (build(false), build(true));
-    // Helpers run without a question, so they too hear of a rule that comes later.
-    let (live, usually, carefully) = (Arc::clone(&ground.live), usual.helpers(), careful.helpers());
-    draft.tools.helpers =
-        Arc::new(
-            move |mode, helper| {
-                if live.is_careful() { carefully(mode, helper) } else { usually(mode, helper) }
-            },
-        );
     let walls = if ground.live.is_careful() { &careful } else { &usual };
     let (mode, second_look) = ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
     if let Some(why) = walls.needs_questions().filter(|_| mode == PermissionMode::Bypass) {
@@ -61,6 +46,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (live, found) = (Arc::clone(&ground.live), Arc::clone(&ground.found));
     let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs);
     draft.tools.passes_over = rules.passes_over();
+    draft.tools.helpers = rules.helpers();
     draft.refuses = rules.refuses();
     let (told, attended) = (Arc::clone(&rules), ground.attended);
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
@@ -89,14 +75,17 @@ struct Rules {
 
 #[derive(Default)]
 struct Now {
-    /// The settings an engine was made from, and whether they could be relied on.
-    made_from: Option<(Arc<Config>, bool)>,
+    /// The settings an engine was made from, whether the company's file could be read, and whether
+    /// the careful walls hold with it.
+    made_from: Option<(Arc<Config>, bool, bool)>,
     engine: Option<Arc<PermissionEngine>>,
     places: Places,
     /// What the person allowed for this session.
     given: Vec<String>,
     /// Rules that don't count in `auto`, as far as the person has heard of them.
     too_broad: Vec<String>,
+    /// What its commands made for a while.
+    made: Arc<Made>,
 }
 
 impl Rules {
@@ -134,15 +123,16 @@ impl Rules {
     /// With the walls that hold now.
     fn engine_for(&self, config: Arc<Config>) -> (Arc<PermissionEngine>, &Walls) {
         let is_broken = self.live.is_broken();
-        let is_careful = is_broken || config.cautious() || !live::not_applied(&config).is_empty();
-        let walls = if is_careful { &self.walls.careful } else { &self.walls.usual };
+        let walls = |is_careful| if is_careful { &self.walls.careful } else { &self.walls.usual };
         let mut now = self.now();
-        if let (Some((from, was_broken)), Some(engine)) = (&now.made_from, &now.engine)
+        if let (Some((from, was_broken, is_careful)), Some(engine)) = (&now.made_from, &now.engine)
             && Arc::ptr_eq(from, &config)
             && *was_broken == is_broken
         {
-            return (Arc::clone(engine), walls);
+            return (Arc::clone(engine), walls(*is_careful));
         }
+        let is_careful = is_broken || live::careful(&config);
+        let walls = walls(is_careful);
         let places = self.places(&config, Places::from_config_after(&config, &now.places));
         for folder in places.left_out().iter().filter(|folder| !now.places.left_out().contains(folder)) {
             self.live.tell(format!(
@@ -151,7 +141,8 @@ impl Rules {
             ));
         }
         let can_confine = walls.why_unconfined().is_none();
-        let mut engine = PermissionEngine::from_config(&config, places.clone(), can_confine);
+        let engine = PermissionEngine::from_config(&config, places.clone(), can_confine);
+        let mut engine = engine.with_made(Arc::clone(&now.made));
         now.places = places;
         if is_careful {
             engine = engine.asking_about_all();
@@ -161,7 +152,7 @@ impl Rules {
             let _ = engine.allow(rule, Origin::default());
         }
         let engine = Arc::new(engine);
-        now.made_from = Some((config, is_broken));
+        now.made_from = Some((config, is_broken, is_careful));
         now.engine = Some(Arc::clone(&engine));
         (engine, walls)
     }
@@ -213,6 +204,18 @@ impl Rules {
         Arc::new(move |path| rules.engine().refuses_reading(path).is_some())
     }
 
+    /// What holds for programs that run by themselves after an edit: what holds for a command at
+    /// that moment.
+    fn helpers(self: &Arc<Self>) -> HoldHelpers {
+        let rules = Arc::clone(self);
+        Arc::new(move |mode, helper| {
+            let config = rules.live.now();
+            let mode = rules.mode(mode, &config);
+            let (engine, walls) = rules.engine_for(config);
+            walls.helper(mode, helper, &closed(&engine))
+        })
+    }
+
     /// What `Grep` and `Glob` leave out.
     fn passes_over(self: &Arc<Self>) -> PassesOver {
         let rules = Arc::clone(self);
@@ -228,11 +231,22 @@ impl Permissions for Rules {
         if request.mode == PermissionMode::Auto {
             self.tell_too_broad(&engine);
         }
-        verdict(request, engine.decide(&call(request)), &engine, walls)
+        let verdict = verdict(request, engine.decide(&call(request)), &engine, walls);
+        if let (Verdict::Allow { .. }, Access::Execute { command, cwd, .. }) = (&verdict, request.access) {
+            engine.begins(command, cwd);
+        }
+        verdict
     }
 
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
         self.engine().speaks_about(rule, &call(request))
+    }
+
+    fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
+        match request.access {
+            Access::Execute { command, cwd, .. } => self.engine().scripts(command, cwd),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Counts at once, and in later sessions when it was kept in a file.
@@ -295,8 +309,8 @@ fn verdict(
     }
     let held = match &found.hold {
         None => Ok(Confinement::None),
-        Some(hold @ Hold::Outside) => walls.confinement(mode, hold, &[]),
-        Some(hold) => walls.confinement(mode, hold, &engine.refused_files().files),
+        Some(hold @ Hold::Outside) => walls.confinement(mode, hold, &Closed::default()),
+        Some(hold) => walls.confinement(mode, hold, &closed(engine)),
     };
     let facts = found.facts.map(|facts| json!(facts)).unwrap_or_default();
     match (held, found.action) {
@@ -323,6 +337,13 @@ fn verdict(
             confinement: Confinement::None,
         },
     }
+}
+
+/// What the rules refuse to read, and what the settings close.
+fn closed(engine: &PermissionEngine) -> Closed {
+    let (read_only, shut) = engine.places().closed();
+    let unreadable = [&*engine.refused_files().files, shut].concat();
+    Closed { read_only: read_only.to_vec(), unreadable }
 }
 
 fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {

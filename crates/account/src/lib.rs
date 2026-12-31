@@ -21,6 +21,8 @@ mod keychain;
 mod long_secret;
 mod profiles;
 mod provider_keys;
+#[cfg(target_os = "macos")]
+mod security_tool;
 mod service;
 mod sign_in;
 mod standing;

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use blinkcode_protocol::{PermissionMode, model::Effort};
+use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::{
@@ -31,6 +32,8 @@ settings! {
         providers "providers": BTreeMap<String, Provider> = Join, Person;
         /// A command that prints an API key.
         api_key_helper "apiKeyHelper": Option<String> = Replace, Person;
+        /// Milliseconds until `apiKeyHelper` runs again.
+        api_key_helper_ttl_ms "apiKeyHelperTtlMs": Option<u64> = Replace, Person;
 
         /// What tools may do.
         permissions "permissions": Permissions = Join, Anyone;
@@ -123,8 +126,6 @@ settings! {
         remind_to_check "remindToCheck": Option<bool> = Replace, Trusted;
         /// What it costs you. It counts in place of every price we know.
         price "price": Price = Join, Trusted;
-        /// What its provider calls it. Everywhere else it keeps the name it has here.
-        name_at_provider "nameAtProvider": Option<String> = Replace, Trusted;
         /// Fields to add to each request, as the provider names them. One of ours with the same name is replaced.
         extra_fields "extraFields": BTreeMap<String, Value> = Join, Trusted;
     }
@@ -143,22 +144,64 @@ settings! {
 
     /// A place to get models from.
     pub struct Provider {
-        /// Where requests go, such as `http://localhost:8000/v1`.
+        /// The name you see for it. Without one it is the name it has here.
+        name "name": Option<String> = Replace, Person;
+        /// Where requests go, such as `http://localhost:8000/v1`. `${NAME}` is filled in from the environment.
         base_url "baseUrl": Option<String> = Replace, Person;
         /// The form of requests: chat, responses or messages.
         protocol "protocol": Option<Protocol> = Replace, Person;
         /// The environment variable that holds the key. Never write the key itself here.
         api_key_env "apiKeyEnv": Option<String> = Replace, Person;
-        /// Headers sent with each request.
+        /// A command that prints the key, for keys that change.
+        api_key_helper "apiKeyHelper": Option<String> = Replace, Person;
+        /// Milliseconds until `apiKeyHelper` runs again.
+        api_key_helper_ttl_ms "apiKeyHelperTtlMs": Option<u64> = Replace, Person;
+        /// The header for the key, when it isn't the usual one.
+        key_header "keyHeader": Option<String> = Replace, Person;
+        /// Headers sent with each request. `${NAME}` is filled in from the environment.
         headers "headers": BTreeMap<String, String> = Join, Person;
         /// A command that prints headers as JSON, for tokens that change.
         headers_helper "headersHelper": Option<String> = Replace, Person;
-        /// The names of the models it has.
-        models "models": Vec<String> = Join, Person;
+        /// What to add to each address behind a `?`, such as `api-version`.
+        query "query": BTreeMap<String, String> = Join, Person;
+        /// Fields to add to each request, as the provider names them. One of ours with the same name is replaced.
+        extra_fields "extraFields": BTreeMap<String, Value> = Join, Person;
+        /// What this server does in another way than others, by the name of the difference.
+        compatibility "compatibility": BTreeMap<String, Value> = Join, Person;
+        /// Ask the address which models it has. This is on unless you switch it off.
+        list_models "listModels": Option<bool> = Replace, Person;
+        /// Its models: a list of names, or what is known about each, by the name you want to type.
+        models "models": IndexMap<String, ProviderModel> = Join, Person;
+        /// Milliseconds to wait for the first sign of an answer. A slow computer needs more.
+        start_timeout_ms "startTimeoutMs": Option<u64> = Replace, Person;
         /// How many requests it gets at the same time; the others wait. A server that answers one after the other wants 1.
         parallel "parallel": Option<u64> = Replace, Person;
         /// How many milliseconds an answer may be silent before it is asked for again.
         idle_timeout_ms "idleTimeoutMs": Option<u64> = Replace, Person;
+    }
+
+    /// What is known about a model of a provider. What is absent is asked of the provider.
+    pub struct ProviderModel {
+        /// The name you see for it.
+        name "name": Option<String> = Replace, Person;
+        /// What its provider calls it. Everywhere else it keeps the name it has here.
+        id "id": Option<String> = Replace, Person;
+        /// The size of the context window in tokens.
+        context_window "contextWindow": Option<u64> = Replace, Person;
+        /// The longest answer in tokens.
+        max_output_tokens "maxOutputTokens": Option<u64> = Replace, Person;
+        /// What it costs.
+        price "price": Price = Join, Person;
+        /// The steps of thinking it can be told. An empty list says that there are none.
+        efforts "efforts": Option<Vec<Effort>> = Replace, Person;
+        /// Whether it can be shown pictures.
+        images "images": Option<bool> = Replace, Person;
+        /// Whether it can be shown PDF files.
+        pdfs "pdfs": Option<bool> = Replace, Person;
+        /// Whether it can use tools. Without them it can only talk.
+        tools "tools": Option<bool> = Replace, Person;
+        /// Fields to add to each request to it.
+        extra_fields "extraFields": BTreeMap<String, Value> = Join, Person;
     }
 
     /// What tools may do. A rule looks like `Bash(git status:*)` or `Read(./secrets/**)`.

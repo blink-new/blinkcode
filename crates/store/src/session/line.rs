@@ -129,6 +129,7 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         "compacted" => EventKind::Compacted,
         "rewound" => EventKind::Rewound,
         "usage_updated" | "carried" => EventKind::Usage,
+        "heard" => EventKind::Heard,
         "session_started"
         | "turn_started"
         | "agent_started"
@@ -159,6 +160,7 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         EventBody::Compacted { .. } => EventKind::Compacted,
         EventBody::Rewound { .. } => EventKind::Rewound,
         EventBody::UsageUpdated { .. } | EventBody::Carried { .. } => EventKind::Usage,
+        EventBody::Heard { .. } => EventKind::Heard,
         EventBody::SessionStarted { .. }
         | EventBody::TurnStarted { .. }
         | EventBody::AgentStarted { .. }
@@ -183,7 +185,10 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
 pub(crate) fn may_be_long(event: &Event) -> bool {
     matches!(
         event.body,
-        EventBody::MessageAdded { .. } | EventBody::ToolStarted { .. } | EventBody::ToolFinished { .. }
+        EventBody::MessageAdded { .. }
+            | EventBody::ToolStarted { .. }
+            | EventBody::ToolFinished { .. }
+            | EventBody::Heard { .. }
     )
 }
 

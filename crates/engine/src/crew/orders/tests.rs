@@ -143,7 +143,8 @@ async fn the_id_is_there_before_the_work_and_the_report_is_data() {
     assert_eq!(soon(work).await, expected("first", 0.02));
     soon(heard.notified()).await;
     let first = stage.requests()[0].messages[0].plain_text();
-    assert!(first.starts_with("What all workers begin with.") && !first.contains("/p"), "{first}");
+    let begins = "<program-note>\nWhat all workers begin with.";
+    assert!(first.starts_with(begins) && !first.contains("Working folder"), "{first}");
 
     // A note waits for the next work, and wakes nobody.
     assert!(host.shared.crew.tell(&id, Input::Aside("`Order` is done.".into())));

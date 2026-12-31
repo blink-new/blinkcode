@@ -68,6 +68,12 @@ impl Paths {
     pub fn outputs(&self) -> PathBuf {
         self.file("out")
     }
+
+    /// Where a text is that left the conversation.
+    pub fn kept_text(&self, text: &str) -> PathBuf {
+        let name = &blake3::hash(text.as_bytes()).to_hex()[..16];
+        self.outputs().join(format!("{name}.txt"))
+    }
 }
 
 /// Reads one session. Opening it reads no events; each call reads what it returns.
@@ -136,6 +142,10 @@ impl SessionReader {
     }
 
     /// A session that has no file yet.
+    pub(crate) fn kept_text(&self, text: &str) -> PathBuf {
+        self.paths.kept_text(text)
+    }
+
     pub(crate) fn empty(paths: Paths, header: Header) -> Self {
         Self {
             paths,

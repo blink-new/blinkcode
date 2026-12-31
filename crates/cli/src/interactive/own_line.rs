@@ -4,6 +4,7 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
+use blinkcode_api::shell_line;
 use blinkcode_config::{Config, Program, Start};
 use blinkcode_protocol::{Event, EventBody, PermissionMode};
 use blinkcode_tui::Inbox;
@@ -182,13 +183,14 @@ async fn run(config: &Config, line: &str, facts: &Facts) -> Result<String, Strin
 }
 
 async fn talk(program: Program, input: String) -> Result<String, String> {
-    let (shell, option) = match (program.powershell, cfg!(windows)) {
-        (true, _) => ("powershell", "-Command"),
-        (_, true) => ("cmd", "/C"),
-        _ => ("sh", "-c"),
+    let mut command = if program.powershell {
+        let mut command = Command::new("powershell");
+        command.args(["-Command", &program.command]);
+        command
+    } else {
+        Command::from(shell_line(&program.command))
     };
-    let mut command = Command::new(shell);
-    command.arg(option).arg(&program.command).current_dir(&program.folder).envs(&program.env);
+    command.current_dir(&program.folder).envs(&program.env);
     // The keys are for the model, not for a line under the prompt.
     for name in SECRET_VARIABLES {
         command.env_remove(name);
