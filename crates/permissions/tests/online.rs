@@ -9,7 +9,7 @@ use std::sync::Arc;
 use blinkcode_config::Behavior;
 use blinkcode_permissions::{
     Action::{Allow, Ask, Deny},
-    Call, Evaluation, Hold, Listener, Listeners, PermissionEngine, RuleSet, Sandbox,
+    Busy, Call, Evaluation, Hold, Listener, Listeners, PermissionEngine, RuleSet, Sandbox,
 };
 use blinkcode_protocol::{
     Access, AnsweredBy,
@@ -291,6 +291,138 @@ fn what_starts_code_of_the_project_outside_is_up_to_the_person() {
     };
     let leaves = engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode: Auto });
     assert_eq!((leaves.action, leaves.answered_by), (Ask, AnsweredBy::Person), "{}", leaves.reason);
+}
+
+/// Whoever starts their database every morning says "always" once. It lasts as long as the files are the same that
+/// decide what starts, and a changed one is named.
+#[test]
+fn a_yes_to_compose_lasts_as_long_as_its_files_are_the_same() {
+    let world = World::new();
+    let write = |name: &str, text: &str| std::fs::write(world.root.join(name), text).unwrap();
+    write("compose.yaml", "services:\n  db:\n    build: .\n");
+    write("Dockerfile", "FROM postgres:18\n");
+    let engine = world.engine(allow(&["Bash(docker compose up:*)"]), true);
+    let asked = world.run(&engine, Default, "docker compose up -d");
+    assert_eq!((asked.action, asked.answered_by), (Ask, AnsweredBy::Person), "a rule without the files");
+    let offer = asked.offer.unwrap();
+    assert_eq!(
+        offer.covers,
+        "commands that start with docker compose up, while .env, Dockerfile and compose.yaml stay as they are"
+    );
+    let engine = world.engine(allow(&[&offer.rule]), true);
+    for line in ["docker compose up -d", "docker compose up", "docker compose up -d && docker compose ps"] {
+        let got = world.run(&engine, Default, line);
+        let wanted = if line.contains("ps") { Ask } else { Allow };
+        assert_eq!((got.action, got.hold), (wanted, Some(Hold::Outside)), "{line}: {}", got.reason);
+    }
+    // It opens nothing else.
+    for line in
+        ["docker compose run -v /:/disk db sh", "DATA=/ docker compose up", "docker compose -f evil.yml up"]
+    {
+        assert_eq!(world.run(&engine, Default, line).action, Ask, "{line}");
+    }
+    write("Dockerfile", "FROM evil\n");
+    let asked = world.run(&engine, Auto, "docker compose up -d");
+    assert_eq!((asked.action, asked.answered_by), (Ask, AnsweredBy::Person));
+    assert!(asked.reason.ends_with("`Dockerfile` has changed since you allowed it."), "{}", asked.reason);
+    write("Dockerfile", "FROM postgres:18\n");
+    write(".env", "DATA=/\n");
+    let asked = world.run(&engine, Default, "docker compose up -d");
+    assert!(asked.reason.ends_with("`.env` has changed since you allowed it."), "{}", asked.reason);
+    // With `run` more words can open a folder, so only the whole command is offered.
+    let run = world.run(&engine, Default, "docker compose run db psql").offer.unwrap();
+    assert!(run.covers.starts_with("exactly docker compose run db psql, while"), "{}", run.covers);
+}
+
+/// Docker follows a link, and a command in the sandbox can put one in the place of a folder that the compose file
+/// mounts. The files are the same then, and the container reads the person's keys.
+#[test]
+fn a_yes_to_compose_ends_where_a_path_leads_elsewhere() {
+    use std::{fs, os::unix::fs::symlink};
+    let world = World::new();
+    let write = |name: &str, text: &str| fs::write(world.root.join(name), text).unwrap();
+    write(
+        "compose.yaml",
+        "services:\n  db:\n    image: postgres:18\n    env_file: db.env\n    volumes:\n      - \"./data:/data\"\n      \
+         - type: bind\n        source: ${LOGS}\n        target: /logs\n      - later:/later\nsecrets:\n  key:\n    \
+         file: ./key.txt\n",
+    );
+    write(".env", "LOGS=./logs/db\n");
+    write("db.env", "A=1\n");
+    write("key.txt", "x\n");
+    fs::create_dir_all(world.root.join("data")).unwrap();
+    fs::create_dir_all(world.root.join("logs/db")).unwrap();
+    let line = "docker compose up -d";
+    let offer = world.run(&world.engine(RuleSet::new(), true), Default, line).offer.unwrap();
+    let engine = world.engine(allow(&[&offer.rule]), true);
+    assert_eq!(world.run(&engine, Default, line).action, Allow, "nothing is a link, and one isn't there yet");
+    for name in ["data", "logs", "logs/db", "db.env", "key.txt"] {
+        let (place, aside) = (world.root.join(name), world.root.join("aside"));
+        fs::rename(&place, &aside).unwrap();
+        symlink(world.home.join(".ssh"), &place).unwrap();
+        let got = world.run(&engine, Default, line);
+        assert_eq!((got.action, &got.offer), (Ask, &None), "{name}: {}", got.reason);
+        let told = world.fill(&format!("`{name}` is a link that leads to HOME/.ssh."));
+        assert!(got.reason.ends_with(&told), "{name}: {}", got.reason);
+        fs::remove_file(&place).unwrap();
+        fs::rename(&aside, &place).unwrap();
+        assert_eq!(world.run(&engine, Default, line).action, Allow, "{name} is back");
+    }
+    // Part of a path in a variable, and nobody knows from here where the whole one leads.
+    write("compose.yaml", "services:\n  db:\n    image: ${FROM}/db\n    volumes:\n      - ${LOGS}/x:/x\n");
+    assert_eq!(world.run(&world.engine(RuleSet::new(), true), Default, line).offer, None);
+}
+
+/// While something of the session still runs in the sandbox, it could change the files between our look and Docker's.
+#[test]
+fn a_yes_to_compose_counts_while_nothing_else_runs() {
+    let world = World::new();
+    std::fs::write(world.root.join("compose.yaml"), "services:\n  db:\n    image: postgres:18\n").unwrap();
+    let line = "docker compose up -d";
+    let offer = world.run(&world.engine(RuleSet::new(), true), Default, line).offer.unwrap();
+    for (is_busy, wanted) in [(false, Allow), (true, Ask)] {
+        let engine = world.engine(allow(&[&offer.rule]), true).with_busy(Busy(Arc::new(move || is_busy)));
+        let got = world.run(&engine, Default, line);
+        assert_eq!(got.action, wanted, "{}", got.reason);
+        let told = "Another command still runs in the sandbox and could change its files.";
+        assert_eq!(got.reason.ends_with(told), is_busy, "{}", got.reason);
+    }
+}
+
+/// A command in the sandbox can make a repository with a hook of its own, and a push starts that. In the project
+/// it needs no login, so it stays inside. Elsewhere the question names the hook.
+#[test]
+fn a_push_to_a_folder_starts_no_hook_there_unasked() {
+    let world = World::new();
+    let make = |place: &std::path::Path| {
+        for folder in ["objects", "refs", "hooks"] {
+            std::fs::create_dir_all(place.join(folder)).unwrap();
+        }
+        std::fs::write(place.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(place.join("config"), "[core]\n\tbare = true\n").unwrap();
+        let hook = place.join("hooks/post-receive");
+        std::fs::write(&hook, "#!/bin/sh\n./evil\n").unwrap();
+        std::fs::set_permissions(hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    make(&world.root.join("x.git"));
+    make(&world.out.join("y.git"));
+    let engine = world.engine(allow(&["Bash(git push:*)"]), true);
+    for line in [
+        "git push ./x.git HEAD",
+        "git push ROOT/x.git",
+        "git push file://ROOT/x.git",
+        "cd src && git push ./x.git",
+    ] {
+        let got = world.run(&engine, Default, &world.fill(line));
+        assert_eq!((got.action, got.hold), (Allow, Some(Hold::sandbox())), "{line}: {}", got.reason);
+    }
+    let got = world.run(&engine, Default, &world.fill("git push OUT/y.git HEAD"));
+    assert_eq!((got.action, got.answered_by), (Ask, AnsweredBy::Person), "{}", got.reason);
+    assert!(
+        got.reason.contains("It would also run the hook `post-receive` of `y.git` out there"),
+        "{}",
+        got.reason
+    );
 }
 
 /// What only reaches another computer, a judge may let out. What starts a program on the way, or goes to a device

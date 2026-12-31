@@ -261,6 +261,12 @@ impl Screen {
         }
     }
 
+    /// The rows above `first` are not ours: whatever was drawn there, the terminal keeps what it has.
+    pub fn keep_above(&mut self, first: usize) {
+        let cells = first * self.cols;
+        self.next[..cells].copy_from_slice(&self.shown[..cells]);
+    }
+
     /// Write the bytes that turn what is shown into the frame that was drawn. Writes nothing
     /// when they are the same.
     pub fn flush(&mut self, theme: &Theme, abilities: Abilities, out: &mut Vec<u8>) {
@@ -318,6 +324,10 @@ impl Screen {
             self.shown[row(&self.shown, shown)] == self.next[row(&self.next, next)]
         };
         let Some(first) = (0..self.rows).find(|at| !same(*at, *at)) else { return };
+        // From the first row of the terminal they would go into its scrollback.
+        if self.top < 0 && self.at(first) == 0 {
+            return;
+        }
         let last = (first..self.rows).rfind(|at| !same(*at, *at)).unwrap_or(first);
         let is_blank = |at: usize| self.next[row(&self.next, at)].iter().all(|cell| *cell == BLANK);
         let kept = |by: usize| (first..=last - by).filter(|at| same(at + by, *at) && !is_blank(*at)).count();

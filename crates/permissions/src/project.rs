@@ -17,6 +17,7 @@ use crate::{
     Places,
     judge::{Effect, Judged, Where},
     paths::{self, Repository, Text},
+    starts::files_beside,
     table::{Names, table},
 };
 
@@ -461,12 +462,40 @@ pub(crate) fn addresses(arguments: &[String], cwd: Option<&Path>, places: &Place
     found.into_iter().map(|address| Some(rewritten(address))).collect()
 }
 
+/// Where a push goes on this computer: the folders of the repositories that take it.
+pub(crate) fn pushes_to(arguments: &[String], cwd: &Path, places: &Places) -> Vec<PathBuf> {
+    // Git reads such a path from the folder of the repository, wherever the command was given.
+    let Ok(Some((top, _))) = repository(cwd) else { return Vec::new() };
+    let found = addresses(arguments, Some(cwd), places).into_iter().flatten();
+    found.filter_map(|address| Some(paths::real(&top.join(folder_in(&address)?)))).collect()
+}
+
+/// Whether all it pushes to are repositories in the project or in a folder for temporary files.
+pub(crate) fn pushes_only_here(arguments: &[String], cwd: Option<&Path>, places: &Places) -> bool {
+    let all = addresses(arguments, cwd, places).len();
+    let here = cwd.map(|cwd| pushes_to(arguments, cwd, places)).unwrap_or_default();
+    all > 0
+        && here.len() == all
+        && here.iter().all(|folder| places.in_project(folder) || places.in_temp(folder))
+}
+
+/// The folder in an address of Git, if it is one: `../x.git`, `/srv/x.git` or `file:///srv/x.git`.
+fn folder_in(address: &str) -> Option<&str> {
+    if let Some(path) = address.strip_prefix("file://") {
+        return path.find('/').map(|at| &path[at..]);
+    }
+    let is_elsewhere =
+        address.contains("://") || address.split_once(':').is_some_and(|(place, _)| !place.contains('/'));
+    (!is_elsewhere).then_some(address)
+}
+
 /// The settings of this repository and of the person. `None`: some of them can't be read here.
 fn settings_with_remotes(cwd: &Path, places: &Places) -> Option<Vec<Setting>> {
     let (_, git) = repository(cwd).ok().flatten()?;
     let common = paths::common_folder(&git)?;
-    let home = places.home.iter().flat_map(|home| [home.join(".config/git/config"), home.join(".gitconfig")]);
-    let files = home.chain([common.join("config"), git.join("config.worktree")]);
+    let beside = files_beside(|name| std::env::var_os(name), places.home.as_deref());
+    let beside = beside.into_iter().map(|(file, _)| file);
+    let files = beside.chain([common.join("config"), git.join("config.worktree")]);
     let mut all = Vec::new();
     for file in files {
         match paths::small_text(&file) {

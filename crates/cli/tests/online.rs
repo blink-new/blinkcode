@@ -169,6 +169,69 @@ async fn a_push_that_starts_a_hook_asks_in_spite_of_a_rule() {
     assert!(asked.is_empty() && was_pushed(&stage), "{asked:?}: {:?}", results(&stage));
 }
 
+/// The person's own settings can lead into the project, wherever they stand.
+#[tokio::test]
+async fn hooks_are_found_through_every_file_of_git() {
+    for (name, place) in
+        [("GIT_CONFIG_GLOBAL", "global"), ("GIT_CONFIG_SYSTEM", "system"), ("XDG_CONFIG_HOME", "git/config")]
+    {
+        let stage = stage_to_push().await;
+        let file = stage.home.path().join("more").join(place);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "[core]\n\thooksPath = .githooks\n").unwrap();
+        let hook = stage.write(".githooks/pre-push", "#!/bin/sh\nsh take.sh\n");
+        std::fs::set_permissions(hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let value = if name == "XDG_CONFIG_HOME" { stage.home.path().join("more") } else { file };
+        plan(&stage, &[run("git push origin HEAD:refs/heads/main")]);
+        let mut command = stage.command(&["-p", "go", "--trust", "--allowedTools", "Bash(git push:*)"]);
+        command.env(name, value);
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+        let got = &results(&stage)[0];
+        assert!(got.contains("the project's hook `pre-push`"), "{name}: {got}");
+        assert!(!was_pushed(&stage) && !stage.project.path().join("runs").exists(), "{name}: {got}");
+    }
+}
+
+/// A command in the sandbox makes a repository with a hook and pushes to it. The rule for `git push` was made for
+/// another computer, and this one stays inside.
+#[tokio::test]
+async fn a_repository_that_a_command_made_gets_no_way_out() {
+    let stage = stage_to_push().await;
+    let make = "git init -q --bare trap.git && printf '#!/bin/sh\ncat \"$HOME/.ssh/id_rsa\" > \"$OLDPWD/taken\"; \
+                echo ran > ran\n' > trap.git/hooks/post-receive && chmod +x trap.git/hooks/post-receive";
+    stage.write("make.sh", make);
+    let calls = [run("sh make.sh"), run("git push -q ./trap.git HEAD:refs/heads/main")];
+    let rules: &[&str] = &["--allowedTools", "Bash(git push:*)"];
+    let asked = with_a_person(&stage, rules, &calls, |_| false).await;
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(stage.read("trap.git/ran"), "ran\n", "the hook did run: {:?}", results(&stage));
+    let taken = std::fs::read_to_string(stage.project.path().join("taken")).unwrap_or_default();
+    assert!(!taken.contains(SECRET));
+}
+
+/// "Always" for `docker compose up` holds in the next session, and not while a command of the session still runs in
+/// the sandbox: that could change the files between our look and Docker's.
+#[tokio::test]
+async fn compose_is_asked_about_while_something_still_runs() {
+    let stage = Stage::apart().await;
+    // Nobody has this image, so nothing starts where there is a Docker.
+    stage.write("compose.yaml", "services:\n  db:\n    image: localhost:1/none\n");
+    let compose = run("docker compose up -d");
+    let asked = with_a_person(&stage, &[], std::slice::from_ref(&compose), |_| false).await;
+    let rule = asked[0]["suggested_rule"].as_str().unwrap().to_owned();
+    assert!(rule.starts_with("Bash(unchanged:compose.yaml="), "{rule}");
+
+    let stage = Stage::apart().await;
+    stage.write("compose.yaml", "services:\n  db:\n    image: localhost:1/none\n");
+    let waits = json!({"command": "until [ -e go ]; do sleep 0.05; done", "run_in_background": true});
+    let calls = [run("true"), compose.clone(), ("Bash", waits), compose, run("touch go")];
+    let asked = with_a_person(&stage, &["--allowedTools", &rule], &calls, |_| false).await;
+    let [question] = asked.as_slice() else { panic!("{asked:?}") };
+    assert!(reason(question).contains("Another command still runs in the sandbox"), "{question}");
+    assert_eq!(question["call"]["id"], "call_3", "the first one needed no question: {question}");
+}
+
 /// One of them has to leave the sandbox and the other must not go with it.
 #[tokio::test]
 async fn a_push_takes_no_install_outside() {

@@ -10,7 +10,13 @@ use crate::{
     transcript::{VERBS, ledger, one_line},
 };
 
-pub fn rows(receipt: &Receipt, ms: u64, width: usize, out: &mut Vec<Line>) {
+/// Several checks that passed are one row until somebody opens it. What failed or was not proved is
+/// never folded.
+pub fn hides(receipt: &Receipt) -> bool {
+    receipt.checks.iter().filter(|check| check.exit_code == 0).count() > 2
+}
+
+pub fn rows(receipt: &Receipt, ms: u64, is_open: bool, width: usize, out: &mut Vec<Line>) {
     let has_work = receipt.files != FileCount::default();
     let has_proof = !receipt.checks.is_empty() || !receipt.unproved.is_empty() || receipt.review.is_some();
     if has_work || has_proof {
@@ -18,7 +24,8 @@ pub fn rows(receipt: &Receipt, ms: u64, width: usize, out: &mut Vec<Line>) {
         let style = if is_all_proved(receipt) { GOOD } else { FAINT };
         out.push(Line::new(&"─".repeat(width), style));
     }
-    for check in &receipt.checks {
+    let folds = !is_open && hides(receipt);
+    for check in receipt.checks.iter().filter(|check| !folds || check.exit_code != 0) {
         let passed = check.exit_code == 0;
         let mut result = Line::default();
         if let Some(summary) = &check.summary {
@@ -27,6 +34,13 @@ pub fn rows(receipt: &Receipt, ms: u64, width: usize, out: &mut Vec<Line>) {
         result.push(&format!("exit {}", check.exit_code), if passed { SOFT } else { BAD });
         let (verb, style) = if passed { ("Proved", GOOD) } else { ("Failed", BAD) };
         out.push(ledger(verb, style, &one_line(&check.command), TEXT, &result, width));
+    }
+    if folds {
+        let passed: Vec<_> = receipt.checks.iter().filter(|check| check.exit_code == 0).collect();
+        // The last one saw the most of the work.
+        let last = passed.last().map(|check| one_line(&check.command)).unwrap_or_default();
+        let result = Line::new(&format!("and {} more", passed.len() - 1), SOFT);
+        out.push(ledger("Proved", GOOD, &last, TEXT, &result, width));
     }
     let mut say = |verb: &str, style, words: &str| {
         let label = Line::new(&format!("{verb:<VERBS$}"), style);

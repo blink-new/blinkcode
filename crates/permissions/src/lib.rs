@@ -13,6 +13,7 @@
 //! a permission, and then the mode. Some things no permission lifts: deleting a disk, a home
 //! folder or a project, writing where programs are started from, and leaving the sandbox.
 
+mod compose;
 mod deeds;
 mod engine;
 mod facts;
@@ -35,7 +36,7 @@ mod windows;
 
 pub use deeds::{Deed, Does, Facts, Name, Script, Touched};
 pub use engine::{
-    Action, Call, Evaluation, Hold, Listener, Listeners, Offer, Opens, PermissionEngine, RefusedFiles,
+    Action, Busy, Call, Evaluation, Hold, Listener, Listeners, Offer, Opens, PermissionEngine, RefusedFiles,
     Sandbox, Shell, open_hosts,
 };
 pub use facts::{CommandFacts, Place, Word};

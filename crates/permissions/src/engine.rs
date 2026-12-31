@@ -2,7 +2,7 @@
 
 mod online;
 
-pub use online::{Listener, Listeners, Opens};
+pub use online::{Busy, Listener, Listeners, Opens};
 
 use std::{
     path::{Path, PathBuf},
@@ -15,7 +15,7 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{
-    Made, Places, RuleSet, ShellParser,
+    Made, Places, RuleSet, ShellParser, compose,
     deeds::{self, Deed, Facts, host},
     facts::Word,
     folders::{Folders, Most, Wanted},
@@ -26,12 +26,12 @@ use crate::{
     },
     made::clock,
     paths::{self, Device, Guard, Spot},
-    rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
+    rules::{Applies, CommandRule, Covers, ReadyPath, Rule, Unchanged, name_in, while_unchanged},
     starts::starts,
     sums,
     syntax::Unreadable,
-    table::{Way, table},
-    ways::Outside,
+    table::{Starts, Way, table},
+    ways::{Outside, listed},
     windows,
 };
 
@@ -202,6 +202,7 @@ pub struct PermissionEngine {
     /// What commands of this session made for a while.
     made: Arc<Made>,
     listeners: Listeners,
+    busy: Busy,
 }
 
 /// A rule with the folders it speaks of.
@@ -316,6 +317,7 @@ impl PermissionEngine {
             folders: Arc::default(),
             made: Arc::default(),
             listeners: Listeners::default(),
+            busy: Busy::default(),
         }
     }
 
@@ -323,6 +325,11 @@ impl PermissionEngine {
     #[must_use]
     pub fn with_listeners(self, listeners: Listeners) -> Self {
         Self { listeners, ..self }
+    }
+
+    #[must_use]
+    pub fn with_busy(self, busy: Busy) -> Self {
+        Self { busy, ..self }
     }
 
     /// The same one for each engine of a session, so that nothing is forgotten with new settings.
@@ -1492,7 +1499,13 @@ impl<'e> View<'e> {
             return Finding { destructive: true, ..Finding::new(Answer::Ask, why) };
         }
         // What it starts there could be anybody's, so no rule lets it go there for good.
-        let starts = if self.leaves(part) { starts(part, &self.engine.places) } else { None };
+        let mut starts = if self.leaves(part) { starts(part, &self.engine.places) } else { None };
+        if starts.is_some() && has_compose_files(part) {
+            match self.unchanged(all, index) {
+                Ok(rule) => return allowed(rule),
+                Err(changed) => starts = starts.map(|starts| with_more(starts, changed.as_deref())),
+            }
+        }
         let is_only_once = part.needs.outside.as_ref().is_some_and(Outside::is_only_once);
         let rule = rule.filter(|_| starts.is_none() && !(is_only_once && self.leaves(part)));
         let everything = whole.is_some()
@@ -1515,6 +1528,38 @@ impl<'e> View<'e> {
             Some(opening) if found.level != Answer::Deny => besides(opening, found),
             _ => found,
         }
+    }
+
+    /// The rule that covers this one because the files that decide it are the same. Or what has changed since
+    /// somebody said yes.
+    fn unchanged(self, all: &[Judged], index: usize) -> Result<&'e Rule, Option<String>> {
+        let part = &all[index];
+        if part.uncovered.is_some() || part.hidden.is_some() {
+            return Err(None);
+        }
+        let files = compose::files(all, index, &self.engine.places, &|path| self.can_write(path))?;
+        let mut changed = None;
+        for ready in self.rules(Behavior::Allow) {
+            let Covers::Unchanged { files: then, command } = &ready.rule.covers else { continue };
+            if command.allows(part, self.base_of(&ready.rule)).is_none() {
+                continue;
+            }
+            if *then == files && (self.engine.busy.0)() {
+                let why = "another command still runs in the sandbox and could change its files";
+                return Err(Some(why.into()));
+            }
+            if *then == files {
+                return Ok(&ready.rule);
+            }
+            let is_other = |file: &&Unchanged| !then.contains(file);
+            let was_there = |file: &Unchanged| then.iter().any(|then| then.name == file.name);
+            changed = match files.iter().find(is_other) {
+                Some(file) if was_there(file) => Some((&file.name, "has changed")),
+                Some(file) => Some((&file.name, "is new")),
+                None => then.iter().find(|file| !files.contains(file)).map(|file| (&file.name, "is gone")),
+            };
+        }
+        Err(changed.map(|(name, how)| format!("`{name}` {how} since you allowed it")))
     }
 
     /// What holds for one command that stays where it is.
@@ -1807,6 +1852,9 @@ impl<'e> View<'e> {
             let needed = self.part(mode, judged, index, None);
             (needed.level == Answer::Ask).then_some((part, needed))
         })?;
+        if self.leaves(part) && has_compose_files(part) {
+            return self.offer_while_unchanged(mode, line, judged);
+        }
         let hosts = needed.opens.rule().map(|rule| Offer { rule, covers: needed.opens.shown() });
         let files = needed.file.iter().filter(|file| !file.names).filter_map(|file| self.for_file(file));
         let mut offers: Vec<Offer> = hosts.into_iter().chain(files).collect();
@@ -1840,6 +1888,35 @@ impl<'e> View<'e> {
                     view.line(mode, line, judged, None).level == Answer::Fine
                 })
         })
+    }
+
+    /// `docker compose up`, as long as its files are the same.
+    fn offer_while_unchanged(self, mode: PermissionMode, line: &str, judged: &[Judged]) -> Option<Offer> {
+        let index = judged.iter().position(|part| self.leaves(part) && has_compose_files(part))?;
+        let part = &judged[index];
+        let files = compose::files(judged, index, &self.engine.places, &|path| self.can_write(path)).ok()?;
+        // Other commands take more words that open something, such as `run -v /:/disk`.
+        let ends = part.words.iter().position(|word| matches!(word.literal(), Some("up" | "create")));
+        let of_words = |words: &[Word]| {
+            let one = |word: &Word| shown_word(word).replace('*', "\\*");
+            words.iter().map(one).collect::<Vec<_>>().join(" ")
+        };
+        let (command, covers) = match ends {
+            Some(at) => {
+                let start = of_words(&part.words[..=at]);
+                (format!("{start}:*"), format!("commands that start with {start}"))
+            }
+            None => {
+                let whole = of_words(&part.words);
+                (whole.clone(), format!("exactly {whole}"))
+            }
+        };
+        let rule = while_unchanged(&files, &command);
+        let names: Vec<String> = files.into_iter().map(|file| file.name).collect();
+        let ready = self.try_out(&rule).filter(|_| !rule.contains('\n') && rule.len() <= 4_000)?;
+        let view = View { extra: Some(&ready), ..self };
+        let covers = format!("{covers}, while {} stay as they are", listed(&names));
+        (view.line(mode, line, judged, None).level == Answer::Fine).then_some(Offer { rule, covers })
     }
 
     /// The rule for one file, by its full path. Whoever says yes to a change in a folder of the project means the
@@ -1889,6 +1966,12 @@ const PLANS_STAY: &str = "in plan mode no command runs outside the sandbox";
 const WHILE_PLANNING: &str = "and nothing is changed while a plan is made";
 const CAREFUL: &str =
     "one of your rules or settings can't be read, so every call needs your yes until it is corrected";
+
+/// `docker compose up` and its like.
+fn has_compose_files(part: &Judged) -> bool {
+    let path: Vec<&str> = part.path.iter().map(String::as_str).collect();
+    table().starts(&path) == Starts::Compose
+}
 
 /// Another sentence behind a reason.
 fn with_more(why: String, more: Option<&str>) -> String {

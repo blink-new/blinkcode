@@ -5,14 +5,18 @@
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
-use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
+use blinkcode_api::{
+    CommandError, CommandOutput, CommandRequest, CommandRunner, Confinement, LetGo, RunningCommand, Unreached,
+};
 use blinkcode_permissions::open_hosts;
 use blinkcode_protocol::Secret;
 use blinkcode_sandbox::{NetworkPolicy, SandboxRunner};
+use tokio::sync::mpsc::Receiver;
 
-use super::Live;
+use super::{Live, live::Runs};
 
 /// The sandbox of a session, which follows its settings.
 pub struct Runner {
@@ -33,6 +37,10 @@ impl Runner {
         Self { sandbox, live, known: Mutex::default() }
     }
 
+    fn runs(&self, request: &CommandRequest) -> Option<Runs> {
+        (request.confinement != Confinement::None).then(|| self.live.begins())
+    }
+
     /// The settings are looked at before each command. A host they refuse since then is shut for those that
     /// run already, too.
     fn follow(&self, confinement: &Confinement) {
@@ -50,6 +58,70 @@ impl Runner {
     }
 }
 
+/// Counts a command for as long as anything of it runs.
+fn counted(command: Box<dyn RunningCommand>, runs: Option<Runs>) -> Box<dyn RunningCommand> {
+    if runs.is_some() { Box::new(Counted { command, runs }) } else { command }
+}
+
+struct Counted {
+    command: Box<dyn RunningCommand>,
+    runs: Option<Runs>,
+}
+
+#[async_trait::async_trait]
+impl RunningCommand for Counted {
+    fn output(&mut self) -> &mut Receiver<CommandOutput> {
+        self.command.output()
+    }
+
+    async fn write(&mut self, input: &[u8]) -> Result<(), CommandError> {
+        self.command.write(input).await
+    }
+
+    async fn stop(&mut self, grace: Duration) -> Result<(), CommandError> {
+        self.command.stop(grace).await
+    }
+
+    async fn wait(&mut self) -> Result<i32, CommandError> {
+        let code = self.command.wait().await;
+        // At once, and not when somebody drops it: the next command can follow right away.
+        if !self.command.is_alive() {
+            self.runs = None;
+        }
+        code
+    }
+
+    fn is_alive(&mut self) -> bool {
+        self.command.is_alive()
+    }
+
+    fn detach(self: Box<Self>) {
+        // It goes on, so it counts for as long as we run.
+        std::mem::forget(self.runs);
+        self.command.detach();
+    }
+
+    async fn let_go(self: Box<Self>) -> Option<LetGo> {
+        let gone = self.command.let_go().await;
+        if gone.is_some() {
+            std::mem::forget(self.runs);
+        }
+        gone
+    }
+
+    fn refused_hosts(&self) -> Vec<String> {
+        self.command.refused_hosts()
+    }
+
+    fn unreached_hosts(&self) -> Vec<(String, Unreached)> {
+        self.command.unreached_hosts()
+    }
+
+    fn own_secrets(&self) -> Vec<Secret> {
+        self.command.own_secrets()
+    }
+}
+
 /// A refusal beats every permission, also the one of a person for a single command.
 fn policy(allowed: &[String], opened: &BTreeSet<String>, denied: &[String]) -> NetworkPolicy {
     NetworkPolicy::with_denied_domains(allowed.iter().chain(opened), denied)
@@ -59,7 +131,8 @@ fn policy(allowed: &[String], opened: &BTreeSet<String>, denied: &[String]) -> N
 impl CommandRunner for Runner {
     async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
         self.follow(&request.confinement);
-        self.sandbox.start(request).await
+        let runs = self.runs(&request);
+        Ok(counted(self.sandbox.start(request).await?, runs))
     }
 
     async fn start_with_secrets(
@@ -68,7 +141,8 @@ impl CommandRunner for Runner {
         secrets: Vec<(String, Secret)>,
     ) -> Result<Box<dyn RunningCommand>, CommandError> {
         self.follow(&request.confinement);
-        self.sandbox.start_with_secrets(request, secrets).await
+        let runs = self.runs(&request);
+        Ok(counted(self.sandbox.start_with_secrets(request, secrets).await?, runs))
     }
 
     fn can_confine(&self) -> bool {

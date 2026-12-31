@@ -88,6 +88,22 @@ impl fmt::Debug for Listeners {
     }
 }
 
+/// Whether something of this session runs in the sandbox at this moment.
+#[derive(Clone)]
+pub struct Busy(pub Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl Default for Busy {
+    fn default() -> Self {
+        Self(Arc::new(|| false))
+    }
+}
+
+impl fmt::Debug for Busy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Busy")
+    }
+}
+
 impl<'e> View<'e> {
     /// What the settings and the rules open for every command.
     fn for_all(self) -> Opens {
