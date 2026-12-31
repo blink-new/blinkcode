@@ -899,7 +899,7 @@ fn readable(output: &str, text: Color, paper: Color) -> std::collections::BTreeS
     pairs
 }
 
-/// F-0699, F-0644: a theme is a file of the person or of the project, those for OpenCode as they are. Each
+/// F-0644: a theme is a file of the person or of the project, those for OpenCode as they are. Each
 /// changes the colors while it is only marked, and one that nobody could read is named.
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(unix)]
