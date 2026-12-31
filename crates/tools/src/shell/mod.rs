@@ -68,11 +68,16 @@ struct Args {
 impl Bash {
     pub fn new(shared: Arc<Shared>) -> Self {
         let seconds = shared.options.command_time.as_secs();
+        let files = if shared.options.wording.larger_reads {
+            "To look into files use Read and Grep, not `cat`, `sed -n` or `head`. "
+        } else {
+            ""
+        };
         Self {
             spec: spec(
                 "Bash",
                 &format!(
-                    "Run a shell command. `cd` lasts, variables don't. Long output is cut in the middle and \
+                    "Run a shell command. {files}`cd` lasts, variables don't. Long output is cut in the middle and \
                      saved whole to a file. After `timeout` (ms, default {seconds}000) it goes on in the \
                      background. Use run_in_background for servers and long builds: you are woken when they \
                      end or print a line matching wake_on, so never sleep or poll."

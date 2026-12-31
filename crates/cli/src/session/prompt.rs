@@ -4,11 +4,21 @@ use std::path::PathBuf;
 
 use blinkcode_engine::SystemPrompt;
 
-use super::{Draft, Failure, Ground, usage};
+use super::{Draft, Failure, Ground, draft::measures, usage};
 use crate::headless::args::RunArgs;
 
+/// A line of our prompt, and what is measured in its place.
+const TOGETHER: &str = "- Put independent reads and searches in one answer. They run side by side.";
+const EDITS_TOO: &str = "- Put independent calls in one answer, because every answer costs the person seconds: \
+                         reads and searches, and also edits, in one file or in several. Reads run side by side, \
+                         edits in order.";
+
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
-    draft.options.system_prompt = system_prompt(ground.cli, ground.profile().prompt)?.text();
+    let mut text = system_prompt(ground.cli, ground.profile().prompt)?.text();
+    if measures("many-edits") {
+        text = text.replace(TOGETHER, EDITS_TOO);
+    }
+    draft.options.system_prompt = text;
     Ok(())
 }
 

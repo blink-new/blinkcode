@@ -14,7 +14,7 @@ use super::{
     open::{self, Encoding, Kind},
 };
 use crate::{
-    EditForm,
+    EditForm, Wording,
     args::{parse, refusal},
     tool::{Form, Shared, from_spec, quiet, shown, spec},
 };
@@ -63,14 +63,20 @@ struct AnchorEdit {
 impl Edit {
     pub fn new(shared: Arc<Shared>) -> Self {
         let spec = match shared.options.edit_form {
-            EditForm::Replace | EditForm::Patch => replace_spec(),
+            EditForm::Replace | EditForm::Patch => replace_spec(shared.options.wording),
             EditForm::Anchors => anchor_spec(),
         };
         Self { spec, shared }
     }
 }
 
-fn replace_spec() -> Form {
+fn replace_spec(wording: Wording) -> Form {
+    let several = if wording.edit_list {
+        "Make all changes to a file in one call with `edits`; they are made in order, all or none. For several \
+         files put several calls into one answer."
+    } else {
+        "`edits` makes several changes in one step."
+    };
     let text = json!({"type": "string"});
     let edit = json!({
         "type": "object",
@@ -79,8 +85,10 @@ fn replace_spec() -> Form {
     });
     spec(
         "Edit",
-        "Replace text in a file. old_string is the exact text there now, with enough lines around it to \
-         be unique. `edits` makes several changes in one step. The result shows the diff.",
+        &format!(
+            "Replace text in a file. old_string is the exact text there now, with enough lines around it to \
+             be unique. {several} The result shows the diff."
+        ),
         json!({
             "file_path": text,
             "old_string": text,

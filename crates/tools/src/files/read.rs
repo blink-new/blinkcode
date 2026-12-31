@@ -51,10 +51,16 @@ impl Read {
             EditForm::Replace | EditForm::Patch => "Lines come as `number<tab>text`.",
             EditForm::Anchors => "Lines come as `number:check|text`; Edit names them as `number:check`.",
         };
+        let amount = if shared.options.wording.larger_reads {
+            " One call gives up to 2,000 lines, from line `offset` on, so read a file whole or one large part of it, \
+             never in small pieces."
+        } else {
+            ""
+        };
         Self {
             spec: spec(
                 "Read",
-                &format!("Read a file (text, picture, PDF, notebook) or list a folder. {lines}"),
+                &format!("Read a file (text, picture, PDF, notebook) or list a folder. {lines}{amount}"),
                 json!({
                     "file_path": {"type": "string"},
                     "offset": {"type": "integer"},

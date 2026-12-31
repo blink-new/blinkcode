@@ -5,9 +5,9 @@ use std::sync::Arc;
 use blinkcode_api::{CommandRunner, Tool};
 use blinkcode_config::Config;
 use blinkcode_engine::PersonShell;
-use blinkcode_tools::{EditForm, searches_of_this_person};
+use blinkcode_tools::{EditForm, Wording, searches_of_this_person};
 
-use super::{Draft, Ground, Notes, notes};
+use super::{Draft, Ground, Notes, draft::measures, notes};
 use crate::headless::args::RunArgs;
 
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
@@ -29,6 +29,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         blinkcode_models::EditForm::Replace => EditForm::Replace,
         blinkcode_models::EditForm::Patch => EditForm::Patch,
     };
+    options.wording = Wording { edit_list: measures("edit-list"), larger_reads: measures("larger-reads") };
     options.net = provider.net.clone();
     options.search = search;
     let mut tools = blinkcode_tools::builtin(options);

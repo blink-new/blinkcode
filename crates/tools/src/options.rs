@@ -11,6 +11,7 @@ use crate::files::Formatters;
 #[derive(Clone)]
 pub struct ToolOptions {
     pub edit_form: EditForm,
+    pub wording: Wording,
     /// Where the whole output of a tool goes when only a part of it fits. Give each session
     /// its own.
     pub output_folder: PathBuf,
@@ -45,6 +46,7 @@ impl ToolOptions {
     pub fn new(output_folder: impl Into<PathBuf>) -> Self {
         Self {
             edit_form: EditForm::default(),
+            wording: Wording::default(),
             output_folder: output_folder.into(),
             output_limit: 30_000,
             command_time: Duration::from_secs(300),
@@ -71,6 +73,16 @@ pub enum Helper {
     Named,
     /// Found in the project or on this computer.
     Found,
+}
+
+/// Other words for the model, which are being measured. Each asks it for the same work in fewer
+/// answers, because every answer costs the person seconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Wording {
+    /// All changes to a file in one call, instead of a call for each.
+    pub edit_list: bool,
+    /// A file whole or in one large part with `Read`, instead of many small ones with `sed`.
+    pub larger_reads: bool,
 }
 
 /// How a model names the place it wants to change. A setting of the model's profile.
