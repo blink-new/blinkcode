@@ -40,7 +40,7 @@ const MOST_OPEN: usize = 80;
 /// How much of the conversation is shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {
-    /// Each call is a row. Changes and what failed are open.
+    /// Each call is a row. Changes and what failed are open. A thought is there while it is thought.
     #[default]
     Normal,
     /// The whole output of every call, and what the model thought.
@@ -300,6 +300,7 @@ impl Transcript {
         self.view = view;
         for item in &mut self.items {
             (item.rows, item.is_hidden, item.calls) = (None, false, None);
+            item.hide_thought(view);
         }
         if let Some(anchor) = &mut self.anchor {
             anchor.row = 0;
@@ -471,10 +472,12 @@ impl Transcript {
     }
 
     fn end_thinking(&mut self, now: u64) {
+        let view = self.view;
         for item in self.live() {
             if let Body::Thinking { since, took: took @ None, .. } = &mut item.body {
                 *took = Some(now.saturating_sub(*since));
                 item.rows = None;
+                item.hide_thought(view);
             }
         }
     }
@@ -581,7 +584,10 @@ impl Transcript {
                     let item = take(&|body| matches!(body, Body::Thinking { .. }));
                     settled.push(item.unwrap_or_else(|| {
                         let (text, took) = (text.clone(), Some(0));
-                        Item::new(seq, Body::Thinking { text, since: now, took, open: None })
+                        let mut item =
+                            Item::new(seq, Body::Thinking { text, since: now, took, open: None });
+                        item.hide_thought(self.view);
+                        item
                     }));
                 }
                 Part::ToolCall(call) => {
@@ -599,6 +605,7 @@ impl Transcript {
     }
 
     pub fn tool_started(&mut self, call: &ToolCall, access: &Access, title: &str, now: u64) {
+        self.end_thinking(now);
         let mut tool = self.new_tool(call, title);
         if let Access::Execute { command, .. } = access {
             tool.object = one_line(command);
@@ -1148,10 +1155,17 @@ impl Transcript {
     /// Show the row of an item that holds a word, opening the item when it hides there.
     pub fn show_word(&mut self, item: usize, wanted: &str) {
         let (width, _) = self.size;
-        if self.items.get(item).is_some_and(|item| item.is_hidden)
-            && let Some(prompt) = self.prompt(item, Direction::Up)
-        {
-            self.toggle(prompt);
+        let is_folded = self.view == View::Focus;
+        match self.items.get_mut(item).filter(|item| item.is_hidden) {
+            Some(Item { body: Body::Thinking { open, .. }, rows, is_hidden, .. }) if !is_folded => {
+                (*open, *rows, *is_hidden) = (Some(true), None, false);
+            }
+            Some(_) => {
+                if let Some(prompt) = self.prompt(item, Direction::Up) {
+                    self.toggle(prompt);
+                }
+            }
+            None => {}
         }
         for is_second_try in [false, true] {
             self.height(item);
@@ -1403,6 +1417,11 @@ impl Item {
     fn new(seq: u64, body: Body) -> Self {
         let (is_hidden, is_asked_for, is_unfolded) = (false, false, false);
         Self { seq, body, rows: None, is_hidden, is_asked_for, calls: None, is_unfolded }
+    }
+
+    /// What was thought is over when the next step comes, so the usual view leaves it out from then on.
+    fn hide_thought(&mut self, view: View) {
+        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { took: Some(_), .. });
     }
 
     /// Lay out if needed, with `all` there is to see; returns the height.

@@ -36,9 +36,9 @@ async fn marked_text_is_copied_as_it_was_written() {
     assert_eq!(copied(&terminal), format!("{code}\n\nDone."));
 }
 
-/// F-0617: one row says that it thought, with the end of it. All of it is there when somebody opens it.
+/// F-0617: it is there while the model thinks and goes when the answer comes. The view with all details has it.
 #[tokio::test(flavor = "multi_thread")]
-async fn thoughts_are_folded_until_somebody_opens_them() {
+async fn thoughts_go_until_somebody_wants_them() {
     let piece = |delta: Value| json!({"choices": [{"index": 0, "delta": delta}]});
     let thought = format!("The bridge is older than the road.\n\n{}", "Two ways lead there. ".repeat(8));
     let reply = Reply::chunks(vec![
@@ -51,14 +51,12 @@ async fn thoughts_are_folded_until_somebody_opens_them() {
     terminal.wait_for("Ask first").unwrap();
     say(&terminal, "which way?");
     let screen = terminal.wait_for("Take the bridge.").unwrap();
-    assert!(screen.contains("Thought") && !screen.contains("older than"), "{screen}");
+    assert!(!screen.contains("Thought") && !screen.contains("older than"), "{screen}");
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
-    terminal.press(Key::Ctrl('o')).unwrap();
-    go_up_to(&terminal, "Thought");
-    terminal.press(Key::Enter).unwrap();
+    say(&terminal, "/view verbose");
     terminal.wait_for("The bridge is older than the road.").unwrap();
-    terminal.press(Key::Enter).unwrap();
-    terminal.wait_until("it to be folded", |screen| !screen.contains("older than")).unwrap();
+    say(&terminal, "/view normal");
+    terminal.wait_until("it to go", |screen| !screen.contains("older than")).unwrap();
 }
 
 /// F-0659: a whole piece of work with a question, for a screen reader. Every state has its words, and

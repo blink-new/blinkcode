@@ -59,7 +59,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0614 | Show plain text for selecting it with the terminal itself | No sign of ours is in what the terminal copies | common | CX-085 |
 | F-0615 | See pictures in the terminal where it can show them | In such a terminal the picture is drawn, and elsewhere its name and size are shown | common | CC-1169 CC-1187 |
 | F-0616 | Choose how much you see: normal, everything, or only prompts and results | With `verbose` the output of each call is whole; with `focus`, a turn of 30 calls is three blocks | common | CC-211 CC-551 CC-873 |
-| F-0617 | Read what the model thought, folded until you want it | It appears only when it is opened | common | CC-515 CC-764 |
+| F-0617 | Read what the model thought, when you want it | It is there while the model thinks, goes when the answer comes, and `/view verbose` shows all of it | common | CC-515 CC-764 |
 | F-0618 | See with `/diff` what changed: in the last turn, since the last commit, in the branch, new files too | The view for turn 3 has only its changes, the one for the branch those of all its commits, and a file Git doesn't know yet is there | core | CC-161 CC-193 CC-1287 CX-105 OC-039 AG-048 |
 | F-0619 | Write a remark on a line of a diff or a plan, and send them together | The request has the line and the remark | common | AG-042 |
 | F-0620 | Read, change and approve the plan, and find it again later | A change made in the editor is in the next request, and the file stays | core | CC-181 CC-448 CC-513 CC-569 CC-573 |

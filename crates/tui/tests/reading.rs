@@ -2,6 +2,7 @@
 
 mod support;
 
+use blinkcode_tui::Code;
 use serde_json::{Value, json};
 use support::*;
 
@@ -22,6 +23,39 @@ fn writes(person: &mut Person, id: &str, file: &str, lines: usize) {
     let added: String = (1..=lines).map(|n| format!("+{file} line {n}\n")).collect();
     let display = json!({"path": file, "diff": format!("@@ -0,0 +1,{lines} @@\n{added}")});
     calls(person, id, "Write", json!({"file_path": file}), "ok", display);
+}
+
+/// A thought is on the screen while it is thought. The next step takes its place, and the view with all details
+/// still has it.
+#[test]
+fn a_thought_goes_when_the_next_step_comes() {
+    let mut person = Person::with_agents(0);
+    person.size = (90, 40);
+    let thinks = |person: &mut Person, text: &str| {
+        person.sees(None, json!({"type": "reasoning_delta", "text": text}));
+        let screen = person.screen();
+        assert!(screen.contains("Thinking    ") && screen.contains(text), "{screen}");
+    };
+    thinks(&mut person, "The bridge is older");
+    calls(&mut person, "c1", "Read", json!({"file_path": "map.txt"}), "a road", Value::Null);
+    let screen = person.screen();
+    assert!(screen.contains("map.txt") && !screen.contains("The bridge is older"), "{screen}");
+    thinks(&mut person, "Then over the bridge");
+    person.sees(None, json!({"type": "text_delta", "text": "Take the bridge."}));
+    let parts = json!([
+        {"type": "reasoning", "text": "Then over the bridge"}, {"type": "text", "text": "Take the bridge."}
+    ]);
+    person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": parts}}));
+    person.turn_ends();
+    let screen = person.screen();
+    assert!(screen.contains("Take the bridge.") && !screen.contains("Then over"), "{screen}");
+    assert!(!screen.contains("Thought"), "{screen}");
+
+    person.types("/view verbose");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("The bridge is older") && screen.contains("Then over the bridge"), "{screen}");
+    person.types("/view normal");
+    assert!(!person.press(Code::Enter).contains("Then over the bridge"));
 }
 
 /// Small changes stay open when their turn is over. A large one is a row then, and `/diff turn` shows it.
