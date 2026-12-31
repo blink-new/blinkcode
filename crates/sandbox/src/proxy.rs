@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io::{self, Error},
     net::SocketAddr,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -18,6 +18,7 @@ use tokio::{
 };
 
 use base64::Engine;
+use blinkcode_api::Unreached;
 use blinkcode_net::{Settings, is_public};
 use blinkcode_protocol::Secret;
 
@@ -40,7 +41,7 @@ const LONGEST_CONNECT: Duration = Duration::from_secs(30);
 const LONGEST_LOOK: Duration = Duration::from_secs(5);
 
 /// More different hosts than anyone would be asked about.
-const MOST_REFUSED: usize = 20;
+const MOST_NOTED: usize = 20;
 /// Of a host, by the rules of the internet.
 const LONGEST_NAME: usize = 253;
 
@@ -51,7 +52,17 @@ const LONGEST_NAME: usize = 253;
 pub struct Policy {
     session: Arc<Inner>,
     only: Option<Arc<OnlyHosts>>,
-    refused: Arc<Mutex<Vec<String>>>,
+    noted: Arc<Mutex<Noted>>,
+}
+
+/// What the person or the model has to know afterwards. Behind a proxy most programs show a number and
+/// no reason.
+#[derive(Debug, Default)]
+struct Noted {
+    /// By the rules.
+    refused: Vec<String>,
+    /// Though the rules allow it.
+    unreached: Vec<(String, Unreached)>,
 }
 
 #[derive(Debug, Default)]
@@ -81,7 +92,7 @@ impl Policy {
     /// closed to it, also later.
     pub fn for_one(&self, only: Option<&[String]>) -> Self {
         let only = only.map(|hosts| Arc::new(OnlyHosts::new(hosts)));
-        Self { session: Arc::clone(&self.session), only, refused: Arc::default() }
+        Self { session: Arc::clone(&self.session), only, noted: Arc::default() }
     }
 
     /// Whether it has hosts of its own.
@@ -109,21 +120,30 @@ impl Policy {
         }
     }
 
-    /// The hosts it asked for and didn't get, where a yes could open them.
+    /// The hosts it asked for and didn't get by the rules, also those that the settings close.
     pub fn refused(&self) -> Vec<String> {
-        self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.noted().refused.clone()
     }
 
-    /// Why it can't be reached. The person is asked about a host that nobody has closed.
+    pub fn unreached(&self) -> Vec<(String, Unreached)> {
+        self.noted().unreached.clone()
+    }
+
+    fn noted(&self) -> MutexGuard<'_, Noted> {
+        self.noted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Why the rules don't let it through.
     fn refusal(&self, host: &str) -> Option<String> {
-        if self.session.rules.borrow().denies(host) {
-            return Some(format!("the settings of the sandbox close {host}"));
-        }
         if self.goes_by(host) {
             return None;
         }
         self.refuse(host);
-        Some(format!("the sandbox doesn't allow {host}. Ask the person to allow this domain"))
+        Some(if self.session.rules.borrow().denies(host) {
+            format!("the settings of the sandbox close {host}")
+        } else {
+            format!("the sandbox doesn't allow {host}. Ask the person to allow this domain")
+        })
     }
 
     /// Without asking anybody.
@@ -132,17 +152,22 @@ impl Policy {
             && self.session.rules.borrow().allows_domain(name)
     }
 
-    /// The person is asked about it. The command chooses the name, and it is shown on a screen, so it
-    /// has to look like one.
+    /// The person may be asked about it.
     fn refuse(&self, host: &str) {
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
-        let is_name = |letter: char| letter.is_ascii_alphanumeric() || "-._:".contains(letter);
-        if host.is_empty() || host.len() > LONGEST_NAME || !host.chars().all(is_name) {
-            return;
-        }
-        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        if refused.len() < MOST_REFUSED && !refused.contains(&host) {
+        let Some(host) = shown(host) else { return };
+        let refused = &mut self.noted().refused;
+        if refused.len() < MOST_NOTED && !refused.contains(&host) {
             refused.push(host);
+        }
+    }
+
+    /// The last reason counts, and none when it is reached in the end.
+    fn note(&self, host: &str, why: Option<Unreached>) {
+        let Some(host) = shown(host) else { return };
+        let unreached = &mut self.noted().unreached;
+        unreached.retain(|(known, _)| *known != host);
+        if let Some(why) = why.filter(|_| unreached.len() < MOST_NOTED) {
+            unreached.push((host, why));
         }
     }
 
@@ -212,6 +237,13 @@ impl Policy {
         }
         Ok(timeout(LONGEST_CONNECT, lookup_host((host, port))).await??.collect())
     }
+}
+
+/// The command chooses the name, and it is shown on a screen, so it has to look like one.
+fn shown(host: &str) -> Option<String> {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let is_name = |letter: char| letter.is_ascii_alphanumeric() || "-._:".contains(letter);
+    (!host.is_empty() && host.len() <= LONGEST_NAME && host.chars().all(is_name)).then_some(host)
 }
 
 /// Runs as long as this is there. It serves only commands, each by a password of its own.
@@ -300,6 +332,10 @@ impl Pass {
         self.policy.refused()
     }
 
+    pub fn unreached(&self) -> Vec<(String, Unreached)> {
+        self.policy.unreached()
+    }
+
     /// The password as it stands in the address, and as programs send it.
     pub fn secrets(&self) -> Vec<Secret> {
         let sent = self.login.expose().trim_start_matches("Basic ");
@@ -327,24 +363,45 @@ pub fn login(password: &str) -> String {
     format!("Basic {both}")
 }
 
+/// Why a host isn't reached.
+#[derive(Debug)]
+pub struct No {
+    pub why: String,
+    /// `None` when the rules decide it.
+    unreached: Option<Unreached>,
+}
+
+impl No {
+    fn by_the_rules(why: String) -> Self {
+        Self { why, unreached: None }
+    }
+
+    fn answer(why: String) -> Self {
+        Self { why, unreached: Some(Unreached::NoAnswer) }
+    }
+}
+
 /// Finds the address itself and connects to exactly that one, so a name can't lead somewhere
 /// else the second time it is looked up. Behind a company's proxy only that one can connect. The
 /// second is what to send to whoever answers there, for a page.
-pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, Option<Vec<u8>>), String> {
+pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, Option<Vec<u8>>), No> {
     let Request { host, port, page, .. } = request;
     if let Some(why) = policy.refusal(host) {
-        return Err(why);
+        return Err(No::by_the_rules(why));
     }
     let head = page.as_ref().map(|page| page.head(None));
     #[cfg(test)]
     if let Some(address) = policy.stand_in_of(host) {
-        return Ok((TcpStream::connect(address).await.map_err(|error| error.to_string())?, head));
+        return Ok((TcpStream::connect(address).await.map_err(|error| No::answer(error.to_string()))?, head));
     }
-    let failed = |error: Error| format!("{host} can't be reached: {error}");
+    let failed = |error: Error| No::answer(format!("{host} can't be reached: {error}"));
     let near = policy.near().map_err(failed)?;
-    let private =
-        || format!("{host} leads to this computer or a private network, which the sandbox never allows");
-    if let Some(upstream) = policy.upstream(request)? {
+    let private = || {
+        let why =
+            format!("{host} leads to this computer or a private network, which the sandbox never allows");
+        No { why, unreached: Some(Unreached::Private) }
+    };
+    if let Some(upstream) = policy.upstream(request).map_err(No::answer)? {
         // A name that nobody here knows is for the proxy to find. One that is known and leads to
         // a private address stays closed.
         match timeout(LONGEST_LOOK, policy.find(host, *port, &near)).await {
@@ -353,21 +410,25 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
             // The proxy may know it inside the company.
             _ if !policy.session.rules.borrow().means(host) => {
                 policy.refuse(host);
-                return Err(format!(
+                return Err(No::by_the_rules(format!(
                     "{host} is not a name of the internet, which is all that `*` allows. Ask the person to \
                      allow this domain"
-                ));
+                )));
             }
             _ => {}
         }
         return match page {
             Some(page) if upstream.takes_requests() => {
-                Ok((upstream.reach().await?, Some(page.head(Some(&upstream)))))
+                Ok((upstream.reach().await.map_err(No::answer)?, Some(page.head(Some(&upstream)))))
             }
-            _ => Ok((upstream.connect(host, *port).await?, head)),
+            _ => Ok((upstream.connect(host, *port).await.map_err(No::answer)?, head)),
         };
     }
-    let (addresses, _) = policy.find(host, *port, &near).await.map_err(failed)?;
+    let unknown = |error: Error| No {
+        why: format!("{host} can't be found: {error}"),
+        unreached: Some(Unreached::NotFound),
+    };
+    let (addresses, _) = policy.find(host, *port, &near).await.map_err(unknown)?;
     if addresses.is_empty() {
         return Err(private());
     }
@@ -400,8 +461,16 @@ pub async fn http(mut client: TcpStream, callers: &Callers) -> io::Result<()> {
     };
     let (mut server, head) = match connect(&request, &policy).await {
         Ok(found) => found,
-        Err(why) => return refuse(&mut client, "403 Forbidden", &why).await,
+        Err(no) => {
+            let status = match no.unreached {
+                None | Some(Unreached::Private) => "403 Forbidden",
+                Some(Unreached::NotFound | Unreached::NoAnswer) => "502 Bad Gateway",
+            };
+            policy.note(&request.host, no.unreached);
+            return refuse(&mut client, status, &no.why).await;
+        }
     };
+    policy.note(&request.host, None);
     server.set_nodelay(true)?;
     let mut hosts = vec![request.host];
     match head {

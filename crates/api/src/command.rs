@@ -114,11 +114,16 @@ pub trait RunningCommand: Send {
     async fn let_go(self: Box<Self>) -> Option<LetGo> {
         None
     }
-    /// The hosts it asked for and didn't get, as far as a yes could open them: each once, in the order
-    /// it asked, and never more than a few. **The command chooses these names,** so a question that
-    /// shows one says so. Complete once nothing of it runs any
+    /// The hosts it asked for and didn't get by the rules: each once, in the order it asked, and never
+    /// more than a few. A yes can open them, except those that the settings close. **The command
+    /// chooses these names,** so a question that shows one says so. Complete once nothing of it runs any
     /// more.
     fn refused_hosts(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Hosts that the rules allow and that it didn't reach, so no yes changes that. Its programs show
+    /// only a number for it. As above, the command chooses the names.
+    fn unreached_hosts(&self) -> Vec<(String, Unreached)> {
         Vec::new()
     }
     /// What stands in its variables and must not be shown or kept: the password of its way out, in each
@@ -127,6 +132,17 @@ pub trait RunningCommand: Send {
     fn own_secrets(&self) -> Vec<Secret> {
         Vec::new()
     }
+}
+
+/// Why a command didn't reach a host that the rules allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreached {
+    /// The name leads to this computer or into a private network.
+    Private,
+    /// The name has no address, or nobody could be asked for it.
+    NotFound,
+    /// It is there and didn't take the connection.
+    NoAnswer,
 }
 
 /// A command that goes on without us.

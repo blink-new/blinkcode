@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandRequest, CommandRunner, Confinement, RunningCommand};
+use blinkcode_api::{CommandRequest, CommandRunner, Confinement, RunningCommand, Unreached};
 
 use crate::{
     Listener, NetworkPolicy, SandboxOptions, SandboxRunner,
@@ -146,7 +146,7 @@ async fn ended(mut running: Box<dyn RunningCommand>) -> (i32, String, Vec<String
 /// Why there is no connection to this host.
 async fn why_not(host: &str, hosts: &Policy) -> String {
     let request = Request { host: host.into(), port: 80, page: None, login: None };
-    connect(&request, hosts).await.map(|_| ()).unwrap_err()
+    connect(&request, hosts).await.map(|_| ()).unwrap_err().why
 }
 
 const CURL: &str = "curl -sS --max-time 10";
@@ -682,7 +682,7 @@ async fn an_allowed_host_is_reached_through_the_proxy_of_a_company() {
     assert_eq!(ask("--proxytunnel http://far.test/").await, (0, "hello from far.test\n".into()));
     assert_eq!(std::mem::take(&mut *heard.lock().unwrap()).len(), 2);
     let (_, said) = ask("--proxytunnel http://gone.test/").await;
-    assert!(said.contains("403"), "{said}");
+    assert!(said.contains("502"), "{said}");
     assert_eq!(std::mem::take(&mut *heard.lock().unwrap()).len(), 1);
 
     // It never hears of what our policy refuses, of a name that leads to a private address, or of
@@ -787,7 +787,7 @@ async fn a_command_with_hosts_of_its_own_reaches_those_and_no_others() {
     session.runner.set_network_policy(NetworkPolicy::with_denied_domains(["*"], ["allowed.test"]));
     let (reached, said) = reaches(&["allowed.test"], "allowed.test").await;
     assert!(!reached && said.contains("the settings of the sandbox close allowed.test"), "{said}");
-    assert_eq!(session.refused(), [""; 0], "no yes opens it, so nobody is asked");
+    assert_eq!(session.refused(), ["allowed.test"], "whoever asks the person sees the rule first");
 }
 
 /// With a secret. Neither finds the way out of the other, nor a server of it that could send things on.
@@ -923,6 +923,38 @@ async fn each_command_knows_which_hosts_it_did_not_get() {
     std::fs::write(session.project.join("odd.py"), odd).unwrap();
     let (code, said) = session.run("python3 odd.py", Some(false)).await;
     assert_eq!((code, session.refused()), (0, vec!["fine.test".to_owned()]), "{said}");
+}
+
+/// Behind a proxy `curl` shows a number and no reason, so it would look like a fault of the server.
+#[tokio::test]
+async fn a_command_tells_why_an_allowed_host_was_not_reached() {
+    let session = Session::new(&["gone.test", "inside.test", "allowed.test"]);
+    let hosts = session.runner.hosts();
+    hosts.answer("inside.test", &["10.1.2.3:80".parse().unwrap()]);
+    let ask = |host: &str| format!("curl -sSf --max-time 10 http://{host}/ 2>&1; ");
+    let mut running = session.start(&["gone.test", "inside.test"].map(ask).concat(), Some(true)).await;
+    let mut said = Vec::new();
+    while let Some(chunk) = running.output().recv().await {
+        said.extend(chunk.bytes);
+    }
+    let said = String::from_utf8(said).unwrap();
+    let (gone, inside) = said.trim_end().split_once('\n').unwrap();
+    assert!(gone.contains("502") && inside.contains("403"), "{said}");
+    assert_eq!(running.refused_hosts(), [""; 0], "a yes would change nothing");
+    let unreached = [("gone.test".into(), Unreached::NotFound), ("inside.test".into(), Unreached::Private)];
+    assert_eq!(running.unreached_hosts(), unreached);
+
+    // The last word counts, for one that was there in the end.
+    hosts.answer("late.test", &["10.1.2.3:80".parse().unwrap()]);
+    session.runner.set_network_policy(NetworkPolicy::new(["late.test"]));
+    let mut running =
+        session.start(&format!("{}read go; {}", ask("late.test"), ask("late.test")), Some(true)).await;
+    running.output().recv().await.unwrap();
+    assert_eq!(running.unreached_hosts().len(), 1);
+    hosts.stand_in("late.test", session.server);
+    running.write(b"\n").await.unwrap();
+    while running.output().recv().await.is_some() {}
+    assert_eq!(running.unreached_hosts(), []);
 }
 
 /// They must not get into the log, so whoever keeps the output has to know them from the start.
