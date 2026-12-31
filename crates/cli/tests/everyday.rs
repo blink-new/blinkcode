@@ -451,6 +451,8 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "first");
     terminal.wait_for("One.").unwrap();
+    // No session is left while it works.
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     for pause in [0, 5, 30] {
         terminal.type_text("/clear").unwrap();
         terminal.wait_for_marked("/clear").unwrap();
