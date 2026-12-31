@@ -231,7 +231,7 @@ mod tests {
         };
         let config = Config::load(Options::new(paths, at("project"))).unwrap();
         let to_nobody = Live::new(config.clone(), false);
-        ["a", "a"].map(|text| to_nobody.take(Note { text: text.into(), speaks_up: false }));
+        ["a", "a"].iter().for_each(|text| to_nobody.take(Note { text: (*text).into(), speaks_up: false }));
         assert!(to_nobody.news() == ["a"] && to_nobody.news().is_empty(), "each once");
         let live = Live::new(config, true);
         let one = |text: &str| assert!(live.keeps(text));
