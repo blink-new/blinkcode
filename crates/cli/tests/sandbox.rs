@@ -1041,15 +1041,9 @@ async fn single_places_are_opened_and_closed_for_commands() {
     at_home(&stage, ".aws/credentials", "key\n");
     at_home(&stage, "opened/old", "old\n");
     stage.write("closed.txt", "closed\n");
-    stage.write(".env.named", "NAMED=1\n");
-    stage.write(".env.other", "OTHER=1\n");
     stage.write("peek.py", "import os; print(open(os.path.expanduser('~/.aws/credentials')).read())\n");
     let own = json!({
-        "sandbox": {
-            "readable": ["~/.aws/config", ".env.named"],
-            "writable": ["~/opened"],
-            "unreadable": ["closed.txt"],
-        },
+        "sandbox": {"readable": ["~/.aws/config"], "writable": ["~/opened"], "unreadable": ["closed.txt"]},
     });
     at_home(&stage, "blinkcode/settings.json", &own.to_string());
     let of_project = json!({"sandbox": {"readable": ["~/.aws/credentials"]}});
@@ -1068,10 +1062,6 @@ async fn single_places_are_opened_and_closed_for_commands() {
         ("Read", json!({"file_path": aws("credentials")})),
         ("Write", json!({"file_path": aws("config"), "content": "changed"})),
         run("echo changed > ~/.aws/config"),
-        // A file with keys is a question, and here nobody can answer it. Naming the file did.
-        ("Read", json!({"file_path": stage.project.path().join(".env.named")})),
-        run("cat .env.named"),
-        ("Read", json!({"file_path": stage.project.path().join(".env.other")})),
     ];
     plan(&stage, &calls);
     let ended = stage.run(&[GO, &["--trust"]].concat()).await;
@@ -1089,10 +1079,33 @@ async fn single_places_are_opened_and_closed_for_commands() {
     assert!(got[5].contains("region") && got[6].contains("region") && !got[7].contains("key\n"), "{got:#?}");
     assert!(got[7].contains("`sandbox.readable` doesn't open it"), "{}", got[7]);
     assert_eq!(std::fs::read_to_string(aws("config")).unwrap(), "region\n", "{got:#?}");
-    assert!(got[10].contains("NAMED=1") && got[11].contains("NAMED=1"), "{got:#?}");
-    assert!(!got[12].contains("OTHER=1") && got[12].contains("can hold keys"), "{}", got[12]);
     let told = "sandbox.readable counts only in your own settings";
     assert!(ended.stderr.contains(told), "{}", ended.stderr);
+}
+
+/// F-0471: a file with keys is a question, and here nobody can answer it. Who names the file has answered it,
+/// and who names the folder around it hasn't.
+#[tokio::test]
+async fn a_file_with_keys_that_is_named_itself_can_be_read() {
+    let stage = Stage::apart().await;
+    stage.write("named.pem", "KEY=named\n");
+    stage.write("other.pem", "KEY=other\n");
+    let settings = json!({"sandbox": {"readable": [stage.project.path(), "named.pem"]}});
+    at_home(&stage, "blinkcode/settings.json", &settings.to_string());
+    let read = |name: &str| ("Read", json!({"file_path": stage.project.path().join(name)}));
+    let calls = [
+        read("named.pem"),
+        run("cat named.pem"),
+        ("Grep", json!({"pattern": "KEY=", "output_mode": "content"})),
+        read("other.pem"),
+        run("cat other.pem"),
+        ("Write", json!({"file_path": stage.project.path().join("named.pem"), "content": "changed"})),
+    ];
+    let got = call_with(&stage, &["-p", "go", "--permission-mode", "default"], &calls).await;
+    assert!(got[..3].iter().all(|text| text.contains("KEY=named")), "{got:#?}");
+    assert!(!got.concat().contains("KEY=other"), "{got:#?}");
+    assert!(got[3].contains("can hold keys") && got[4].contains("can hold keys"), "{got:#?}");
+    assert_eq!(stage.read("named.pem"), "KEY=named\n", "{got:#?}");
 }
 
 /// F-0471: who opens a folder around a place with keys doesn't open that place. It has to be named itself.
