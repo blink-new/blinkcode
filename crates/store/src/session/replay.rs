@@ -28,6 +28,8 @@ pub struct Replay {
     /// Permission questions without an answer, from the last turn.
     pub open_permissions: Vec<EventBody>,
     pub todos: Vec<Todo>,
+    /// Where the shell was last. A new program begins in the folder of the session again.
+    pub folder: Option<String>,
     /// The last plan the person said yes to.
     pub plan: Option<String>,
     /// A goal that was not reached yet.
@@ -322,6 +324,7 @@ impl Replay {
                 self.goal = (!is_over).then(|| goal.clone());
             }
             Some(EventBody::Unscheduled { id, .. }) => self.schedules.retain(|known| known.id != *id),
+            Some(EventBody::FolderChanged { folder }) if ours => self.folder = Some(folder.clone()),
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),

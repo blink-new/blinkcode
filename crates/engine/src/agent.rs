@@ -21,6 +21,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
+    asides::Told,
+    change::is_small,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN},
     filling::estimate_spec,
@@ -34,7 +36,7 @@ use crate::{
     receipt::Mark,
     record::{rules_carried_in, server_of, words_in},
     retry::{Failures, Next, random, wait},
-    review::{self, REVIEW},
+    review::{self, NoReview, REVIEW, ReviewWhen},
     unseen,
 };
 
@@ -45,6 +47,12 @@ const THOUGHT_AGAIN: u32 = 2;
 const CONTINUE_AGAIN: u32 = 5;
 /// How often the model is told that it wrote a call as text.
 const TEXT_CALL_AGAIN: u32 = 2;
+/// For whoever writes a call where none was offered.
+pub(crate) const NO_TOOLS: &str =
+    "There are no tools here, so nothing was run. Answer in words, from what you know.";
+/// An agent that ends in the middle of its work leaves nothing to whoever started it.
+const LAST_STEP: &str = "This is your last step. Make no call any more: give your whole answer now, in the form you \
+                         were asked for, with what you know.";
 /// Answers in a row in which no call could be read.
 const UNREADABLE_AGAIN: u32 = 10;
 /// How often a provider may say that a request is too long before that is the answer. Each time
@@ -92,6 +100,7 @@ pub(crate) struct Agent {
     pub last_error: Option<String>,
     /// Told to the model with the next message.
     pub notes: Vec<String>,
+    pub told: Told,
     /// Whether the model was told that plan mode is on.
     pub is_planning: bool,
     /// Whether a turn has run since the program started.
@@ -99,6 +108,8 @@ pub(crate) struct Agent {
     /// Where this turn began, and what a reviewer said about it at which moment.
     began: Option<Mark>,
     review: Option<(Review, u64)>,
+    /// Or why nobody was asked.
+    not_reviewed: Option<String>,
 }
 
 /// Why a turn ends before the model is done.
@@ -161,10 +172,12 @@ impl Agent {
             answered_by: None,
             last_error: None,
             notes: Vec::new(),
+            told: Told::default(),
             is_planning: false,
             has_begun: false,
             began: None,
             review: None,
+            not_reviewed: None,
         }
     }
 
@@ -232,7 +245,7 @@ impl Agent {
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
-        (self.began, self.review) = (Some(mark), None);
+        (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -289,7 +302,8 @@ impl Agent {
             }
             review
         });
-        let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
+        let mut receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
+        receipt.not_reviewed.clone_from(&self.not_reviewed);
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
 
@@ -472,8 +486,26 @@ impl Agent {
         if change.is_empty() {
             return Ok(false);
         }
+        if options.when == ReviewWhen::Large && is_small(&change) && shared.evidence.is_shown_good() {
+            self.not_reviewed = Some("small, and its tests passed".into());
+            return Ok(false);
+        }
+        if options.by_itself {
+            self.not_reviewed = Some("The agent looked at its own change again".into());
+            self.notes.push(review::look_again(&change, &shared.evidence.in_words()));
+            return Ok(true);
+        }
         let task = self.words.last().cloned().unwrap_or_default();
-        let reviewed = self.host.review(&task, &change, options).await;
+        let reviewed = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Stop::Interrupted),
+            reviewed = self.host.review(&task, &change, options) => reviewed,
+            // The answer is there already. Whoever goes on doesn't wait for a second opinion.
+            () = self.host.until_prompt() => {
+                self.not_reviewed = Some("you went on before it was done".into());
+                return Ok(false);
+            }
+        };
         if cancel.is_cancelled() {
             return Err(Stop::Interrupted);
         }
@@ -484,7 +516,11 @@ impl Agent {
                 self.notes.extend(reviewed.note);
                 Ok(has_more)
             }
-            Err(why) => {
+            Err(NoReview::OutOfSteps) => {
+                self.not_reviewed = Some(review::nothing_found());
+                Ok(false)
+            }
+            Err(NoReview::Failed(why)) => {
                 let text =
                     format!("The review did not come to an end, so nobody else looked at this change. {why}");
                 self.host.emit(EventBody::Notice { text });
@@ -923,7 +959,13 @@ impl Agent {
     async fn run_calls(&mut self, answer: &Answer, tries: &mut Tries, cancel: &CancellationToken) -> Step {
         let calls = answer.message.tool_calls().cloned().collect();
         let host = Arc::clone(&self.host);
+        let began = host.shared.evidence.now();
         let done = host.run_calls(calls, &mut self.guard, cancel).await;
+        let asides = self.asides(began);
+        self.notes.extend(asides);
+        if self.host.id.is_some() && self.limits.turns.is_some_and(|most| tries.calls + 1 == most) {
+            self.notes.push(LAST_STEP.into());
+        }
         // A plan that was approved is told of in its own result.
         self.hear_of_plan_mode();
         self.add_results(done.results);
@@ -1029,12 +1071,27 @@ impl Agent {
 
     /// The model stopped calling. That is the end, unless its own words say otherwise.
     fn check_last_words(&mut self, text: &str, tries: &mut Tries) -> Step {
-        if tries.text_calls < TEXT_CALL_AGAIN && !self.specs.is_empty() && writes_a_call(text) {
-            tries.text_calls += 1;
-            self.notes.push(
-                "You wrote a tool call as text, so nothing was run. Make the call through the tool interface.".into(),
-            );
-            return Step::Again;
+        if writes_a_call(text) {
+            let has_tools = !self.specs.is_empty();
+            if tries.text_calls < TEXT_CALL_AGAIN {
+                tries.text_calls += 1;
+                self.notes.push(
+                    if has_tools {
+                        "You wrote a tool call as text, so nothing was run. Make the call through the tool interface."
+                    } else {
+                        NO_TOOLS
+                    }
+                    .into(),
+                );
+                return Step::Again;
+            }
+            if !has_tools {
+                return Step::Stop(Stop::Failed {
+                    kind: ErrorKind::EmptyAnswer,
+                    message: "The model wrote tool calls where it has no tools, and gave no answer.".into(),
+                    url: None,
+                });
+            }
         }
         if !tries.pushed
             && let Some(note) = unfinished(text, &lock(&self.host.todos))
@@ -1097,7 +1154,7 @@ pub(crate) fn from_program(note: &str) -> String {
 }
 
 /// Whether the text holds a tool call in a maker's own marks. Marks in code are examples.
-fn writes_a_call(text: &str) -> bool {
+pub(crate) fn writes_a_call(text: &str) -> bool {
     const MARKS: [&str; 7] = [
         "<tool_call>",
         "<invoke name=",

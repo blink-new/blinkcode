@@ -9,14 +9,14 @@ use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::ModelError;
 use blinkcode_models::{estimate_message, estimate_tokens};
-use blinkcode_protocol::{ErrorKind, EventBody, FinishReason, Message, ModelRequest, Role, Usage};
+use blinkcode_protocol::{ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Usage};
 use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     ModelInfo, RetryPolicy,
-    agent::{Agent, Stop, margin},
+    agent::{Agent, NO_TOOLS, Stop, from_program, margin, writes_a_call},
     fit::within,
     hooks::Moment,
     host::{AgentHost, Wanted},
@@ -531,7 +531,7 @@ fn too_long(message: String) -> Stop {
 pub(crate) async fn ask_beside(
     host: &AgentHost,
     info: &ModelInfo,
-    request: ModelRequest,
+    mut request: ModelRequest,
     input: u64,
 ) -> Result<String, String> {
     let attempts = host.shared.retry.attempts.min(SUMMARY_TRIES);
@@ -547,9 +547,15 @@ pub(crate) async fn ask_beside(
         let error = match call.make(request.clone(), reservation, &never).await {
             Heard::Finished { draft, reason, .. } => {
                 let answer = draft.finish(reason);
-                // A call in it is never run, and half a summary would lose the other half.
-                if answer.has_text() && !answer.has_calls() && reason == FinishReason::Stop {
-                    return Ok(answer.message.plain_text().trim().to_owned());
+                // A call in it is never run, also one written as text, and half a summary would lose
+                // the other half.
+                let words = answer.message.plain_text();
+                let is_call = answer.has_calls() || writes_a_call(&words);
+                if answer.has_text() && !is_call && reason == FinishReason::Stop {
+                    return Ok(words.trim().to_owned());
+                }
+                if is_call && let Some(last) = request.messages.last_mut() {
+                    Arc::make_mut(last).parts.push(Part::Text { text: from_program(NO_TOOLS) });
                 }
                 without_text += 1;
                 if without_text == 2 {
@@ -608,7 +614,6 @@ fn fit(messages: &mut Vec<Arc<Message>>, room: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blinkcode_protocol::Part;
 
     fn info(window: u64, output: u32) -> ModelInfo {
         ModelInfo { context_window: window, max_output_tokens: Some(output), ..ModelInfo::default() }
