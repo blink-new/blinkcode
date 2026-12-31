@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_protocol::{Command, Event};
+use blinkcode_protocol::{Command, Effort, Event};
 use blinkcode_tui::{
     App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen,
     ServerOrder, Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
@@ -268,7 +268,7 @@ impl Host for ThisFolder {
             value: value.into(),
             label: Some(title.into()),
             detail: detail.into(),
-            is_blind: false,
+            ..Choice::default()
         };
         let all = [
             session("0198f0a0", "Retry payments that time out", "2 hours ago   $0.41"),
@@ -283,16 +283,32 @@ impl Host for ThisFolder {
     }
 
     fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
-        let model = |value: &str, detail: &str| Choice {
+        let model = |value: &str, name: &str, price: [f64; 3], efforts: &[Effort]| Choice {
             value: value.into(),
-            label: None,
-            detail: detail.into(),
-            is_blind: false,
+            detail: format!("1M context   ${:.2} in, ${:.2} out", price[0], price[2]),
+            model: Some(Model {
+                name: name.into(),
+                id: value.into(),
+                window: Some(1_000_000),
+                price: Some(Price { read: price[0], cached: price[1], written: price[2] }),
+                efforts: efforts.into(),
+                about: "sees pictures".into(),
+                host: "core.blink.new".into(),
+                unavailable: None,
+            }),
+            ..Choice::default()
         };
+        use Effort::{High, Low, Max, Off};
         let known = vec![
-            model("deepseek/deepseek-v4.1-flash", "1M context   $0.25 in, $1.00 out"),
-            model("moonshotai/kimi-k3.2-flash", "1M context   $0.30 in, $1.20 out"),
-            model("zai/glm-5.4", "1M context   $1.40 in, $4.40 out"),
+            model(
+                "deepseek/deepseek-v4.1-flash",
+                "DeepSeek V4.1 Flash",
+                [0.25, 0.005, 1.0],
+                &[Off, Low, High, Max],
+            ),
+            model("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", [0.3, 0.006, 1.2], &[Low, High, Max]),
+            model("moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro", [2.0, 0.2, 10.0], &[Low, High, Max]),
+            model("zai/glm-5.4", "GLM 5.4", [1.4, 0.18, 4.4], &[Off, High, Max]),
         ];
         show(known, false);
     }

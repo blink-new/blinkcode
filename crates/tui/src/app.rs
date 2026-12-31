@@ -13,6 +13,7 @@ mod agent_keys;
 mod clicking;
 mod draw;
 mod keys;
+mod models;
 mod own_keys;
 mod paying;
 mod reading;
@@ -197,6 +198,8 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// How long the next model is to think, while one is chosen.
+    level: Option<Effort>,
     /// What the project would run, and may not yet.
     held: HeldBack,
     /// Unknown until somebody has looked.
@@ -378,6 +381,8 @@ struct Places {
     spots: Vec<Point>,
     /// What can be clicked in the last frame.
     areas: Vec<Area>,
+    /// The page to choose a model on.
+    has_models: bool,
     left: usize,
     width: usize,
 }
@@ -465,6 +470,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: false,
+            level: None,
             held: HeldBack::default(),
             sandbox: None,
             look: Look::default(),

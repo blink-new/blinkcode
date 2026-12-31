@@ -1,5 +1,7 @@
 //! What each key does. The topmost thing on the screen gets it first.
 
+use std::collections::HashSet;
+
 use super::*;
 use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
@@ -544,7 +546,7 @@ impl App {
     }
 
     fn model_name(&self) -> String {
-        text::exact(self.model.rsplit('/').next().unwrap_or(&self.model)).into_owned()
+        self.model_title(&self.model)
     }
 
     fn is_model_blind(&self) -> bool {
@@ -853,6 +855,7 @@ impl App {
                 return;
             }
             self.menu = Some(Menu::new(kind, from));
+            self.level = None;
             if self.is_choosing_theme() {
                 self.effects.push(Effect::FindThemes);
             }
@@ -911,7 +914,16 @@ impl App {
             return builtin.chain(own).collect();
         }
         if is("model", name) {
-            return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
+            // One that has a short name stands there once, with that.
+            let mut seen = HashSet::new();
+            let is_new = |choice: &&commands::Choice| {
+                choice.model.as_ref().is_none_or(|model| seen.insert(model.id.as_str()))
+            };
+            let row = |choice: &commands::Choice| {
+                let id = choice.model.as_ref().map_or("", |model| &model.id);
+                item(&choice.value, &choice.detail).that_is(id)
+            };
+            return self.models.iter().filter(is_new).map(row).collect();
         }
         let forbidden = &self.options.forbidden_modes;
         let is_allowed = |value: &str| match commands::read(&format!("/{name} {value}")) {
@@ -929,7 +941,9 @@ impl App {
     /// Choosing it would change nothing.
     fn is_in_use(&self, name: &str, value: &str) -> bool {
         match commands::read(&format!("/{name} {value}")) {
-            Asked::Engine(Command::SetModel { model }) => model == self.model,
+            Asked::Engine(Command::SetModel { model }) => {
+                model == self.model || self.model_known_as(&model).is_some_and(|known| known.id == self.model)
+            }
             Asked::Engine(Command::SetEffort { effort }) => Some(effort) == self.effort,
             Asked::Engine(Command::SetPermissionMode { mode }) => mode == self.mode,
             Asked::View(view) => view == self.look.view,
@@ -1053,8 +1067,7 @@ impl App {
                 self.earlier().iter().rev().map(item).collect()
             }
         };
-        let found =
-            fuzzy::best(&query, all.iter().map(|item| item.label.trim_start_matches('/')), RESULTS, || false);
+        let found = fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false);
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
             Some(found) if !query.is_empty() => found,
@@ -1137,6 +1150,9 @@ impl App {
             Code::Down => menu.go(true),
             Code::Char('p') if key.ctrl => menu.go(false),
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
+            Code::Left | Code::Right if self.places.has_models && self.is_choosing_model() => {
+                self.next_level(key.code == Code::Right);
+            }
             Code::Escape => {
                 self.menu = None;
                 if is_history {
@@ -1215,9 +1231,11 @@ impl App {
                 }
             }
             Kind::Argument => {
+                let level = self.chosen_level(&item.label);
                 self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
                     self.send();
+                    self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
                 }
             }
         }
@@ -1488,7 +1506,7 @@ fn is_name_after_slash(word: &str) -> bool {
 }
 
 /// Is `name` this command, or another word for it?
-fn is(command: &str, name: &str) -> bool {
+pub(super) fn is(command: &str, name: &str) -> bool {
     commands::find(name).is_some_and(|builtin| builtin.name == command)
 }
 

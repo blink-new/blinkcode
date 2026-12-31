@@ -33,6 +33,8 @@ pub struct Item {
     pub detail: String,
     /// More has to follow it, so choosing it doesn't send anything yet.
     pub wants_more: bool,
+    /// The label together with another name that it is found by.
+    pub also: Option<String>,
 }
 
 #[derive(Debug)]
@@ -58,12 +60,22 @@ pub struct Menu {
 
 impl Item {
     pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { label: label.into(), value: None, detail: detail.into(), wants_more: false }
+        Self { label: label.into(), value: None, detail: detail.into(), wants_more: false, also: None }
     }
 
     /// Choosing it doesn't send anything yet.
     pub fn that_wants_more(self, wants_more: bool) -> Self {
         Self { wants_more, ..self }
+    }
+
+    /// It is found by this name, too.
+    pub fn that_is(self, other: &str) -> Self {
+        let also = (!other.is_empty() && other != self.label).then(|| format!("{} {other}", self.label));
+        Self { also, ..self }
+    }
+
+    pub fn sought(&self) -> &str {
+        self.also.as_deref().unwrap_or(&self.label).trim_start_matches('/')
     }
 }
 

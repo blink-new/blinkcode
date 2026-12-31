@@ -79,7 +79,7 @@ impl App {
                 && !matches!(panel.what, What::Takeover(_, Some(_)));
         }
         let floor = self.draw_own_lines(screen, &place);
-        if !self.draw_start(screen, floor) {
+        if !self.draw_models(screen, &place, floor) && !self.draw_start(screen, floor) {
             self.draw_session(screen, &place, floor);
         }
         self.places.areas.clone_from(&screen.areas);
@@ -282,7 +282,7 @@ impl App {
         Foot {
             // Better nothing than a mode that turns out to be another.
             mode: self.mode_is_known.then_some(self.mode),
-            model: model.rsplit('/').next().unwrap_or(model),
+            model: &self.model_title(model),
             effort: self.effort.filter(|_| agent.is_none()),
             // Without any question a command may leave it, so nothing is promised.
             sandbox: self.sandbox.filter(|holds| !holds || self.mode != PermissionMode::Bypass),

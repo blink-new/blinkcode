@@ -195,7 +195,7 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
             value: (*name).into(),
             label: None,
             detail: "200k context".into(),
-            is_blind: false,
+            ..Choice::default()
         };
         names.iter().map(model).collect::<Vec<_>>()
     };
