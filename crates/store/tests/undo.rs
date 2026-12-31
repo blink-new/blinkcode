@@ -15,7 +15,7 @@ use blinkcode_api::{FileChange, FileJournal};
 #[cfg(unix)]
 use blinkcode_protocol::report::RewindAction;
 use blinkcode_store::{
-    BaselineState, ChangeJournal, ChangeLimits, FileState, OnConflict, RewindScope, SessionWriter,
+    BaselineState, ChangeJournal, ChangeLimits, FileState, OnConflict, RewindScope, SessionWriter, Store,
     StoreError, UncoveredReason,
 };
 use common::*;
@@ -623,6 +623,99 @@ fn what_is_left_out_is_named() {
     assert_eq!(shown.uncovered[0].reason, "large folder that can be made again");
     work.journal.rewind(&plan, OnConflict::Stop).unwrap();
     assert!(work.exists("a.txt"));
+}
+
+/// What an ignore file names, and what an interpreter writes beside the code, goes back and is only counted.
+#[test]
+fn ignored_files_go_back_without_being_listed() {
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(root.join("a.py"), "one").unwrap();
+    });
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.command(|| {
+        work.put("a.py", "two");
+        work.put("a.log", "noise");
+        work.put("__pycache__/a.pyc", "bytes");
+    });
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let shown = work.journal.describe(&plan, "do it".into(), 1);
+    assert_eq!(shown.files[0].path, "a.py", "what a person knows comes first");
+    assert_eq!((shown.file_count, shown.ignored), (4, 3), "the folder counts as well");
+    work.journal.rewind(&plan, OnConflict::Stop).unwrap();
+    assert!(!work.exists("a.log") && !work.exists("__pycache__"));
+}
+
+/// The program writes its own files while a command runs. Where its folders lie in the project, that is not
+/// the work of the command, also when an older version wrote it down as that.
+#[test]
+fn the_programs_own_folders_are_never_watched() {
+    let mut place = Place::new();
+    place.store = Store::open(place.project.join(".local/share/blinkcode")).unwrap();
+    let cache = place.project.join(".cache/blinkcode");
+    let put = |path: PathBuf, text: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put(cache.join("old"), "one");
+    put(place.project.join(".cache/theirs"), "one");
+    let session = place.start();
+    let journal = |own: Vec<PathBuf>| {
+        let limits = ChangeLimits { own, ..ChangeLimits::default() };
+        place.store.journal(&session, vec![place.project.clone()], limits).unwrap()
+    };
+    let command = |journal: &ChangeJournal, text: &str| {
+        let watch = journal.watch_command("call", "make", LONG).unwrap();
+        watch.nobody_else().unwrap();
+        put(place.project.join("groceries.txt"), text);
+        put(place.project.join(".cache/theirs"), text);
+        put(cache.join("old"), text);
+        put(cache.join(format!("sandbox/{text}")), text);
+        put(place.project.join(".local/share/blinkcode/sessions/x.out"), text);
+        watch.finish().unwrap()
+    };
+    let names = |files: &[blinkcode_store::ChangedFile]| -> Vec<String> {
+        files.iter().map(|file| file.path.file_name().unwrap().to_str().unwrap().to_owned()).collect()
+    };
+    let prompt = add(&session, user("do it"));
+    let before = journal(Vec::new());
+    before.prepare().unwrap();
+    assert!(names(&command(&before, "two").files).contains(&"old".to_owned()), "nobody said that it is ours");
+    drop(before);
+
+    let journal = journal(vec![cache.clone()]);
+    let changes = command(&journal, "three");
+    assert_eq!(names(&changes.files), ["theirs", "groceries.txt"], "{changes:?}");
+    assert_eq!(changes.uncovered, []);
+    assert_eq!(names(&journal.changed_since(prompt).unwrap()), ["theirs", "groceries.txt"]);
+    let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    assert_eq!(
+        (names(&plan.files), plan.uncovered.len()),
+        (vec!["theirs".into(), "groceries.txt".into()], 0)
+    );
+    journal.rewind(&plan, OnConflict::Stop).unwrap();
+    assert!(!place.project.join("groceries.txt").exists());
+    assert_eq!(fs::read(cache.join("old")).unwrap(), b"three");
+    assert!(cache.join("sandbox/two").exists() && cache.join("sandbox/three").exists());
+}
+
+/// Agents work in copies of the project that lie in the program's own folder.
+#[test]
+fn a_project_in_the_programs_own_folder_is_watched() {
+    let mut place = Place::new();
+    place.project = place.dir.path().join("data/copies/one");
+    fs::create_dir_all(&place.project).unwrap();
+    let session = place.start();
+    let journal =
+        place.store.journal(&session, vec![place.project.clone()], ChangeLimits::default()).unwrap();
+    journal.prepare().unwrap();
+    let prompt = add(&session, user("do it"));
+    let watch = journal.watch_command("call", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
+    fs::write(place.project.join("new"), "x").unwrap();
+    assert_eq!(watch.finish().unwrap().files.len(), 1);
+    assert_eq!(journal.plan_rewind(prompt, RewindScope::Files).unwrap().files.len(), 1);
 }
 
 /// What was there all along and only not seen before is never taken for new.

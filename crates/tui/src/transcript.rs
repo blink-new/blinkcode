@@ -249,7 +249,7 @@ pub struct Row<'a> {
     /// The item it belongs to, which row of it this is, blank ones before it included.
     pub item: usize,
     pub row: usize,
-    /// Where `u undo` stands, while that is what the key does.
+    /// Where `/undo` stands, while a click on it takes something back.
     pub undo: Option<std::ops::Range<usize>>,
     pub moment: Option<Moment>,
 }
@@ -1033,6 +1033,10 @@ impl Transcript {
         }
     }
 
+    pub fn is_prompt(&self, item: usize) -> bool {
+        self.items.get(item).is_some_and(|item| item.body.is_prompt())
+    }
+
     /// The prompt of the turn that `item` belongs to, when `item` comes after it, and how many parts of the
     /// turn stand between the two.
     pub fn above(&self, item: usize) -> Option<(String, usize)> {
@@ -1638,7 +1642,27 @@ fn told(parts: &[Part]) -> Vec<String> {
 
 fn without_marks(text: &str) -> String {
     let text = text.trim_start_matches(PROGRAM_NOTE).trim();
-    text.trim_end_matches("</program-note>").trim().to_owned()
+    let text = text.trim_end_matches("</program-note>").trim();
+    text.lines().filter(|line| !is_mark(line)).collect::<Vec<_>>().join("\n")
+}
+
+const REPORT: (&str, &str) = ("<agent-report", "</agent-report>");
+
+/// A line of ours around what an agent reported.
+fn is_mark(line: &str) -> bool {
+    line == REPORT.1 || line.starts_with(REPORT.0) && line.ends_with('>')
+}
+
+/// What an agent reported. The facts, the marks and the advice around it are for the model.
+pub fn report_of(text: &str) -> &str {
+    let report = text.split_once(REPORT.0).and_then(|(_, rest)| Some(rest.split_once(">\n")?.1));
+    match report {
+        Some(report) => report.split_once(REPORT.1).map_or(report, |(report, _)| report).trim_end(),
+        None => match text.rsplit_once("\n\nTo ") {
+            Some((facts, advice)) if advice.contains("call Task") => facts,
+            _ => text,
+        },
+    }
 }
 
 impl Tool {
@@ -1671,11 +1695,9 @@ impl Tool {
 
     /// Not all that it printed or changed is in the conversation, or not all of each line.
     fn has_more(&self, all: bool, width: usize) -> bool {
+        let margin = self.margin(width).width();
         let is_wide = |text: &str| {
-            text.trim_end()
-                .rsplit('\n')
-                .take(OWN_PREVIEW)
-                .any(|line| text::width(line) + self.indent(width) > width)
+            text.trim_end().rsplit('\n').take(OWN_PREVIEW).any(|line| text::width(line) + margin > width)
         };
         !self.is_open(all)
             || self.is_cut(all)
@@ -1708,6 +1730,7 @@ impl Tool {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let output = if self.verb == "Agent" { report_of(&output).to_owned() } else { output };
         let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
         // What the model reads there also says how it goes on, and that is nothing for a person.
         let output = shown("words").map_or(output, str::to_owned);

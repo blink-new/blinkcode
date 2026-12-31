@@ -19,7 +19,8 @@ const MODE: [&str; 2] = ["--permission-mode", "default"];
 /// The row of the goal, with single spaces.
 fn goal_row(screen: &str) -> Option<String> {
     let close = |row: &str| row.split_whitespace().collect::<Vec<_>>().join(" ");
-    screen.lines().map(close).find(|row| row.starts_with("Goal ") && row.contains(" of $"))
+    let says = |row: &String| [" round ", " rests"].iter().any(|word| row.contains(word));
+    screen.lines().map(close).find(|row| row.starts_with("Goal ") && says(row))
 }
 
 /// The screen as one text, because a long line goes over several rows.
@@ -78,7 +79,7 @@ async fn a_goal_on_the_screen_rests_after_esc_and_goes_on() {
     stage.model.push(Reply::text("One of them has no switch.\nGOAL: impossible"));
     // As it is called elsewhere.
     type_command(&terminal, "/goal resume");
-    wait_for_words(&terminal, "The work on the goal goes on, until ");
+    wait_for_words(&terminal, "The work on the goal goes on, for ");
     wait_for_words(&terminal, "The goal is not reached: One of them has no switch.");
     terminal.wait_until("no row any more", |screen| goal_row(screen).is_none()).unwrap();
     let last = stage.asked().pop().unwrap();
@@ -98,8 +99,9 @@ async fn a_goal_whose_program_was_killed_rests() {
 
     let terminal = open(&stage, &[&MODE[..], &["--continue"]].concat(), &[]);
     wait_for_words(&terminal, "The goal rests: the program was closed. /goal go on continues it");
-    let row = goal_row(&terminal.screen()).unwrap();
-    assert!(row.contains("rests /goal go on"), "{row}");
+    // The row under the prompt can come a frame later.
+    let rests = |screen: &str| goal_row(screen).is_some_and(|row| row.contains("rests /goal go on"));
+    terminal.wait_until("the row of a goal that rests", rests).unwrap();
     // As it is called elsewhere. It stops the goal, and never becomes one.
     type_command(&terminal, "/goal Clear");
     wait_for_words(&terminal, "The goal rests: you stopped it.");
@@ -148,22 +150,22 @@ async fn a_loop_on_the_screen_ends_with_esc() {
     let stage = Stage::new((0..40).map(|n| Reply::text(&format!("hi {n}")))).await;
     let terminal = open(&stage, &MODE, &[]);
     type_command(&terminal, "/loop 1s say hi");
-    wait_for_words(&terminal, "s1 comes every 1s, for 24h and $5.00 at most: say hi. /loop stop ends it");
-    wait_for_words(&terminal, "s1 comes now, round 2");
+    wait_for_words(&terminal, "“say hi” comes every 1s, for 24h at most. /loop stop ends it");
+    wait_for_words(&terminal, "“say hi” comes now, round 2");
     terminal.press(Key::Escape).unwrap();
-    wait_for_words(&terminal, "s1 comes no more: you stopped it");
+    wait_for_words(&terminal, "“say hi” comes no more: you stopped it");
 
     type_command(&terminal, "/loop 1h look at the build");
-    wait_for_words(&terminal, "s2 comes every 1h");
+    wait_for_words(&terminal, "“look at the build” comes every 1h");
     let count = stage.asked().len();
     terminal.wait_until("the end of its round", is_idle).unwrap();
     terminal.press(Key::Escape).unwrap();
-    wait_for_words(&terminal, "s2 comes no more: you stopped it");
+    wait_for_words(&terminal, "“look at the build” comes no more: you stopped it");
     assert!(stage.asked().len() <= count + 1, "no round after that");
 }
 
-/// F-0271: a list of what is planned, where Enter pressed twice takes nothing away, and one is taken away
-/// with its number. The others are there after the program was closed.
+/// F-0271: a list of what is planned, where Enter takes nothing away and `x` does. Dollars stand there only for
+/// whoever set a budget. The others are there after the program was closed.
 #[tokio::test(flavor = "multi_thread")]
 async fn planned_prompts_are_listed_and_taken_away() {
     let stage = Stage::new([Reply::text("Called.")]).await;
@@ -171,36 +173,38 @@ async fn planned_prompts_are_listed_and_taken_away() {
     type_command(&terminal, "/schedule");
     wait_for_words(&terminal, "Nothing is planned.");
     type_command(&terminal, "/schedule in 90m max $1 write the summary");
-    wait_for_words(&terminal, "for $1.00 at most: write the summary. /schedule stop s1 takes it away");
+    wait_for_words(&terminal, ", for $1.00 at most. /schedule shows it");
     type_command(&terminal, "/schedule daily 9:00 read the log");
-    wait_for_words(&terminal, "s2 comes every day at 9:00, for 30d and $5.00 at most: read the log.");
+    wait_for_words(&terminal, "“read the log” comes every day at 9:00, for 30d at most.");
     type_command(&terminal, "/schedule in 1s call them");
-    wait_for_words(&terminal, "s3 comes now");
+    wait_for_words(&terminal, "“call them” comes now");
     wait_for_words(&terminal, "Called.");
 
     type_command(&terminal, "/schedule");
-    let page = wait_for_words(&terminal, "read the log every day at 9:00 $0.00 of $5.00");
-    assert!(page.contains("Planned prompts") && page.contains("write the summary"), "{page}");
-    // Pressed twice, as it happens.
-    terminal.press(Key::Enter).unwrap();
-    if !terminal.screen().marks("s1") {
+    let page = wait_for_words(&terminal, "x remove");
+    assert!(page.contains("Planned prompts") && page.contains("read the log every day at 9:00"), "{page}");
+    assert!(page.contains("$0.00 of $1.00") && !page.contains("$5"), "nobody set the other one: {page}");
+    if !terminal.screen().marks("write the summary") {
         terminal.press(Key::Down).unwrap();
-        terminal.wait_for_marked("s1").unwrap();
+        terminal.wait_for_marked("write the summary").unwrap();
     }
     // Nobody can have read it before that.
     std::thread::sleep(Duration::from_millis(700));
     terminal.press(Key::Enter).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(terminal.screen().contains("write the summary"), "Enter takes nothing away");
+    terminal.type_text("x").unwrap();
     terminal.wait_until("one is left", |screen| !screen.contains("write the summary")).unwrap();
     assert!(terminal.screen().contains("read the log"), "{}", terminal.screen());
     terminal.press(Key::Escape).unwrap();
-    wait_for_words(&terminal, "s1 comes no more: you ended it");
+    wait_for_words(&terminal, "“write the summary” comes no more: you ended it");
     assert_eq!(leave(terminal), 0);
 
     let terminal = open(&stage, &[&MODE[..], &["--continue"]].concat(), &[]);
-    wait_for_words(&terminal, "s1 comes no more: you ended it");
+    wait_for_words(&terminal, "“write the summary” comes no more: you ended it");
     type_command(&terminal, "/schedule");
-    let page = wait_for_words(&terminal, "every day at 9:00 $0.00 of $5.00");
-    assert!(page.contains("Planned prompts") && !page.contains("write the summary"), "{page}");
+    let page = wait_for_words(&terminal, "x remove");
+    assert!(page.contains("read the log every day at 9:00") && !page.contains("write the summary"), "{page}");
 }
 
 /// The three commands stand in the list behind `/` and in the help.
@@ -229,16 +233,16 @@ async fn goals_and_plans_in_plain_lines() {
     let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
     terminal.wait_for("/help lists the commands").unwrap();
     terminal.type_text("/goal square the circle\r").unwrap();
-    wait_for_words(&terminal, "The goal gets 8h and $10.00: square the circle. /goal stop stops it.");
+    wait_for_words(&terminal, "The goal gets 8h: square the circle. /goal stop stops it.");
     wait_for_words(&terminal, "Goal: round 2, ");
     let screen = wait_for_words(&terminal, "The goal is not reached: Nobody can. Your turn.");
     assert_eq!(screen.matches("Your turn.").count(), 1, "only at the end: {screen}");
     terminal.type_text("/goal\r").unwrap();
     wait_for_words(&terminal, "There is no goal.");
     terminal.type_text("/schedule daily 9:00 read the log\r").unwrap();
-    wait_for_words(&terminal, "s1 comes every day at 9:00, for 30d and $5.00 at most: read the log.");
+    wait_for_words(&terminal, "“read the log” comes every day at 9:00, for 30d at most.");
     terminal.type_text("/schedule\r").unwrap();
-    wait_for_words(&terminal, "s1: read the log, every day at 9:00, $0.00 of $5.00.");
-    terminal.type_text("/schedule stop s1\r").unwrap();
-    wait_for_words(&terminal, "s1 comes no more: you ended it.");
+    wait_for_words(&terminal, "1: read the log, every day at 9:00.");
+    terminal.type_text("/schedule stop 1\r").unwrap();
+    wait_for_words(&terminal, "“read the log” comes no more: you ended it.");
 }

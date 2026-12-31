@@ -95,6 +95,7 @@ async fn short_names_reach_the_newest_tested_model() {
         wait_for_model(&terminal, shown);
         say(&terminal, "/status");
         terminal.wait_for(full).unwrap();
+        close_the_page(&terminal);
     }
     say(&terminal, "go");
     terminal.wait_for("Hi.").unwrap();

@@ -1,11 +1,14 @@
 //! Pages over the conversation: opening them, their keys, and what stands on each.
 
+use blinkcode_protocol::report::ContextReport;
+
 use super::{draw::HIGH, *};
 use crate::{
     areas::Hit,
     choices,
     commands::Asked,
     look::{
+        context,
         frame::{choose, put_row},
         signs::GAP,
         usage as usage_look,
@@ -15,6 +18,9 @@ use crate::{
     transcript::Direction,
     usage::{News, Status},
 };
+
+/// The title of the page behind `?`.
+pub(super) const KEYS: &str = "Keys";
 
 impl App {
     // ---- For whoever brings a page ----
@@ -100,6 +106,19 @@ impl App {
         usage_look::status(status, &own, &servers, &self.meter, width)
     }
 
+    /// The agent has to look what fills the conversation, and until then the bar is there.
+    pub(super) fn open_context(&mut self) {
+        self.open_page(Page::new("Context", About::Context(Box::default())));
+        self.commands.push(Command::Context);
+    }
+
+    /// It has looked. Whoever has gone on meanwhile isn't interrupted.
+    pub(super) fn knows_context(&mut self, report: ContextReport) {
+        if let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) {
+            context.report = Some(report);
+        }
+    }
+
     /// What stands on it now, in a window with room for so many columns.
     fn sheet(&self, about: &mut About, width: usize) -> Sheet {
         match about {
@@ -121,19 +140,21 @@ impl App {
                 }
                 sheet
             }
-            About::Goal => {
-                let (rows, aside, moves) = self.goals.page(self.now, width);
-                Sheet { rows, aside, moves, ..Sheet::default() }
-            }
-            About::Planned { only_loops } => {
-                let mut sheet = Sheet { enter: "remove", ..Sheet::default() };
+            About::Goal => self.goals.page(self.now, width),
+            About::Planned { only_loops, open } => {
+                let mut sheet = Sheet::default();
                 for schedule in self.goals.plans(*only_loops) {
                     sheet.choices.push(sheet.rows.len());
-                    goals::plan_rows(schedule, self.now, width, &mut sheet.rows);
+                    let is_open = open.as_ref() == Some(&schedule.id);
+                    if goals::plan_rows(schedule, self.now, width, is_open, &mut sheet.rows) {
+                        sheet.enter = "show all";
+                    }
                     sheet.rows.push(Line::default());
                 }
                 if sheet.choices.is_empty() {
                     sheet.rows.push(Line::new("Nothing is planned any more.", SOFT));
+                } else {
+                    sheet.keys.push(('x', "remove"));
                 }
                 sheet
             }
@@ -156,6 +177,21 @@ impl App {
                 keys: vec![('d', if status.has_details { "overview" } else { "details" })],
                 ..Sheet::default()
             },
+            About::Context(context) => Sheet {
+                rows: {
+                    // Names from the person's home begin with `~`, and the session knows the whole path.
+                    let folders = [&*self.options.folder, &*self.folder];
+                    context::rows(context, &self.meter, folders, self.turn.is_some(), width)
+                },
+                aside: self.model_name(),
+                keys: match &context.report {
+                    Some(_) if context.has_details => vec![('d', "overview")],
+                    Some(_) => vec![('d', "every part")],
+                    None => Vec::new(),
+                },
+                ..Sheet::default()
+            },
+            About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
             About::Call(call) => self.call_sheet(call, width),
         }
     }
@@ -163,7 +199,7 @@ impl App {
     /// The names of what an open page lists, in its order. Empty when none is open.
     pub(super) fn listed_plans(&self) -> Vec<String> {
         match self.page.as_ref().map(|page| &page.about) {
-            Some(About::Planned { only_loops }) => {
+            Some(About::Planned { only_loops, .. }) => {
                 self.goals.plans(*only_loops).iter().map(|schedule| schedule.id.clone()).collect()
             }
             _ => Vec::new(),
@@ -171,7 +207,7 @@ impl App {
     }
 
     /// One comes or goes by itself while somebody reads the list. The mark stays with its plan, and what stands
-    /// under it now has to be read again before Enter takes it away.
+    /// under it now has to be read again before a key takes it away.
     pub(super) fn follow_plans(&mut self, before: &[String]) {
         let now = self.listed_plans();
         if let Some(page) = self.page.as_mut().filter(|_| now != before) {
@@ -195,7 +231,11 @@ impl App {
                     file.open = Some(file.open != Some(true));
                 }
             }
-            (About::Planned { .. }, Did::Choice(at)) => {
+            (About::Planned { only_loops, open }, Did::Choice(at)) => {
+                let marked = self.goals.plans(*only_loops).get(at).map(|schedule| schedule.id.clone());
+                *open = marked.filter(|marked| open.as_ref() != Some(marked));
+            }
+            (About::Planned { .. }, Did::Key('x', at)) => {
                 let marked = self.listed_plans().into_iter().nth(at);
                 self.commands.extend(marked.map(|id| Command::Schedule { words: format!("stop {id}") }));
             }
@@ -215,6 +255,14 @@ impl App {
                 status.has_details = !status.has_details;
                 page.scroll = 0;
             }
+            (About::Context(context), Did::Key('d', _)) => {
+                context.has_details = !context.has_details;
+                page.scroll = 0;
+            }
+            (About::Goal, Did::Key(key, _)) => {
+                let words = if key == 's' { "stop" } else { "go on" };
+                self.commands.push(Command::Goal { words: words.to_owned() });
+            }
             (
                 About::Words(_)
                 | About::Changes(_)
@@ -223,6 +271,8 @@ impl App {
                 | About::Usage(_)
                 | About::Status(_)
                 | About::Settings(_)
+                | About::Keys
+                | About::Context(_)
                 | About::Call(_),
                 _,
             ) => {}
@@ -331,7 +381,8 @@ impl App {
         self.page.is_some() && self.questions.is_empty()
     }
 
-    /// Every key while a page is open. Whoever begins to type goes on in the prompt.
+    /// Every key while a page is open. One that means nothing here does nothing: the page covers the prompt, so
+    /// nobody would see where it goes.
     pub(super) fn page_key(&mut self, key: Key) {
         if self.call_key(key) {
             return;
@@ -362,13 +413,19 @@ impl App {
             }
             Code::Char(letter) if is_letter && page.letters.contains(&letter) => {
                 let did = Did::Key(letter, page.selected);
-                self.page_does(did);
+                // Only what can't be taken back has to be read first. More or less detail comes at once.
+                let is_harmless = !matches!(page.about, About::Goal | About::Planned { .. });
+                if is_harmless || page.quiet.is_armed() && !key.repeat && !key.burst {
+                    page.quiet.begin_again(self.now);
+                    self.page_does(did);
+                }
             }
-            Code::Enter => {}
-            _ => {
-                self.page = None;
-                self.known_key(key);
-            }
+            // As in a pager. The key that opened the list of keys closes it too.
+            Code::Char('q') if is_letter => self.page = None,
+            Code::Char('?') if is_letter && page.title == KEYS => self.page = None,
+            Code::Char('j') if is_letter => page.step(1),
+            Code::Char('k') if is_letter => page.step(-1),
+            _ => {}
         }
     }
 
@@ -400,7 +457,12 @@ impl App {
         let is_high = screen.rows() >= HIGH;
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= 20));
         let head = if self.is_inline || !is_high { 0 } else { self.draw_header(screen, place) };
-        let sheet = self.sheet(&mut page.about, place.width);
+        let mut sheet = self.sheet(&mut page.about, place.width);
+        if let About::Changes(files) = &page.about
+            && files.get(page.selected).is_some_and(|file| file.open == Some(true))
+        {
+            sheet.enter = "close";
+        }
         // The title and the keys, each with a blank row. In a very low window only the content.
         let height = bottom.saturating_sub(head);
         let around = if height >= 8 { 2 } else { 0 };
@@ -451,8 +513,8 @@ impl App {
                 choose(screen, place, first + row, signs::CHOSEN);
             }
         }
-        if page.choices > 0 {
-            // It has to be read before Enter does something to it.
+        if page.choices > 0 || !page.letters.is_empty() {
+            // It has to be read before a key does something to it.
             page.quiet.shown(self.now);
         }
         if let About::Call(call) = &mut page.about {
@@ -471,7 +533,8 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
         sheet.keys.iter().map(|(letter, does)| (letter.to_string(), *does)).collect();
     let mut keys = Vec::new();
     if page.choices > 0 {
-        keys.extend([("↑↓", "move"), ("enter", sheet.enter)]);
+        keys.push(("↑↓", "move"));
+        keys.extend((!sheet.enter.is_empty()).then_some(("enter", sheet.enter)));
     } else if page.height > page.room {
         keys.push(("↑↓", "scroll"));
     }

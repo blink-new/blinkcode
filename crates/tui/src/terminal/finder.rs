@@ -15,8 +15,9 @@ use super::inbox::{Inbox, Message};
 use crate::{
     app::RESULTS,
     changes::Since,
-    commands::Choice,
+    commands::{Choice, SessionReply, SessionWish},
     fuzzy,
+    hooks::HookRow,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
     servers::ServerOrder,
@@ -42,6 +43,11 @@ pub trait Host: Send + Sync {
     /// Earlier sessions with these words in them, the last used first. Its value names a session.
     fn sessions(&self, _query: &str) -> Vec<Choice> {
         Vec::new()
+    }
+
+    /// Something about the session on the screen as a whole. The error is for the person.
+    fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
+        Err("There are no sessions here".into())
     }
 
     /// Show these parts in the line under the prompt, from now on.
@@ -82,9 +88,14 @@ pub trait Host: Send + Sync {
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}
 
-    /// The hooks that count: the moment, and what runs then.
-    fn hooks(&self) -> Vec<(String, String)> {
+    /// The hooks as they are now, for `/hooks`.
+    fn hooks(&self) -> Vec<HookRow> {
         Vec::new()
+    }
+
+    /// The kinds of agents with what they are for: those of the person, and those that are always there.
+    fn kinds(&self) -> [Vec<(String, String)>; 2] {
+        Default::default()
     }
 
     /// What changed in the folder, as Git writes it. Never asked about a turn.

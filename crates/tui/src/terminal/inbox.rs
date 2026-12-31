@@ -11,14 +11,15 @@ use std::{
 
 use blinkcode_protocol::{Event, EventBody, report::FileCount};
 
-use super::clipboard::Copied;
+use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
     app::{Look, PullRequest},
     attach::Dropped,
     changes::Since,
-    commands::{Choice, CustomCommand},
+    commands::{Choice, CustomCommand, SessionReply},
     connect::Page,
     history::Earlier,
+    hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
     servers::Server,
@@ -92,9 +93,11 @@ pub enum Message {
     Status(Vec<(String, String)>),
     /// For the page of `/usage`.
     Usage(News),
-    Hooks(Vec<(String, String)>),
+    Hooks(Vec<HookRow>),
     Settings(Kept),
     Configured(Result<Configured, String>),
+    /// The kinds of agents, those of the person and ours.
+    Kinds([Vec<(String, String)>; 2]),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// Do walls hold the commands of the agent?
@@ -112,6 +115,8 @@ pub enum Message {
     Money(Result<(), String>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
+    /// What came of something about the session as a whole.
+    Session(Result<SessionReply, String>),
     Copied {
         what: String,
         how: Copied,
@@ -315,20 +320,19 @@ impl Inbox {
         batch.events = events;
     }
 
-    /// Wait until the terminal has answered its last question. Gives what came before that.
+    /// Wait until the terminal has answered its last question. Gives what came before that. Events and
+    /// signals stay for whoever comes back.
     pub(super) fn wait_for_last_answer(&self, most: Duration) -> Vec<u8> {
         let deadline = Instant::now() + most;
         let mut seen = Vec::new();
+        let mut batch = self.lock();
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            let batch = self.take(Some(left), false);
-            seen.extend(batch.bytes.concat());
-            let is_answer = |part: &[u8]| {
-                part.starts_with(b"\x1b[?")
-                    && part[3..].iter().find(|byte| byte.is_ascii_alphabetic()) == Some(&b'c')
-            };
-            if let Some(at) = (0..seen.len()).find(|at| is_answer(&seen[*at..])) {
-                let length = seen[at + 3..].iter().position(u8::is_ascii_alphabetic).map_or(0, |end| end + 1);
-                seen.drain(at..at + 3 + length);
+            if batch.bytes.is_empty() {
+                batch = self.0.changed.wait_timeout(batch, left).unwrap_or_else(PoisonError::into_inner).0;
+            }
+            seen.extend(std::mem::take(&mut batch.bytes).concat());
+            if let Some(at) = seen.windows(LAST_ANSWER.len()).position(|part| part == LAST_ANSWER) {
+                seen.drain(at..at + LAST_ANSWER.len());
                 break;
             }
         }

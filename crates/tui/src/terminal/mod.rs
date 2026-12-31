@@ -399,6 +399,10 @@ impl Window<'_> {
                         let (draft, _) = app.left_behind();
                         return Ok(Ended::Switched { session, draft });
                     }
+                    Effect::Session(wish) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
+                    }
                     Effect::FindSessions { asked, query } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -532,6 +536,10 @@ impl Window<'_> {
                     Effect::Configure(change) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         self.saver.add(move || inbox.system(Message::Configured(host.configure(&change))));
+                    }
+                    Effect::Kinds => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Kinds(host.kinds())));
                     }
                     Effect::Hooks => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -760,6 +768,10 @@ impl Window<'_> {
                     app.configured(result);
                     self.is_dirty = true;
                 }
+                Message::Kinds([own, ours]) => {
+                    app.show_kinds(&own, &ours);
+                    self.is_dirty = true;
+                }
                 Message::Hooks(hooks) => {
                     app.show_hooks(&hooks);
                     self.is_dirty = true;
@@ -770,6 +782,10 @@ impl Window<'_> {
                 }
                 Message::HeldNow(held) => {
                     app.ask_for_trust(held);
+                    self.is_dirty = true;
+                }
+                Message::Session(reply) => {
+                    app.session_replied(reply);
                     self.is_dirty = true;
                 }
                 Message::Trusted(result) => {
@@ -1033,8 +1049,7 @@ impl Window<'_> {
     /// As with the editor: the terminal belongs to somebody else meanwhile, and the draft stays.
     fn with_the_terminal<T>(&mut self, app: &mut App, step: impl FnOnce(&dyn Host) -> T) -> io::Result<T> {
         self.give_away()?;
-        self.system.pause();
-        system::restore();
+        self.system.lend(self.inbox);
         let result = step(&*self.host);
         self.system.resume()?;
         self.take_back(app);
@@ -1045,8 +1060,7 @@ impl Window<'_> {
     /// arrives is shown afterwards.
     fn edit(&mut self, app: &mut App, text: &str) -> io::Result<()> {
         self.give_away()?;
-        self.system.pause();
-        system::restore();
+        self.system.lend(self.inbox);
         let result = editor::edit(text);
         self.system.resume()?;
         self.take_back(app);
@@ -1085,7 +1099,7 @@ impl Window<'_> {
 
     fn suspend(&mut self, app: &mut App) -> io::Result<()> {
         self.give_away()?;
-        if !self.system.suspend()? {
+        if !self.system.suspend(self.inbox)? {
             app.say("Nothing could wake it up again from here, so it goes on");
         }
         self.take_back(app);

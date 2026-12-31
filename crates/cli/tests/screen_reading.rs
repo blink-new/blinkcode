@@ -688,7 +688,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
     terminal.wait_for("An answer.").unwrap();
     wait_for_the_end(&terminal);
     let screens: [(&[u8], &str); 14] = [
-        (b"?", "Run a command yourself"),
+        (b"?", "run a command"),
         (b"\x10", "/help"),
         (b"\x12", "hello"),
         (b"\x14", "agents"),
@@ -808,6 +808,8 @@ async fn agents_are_watched_told_and_stopped() {
     terminal.type_text("printer").unwrap();
     terminal.wait_until("only the one that fits", |screen| !screen.contains("the parser")).unwrap();
     terminal.press(Key::Enter).unwrap();
+    // Its first words stand in the list too, so they don't say that it is open.
+    terminal.wait_for("esc goes back").unwrap();
     terminal.wait_for("I look at the printer.").unwrap();
     assert!(!terminal.screen().contains("my draft"), "each has a prompt of its own");
     say(&terminal, "be brief");
@@ -829,6 +831,34 @@ async fn agents_are_watched_told_and_stopped() {
     }
     terminal.wait_for("1 agent ").unwrap();
     terminal.wait_for_marked("my draft").unwrap();
+}
+
+/// Over a slow line Enter and the words behind it come in one piece. That is no paste for the prompt behind
+/// the list: the agent opens, and the words are for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_and_words_in_one_piece_open_the_agent_and_stand_in_its_prompt() {
+    let stage = Stage::new([]).await;
+    let task = json!({"description": "the printer", "prompt": "Work on it.", "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("c1", "Task", task)]));
+    let long = Reply::text(&format!("I look at the printer. {}", "word ".repeat(2_000)));
+    stage.model.answer_to("Work on it.", long.with_pause(Duration::from_millis(50)));
+    stage.model.push(Reply::text("It is at work."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "go");
+    terminal.wait_for("It is at work.").unwrap();
+    terminal.type_text("my draft").unwrap();
+    terminal.wait_for_marked("my draft").unwrap();
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("the printer").unwrap();
+    terminal.type_text("print").unwrap();
+    terminal.wait_for_marked("print").unwrap();
+
+    terminal.send(b"\rbe brief").unwrap();
+    terminal.wait_for("esc goes back").unwrap();
+    terminal.wait_for_marked("be brief").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_for_marked("my draft").unwrap();
+    assert!(!screen.contains("be brief"), "{screen}");
 }
 
 /// F-0633: 200 agents, of which as many ask as may work at once. Tab goes to each question in

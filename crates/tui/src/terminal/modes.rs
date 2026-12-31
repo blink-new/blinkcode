@@ -52,8 +52,10 @@ pub const QUESTIONS_INLINE: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?u\x1b[
 /// Row and column, counted from 0.
 pub const PLACE_ASKED: (usize, usize) = (1, 0);
 pub const COLOR_QUESTIONS: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
-/// Asked last of all: when the answer is here, no key report is still under way.
-pub const LAST_QUESTION: &[u8] = b"\x1b[c";
+/// Asked last of all, and nowhere else: when the answer is here, no key report is still under way, and no answer
+/// to an earlier question. Every terminal since the VT100 says that it is well.
+pub const LAST_QUESTION: &[u8] = b"\x1b[5n";
+pub const LAST_ANSWER: &[u8] = b"\x1b[0n";
 
 /// End a sequence that was cut off, and a frame that was never finished. Then everything
 /// back. The keyboard level goes before the second screen, because each screen has its own.

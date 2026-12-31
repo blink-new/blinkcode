@@ -498,8 +498,9 @@ impl Store {
         &self,
         session: &SessionWriter,
         roots: Vec<PathBuf>,
-        limits: ChangeLimits,
+        mut limits: ChangeLimits,
     ) -> Result<ChangeJournal> {
+        limits.own.push(self.data.clone());
         let project = session.paths().dir().file_name().unwrap_or_default();
         ChangeJournal::open(self.data.join("changes").join(project), session.clone(), roots, limits)
     }

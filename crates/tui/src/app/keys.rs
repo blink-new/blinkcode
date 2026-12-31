@@ -7,7 +7,7 @@ use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
 use crate::{
     ask::Done,
-    commands::{Asked, BUILTINS},
+    commands::{Asked, BUILTINS, SessionWish},
     history::Earlier,
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
@@ -28,6 +28,10 @@ pub const RESULTS: usize = 50;
 
 impl App {
     pub fn input(&mut self, input: Input) {
+        if matches!(input, Input::Key(_) | Input::Paste(_) | Input::Burst(_)) {
+            self.is_answering = false;
+            self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
+        }
         match input {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),
@@ -383,16 +387,9 @@ impl App {
                 self.commands.push(Command::Interrupt);
             }
             Code::Escape => self.escape(),
-            Code::Char('u')
-                if is_plain && !key.burst && self.draft.is_empty() && self.transcript.offers_undo() =>
-            {
-                self.asked_with_u = true;
-                self.commands.push(Command::PlanRewind { to_event: None });
-            }
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
-                let keys = keys_page(&self.shortcuts, self.has_alt);
-                self.open_words("Keys", keys.trim_start_matches("**Keys**"));
+                self.open_page(Page::new(pages::KEYS, About::Keys));
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
@@ -435,13 +432,6 @@ impl App {
     }
 
     pub(super) fn edit_draft(&mut self, key: Key) {
-        if std::mem::take(&mut self.asked_with_u)
-            && matches!(key.code, Code::Char(_))
-            && !key.ctrl
-            && self.draft.is_empty()
-        {
-            self.draft.type_text("u");
-        }
         self.typed_at = self.now;
         if self.begins_own(key) {
             return;
@@ -630,7 +620,7 @@ impl App {
         self.commands.push(Command::Prompt { parts });
     }
 
-    fn model_name(&self) -> String {
+    pub(super) fn model_name(&self) -> String {
         self.model_title(&self.model)
     }
 
@@ -698,6 +688,7 @@ impl App {
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
+        self.is_answering = true;
         if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
             self.say(&format!("/{name} is for the main conversation. esc goes there"));
             return true;
@@ -739,6 +730,7 @@ impl App {
             {
                 self.say("This mode isn't allowed here. /status says by whom");
             }
+            Asked::Engine(Command::Context) => self.open_context(),
             Asked::Engine(command) => self.commands.push(command),
             Asked::Goal if self.goals.is_set() => self.open_page(Page::new("Goal", About::Goal)),
             Asked::Goal => self.say(goals::NO_GOAL),
@@ -747,7 +739,7 @@ impl App {
             }
             Asked::Planned { only_loops } => {
                 let title = if only_loops { "Loops" } else { "Planned prompts" };
-                self.open_page(Page::new(title, About::Planned { only_loops }));
+                self.open_page(Page::new(title, About::Planned { only_loops, open: None }));
             }
             // Asks once more only when something would be lost.
             Asked::Exit
@@ -762,13 +754,16 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
-            Asked::Switch(_) if self.turn.is_some() || !self.own.is_empty() => {
+            Asked::New | Asked::Session(SessionWish::Open(_) | SessionWish::Fork)
+                if self.turn.is_some() || !self.own.is_empty() =>
+            {
                 self.say("It is still working. Esc stops it, and then you can go");
             }
-            Asked::Switch(session) => {
-                self.commands.push(Command::Shutdown);
-                self.effects.push(Effect::Switch(session));
+            Asked::Session(SessionWish::Fork) if self.transcript.has_not_begun() => {
+                self.say("Nothing was said yet, so there is nothing to copy");
             }
+            Asked::New => self.go(None),
+            Asked::Session(wish) => self.effects.push(Effect::Session(wish)),
             Asked::Line(words) if words.is_empty() => self.type_command("/statusline "),
             Asked::Line(words) => self.change_line(words),
             Asked::Theme(name) => match self.theme_named(&name) {
@@ -833,6 +828,7 @@ impl App {
             Asked::Status => self.open_status(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
+            Asked::Kinds => self.effects.push(Effect::Kinds),
             Asked::Config(change) if change.is_empty() => self.open_settings(),
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),
             Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}
@@ -1577,10 +1573,6 @@ impl App {
             if matches!(what, Some(What::Server(..))) {
                 return;
             }
-            if self.asked_with_u {
-                // Somebody writes a word that begins with it, and never asked for anything.
-                return;
-            }
             self.say(match what {
                 Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
                 Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
@@ -1654,7 +1646,6 @@ impl App {
     }
 
     pub(super) fn take_panel(&mut self, choice: usize) {
-        self.asked_with_u = false;
         let Some(Panel { what, .. }) = self.panel.take() else { return };
         match (what, choice) {
             (What::Takeover(offer, _), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
@@ -1679,6 +1670,7 @@ impl App {
                 Some(undo::Act::Go { files, conversation, overwrite }) => {
                     let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
                     let to_event = plan.to_event;
+                    self.uncounted = plan.ignored;
                     self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
                 }
                 Some(undo::Act::Further) => self.open_prompts(),
@@ -1742,7 +1734,6 @@ const KEYS: &[(&str, &str)] = &[
         "Run a command yourself, outside the sandbox. tab completes it, backspace on an empty one goes back",
     ),
     ("ctrl+b", "Leave what runs to itself, and go on. In tmux press it twice"),
-    ("u", "After a turn that changed files: see what can go back, and take it back"),
     ("ctrl+p", "Everything that can be done. What you are writing waits meanwhile"),
     ("tab", "While several questions wait: look at the next one first"),
     ("shift+tab", "What it may do without asking: the next mode"),

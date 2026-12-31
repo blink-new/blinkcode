@@ -239,8 +239,8 @@ impl Surroundings for Around {
         Some(text)
     }
 
-    fn keeps_note(&self, text: &str) -> bool {
-        self.live.keeps(text)
+    fn keeps_note(&self, text: &str, is_named: bool) -> bool {
+        self.live.keeps(text, is_named)
     }
 
     fn forgotten(&self, agent_id: Option<&str>) {

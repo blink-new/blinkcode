@@ -9,7 +9,7 @@
 //! Ignored files and small ignored folders are covered: `.env` is what hurts most.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -132,17 +132,55 @@ pub(crate) fn walk(roots: &[PathBuf], limits: &ChangeLimits, known_large: &HashS
 
 /// Whether an ignore file of the project names this file or a folder it is in.
 pub(super) fn is_ignored(root: &Path, path: &Path) -> bool {
-    let Ok(inside) = path.strip_prefix(root) else { return false };
-    let mut folder = root.to_path_buf();
-    let mut ignored = ignore_files(root, above(root));
-    for part in inside.parent().into_iter().flat_map(Path::iter) {
-        folder.push(part);
-        if ignored.folder(&folder) {
-            return true;
-        }
-        ignored = ignore_files(&folder, Some(ignored));
+    Ignores::new(root).name(path)
+}
+
+/// The same for many files, reading each ignore file once.
+pub(super) struct Ignores {
+    root: PathBuf,
+    /// The rules in each folder, and whether the folder itself is ignored.
+    folders: HashMap<PathBuf, (Arc<Ignored>, bool)>,
+}
+
+impl Ignores {
+    pub fn new(root: &Path) -> Self {
+        Self { root: root.to_owned(), folders: HashMap::new() }
     }
-    ignored.matches(path, false)
+
+    pub fn name(&mut self, path: &Path) -> bool {
+        if path == self.root || !path.starts_with(&self.root) {
+            return false;
+        }
+        let Some((rules, is_inside)) = path.parent().map(|folder| self.rules_in(folder)) else {
+            return false;
+        };
+        is_inside || rules.matches(path, false)
+    }
+
+    fn rules_in(&mut self, folder: &Path) -> (Arc<Ignored>, bool) {
+        if let Some(known) = self.folders.get(folder) {
+            return known.clone();
+        }
+        let found = match folder.parent().filter(|_| folder != self.root) {
+            None => (ignore_files(folder, above(folder)), false),
+            Some(parent) => {
+                let (rules, is_inside) = self.rules_in(parent);
+                if is_inside || rules.folder(folder) {
+                    (rules, true)
+                } else {
+                    (ignore_files(folder, Some(rules)), false)
+                }
+            }
+        };
+        self.folders.insert(folder.to_owned(), found.clone());
+        found
+    }
+}
+
+/// Whether it lies in a folder that is made again from a list.
+pub(super) fn can_be_made_again(root: &Path, path: &Path) -> bool {
+    let inside = path.strip_prefix(root).unwrap_or(path);
+    inside.iter().any(|part| DEPENDENCIES.iter().any(|name| part == *name))
 }
 
 /// The ignore files of the repository around a folder that is only a part of it.
@@ -267,6 +305,9 @@ impl Walk<'_> {
                 continue;
             }
             let path = entry.path();
+            if self.limits.own.contains(&path) {
+                continue;
+            }
             if self.exclude.matched(&path, kind == Kind::Folder).is_ignore() {
                 out.left_out.push((path, UncoveredReason::Excluded));
                 continue;
@@ -339,7 +380,7 @@ impl Walk<'_> {
             for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
                 let Ok(meta) = entry.metadata() else { continue };
                 let kind = kind_of(&meta);
-                if kind == Kind::Other {
+                if kind == Kind::Other || self.limits.own.contains(&entry.path()) {
                     continue;
                 }
                 if kind == Kind::Folder {

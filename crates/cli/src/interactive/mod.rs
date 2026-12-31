@@ -8,6 +8,7 @@ mod commands;
 mod earlier;
 mod effort;
 mod folder;
+mod hooks;
 mod ideas;
 pub mod look;
 mod news;
@@ -88,6 +89,18 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     // Read before the first frame, which needs the colors. A mistake in the settings is reported
     // with the session.
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // A screen without a session is of no use to anybody.
+    let missing = match &args.resume {
+        Some(text) => folder::session_named(text, &here).err(),
+        None if args.continue_last && !folder::has_sessions(&here) => {
+            Some("There is no session in this folder to go on with".to_owned())
+        }
+        None => None,
+    };
+    if let Some(why) = missing {
+        out::error(&format!("{why}. `blinkcode` begins a new one."));
+        return Exit::Usage;
+    }
     let config = look::load(&here).ok();
     let mut setup = Setup::from_environment();
     setup.inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
@@ -223,8 +236,8 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
-    /// The moment, and what runs then.
-    hooks: Vec<(String, String)>,
+    /// The kinds of agents, those of the person and ours.
+    kinds: [Vec<(String, String)>; 2],
     is_bare: bool,
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
@@ -243,7 +256,7 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, hooks, handles } =
+    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, kinds, handles } =
         assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -275,7 +288,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         commands: commands::of(skills),
         effort,
         start,
-        hooks,
+        kinds,
         is_bare: args.bare,
         facts,
         config,
@@ -558,8 +571,9 @@ impl Current {
             )
         };
         let was_used = before.iter().any(|event| is_use(&event.body));
-        before.into_iter().for_each(|event| inbox.send(event));
+        // An earlier conversation ends with what was said last, and not with what the start has to say.
         started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
+        before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();
         let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));
@@ -568,7 +582,7 @@ impl Current {
         let about = status::About {
             start: started.start.clone(),
             live: Arc::clone(&started.live),
-            hooks: std::mem::take(&mut started.hooks),
+            kinds: std::mem::take(&mut started.kinds),
             is_bare: started.is_bare,
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));

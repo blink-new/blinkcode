@@ -762,6 +762,19 @@ mod tests {
         }
     }
 
+    /// Ctrl+_ as an old terminal writes it, and as one does that can tell keys apart.
+    #[test]
+    fn undo_in_the_prompt_is_heard_however_it_is_written() {
+        for bytes in [&b"\x1f"[..], b"\x1b[45:95;6u", b"\x1b[45;6u", b"\x1b[95;5u", b"\x1b[27;6;95~"] {
+            let mut composer = crate::composer::Composer::default();
+            composer.type_text("typed");
+            composer.key(one(bytes));
+            assert_eq!(composer.text(), "", "{:?}", String::from_utf8_lossy(bytes));
+            composer.key(one(b"\x1b[122;7u"));
+            assert_eq!(composer.text(), "typed", "ctrl+alt+z");
+        }
+    }
+
     const ANSWERS: [&[u8]; 10] = [
         b"\x1b[4;17R",
         b"\x1b[?62;4c",
@@ -945,6 +958,7 @@ mod tests {
         assert_eq!(typed(&read(b"\x1b[49:33;2u\x1b[47;2u\x1b[97;2;65u")), "!/A");
         assert_eq!(typed(&read(b"\x1b[0;;229u\x1b[0;;104:105u")), "åhi");
         assert_eq!(read(b"\x1b[118;9u"), [Report::Input(Input::PasteKey)]);
+        assert_eq!([one(b"\x16"), one(b"\x1b[118;5u")], [ctrl('v'); 2]);
         assert_eq!(one(b"\x1b[1;9D").code, Code::Home);
         assert_eq!(one(b"\x1b[127;9u"), ctrl('u'));
         assert_eq!([one(b"\x7f").code, one(b"\x08").code], [Code::Backspace; 2]);
