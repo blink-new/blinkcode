@@ -1,0 +1,19 @@
+# The merge queue tests with this profile, and only the queue: one shaky test there costs everybody
+# behind it a round. A pull request still fails with it, so that somebody repairs it.
+[profile.queue]
+retries = 0
+junit.path = "junit.xml"
+
+# Files that drive a terminal and look at what is on it. A second try is listed in the summary of
+# the job.
+#
+# Never for the sandbox, permissions, trust, secrets, keys or undo: a failure there that comes and
+# goes can be a real hole. So files about those are not in the list, and in these files a test that
+# touches one of them is left out by the words in its name. Name a new one so that it is.
+[[profile.queue.overrides]]
+filter = '''
+(binary(screen) | binary(screen_reading) | binary(screen_writing) | binary(steps) | binary(live))
+  & (package(blinkcode) | package(blinkcode-tui))
+  - test(/undo|redo|goes_back|yes|trust|permission|allow|forbid|denied|refuse|sandbox|outside|mode|holds|asks|answered|secret|key_|keychain|sign_in|never|changed|files_of|nobody_can/)
+'''
+retries = 1

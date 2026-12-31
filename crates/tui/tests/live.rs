@@ -358,8 +358,7 @@ fn any_size_ends_in_the_same_screen_as_a_fresh_start() {
     let fresh = |screen: &str| {
         screen.contains("esc to stop") && screen.contains("38k of 1M") | screen.contains("39k of 1M")
     };
-    played.terminal.wait_until("the last size", fresh).unwrap();
-    let rows = played.terminal.screen().lines().count();
+    let rows = played.terminal.wait_until("the last size", fresh).unwrap().lines().count();
     assert!(rows <= 30, "{rows}");
 }
 

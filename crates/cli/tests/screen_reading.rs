@@ -61,8 +61,8 @@ async fn a_folded_result_opens_and_is_complete() {
     let terminal = ready(&stage, &[]);
     terminal.resize(90, 100).unwrap();
     say(&terminal, "read it");
-    terminal.wait_for("I read it.").unwrap();
-    assert!(!terminal.screen().contains("row 30 of the file"), "folded\n{}", terminal.screen());
+    let screen = terminal.wait_for("I read it.").unwrap();
+    assert!(!screen.contains("row 30 of the file"), "folded\n{screen}");
     terminal.press(Key::Ctrl('o')).unwrap();
     terminal.wait_for("▸").unwrap();
     // The answer comes after it, and what the program says about the turn.
@@ -75,8 +75,7 @@ async fn a_folded_result_opens_and_is_complete() {
     }
     terminal.wait_for("▸ Read").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("row 60 of the file").unwrap();
-    let screen = terminal.screen();
+    let screen = terminal.wait_for("row 60 of the file").unwrap();
     assert!((1..=60).all(|line| screen.contains(&format!("row {line} of the file"))), "{screen}");
 }
 
@@ -141,8 +140,7 @@ async fn characters_nobody_can_see_are_shown() {
     let stage = Stage::new([Reply::text("pay\u{200b}pal and \u{202e}evil")]).await;
     let terminal = ready(&stage, &[]);
     say(&terminal, "go");
-    terminal.wait_for("evil").unwrap();
-    let screen = terminal.screen().to_lowercase();
+    let screen = terminal.wait_for("evil").unwrap().to_lowercase();
     let line = screen.lines().find(|line| line.contains("evil")).unwrap();
     assert!(line.contains("200b") && line.contains("202e"), "{line:?}");
 }
@@ -194,8 +192,8 @@ async fn without_colors_every_state_has_its_word() {
     say(&terminal, "go");
     terminal.wait_for("+ two").unwrap();
     terminal.wait_for("− one").unwrap();
-    terminal.wait_until("the marked row", |screen| screen.contains("› 1  Yes")).unwrap();
-    assert!(terminal.screen().contains("failed"), "{}", terminal.screen());
+    let screen = terminal.wait_until("the marked row", |screen| screen.contains("› 1  Yes")).unwrap();
+    assert!(screen.contains("failed"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Done.").unwrap();
     let raw = raw(&terminal);
@@ -263,13 +261,12 @@ async fn foreign_text_goes_away_with_ctrl_l() {
     let before = terminal.raw_output().len();
     terminal.press(Key::Ctrl('l')).unwrap();
     terminal
-        .wait_until("a whole new frame", |_| {
+        .wait_until("a whole new frame", |screen| {
             let raw = terminal.raw_output();
             let new = String::from_utf8_lossy(&raw[before..]).into_owned();
-            new.contains("\x1b[2J") && new.contains("my") && new.contains("draft")
+            new.contains("\x1b[2J") && new.contains("my") && screen.contains("› my draft")
         })
         .unwrap();
-    assert!(terminal.screen().contains("› my draft"));
 }
 
 /// F-0358, F-0362, F-0216: chosen in the session; the next request has them, and the
@@ -351,11 +348,7 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     terminal.type_text("/status").unwrap();
     terminal.wait_for("› /status").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("This session").unwrap();
-    let screen = terminal.screen();
-    // A long path goes over several rows, in the middle of a word.
-    let joined: String = screen.split_whitespace().collect();
-    for part in [
+    let parts = [
         env!("CARGO_PKG_VERSION"),
         "test/model",
         "low",
@@ -364,9 +357,14 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
         "1allow,1deny",
         "settings.json:",
         "Thinkingsetin",
-    ] {
-        assert!(joined.contains(part), "{part} is missing\n{screen}");
-    }
+    ];
+    // It opens at once, and what has to be read from files comes a moment later.
+    let is_whole = |screen: &str| {
+        // A long path goes over several rows, in the middle of a word.
+        let joined: String = screen.split_whitespace().collect();
+        parts.iter().all(|part| joined.contains(part))
+    };
+    let screen = terminal.wait_until(&format!("all of {parts:?}"), is_whole).unwrap();
     assert!(screen.contains("esc to stop"), "the answer goes on\n{screen}");
 }
 
@@ -389,8 +387,8 @@ async fn one_yes_covers_the_edits_of_the_session() {
     {
         terminal.wait_for(part).unwrap();
     }
-    terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
-    assert!(terminal.screen().contains("2  Yes, and don't ask again for edits in this session"));
+    let screen = terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+    assert!(screen.contains("2  Yes, and don't ask again for edits in this session"), "{screen}");
     terminal.type_text("2").unwrap();
     terminal.wait_for("Both are changed.").unwrap();
     assert_eq!(stage.read("a.txt"), "one\n2\n3\nfour\n");
@@ -412,8 +410,7 @@ async fn a_status_line_of_ones_own() {
     std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
     let terminal = ready(&stage, &[]);
     terminal.wait_for("mine \"turns\":0 #7").unwrap();
-    terminal.wait_for("second row").unwrap();
-    let screen = terminal.screen();
+    let screen = terminal.wait_for("second row").unwrap();
     assert!(screen.find("Asks first") < screen.find("mine") && !screen.contains("key!"), "{screen}");
     let raw = raw(&terminal);
     assert!(raw.contains("38;5;2") && raw.contains("https://example.com/7"), "its color and its link");

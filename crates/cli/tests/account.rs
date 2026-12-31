@@ -217,8 +217,7 @@ async fn a_company_can_name_its_workspaces() {
 async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     let computer = Computer::new("pro").await;
     let mut terminal = computer.terminal(&["login"], &[("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")]);
-    terminal.wait_for("Paste here").unwrap();
-    let screen = terminal.screen();
+    let screen = terminal.wait_for("Paste here").unwrap();
     let address = screen.split_whitespace().find(|word| word.contains("/auth/cli?")).unwrap();
     let value = |name: &str| {
         let start = address.find(&format!("{name}=")).unwrap() + name.len() + 1;
@@ -273,8 +272,7 @@ async fn a_key_for_automation_is_shown_once_and_saved_nowhere() {
     let before = files(computer.home.path());
     let mut terminal = computer
         .terminal(&["auth", "token", "--limit", "5"], &[("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")]);
-    terminal.wait_for("Paste here").unwrap();
-    let screen = terminal.screen();
+    let screen = terminal.wait_for("Paste here").unwrap();
     let address = screen.split_whitespace().find(|word| word.contains("/auth?")).unwrap();
     assert!(address.contains("limit=5"), "{address}");
     let after = |name: &str| address.split(name).nth(1).unwrap().split('&').next().unwrap();
@@ -284,8 +282,8 @@ async fn a_key_for_automation_is_shown_once_and_saved_nowhere() {
     terminal.wait_for("Pasted,").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
-    terminal.wait_for("not shown again").unwrap();
-    assert_eq!(terminal.screen().matches(limited).count(), 1, "{}", terminal.screen());
+    let screen = terminal.wait_for("not shown again").unwrap();
+    assert_eq!(screen.matches(limited).count(), 1, "{screen}");
     assert_eq!(files(computer.home.path()), before, "no file changes");
     assert!(computer.saved().contains(KEY), "the sign-in is as it was");
 }
@@ -355,8 +353,7 @@ exec /usr/bin/env python3 -I -c "import urllib.request; urllib.request.urlopen('
         return; // In a container no browser is opened, which `Place` decides.
     }
     assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
-    terminal.wait_for("Signed in to Acme").unwrap();
-    let screen = terminal.screen();
+    let screen = terminal.wait_for("Signed in to Acme").unwrap();
     assert!(!screen.contains("noise") && screen.contains("BLINK_API_KEY is set and wins"), "{screen}");
     let seen = fs::read_to_string(browser.with_extension("env")).unwrap();
     assert!(!seen.contains("BLINK_API_KEY"), "other programs never get the key");
@@ -407,10 +404,10 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     first.wait_for("paste a key").unwrap();
     first.paste(KEY).unwrap();
     first.press(Key::Enter).unwrap();
-    first.wait_for("Ask for anything").unwrap();
+    let screen = first.wait_for("Ask for anything").unwrap();
     let raw = String::from_utf8_lossy(&first.raw_output()).into_owned();
     assert!(!raw.contains(KEY), "pasted at the first word that asks for it, and not shown even so");
-    assert!(!first.screen().contains("Sign in"), "{}", first.screen());
+    assert!(!screen.contains("Sign in"), "{screen}");
     for _ in 0..2 {
         first.press(Key::Ctrl('d')).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(100));
