@@ -22,7 +22,7 @@ use blinkcode_protocol::{Effort, PermissionMode};
 use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
-use super::{Draft, Failure, Ground, Note, Notes, draft::measures, facts::Beginning, live, usage};
+use super::{Draft, Failure, Ground, Live, Note, Notes, draft::measures, facts::Beginning, live, usage};
 use crate::out;
 
 /// More agents at once than this need a yes, when the settings say nothing.
@@ -35,8 +35,15 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
         notes.take(live::note_on(problem.severity, &problem.origin, &problem.message));
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
-    let mut hooks =
-        hooks(config, found, &ground.cwd, net, ground.cli.bare, &draft.tools.variables.own, notes);
+    let mut hooks = hooks(
+        config,
+        found,
+        &ground.cwd,
+        net,
+        ground.cli.bare,
+        &draft.tools.variables.own,
+        (notes, &ground.live),
+    );
     hooks.transcript = Some(ground.saved.writer.path());
     hooks.scratch.clone_from(&ground.outputs);
     draft.options.hooks = hooks;
@@ -87,7 +94,7 @@ pub fn hooks(
     net: Net,
     bare: bool,
     own: &Variables,
-    notes: &Notes,
+    (notes, live): (&Notes, &Arc<Live>),
 ) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
@@ -127,6 +134,7 @@ pub fn hooks(
         let action = match handler.kind {
             HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
                 config: Arc::clone(&current),
+                live: Arc::clone(live),
                 hook: found.clone(),
                 shell: handler.shell.clone(),
                 places,
@@ -188,6 +196,8 @@ fn hook(
 /// A command from a file. What it runs is looked at again before every start.
 struct Checked {
     config: Arc<Config>,
+    /// Hears of a script that changed since the yes.
+    live: Arc<Live>,
     hook: blinkcode_config::Hook,
     shell: Option<String>,
     /// Folders its arguments may name.
@@ -209,6 +219,11 @@ impl HookCommand for Checked {
                     let files: Vec<String> =
                         held.files.iter().map(|file| file.path.display().to_string()).collect();
                     let what = if files.is_empty() { held.what } else { files.join(", ") };
+                    if !GUARDING_EVENTS.contains(&self.hook.event.as_str()) {
+                        // One that guards is named by the engine already.
+                        self.live
+                            .waits_for_a_yes(&format!("What a hook for {} runs, {what},", self.hook.event));
+                    }
                     format!("it is new or changed, and waits for your yes: {what}")
                 }
             },

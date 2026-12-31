@@ -18,6 +18,8 @@ pub struct About {
     pub live: Arc<Live>,
     /// The moment, and what runs then.
     pub hooks: Vec<(String, String)>,
+    /// With `--bare` nothing of the project is read, so nothing waits.
+    pub is_bare: bool,
 }
 
 /// Names and values, from the first line of the session and from the settings.

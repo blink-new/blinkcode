@@ -203,6 +203,7 @@ struct Started {
     start: Value,
     /// The moment, and what runs then.
     hooks: Vec<(String, String)>,
+    is_bare: bool,
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
     effort: RealEffort,
@@ -253,6 +254,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         effort,
         start,
         hooks,
+        is_bare: args.bare,
         facts,
         config,
         client: handles.client,
@@ -507,6 +509,7 @@ impl Current {
             start: started.start.clone(),
             live: Arc::clone(&started.live),
             hooks: std::mem::take(&mut started.hooks),
+            is_bare: started.is_bare,
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));

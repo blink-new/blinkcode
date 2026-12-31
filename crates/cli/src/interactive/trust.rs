@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_config::{Config, HeldBack, RunFile};
+use blinkcode_config::{Config, HeldBack, Instructions, RunFile};
 use blinkcode_tui::{self as tui, ServerOrder, Trusted};
 use similar::TextDiff;
 use tokio::sync::Notify;
@@ -15,6 +15,7 @@ use super::{
     servers::Desk,
     status::{self, About},
 };
+use crate::session::refuses;
 
 /// Longer than any session takes to start. It only keeps a thread from waiting for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -84,26 +85,53 @@ impl Waiting {
         held.as_ref().map_or_else(Vec::new, about)
     }
 
+    /// What waits right now. A hook or its script may have changed since the start. `None` before the
+    /// session has started.
+    pub fn now(&self) -> Option<tui::HeldBack> {
+        let mut waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Held { config, things, about, .. } = waiting.as_mut()?;
+        // What can't be read now is said elsewhere, and the list stays as it was.
+        if !about.is_bare
+            && let Ok(new) = about.live.now().look_again()
+        {
+            let found = new.find_extensions(&[]);
+            let instructions = Instructions::load(&new, &refuses(&new));
+            *things = [new.held_back(), found.held_back(), instructions.held_back()].concat();
+            *config = new;
+        }
+        Some(shown(config, things))
+    }
+
     /// The person said yes to these, by their place in what the screen was given.
     pub fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
         let mut waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(Held { config, things, .. }) = waiting.as_mut() else {
+        let Some(Held { config, things, about, .. }) = waiting.as_mut() else {
             return Err("the session hasn't started yet".into());
         };
         let chosen: Vec<HeldBack> = which.iter().filter_map(|at| things.get(*at)).cloned().collect();
         let all = chosen.len() == things.len();
         let next = if all { config.trust_project_with(&chosen, true) } else { config.approve(&chosen, true) };
         *config = next.map_err(|error| error.to_string())?;
+        about.live.go_on_with(config.clone());
         let mut at = 0;
         things.retain(|_| {
             at += 1;
             !which.contains(&(at - 1))
         });
-        let said = if chosen.len() == 1 { "It counts" } else { "They count" };
-        Ok(Trusted {
-            said: format!("Trusted. {said} from the next start of blinkcode"),
-            left: shown(config, things),
-        })
+        Ok(Trusted { said: format!("Trusted. {}", counts_when(&chosen)), left: shown(config, things) })
+    }
+}
+
+/// What a session looks up at each call. The rest was read at its start.
+const LOOKED_UP: [&str; 3] = ["hooks", "permissions", "statusLine"];
+
+fn counts_when(chosen: &[HeldBack]) -> String {
+    let at_once = chosen.iter().filter(|held| LOOKED_UP.contains(&held.kind.as_str())).count();
+    let they = if chosen.len() == 1 { "It counts" } else { "They count" };
+    match at_once {
+        0 => format!("{they} from the next start of blinkcode"),
+        count if count == chosen.len() => format!("{they} from now on"),
+        _ => "Hooks and rules count from now on, the rest from the next start of blinkcode".to_owned(),
     }
 }
 

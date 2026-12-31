@@ -20,7 +20,7 @@ use crate::{
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
     servers::ServerOrder,
-    trust::Trusted,
+    trust::{HeldBack, Trusted},
 };
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
@@ -136,7 +136,12 @@ pub trait Host: Send + Sync {
         Err("There is no other model here".into())
     }
 
-    /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.
+    /// What of the project waits for a yes right now. `None` when nothing new is known.
+    fn held(&self) -> Option<HeldBack> {
+        None
+    }
+
+    /// The person said yes to these, by their place in what [`super::Inbox::hold`] or [`Host::held`] gave.
     fn trust(&self, _which: &[usize]) -> Result<Trusted, String> {
         Err("Nothing can be trusted here".into())
     }

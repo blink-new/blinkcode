@@ -339,6 +339,53 @@ async fn a_project_that_runs_things_is_trusted_once() {
     assert_eq!(leave(third), 0);
 }
 
+/// F-0301: the script of a hook changes in the middle of a session. It is off at the next call, `/trust` shows
+/// what changed, and after the yes it runs with the call after that, without a new start.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_that_changed_is_trusted_in_the_same_session() {
+    let stage = Stage::new([]).await;
+    let hooks = json!({"hooks": {"PostToolUse": [
+        {"matcher": "Read", "hooks": [{"type": "command", "command": "sh ./scripts/count.sh"}]}
+    ]}});
+    stage.write(".blinkcode/settings.json", &hooks.to_string());
+    stage.write("scripts/count.sh", "echo one >> ran\n");
+    stage.write("a.txt", "x");
+    for call in ["c1", "c2", "c3"] {
+        stage.model.push(Reply::tool_calls(&[(call, "Read", json!({"file_path": "a.txt"}))]));
+        stage.model.push(Reply::text(&format!("Read {call}.")));
+    }
+    let terminal = open(&stage, ASKS, &[]);
+    let trust = |words: &str| {
+        terminal.type_text("/trust").unwrap();
+        terminal.wait_for("› /trust").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
+        let screen = terminal.wait_until("the question", is_open).unwrap();
+        assert!(screen.contains(words), "{screen}");
+        terminal.type_text("y").unwrap();
+        terminal.wait_for("It counts from now on").unwrap();
+    };
+    let read = |call: &str| {
+        say(&terminal, "read it");
+        terminal.wait_for(&format!("Read {call}.")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap()
+    };
+    terminal.wait_for("1 thing this project would run is off").unwrap();
+    trust("echo one >> ran");
+    read("c1");
+    assert_eq!(stage.read("ran"), "one\n", "the yes counts in this session");
+
+    stage.write("scripts/count.sh", "echo two >> ran\n");
+    let screen = read("c2");
+    assert_eq!(stage.read("ran"), "one\n", "nobody has looked at it yet");
+    assert!(screen.contains("/trust shows it and asks you"), "{screen}");
+    trust("+ echo two >> ran");
+    read("c3");
+    assert_eq!(stage.read("ran"), "one\ntwo\n");
+    assert_eq!(leave(terminal), 0);
+}
+
 /// CC-206, TUI-330: a theme that was chosen is there at the next start.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chosen_theme_is_kept() {

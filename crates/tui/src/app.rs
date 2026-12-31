@@ -311,6 +311,8 @@ pub enum Effect {
     FindThemes,
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
+    /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
+    Held,
     /// Collect the hooks that count; answer with [`App::show_hooks`].
     Hooks,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
@@ -1106,6 +1108,16 @@ impl App {
             page.push_str(&format!("\n{}\n", pages::block(told)));
         }
         self.transcript.page(&page);
+    }
+
+    /// Asks about what waits right now. `None` when nobody looked, and then it is what was known.
+    pub fn ask_for_trust(&mut self, held: Option<HeldBack>) {
+        self.held = held.unwrap_or_else(|| self.held.clone());
+        if self.held.things.is_empty() {
+            self.say("This project brings nothing that waits for a yes");
+        } else {
+            self.open(What::Trust(trust::Question::new(self.held.clone())));
+        }
     }
 
     pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {

@@ -26,6 +26,8 @@ struct State {
     was_counted: bool,
     /// The person has just saved a file, so they want to hear about it.
     was_saved: bool,
+    /// What waits for a yes, as it was said. A hook would say it at each call.
+    asked: Vec<String>,
     /// The company's rules can't be read any more. Nothing goes through unasked until they can.
     broken: Option<String>,
 }
@@ -36,6 +38,21 @@ struct Waiting {
 }
 
 impl State {
+    fn go_on_with(&mut self, new: Config) {
+        let old = std::mem::replace(&mut self.config, Arc::new(new));
+        if old.settings().sandbox != self.config.settings().sandbox {
+            self.news.push("The new settings of `sandbox` count from the next session.".into());
+        }
+        let (before, now) = (said(&old), said(&self.config));
+        let is_mended = |text: &str| {
+            let is_it = |note: &Note| out::short(&note.text) == text;
+            before.iter().any(is_it) && !now.iter().any(is_it)
+        };
+        self.set_up.retain(|note| !is_mended(&note.text));
+        now.into_iter().filter(|note| !before.contains(note)).for_each(|note| self.take(note));
+        self.was_saved = true;
+    }
+
     fn take(&mut self, note: Note) {
         let text = out::short(&note.text);
         if note.speaks_up {
@@ -54,6 +71,7 @@ impl Live {
             set_up: Vec::new(),
             was_counted: false,
             was_saved: false,
+            asked: Vec::new(),
             broken: None,
         };
         Arc::new(Self { has_screen, state: Mutex::new(state) })
@@ -70,18 +88,7 @@ impl Live {
             Ok(None) => state.broken = None,
             Ok(Some(new)) => {
                 state.broken = None;
-                let old = std::mem::replace(&mut state.config, Arc::new(new));
-                if old.settings().sandbox != state.config.settings().sandbox {
-                    state.news.push("The new settings of `sandbox` count from the next session.".into());
-                }
-                let (before, now) = (said(&old), said(&state.config));
-                let is_mended = |text: &str| {
-                    let is_it = |note: &Note| out::short(&note.text) == text;
-                    before.iter().any(is_it) && !now.iter().any(is_it)
-                };
-                state.set_up.retain(|note| !is_mended(&note.text));
-                now.into_iter().filter(|note| !before.contains(note)).for_each(|note| state.take(note));
-                state.was_saved = true;
+                state.go_on_with(new);
             }
             Err(error) => {
                 let text = error.to_string();
@@ -98,6 +105,12 @@ impl Live {
         Arc::clone(&state.config)
     }
 
+    /// The person said yes to something of the project. It counts from the next call on, also when the
+    /// yes is for this session only and stands in no file.
+    pub fn go_on_with(&self, config: Config) {
+        self.state().go_on_with(config);
+    }
+
     /// The company's file can't be read right now.
     pub fn is_broken(&self) -> bool {
         self.state().broken.is_some()
@@ -112,6 +125,21 @@ impl Live {
     /// Something that changes what is allowed, as soon as there is something else to show.
     pub fn tell(&self, text: String) {
         self.take(Note { text, speaks_up: true });
+    }
+
+    /// Something of the project changed, so it is off until the person says yes. Told once for each
+    /// change.
+    pub fn waits_for_a_yes(&self, what: &str) {
+        let how = if self.has_screen {
+            "/trust shows it and asks you"
+        } else {
+            "Look at it, and start again with --trust"
+        };
+        let mut state = self.state();
+        if !state.asked.iter().any(|known| known == what) {
+            state.asked.push(what.to_owned());
+            state.news.push(out::short(&format!("{what} is new or changed, so it is off. {how}.")));
+        }
     }
 
     pub fn take(&self, note: Note) {
