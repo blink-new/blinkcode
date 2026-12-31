@@ -214,6 +214,8 @@ async fn a_question_mark_shows_the_keys() {
     // They are more than one screen of 40 rows.
     terminal.press(Key::PageDown).unwrap();
     terminal.wait_for("Draw the screen again").unwrap();
+    terminal.type_text("?").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("a").unwrap();
     terminal.wait_for_marked("a").unwrap();
     terminal.type_text("?").unwrap();
@@ -437,6 +439,7 @@ async fn the_key_files_of_other_agents() {
     terminal.wait_for("Next: u /usage").unwrap();
     terminal.type_text("u").unwrap();
     terminal.wait_for("in this session").unwrap();
+    close_the_page(&terminal);
     terminal.type_text("/keys agents").unwrap();
     terminal.wait_for_marked("agents").unwrap();
     terminal.press(Key::Enter).unwrap();

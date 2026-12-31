@@ -72,6 +72,12 @@ pub fn until_looked(stage: &Stage, terminal: &Terminal) {
     terminal.wait_until("the account to be asked", |_| paths.iter().all(|path| is_asked(path))).unwrap();
 }
 
+/// Nothing that is typed on a page reaches the prompt.
+pub fn close_the_page(terminal: &Terminal) {
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the prompt again", |screen| !screen.contains("esc back")).unwrap();
+}
+
 /// The last message of a request holds these words of the person and nothing else, apart from
 /// what the program puts in front of the first ones: the state of the computer and what is at hand.
 #[track_caller]

@@ -39,7 +39,6 @@ fn a_page_leaves_nothing_behind() {
 #[test]
 fn esc_on_a_page_does_not_stop_the_work() {
     let mut person = Person::with_agents(0);
-    run(&mut person, "/help");
     let page = run(&mut person, "/usage");
     assert!(page.contains("in this session"), "{page}");
     person.sees(None, json!({"type": "text_delta", "text": "Meanwhile I found it."}));
@@ -65,14 +64,10 @@ fn a_question_goes_before_a_page() {
     assert!(person.screen().contains("in this session"));
 }
 
-/// Whoever begins to type goes on in the prompt, and a paste does too.
+/// A paste closes the page, so that everybody sees where it goes.
 #[test]
-fn typing_goes_on_in_the_prompt() {
+fn a_paste_goes_on_in_the_prompt() {
     let mut person = Person::with_agents(0);
-    run(&mut person, "/help");
-    let screen = person.types("go on");
-    assert!(screen.marks("go on") && !screen.contains("esc back"), "{screen}");
-    person.ctrl('u');
     run(&mut person, "/help");
     person.app.input(Input::Paste("a line".into()));
     assert!(person.screen().marks("a line"));
@@ -113,4 +108,27 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
     person.screen();
     assert!(!person.press(Code::Enter).contains("new 3"));
     assert!(!person.press(Code::Escape).contains("a.txt"));
+}
+
+/// The prompt is covered, so no key goes there. `q` closes as in a pager, `j` and `k` go down and up, and `?`
+/// closes what it has opened.
+#[test]
+fn a_key_on_a_page_never_lands_in_the_prompt() {
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    let before = person.screen();
+    let keys = person.press(Code::Char('?'));
+    assert!(keys.contains("esc back") && keys.contains("more ↓"), "{keys}");
+    let below = person.press(Code::Char('j'));
+    assert_ne!(below, keys, "one row further");
+    assert_eq!(person.press(Code::Char('k')), keys);
+    for code in [Code::Char('x'), Code::Char('/'), Code::Char('u'), Code::Backspace, Code::Tab, Code::Enter] {
+        assert_eq!(person.press(code), keys, "{code:?} means nothing here");
+    }
+    assert_eq!(person.ctrl('w'), keys);
+    assert_eq!(person.press(Code::Char('?')), before);
+    let usage = run(&mut person, "/usage");
+    assert_eq!(person.press(Code::Char('?')), usage, "another page isn't closed by it");
+    assert_eq!(person.press(Code::Char('q')), before);
+    assert_eq!(person.sent(), []);
 }
