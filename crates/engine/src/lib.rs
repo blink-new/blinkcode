@@ -21,7 +21,9 @@ mod calls;
 mod change;
 mod checks;
 mod compaction;
+mod copies;
 mod crew;
+mod delivery;
 mod direct;
 mod filling;
 mod fit;
@@ -47,6 +49,7 @@ mod rules;
 mod schedule;
 mod session;
 mod steps;
+mod swarm;
 mod switch;
 mod toolbox;
 mod unseen;
@@ -68,6 +71,7 @@ pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
 pub use review::{ReviewOptions, ReviewWhen};
 pub use session::{Agents, Resume, Session, SessionOptions};
+pub use swarm::SwarmSetup;
 
 /// Locks without caring whether another thread panicked: the data is still whole, because
 /// nothing here panics between two related changes.

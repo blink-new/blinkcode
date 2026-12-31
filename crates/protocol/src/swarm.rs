@@ -229,6 +229,11 @@ pub enum SwarmStep {
     TaskStopped {
         task: String,
     },
+    /// Its worker rests before the end: the limit, a pause, or the program ended. It goes on in
+    /// the same copy, and this counts as no try.
+    TaskRested {
+        task: String,
+    },
     Noted {
         note: SwarmNote,
     },
@@ -245,6 +250,10 @@ pub enum SwarmStep {
     },
     Reviewed {
         review: Review,
+        /// What has to be repaired. Empty as well when nobody could review it, which
+        /// `review.passed` tells.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        findings: Vec<String>,
     },
     /// Repairs what the review or the last check found.
     TaskAdded {
@@ -259,6 +268,8 @@ pub enum SwarmStep {
     WouldLose {
         what: Vec<String>,
     },
+    /// The result is about to be written into the person's folder. An undo goes back to here.
+    Applying,
     /// The result is in the person's folder.
     Applied {
         files: Vec<String>,
@@ -334,6 +345,8 @@ pub struct Swarm {
     pub notes: Vec<SwarmNote>,
     pub paused: Option<(PauseReason, String)>,
     pub review: Option<Review>,
+    /// What the review wants repaired.
+    pub findings: Vec<String>,
     /// The check of the finished whole.
     pub check: Option<Check>,
     /// What every call of it cost. Calls without a known price are counted in `unpriced`.
@@ -411,22 +424,15 @@ impl Swarm {
                 self.plan.budget_usd = *budget_usd;
                 self.paused = None;
                 self.phase = SwarmPhase::Running;
-                // Who was stopped gets another chance; whatever ran when the program ended
-                // starts again in its own copy.
-                for progress in &mut self.progress {
-                    if matches!(progress.state, TaskState::Stopped | TaskState::Working | TaskState::Checking)
-                    {
-                        progress.state = TaskState::Waiting;
-                    }
-                }
             }
             SwarmStep::Noted { note } => self.notes.push(note.clone()),
             SwarmStep::Reviewing { agent } => {
                 self.agents.insert(agent.clone(), None);
                 self.phase = SwarmPhase::Reviewing;
             }
-            SwarmStep::Reviewed { review } => {
+            SwarmStep::Reviewed { review, findings } => {
                 self.review = Some(review.clone());
+                self.findings.clone_from(findings);
                 self.phase = SwarmPhase::Running;
             }
             SwarmStep::TaskAdded { task } => {
@@ -438,13 +444,14 @@ impl Swarm {
                 self.phase = SwarmPhase::Finished;
             }
             SwarmStep::Applied { .. } => self.phase = SwarmPhase::Applied,
-            SwarmStep::WouldLose { .. } | SwarmStep::NotApplied { .. } => {}
+            SwarmStep::Applying | SwarmStep::WouldLose { .. } | SwarmStep::NotApplied { .. } => {}
             SwarmStep::TaskStarted { task, .. }
             | SwarmStep::TaskChecking { task }
             | SwarmStep::TaskReturned { task, .. }
             | SwarmStep::TaskLanded { task, .. }
             | SwarmStep::TaskFailed { task, .. }
-            | SwarmStep::TaskStopped { task } => {
+            | SwarmStep::TaskStopped { task }
+            | SwarmStep::TaskRested { task } => {
                 if let Some(at) = self.position(task) {
                     self.task_step(at, step);
                 }
@@ -481,8 +488,14 @@ impl Swarm {
                 progress.problem = Some((reason.clone(), output));
             }
             SwarmStep::TaskStopped { .. } => progress.state = TaskState::Stopped,
+            SwarmStep::TaskRested { .. } => progress.state = TaskState::Waiting,
             _ => {}
         }
+    }
+
+    /// Where the task with this name stands.
+    pub fn progress_of(&self, task: &str) -> Option<&TaskProgress> {
+        self.progress.get(self.position(task)?)
     }
 
     pub fn position(&self, task: &str) -> Option<usize> {
@@ -627,14 +640,15 @@ mod tests {
     }
 
     #[test]
-    fn what_ran_when_the_program_ended_waits_again() {
+    fn a_worker_that_rests_uses_up_no_try() {
         let mut events = a_run();
+        events.push(step(SwarmStep::Paused { reason: PauseReason::Budget, detail: "spent".into() }));
+        events.push(step(SwarmStep::TaskRested { task: "b".into() }));
         events.push(step(SwarmStep::WentOn { budget_usd: 5.0 }));
         let swarm = Swarm::from_events(&events).unwrap();
-        let states: Vec<TaskState> = swarm.progress.iter().map(|progress| progress.state).collect();
-        assert_eq!(states, [TaskState::Landed, TaskState::Waiting, TaskState::Waiting]);
-        assert_eq!(swarm.plan.budget_usd, 5.0);
-        assert_eq!(swarm.progress[1].returned, 1, "tries count on");
+        let b = &swarm.progress[1];
+        assert_eq!((b.state, b.returned, b.agent.as_deref()), (TaskState::Waiting, 1, Some("a4")));
+        assert_eq!((swarm.phase, swarm.plan.budget_usd), (SwarmPhase::Running, 5.0));
     }
 
     #[test]
