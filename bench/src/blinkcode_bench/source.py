@@ -11,6 +11,8 @@ from pathlib import Path
 from .harbor_job import BENCH, Arm
 
 TARGET = "x86_64-unknown-linux-musl"
+#: The adapter of our own arm, and of each variant of it.
+OURS = "blinkcode_bench.blinkcode_agent:BlinkCode"
 
 
 def build() -> Path:
@@ -25,9 +27,11 @@ def build() -> Path:
 def with_program(arms: Iterable[Arm], program: Path | None) -> list[Arm]:
     """Gives our own arm its program, by its hash. A run with another program is another run."""
     ready = []
+    file = None
     for arm in arms:
-        if arm.key == "blinkcode":
-            file = (program or build()).resolve()
+        if arm.agent == OURS:
+            # Built once: a variant is the same program with other words.
+            file = file or (program or build()).resolve()
             found = {"binary": str(file), "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
             arm = dataclasses.replace(arm, kwargs={**arm.kwargs, **found})
         ready.append(arm)
