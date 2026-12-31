@@ -3,7 +3,7 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"permission\", 110, 44)"
 ---
 
-      B   Blink Code    ~/code/orders  /  main
+      B   Blink Code    ~/code/orders  on main
 
 
       ›   Add a browser test for the checkout page.

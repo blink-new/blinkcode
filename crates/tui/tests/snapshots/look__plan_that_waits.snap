@@ -3,7 +3,7 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"plan\", 100, 40)"
 ---
 
-      B   Blink Code    ~/code/orders  /  main
+      B   Blink Code    ~/code/orders  on main
 
 
       ›   Orders that time out are charged twice. Fix it.
