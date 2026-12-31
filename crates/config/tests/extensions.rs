@@ -300,12 +300,45 @@ fn the_list_for_the_model_has_every_name() {
     let config = config.set_switch(Kind::Skill, "s002", Switch::Off, Level::User).unwrap();
     let config = config.set_switch(Kind::Skill, "s003", Switch::PersonOnly, Level::User).unwrap();
     let found = config.find_extensions(&[]);
-    let (list, shortened) = found.skill_list(8000);
-    assert!(list.len() <= 9000 && shortened == 297, "{} {shortened}", list.len());
-    assert_eq!(list.lines().count(), 298);
-    assert!(!list.contains("BODY") && !list.contains("deploy") && list.contains("- s001\n"));
+    let used: Vec<String> = ["s200", "gone", "s003", "s100", "s050", "s060"].map(str::to_owned).into();
+    let (list, named) = found.skill_list(4500, &used);
+    assert!(list.len() <= 4600 && named == 296, "{} {named}", list.len());
+    // Those that were used last are there whole, in the order of all, as long as they fit.
+    let whole: Vec<&str> = list.lines().filter_map(|line| line.strip_prefix("- ")).collect();
+    assert_eq!(whole, [format!("s100: {}", "é".repeat(500)), format!("s200: {}", "é".repeat(500))]);
+    assert!(!list.contains("BODY") && !list.contains("deploy") && list.contains("s000, s001, s004, "));
     assert!(found.skill("deploy").is_some() && found.skill("s003").is_some());
-    assert_eq!(found.skill_list(8000).0, list);
+    assert_eq!(found.skill_list(4500, &used).0, list);
+    // Whoever has few loses nothing.
+    let (list, named) = found.skill_list(1_000_000, &[]);
+    assert_eq!((list.lines().count(), named), (298, 0));
+}
+
+/// AGENT-368: a skill whose description isn't in the list is found by words of it.
+#[test]
+fn words_find_a_skill() {
+    let world = World::new();
+    let skills = [
+        ("pdf-forms", "Fill in the fields of a PDF form."),
+        ("stripe-dispute", "Use when a bank takes a payment back and evidence is due."),
+        ("email-marketing", "Use when a newsletter or a series of messages is written."),
+        ("writing", "Use when a text is written."),
+    ];
+    for (name, about) in skills {
+        world.write(&format!("config/skills/{name}/SKILL.md"), format!("---\ndescription: {about}\n---\nx"));
+    }
+    world.write(
+        "config/skills/mine/SKILL.md",
+        "---\ndescription: bank\ndisable-model-invocation: true\n---\nx",
+    );
+    let found = world.load().find_extensions(&[]);
+    let first = |words: &str| found.find_skills(words, 2).first().cloned().unwrap_or_default();
+    assert!(first("the bank wants evidence for a payment").starts_with("stripe-dispute: Use when"));
+    assert!(first("write newsletters").starts_with("email-marketing"));
+    assert!(first("PDF").starts_with("pdf-forms"));
+    assert_eq!(found.find_skills("when is it written", 1).len(), 1);
+    assert_eq!(found.find_skills("zebra", 5), Vec::<String>::new());
+    assert!(found.find_skills("bank", 5).iter().all(|skill| !skill.starts_with("mine")));
 }
 
 /// AGENT-393: off is off, with the file and line that say so.

@@ -39,7 +39,10 @@ impl App {
     }
 
     /// Something new for that page, when it is still open.
-    pub fn learn_usage(&mut self, news: News) {
+    pub fn learn_usage(&mut self, mut news: News) {
+        if let News::Week(Some(week)) = &mut news {
+            week.models.iter_mut().for_each(|(model, _)| *model = self.model_title(model));
+        }
         if let Some(About::Usage(usage)) = self.page.as_mut().map(|page| &mut page.about) {
             usage.learn(news);
         }

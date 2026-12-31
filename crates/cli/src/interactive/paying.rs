@@ -7,7 +7,10 @@ use std::{
 
 use blinkcode_account::AccountError;
 use blinkcode_protocol::ErrorKind;
-use blinkcode_tui::{Answer, Entrance, Help, SignedIn};
+use blinkcode_tui::{
+    Answer, Entrance, Help, SignedIn,
+    usage::{self as shown, News},
+};
 use tokio::{runtime::Handle, sync::watch};
 use tokio_util::sync::CancellationToken;
 
@@ -197,6 +200,15 @@ impl Paying {
             }
             tokio::time::sleep(LOOK_AGAIN).await;
         }
+    }
+
+    /// Who pays, and then what the account says. `other` names whoever is paid when it isn't Blink.
+    pub fn usage(&self, other: impl FnOnce() -> String, tell: &dyn Fn(News)) {
+        let Some(Held { payer, runtime, .. }) = self.held() else {
+            return tell(News::Payer(shown::Payer::Other(other())));
+        };
+        tell(News::Payer(if payer.is_ai_only() { shown::Payer::BlinkKey } else { shown::Payer::Blink }));
+        tell(News::Account(runtime.block_on(payer.account())));
     }
 
     pub fn stop_waiting(&self) {

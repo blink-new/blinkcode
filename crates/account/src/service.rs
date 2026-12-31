@@ -6,7 +6,7 @@ use serde_json::Value;
 use tokio::time::{Instant, sleep};
 use url::Url;
 
-use crate::{AccountError, Credits, Hosts, KeyInfo, KeyKind, Refusal, Standing, WaitFor, Workspace};
+use crate::{AccountError, Credits, Hosts, KeyInfo, KeyKind, Plan, Refusal, Standing, WaitFor, Workspace};
 
 const ANSWER_TIME: Duration = Duration::from_secs(20);
 /// The longest pause between two looks at the balance.
@@ -49,6 +49,18 @@ impl Account {
         let mut address = self.hosts.app("/api/usage/summary");
         address.set_query(Some("period=month&include=balance"));
         self.read(address, key, Workspace::read).await
+    }
+
+    /// The credits that come with the plan. `None` on the Free plan, for a key that only runs AI, which
+    /// may not ask and doesn't, and from a service that doesn't know the question.
+    pub async fn plan(&self, key: &Secret) -> Result<Option<Plan>, AccountError> {
+        if !KeyKind::of(key).is_some_and(KeyKind::is_workspace) {
+            return Ok(None);
+        }
+        match self.read(self.hosts.app("/api/v1/plan"), key, Plan::read).await {
+            Err(AccountError::Refused(refusal)) if refusal.status == 404 => Ok(None),
+            answer => answer,
+        }
     }
 
     /// All of it at once. Call it right after a sign-in, and say at once when a plan is missing.

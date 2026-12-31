@@ -10,11 +10,13 @@ use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
+use blinkcode_tui::{
+    Choice, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted, usage::News,
+};
 use ignore::WalkBuilder;
 
 use super::{changes, look, paying::Paying, trust::Waiting};
-use crate::{models, presence};
+use crate::{models, presence, usage::spent};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -124,6 +126,18 @@ impl Host for Folder {
 
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
+    }
+
+    /// The files are on this computer, so nobody waits for the network to see them.
+    fn usage(&self, tell: &(dyn Fn(News) + Sync)) {
+        let sign_in = || {
+            let known = self.waiting.status().into_iter().find(|(name, _)| name == "Sign-in");
+            known.map(|(_, value)| value).unwrap_or_default()
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| tell(News::Week(spent::week())));
+            self.paying.usage(sign_in, tell);
+        });
     }
 
     fn save_line(&self, parts: &[String]) -> Result<(), String> {

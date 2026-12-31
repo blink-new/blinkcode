@@ -17,6 +17,7 @@ use std::{
 use tokio::{io::AsyncReadExt, net::unix::pipe, time::timeout};
 
 use crate::{
+    guard::{Ticket, Unready},
     proxy::{Policy, Proxy},
     spawn::{self, Launch, STATUS},
 };
@@ -67,14 +68,17 @@ impl Net {
         let made = ["--unshare-user", "--unshare-net", "--cap-drop", "ALL", "--ro-bind", "/", "/"];
         // Says when `localhost` is there, and stays until we have hold of the namespaces.
         let holder = ["--info-fd", &number, "--", "/bin/sh", "-c", "echo; read go"];
+        let ticket = Ticket::new();
         let launch = Launch {
             program: bwrap.into(),
             args: made.iter().chain(&holder).map(Into::into).collect(),
             folder: "/".into(),
             keep: vec![(info_theirs, STATUS)],
+            noted: ticket.as_ref().map(Ticket::in_child),
             ..Launch::default()
         };
         let mut child = launch.start([wait, ready_theirs, said_theirs]).map_err(system)?;
+        let unready = Unready::new(&child);
         let mut info = pipe::Receiver::from_owned_fd(info).map_err(system)?;
         let mut ready = pipe::Receiver::from_owned_fd(ready).map_err(system)?;
         let entered = timeout(LONGEST_SETUP, async {
@@ -83,8 +87,7 @@ impl Net {
             Ok::<_, Error>(pid)
         });
         let Ok(Ok(Some(pid))) = entered.await else {
-            // It has ended, or ends now that nobody waits for it.
-            drop(go);
+            drop((go, unready));
             let mut words = Vec::new();
             let mut said = pipe::Receiver::from_owned_fd(said).map_err(system)?;
             let _ = timeout(Duration::from_secs(1), said.read_to_end(&mut words)).await;
@@ -96,6 +99,8 @@ impl Net {
             let listener = net.listener().map_err(system)?;
             net.proxy = Some(Proxy::start(listener, policy.clone()).map_err(system)?);
         }
+        // From here on it ends by itself.
+        unready.done();
         drop(go);
         child.wait().await.map_err(system)?;
         Ok(net)

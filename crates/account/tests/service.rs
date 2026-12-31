@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use blinkcode_account::{
-    Account, AccountError, Credits, Dollars, Environment, Hosts, NextStep, PlanCredits, Refusal, WaitFor,
+    Account, AccountError, Credits, Dollars, Environment, Every, Hosts, NextStep, Plan, PlanCredits, Refusal,
+    WaitFor,
 };
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::Secret;
@@ -12,6 +13,8 @@ use blinkcode_testkit::{FakeModel, Reply};
 use serde_json::{Value, json};
 
 const KEY: &str = "blnk_ak_1111111111111111one1";
+/// It runs AI and nothing else.
+const LIMITED: &str = "blnk_ai_1111111111111111one1";
 
 fn account(server: &FakeModel) -> Account {
     let environment: Environment = ["BLINK_APP_URL", "BLINK_APIS_URL", "BLINKCODE_CONSOLE_URL"]
@@ -70,6 +73,59 @@ async fn a_ready_account_has_dollars_and_credits_apart() {
     for request in server.requests() {
         assert_eq!(request.header("authorization"), Some(format!("Bearer {KEY}").as_str()));
     }
+}
+
+/// What the service doesn't say yet is empty and no error, and nothing is guessed from what else it says.
+#[tokio::test]
+async fn the_allowance_of_a_plan_is_read_as_far_as_it_is_said() {
+    let server = FakeModel::start([]).await.unwrap();
+    let ask = async |answer: Reply| {
+        server.route("/api/v1/plan", answer);
+        account(&server).plan(&Secret::new(KEY)).await.unwrap()
+    };
+    let today = json!({"id": "max-30000", "name": "Max 30,000", "credits": 30000, "credits_every": "month",
+        "billed": "year", "renews_at": "2027-08-27T03:52:00.000Z"});
+    let plan = ask(Reply::json(json!({"plan": today}))).await.unwrap();
+    let (name, credits) = (Some("Max 30,000".to_owned()), Some(PlanCredits(30_000.0)));
+    assert_eq!(plan, Plan { name, credits, every: Some(Every::Month), ..Plan::default() });
+
+    assert_eq!(plan.allowance(), None, "the size of the plan is no limit");
+
+    // More than the plan has, because credits were carried over.
+    let full = json!({"id": "max-800", "name": "Max 800", "credits": 800, "credits_every": "month",
+        "credits_limit": 1500, "credits_used": 570.5, "credits_reset_at": "2027-01-14T09:00:00.000Z",
+        "credits_extra": 40});
+    let plan = ask(Reply::json(json!({"plan": full.clone()}))).await.unwrap();
+    assert_eq!((plan.credits, plan.every), (Some(PlanCredits(800.0)), Some(Every::Month)));
+    assert_eq!(plan.allowance(), Some((PlanCredits(1500.0), PlanCredits(570.5))));
+    assert_eq!(plan.credits_reset_at.as_deref(), Some("2027-01-14T09:00:00.000Z"));
+    assert_eq!(plan.credits_extra, Some(PlanCredits(40.0)));
+
+    // A payment is due, or the plan ends before its next refill: only the day is missing.
+    let mut due = full.clone();
+    (due["credits_reset_at"], due["credits_every"]) = (Value::Null, json!("week"));
+    let plan = ask(Reply::json(json!({"plan": due.clone()}))).await.unwrap();
+    assert_eq!((plan.credits_reset_at.as_deref(), plan.every), (None, Some(Every::Week)));
+    assert_eq!(plan.allowance(), Some((PlanCredits(1500.0), PlanCredits(570.5))));
+
+    // Paused, or before the first credits. One of the two alone makes no bar either.
+    for (limit, used) in [(json!(null), json!(null)), (json!(1500), json!(null)), (json!(null), json!(5))] {
+        let mut without = due.clone();
+        (without["credits_limit"], without["credits_used"]) = (limit, used);
+        let plan = ask(Reply::json(json!({"plan": without}))).await.unwrap();
+        assert_eq!((plan.allowance(), plan.credits), (None, Some(PlanCredits(800.0))));
+    }
+
+    let free = json!({"id": "free", "name": "Free", "credits": null, "credits_every": null, "credits_limit": null,
+        "credits_used": null, "credits_reset_at": null, "credits_extra": 0});
+    assert_eq!(ask(Reply::json(json!({"plan": free}))).await, None);
+    assert_eq!(ask(Reply::error(404, json!({"error": "Not found"}))).await, None, "an older service");
+    assert_eq!(ask(Reply::json(json!({"plan": {}}))).await, Some(Plan::default()));
+
+    // Who can't ask doesn't.
+    let before = server.requests().len();
+    assert_eq!(account(&server).plan(&Secret::new(LIMITED)).await.unwrap(), None);
+    assert_eq!(server.requests().len(), before);
 }
 
 /// MODEL-284
@@ -207,7 +263,7 @@ async fn waiting_ends_when_the_money_is_there() {
     }
     let account = self::account(&paid);
     let done = account
-        .wait_for(&key, WaitFor::MoneyAbove(Dollars(5.0)), short, Duration::from_secs(20))
+        .wait_for(&key, WaitFor::MoneyAbove(Dollars(5.0)), short, blinkcode_testkit::HANGS)
         .await
         .unwrap();
     assert_eq!(done.credits.unwrap().balance, Dollars(30.0));

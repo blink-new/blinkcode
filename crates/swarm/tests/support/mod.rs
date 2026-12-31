@@ -32,6 +32,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Only ends a broken test. Git alone takes seconds on a busy Windows machine.
+const HANGS: Duration = Duration::from_secs(60);
+
 /// What an agent finds when its work begins.
 #[derive(Clone)]
 pub struct Scene {
@@ -425,7 +428,7 @@ impl Stage {
                 changed.await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(20), wait).await.unwrap_or_else(|_| {
+        tokio::time::timeout(HANGS, wait).await.unwrap_or_else(|_| {
             let said = self.crew.said.lock().unwrap().join("\n");
             panic!("waited for {what} in vain.\nSaid: {said}\nSteps: {:#?}", self.steps())
         })
@@ -449,7 +452,7 @@ impl Stage {
                 changed.await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(20), wait)
+        tokio::time::timeout(HANGS, wait)
             .await
             .unwrap_or_else(|_| panic!("nobody said {words}: {:?}", self.crew.said.lock().unwrap()))
     }
