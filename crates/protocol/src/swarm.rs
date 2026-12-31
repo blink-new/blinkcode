@@ -34,6 +34,9 @@ pub struct SwarmPlan {
     /// Nobody looks at the whole at the end. The checks still run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub without_review: bool,
+    /// The parts are one change over and over, which a script could make.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alike: bool,
     /// A guess, from least to most. Absent when a price isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub likely_usd: Option<(f64, f64)>,

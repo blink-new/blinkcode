@@ -777,7 +777,7 @@ async fn a_plan_says_what_one_agent_would_take() {
     let small = stage.state().unwrap().plan.estimate.unwrap();
     assert!(!small.is_sooner() && small.alone_usd > 0.0, "{small:?}");
     let mut large = parts(&[("a", &[]), ("b", &[]), ("c", &[]), ("d", &[])]);
-    large["tasks"].as_array_mut().unwrap().iter_mut().for_each(|task| task["lines"] = json!(800));
+    large["tasks"].as_array_mut().unwrap().iter_mut().for_each(|task| task["lines"] = json!(1_200));
     stage.plan(large).await;
     let large = stage.state().unwrap().plan.estimate.unwrap();
     assert!(large.is_sooner(), "{large:?}");

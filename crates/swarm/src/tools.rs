@@ -75,6 +75,8 @@ struct Proposed {
     #[serde(default)]
     check: Option<String>,
     #[serde(default)]
+    alike: bool,
+    #[serde(default)]
     tasks: Vec<SwarmTask>,
 }
 
@@ -107,6 +109,7 @@ impl ProposePlan {
             "properties": {
                 "tasks": {"type": "array", "items": task},
                 "check": {"type": "string", "description": "The command that proves the whole."},
+                "alike": {"type": "boolean", "description": "True when the parts are the same change over and over, so that a script could make it."},
                 "one_agent": {"type": "string", "description": "In place of tasks: why one agent should do this job alone."},
             },
         });
@@ -148,8 +151,10 @@ impl Tool for ProposePlan {
     }
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
-        let proposed: Proposed =
-            read(input, "tasks (each with name, goal, files, reads, lines, check, after), check, one_agent")?;
+        let proposed: Proposed = read(
+            input,
+            "tasks (each with name, goal, files, reads, lines, check, after), check, alike, one_agent",
+        )?;
         let reason =
             proposed.one_agent.map(|reason| reason.trim().to_owned()).filter(|reason| !reason.is_empty());
         if proposed.tasks.is_empty() {
@@ -157,7 +162,8 @@ impl Tool for ProposePlan {
             return Ok(self.finish(Proposal::OneAgent(reason), &context).await);
         }
         let check = self.frame.check.clone().or(proposed.check);
-        let mut plan = SwarmPlan { tasks: proposed.tasks, check, ..self.frame.clone() };
+        let (tasks, alike) = (proposed.tasks, proposed.alike);
+        let mut plan = SwarmPlan { tasks, check, alike, ..self.frame.clone() };
         tidy(&mut plan, &self.project);
         let mut faults = match judge(&plan) {
             Judgement::OneAgent(reason) => {

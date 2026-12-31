@@ -1,23 +1,31 @@
 //! What a plan will take, and what one agent alone would take for the same job, said before
 //! anything starts, so that a person can choose.
 //!
-//! **Rough numbers.** They are fitted to three jobs that a small fast model did both ways. Both ways are
-//! worked out with the same ones, so their relation is worth more than either of them.
+//! **Rough numbers.** They are fitted to nine runs of five jobs that a small fast model did both ways, which
+//! the first test below lists. Where they are wrong they should be wrong against the swarm.
 
 use blinkcode_protocol::{SwarmEstimate, SwarmPlan, SwarmTask};
 
 use crate::Price;
 
-/// What an agent needs for one line it writes or changes, with the thinking, reading and testing
-/// around it.
-const SECONDS_A_LINE: f64 = 0.13;
+/// What one agent needs for a line it writes or changes, with the thinking, reading and testing around
+/// it.
+const SECONDS_A_LINE: f64 = 0.1;
 const TOKENS_A_LINE: f64 = 25.0;
-/// Before an agent writes its first line, and after its last: finding its way, or being shown it.
+/// The same when all of it is one change over and over: it writes a script.
+const SECONDS_A_LINE_ALIKE: f64 = 0.055;
+const TOKENS_A_LINE_ALIKE: f64 = 12.0;
+/// A writer of a swarm sees only its own part, so each finds out for itself what one agent finds out
+/// once.
+const SECONDS_A_LINE_APART: f64 = 0.17;
+const TOKENS_A_LINE_APART: f64 = 50.0;
+/// Before an agent writes its first line, and after its last.
 const SECONDS_ALONE: f64 = 10.0;
-const SECONDS_A_PART: f64 = 8.0;
-/// The lead reads the project and plans. A fresh agent looks at the whole.
-const SECONDS_TO_PLAN: f64 = 20.0;
-const SECONDS_TO_LOOK: f64 = 30.0;
+const SECONDS_A_PART: f64 = 30.0;
+/// The lead reads the project and plans. A fresh agent looks at the whole, and now and then something
+/// has to be repaired.
+const SECONDS_TO_PLAN: f64 = 30.0;
+const SECONDS_TO_LOOK: f64 = 25.0;
 /// For a part whose size the plan doesn't say.
 const LINES: f64 = 100.0;
 /// Instructions and tools, which every call of an agent begins with.
@@ -41,16 +49,20 @@ impl Work {
     }
 
     /// One agent that writes so many lines. The more it has done, the more every call reads.
-    fn alone(lines: f64) -> Self {
+    fn alone(lines: f64, tokens_a_line: f64) -> Self {
         Self {
             calls: 6.0 + lines / 150.0,
             context: START + 20.0 * lines,
-            written: 1_000.0 + TOKENS_A_LINE * lines,
+            written: 1_000.0 + tokens_a_line * lines,
         }
     }
 
     fn part(lines: f64) -> Self {
-        Self { calls: 3.0, context: START + 2_000.0 + 20.0 * lines, written: 300.0 + TOKENS_A_LINE * lines }
+        Self {
+            calls: 3.0,
+            context: START + 2_000.0 + 20.0 * lines,
+            written: 3_000.0 + TOKENS_A_LINE_APART * lines,
+        }
     }
 }
 
@@ -69,16 +81,21 @@ fn estimate(plan: &SwarmPlan, lead: Price, worker: Price) -> SwarmEstimate {
     let count = plan.tasks.len() as f64;
     let all: f64 = plan.tasks.iter().map(lines).sum();
     let planning =
-        Work { calls: 5.0, context: START + 10.0 * all.min(2_000.0), written: 500.0 + 250.0 * count };
-    let looking = Work { calls: 8.0, context: START + 12.0 * all, written: 5_000.0 };
+        Work { calls: 5.0, context: START + 10.0 * all.min(2_000.0), written: 3_000.0 + 150.0 * count };
+    let looking = Work { calls: 8.0, context: START + 12.0 * all, written: 3_000.0 };
+    let (seconds, tokens) = if plan.alike {
+        (SECONDS_A_LINE_ALIKE, TOKENS_A_LINE_ALIKE)
+    } else {
+        (SECONDS_A_LINE, TOKENS_A_LINE)
+    };
     let looks = if plan.without_review { 0.0 } else { 1.0 };
     let parts: f64 = plan.tasks.iter().map(|task| Work::part(lines(task)).usd(worker)).sum();
     SwarmEstimate {
         swarm_seconds: SECONDS_TO_PLAN + side_by_side(plan) + looks * SECONDS_TO_LOOK,
-        alone_seconds: SECONDS_ALONE + SECONDS_A_LINE * all,
+        alone_seconds: SECONDS_ALONE + seconds * all,
         swarm_usd: planning.usd(lead) + parts + looks * looking.usd(lead),
         // One agent works on the model the person uses, which is the lead's.
-        alone_usd: Work::alone(all).usd(lead),
+        alone_usd: Work::alone(all, tokens).usd(lead),
     }
 }
 
@@ -100,7 +117,7 @@ fn side_by_side(plan: &SwarmPlan) -> f64 {
             .min_by(|(_, one), (_, two)| one.total_cmp(two));
         let Some((at, ready)) = next else { break };
         let Some(place) = free.iter_mut().min_by(|one, two| one.total_cmp(two)) else { break };
-        *place = place.max(ready) + SECONDS_A_PART + SECONDS_A_LINE * lines(&plan.tasks[at]);
+        *place = place.max(ready) + SECONDS_A_PART + SECONDS_A_LINE_APART * lines(&plan.tasks[at]);
         done[at] = Some(*place);
     }
     done.into_iter().flatten().fold(0.0, f64::max)
@@ -157,14 +174,15 @@ mod tests {
         plan.estimate.unwrap()
     }
 
-    /// The three jobs that were done both ways. One agent was as fast or faster in each, and the plan
-    /// says so before anything starts.
+    /// Every job that was done both ways, with the parts its plan had and the seconds both ways really
+    /// took. **Nowhere may the estimate be for the swarm when it wasn't clearly sooner.** The other way
+    /// round it may: whoever wants the swarm can still have it.
     #[test]
-    fn a_job_of_a_few_small_parts_is_for_one_agent() {
-        let shop = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|name| (name, 78, &[][..]));
-        let money = [("a", 135, &[][..]), ("b", 167, &[]), ("c", 202, &[]), ("d", 205, &[]), ("e", 328, &[])];
+    fn the_estimate_promises_no_more_than_was_measured() {
+        let eight = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|name| (name, 78, &[][..]));
+        let five = [("a", 135, &[][..]), ("b", 167, &[]), ("c", 202, &[]), ("d", 205, &[]), ("e", 328, &[])];
         let before = &["a", "b", "c", "d", "e"][..];
-        let charts = [
+        let six = [
             ("a", 151, &[][..]),
             ("b", 172, &[]),
             ("c", 221, &[]),
@@ -172,16 +190,33 @@ mod tests {
             ("e", 300, &[]),
             ("f", 360, before),
         ];
-        for (job, alone_took) in [(plan(&shop, 4), 47.0), (plan(&money, 4), 116.0), (plan(&charts, 4), 214.0)]
-        {
-            let both = both(job);
-            assert!(!both.is_sooner(), "{both:?}");
-            assert!(both.swarm_usd > both.alone_usd, "{both:?}");
-            assert!(
-                (0.5..2.1).contains(&(both.alone_seconds / alone_took)),
-                "{both:?}, it took {alone_took}"
-            );
+        let names: Vec<String> = (0..24).map(|n| format!("p{n}")).collect();
+        let many = |count: usize, lines: u32, after: &'static [&'static str]| {
+            names[..count].iter().map(|name| (name.as_str(), lines, after)).collect::<Vec<_>>()
+        };
+        // Tests for twenty-four modules, three times: in 24, 8 and 6 parts.
+        let (small, middle, large) = (many(24, 100, &[]), many(8, 300, &[]), many(6, 483, &[]));
+        // One change in twenty modules, which all wait for the first part.
+        let mut change = many(20, 105, &["p0"]);
+        change[0].2 = &[];
+        let alike = |plan: SwarmPlan| SwarmPlan { alike: true, ..plan };
+        let quick = |plan: SwarmPlan| SwarmPlan { without_review: true, ..plan };
+        for (what, plan, swarm, alone) in [
+            ("eight faults", plan(&eight, 4), 178.0, 47.0),
+            ("money", plan(&five, 4), 295.0, 116.0),
+            ("charts", plan(&six, 4), 392.0, 214.0),
+            ("tests in 24 parts", plan(&small, 8), 187.0, 235.0),
+            ("tests in 8 parts", quick(plan(&middle, 8)), 146.0, 235.0),
+            ("tests in 6 parts", quick(plan(&large, 8)), 144.0, 235.0),
+            ("one change", quick(plan(&change, 8)), 153.0, 126.0),
+            ("one change, and the lead says so", alike(plan(&change, 8)), 266.0, 126.0),
+        ] {
+            let said = both(plan);
+            assert!(!said.is_sooner() || swarm * 3.0 <= alone * 2.0, "{what}: {said:?}");
+            assert!((0.5..2.0).contains(&(said.alone_seconds / alone)), "{what}: {said:?}, it took {alone}");
+            assert!((0.4..2.0).contains(&(said.swarm_seconds / swarm)), "{what}: {said:?}, it took {swarm}");
         }
+        assert!(both(quick(plan(&large, 8))).is_sooner(), "it isn't against every swarm");
     }
 
     #[test]

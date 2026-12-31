@@ -39,5 +39,5 @@ pub use home::{Change, Conflict, Delivered, Delivery, Entry, Home, Made, Mode, W
 pub use places::places;
 pub use plan::{Judgement, MOST_AT_ONCE, MOST_TASKS, judge, tidy};
 pub use proof::tests_gone;
-pub use run::{REPAIRS, Settings, run, summary};
+pub use run::{REPAIRS, Settings, run, summary, unrepaired};
 pub use schedule::{LAST_START, Next, Start, attempt_after, blocked, next};

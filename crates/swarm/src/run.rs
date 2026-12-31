@@ -12,7 +12,7 @@ use blinkcode_api::Tool;
 use blinkcode_protocol::{
     Effort, Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask, TurnOutcome,
     report::{Check, FileCount, Review},
-    swarm::{Attempt, PauseReason, SwarmNote, SwarmOptions, SwarmPhase, TaskState},
+    swarm::{Attempt, PauseReason, SwarmNote, SwarmOptions, SwarmPhase, TaskProgress, TaskState},
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -327,7 +327,7 @@ impl Run {
         let hired = self.crew.hire(Hire {
             role: Role::Lead,
             title: "lead".into(),
-            words: words::for_lead(&frame.job, frame.check.as_deref(), &root),
+            words: words::for_lead(&frame.job, frame.check.as_deref(), &root, frame.writers),
             shows: Vec::new(),
             model: frame.lead.clone(),
             effort: None,
@@ -1253,10 +1253,20 @@ async fn check_whole(
     ran.map_err(|why| format!("The check of the whole, `{command}`, can't run: {why}"))
 }
 
+/// What the look or the check of the whole found and nobody could repair. Empty while somebody may
+/// still do it.
+pub fn unrepaired(state: &Swarm) -> &[String] {
+    let is_over = |now: &TaskProgress| matches!(now.state, TaskState::Failed | TaskState::Stopped);
+    if state.progress_of(REPAIRS).is_some_and(is_over) { &state.findings } else { &[] }
+}
+
 /// What became of a swarm, in one line: what landed, what didn't and why, and what it cost.
 pub fn summary(state: &Swarm) -> String {
     let landed = state.count(TaskState::Landed);
     let mut text = format!("{landed} of {} landed", state.plan.tasks.len());
+    if !unrepaired(state).is_empty() {
+        text.insert_str(0, "Not finished: ");
+    }
     let named = |wanted: TaskState| -> Vec<String> {
         state.tasks().filter(|(_, now)| now.state == wanted).map(|(task, _)| task.name.clone()).collect()
     };

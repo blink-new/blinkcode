@@ -23,7 +23,7 @@ fn worker(name: &str) -> String {
 fn part(name: &str, after: &[&str]) -> Value {
     json!({
         "name": name, "goal": format!("Repair {name}."), "files": [format!("{name}/**")],
-        "check": format!("sh {name}/test.sh"), "after": after, "lines": 2_000,
+        "check": format!("sh {name}/test.sh"), "after": after,
     })
 }
 
@@ -97,7 +97,14 @@ fn everything(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     found
 }
 
+/// The jobs here are so small that the program would leave them to one agent.
 async fn swarm(stage: &Stage, args: &[&str]) -> Ended {
+    let anyway: &[&str] =
+        if args.contains(&"--yes") && !args.contains(&"--discard") { &["--anyway"] } else { &[] };
+    as_it_is(stage, &[args, anyway].concat()).await
+}
+
+async fn as_it_is(stage: &Stage, args: &[&str]) -> Ended {
     let mut command = stage.command(&[&["swarm"], args].concat());
     command.env("BLINKCODE_MODEL", MODEL);
     ended(command.spawn().unwrap()).await
@@ -123,11 +130,9 @@ async fn three_broken_packages_are_repaired_side_by_side() {
     review_finds_nothing(&stage);
     let before = everything(stage.project.path());
 
-    let ended = swarm(
-        &stage,
-        &["Repair all", "--yes", "--anyway", "--json", "--worker-model", "test/small", "--budget", "2"],
-    )
-    .await;
+    let ended =
+        swarm(&stage, &["Repair all", "--yes", "--json", "--worker-model", "test/small", "--budget", "2"])
+            .await;
     let end = result(&ended);
     assert_eq!(
         (ended.code, &end["landed"], &end["phase"]),
@@ -273,7 +278,8 @@ async fn nothing_starts_before_a_yes() {
     let before = everything(stage.project.path());
     let ended = swarm(&stage, &["Repair all"]).await;
     assert_eq!(ended.code, Some(2), "{}", ended.stderr);
-    for words in ["a/**", "check: sh b/test.sh", "Roughly: The swarm probably takes about", "stops at $3.00"]
+    for words in
+        ["a/**", "check: sh b/test.sh", "Roughly: One agent does this about as soon", "stops at $3.00"]
     {
         assert!(ended.stdout.contains(words), "{words} is missing in {}", ended.stdout);
     }
@@ -290,7 +296,7 @@ async fn a_person_answers_the_plan() {
     let ask = || {
         proposes(&stage, plan.clone(), None);
         let terminal = person::open(&stage, &["swarm", "Repair all"], &[("BLINKCODE_MODEL", MODEL)]);
-        terminal.wait_for("Start 3 tasks, at most $3.00? [y/N]").unwrap();
+        terminal.wait_for("Start 3 tasks all the same, at most $3.00? [y/N]").unwrap();
         terminal
     };
     let mut terminal = ask();
@@ -322,7 +328,7 @@ async fn a_job_that_one_agent_does_as_soon_is_left_to_one() {
     };
     let plan = json!([small("a"), small("b"), small("c")]);
     proposes(&stage, plan.clone(), None);
-    let ended = swarm(&stage, &["Repair all", "--yes"]).await;
+    let ended = as_it_is(&stage, &["Repair all", "--yes"]).await;
     assert_eq!((ended.code, stage.asked().len()), (Some(1), 1), "{}", ended.stderr);
     for words in ["One agent does this about as soon", "times the price", "blinkcode -p", "--anyway"] {
         assert!(ended.stderr.contains(words), "{words} is missing in {}", ended.stderr);
@@ -331,7 +337,7 @@ async fn a_job_that_one_agent_does_as_soon_is_left_to_one() {
     proposes(&stage, plan, None);
     ["a", "b", "c"].iter().for_each(|name| repairs(&stage, name));
     review_finds_nothing(&stage);
-    let ended = swarm(&stage, &["Repair all", "--yes", "--anyway"]).await;
+    let ended = as_it_is(&stage, &["Repair all", "--yes", "--anyway"]).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
 }
 
@@ -405,7 +411,7 @@ async fn a_swarm_goes_on_after_the_limit_and_a_new_start() {
     does(&stage, "a", [reads("r1", "a/value"), writes("w1", "a/value", "good\n"), dear]);
     ["b", "c"].iter().for_each(|name| repairs(&stage, name));
     review_finds_nothing(&stage);
-    let ended = swarm(&stage, &["Repair all", "--yes", "--anyway", "--json", "--budget", "1"]).await;
+    let ended = swarm(&stage, &["Repair all", "--yes", "--json", "--budget", "1"]).await;
     let end = result(&ended);
     assert_eq!(
         (ended.code, &end["landed"], &end["phase"]),
@@ -446,4 +452,29 @@ async fn a_result_is_thrown_away_only_after_a_yes() {
     let ended = swarm(&stage, &["--discard", "--yes", "--resume", session]).await;
     assert_eq!((ended.code, std::fs::read_dir(&homes).unwrap().count()), (Some(0), 0), "{}", ended.stderr);
     assert_eq!(stage.read("a/value"), "bad\n");
+}
+
+/// When nobody can repair what was found, that is the first thing the person reads: what is wrong, and
+/// that the parts that landed can still be taken.
+#[tokio::test]
+async fn what_nobody_could_repair_is_said_plainly() {
+    let stage = three_broken().await;
+    proposes(&stage, json!([part("a", &[]), part("b", &[])]), Some("grep -q good c/value"));
+    ["a", "b"].iter().for_each(|name| repairs(&stage, name));
+    let found =
+        json!({"findings": [{"place": "c/value:1", "problem": "It still says bad."}], "summary": "One."});
+    stage.model.answer_to(REVIEWER, Reply::tool_calls(&[("f1", "ReportFindings", found)]));
+    does(&stage, "repairs", (0..4).map(|_| Reply::text("I can't.")));
+    let ended = swarm(&stage, &["Repair all", "--yes"]).await;
+    assert_eq!(ended.code, Some(1), "{}", ended.stderr);
+    let said = &ended.stdout;
+    assert!(said.starts_with("Not finished: 2 of 3 landed, failed: repairs"), "{said}");
+    for words in ["This is still wrong", "c/value:1: It still says bad.", "You can take them as they are"] {
+        assert!(said.contains(words), "{words} is missing in {said}");
+    }
+    assert!(
+        ended.stderr.contains("This folder is unchanged. Next: blinkcode swarm --apply"),
+        "{}",
+        ended.stderr
+    );
 }

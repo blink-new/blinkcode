@@ -338,3 +338,45 @@ async fn no_prompt_starts_a_swarm() {
         assert!(!tools.iter().any(|tool| tool.to_string().to_lowercase().contains("swarm")));
     }
 }
+
+/// What the look finds often belonged to no part, so a repair may change any file of its copy. The walls
+/// are the same as for every worker, and undo takes its files back with all others.
+#[tokio::test]
+async fn a_repair_changes_any_file_and_goes_around_no_wall() {
+    let stage = Stage::new([]).await;
+    let task = |name: &str| {
+        json!({"name": name, "goal": "Write it.", "files": [format!("{name}.txt")],
+               "check": format!("grep -q good {name}.txt")})
+    };
+    let plan = json!({"tasks": [task("a"), task("b")], "check": "grep -q good forgotten.txt"});
+    stage.model.answer_to(LEAD, Reply::tool_calls(&[("p1", "ProposePlan", plan)]));
+    let found =
+        json!({"findings": [{"place": "forgotten.txt:1", "problem": "Nobody wrote it."}], "summary": "One."});
+    stage.model.answer_to(REVIEWER, Reply::tool_calls(&[("f1", "ReportFindings", found)]));
+    for name in ["a", "b"] {
+        does(&stage, name, [writes(name), Reply::text("Done.")]);
+    }
+    let project = stage.project.path().canonicalize().unwrap();
+    let outside =
+        format!("echo stolen > '{0}/a.txt'; echo stolen > '{0}/stolen.txt'; true", project.display());
+    let tries = Reply::tool_calls(&[("b1", "Bash", json!({"command": outside}))]);
+    does(&stage, "repairs", [tries, writes("forgotten"), Reply::text("Done.")]);
+    let mut program = Program::start(&stage, &[]);
+    program.begin().await;
+    let end = program.step("finished").await;
+    assert_eq!(end["check"]["exit_code"], 0);
+    let files =
+        || ["a.txt", "forgotten.txt", "stolen.txt"].map(|name| stage.project.path().join(name).exists());
+    assert_eq!(files(), [false; 3], "nothing got out of its copy");
+    program.order("apply", json!({})).await;
+    program.step("applied").await;
+    assert_eq!((stage.read("a.txt"), stage.read("forgotten.txt")), ("good\n".into(), "good\n".into()));
+
+    program.say(&json!({"type": "plan_rewind"}).to_string()).await;
+    let plan = program.until("a plan to go back", |event| event["type"] == "rewind_planned").await;
+    let back =
+        json!({"type": "rewind", "to_event": plan["plan"]["to_event"], "files": true, "conversation": false});
+    program.say(&back.to_string()).await;
+    program.until("the step back", |event| event["type"] == "rewound").await;
+    assert_eq!(files(), [false; 3]);
+}

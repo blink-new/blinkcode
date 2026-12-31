@@ -15,7 +15,7 @@ use blinkcode_protocol::{
 };
 use blinkcode_swarm::{
     Crew, Delivered, Done, Hire, Kept, Place as Copy, Price, Ran, Role, Settings, Words, Working, run_to_end,
-    summary,
+    summary, unrepaired,
 };
 use serde_json::json;
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -299,11 +299,17 @@ impl Crew for Team {
         };
         // Nobody is woken for this. It goes with the person's next message.
         match (&step, state) {
-            (SwarmStep::Finished { .. }, Some(state)) => self.host.deliver(Input::Aside(format!(
-                "The person's swarm is done: {}. Its result is not in the project yet. The person takes it with \
-                 /swarm apply.",
-                summary(&state)
-            ))),
+            (SwarmStep::Finished { .. }, Some(state)) => {
+                let open = match unrepaired(&state) {
+                    [] => String::new(),
+                    open => format!(" This is still wrong, and no agent could repair it:\n- {}\n", open.join("\n- ")),
+                };
+                self.host.deliver(Input::Aside(format!(
+                    "The person's swarm is done: {}.{open} Its result is not in the project yet. The person takes \
+                     it with /swarm apply.",
+                    summary(&state)
+                )));
+            }
             (SwarmStep::Applied { files }, _) => self.host.deliver(Input::Aside(format!(
                 "The result of the person's swarm is in the project now. These files changed: {}. Read one again \
                  before you edit it.",

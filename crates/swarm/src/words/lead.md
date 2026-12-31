@@ -14,4 +14,8 @@ Before you call ProposePlan, go through the job once more and through the folder
 
 Parts come after others only when they really need their result, and then only after those they need. A part that changes nothing and only finds something out has no files, and those after it get its report.
 
-If the job is small, if its steps build on each other, or if you can't name parts that can be checked by themselves, say so with `one_agent` and the reason. That is a good answer: one agent does such a job sooner and for less.
+Say `one_agent` and the reason when
+- the job is small, or its steps build on each other, or you can't name parts that can be checked by themselves;
+- the parts are the same change over and over, such as one more argument in every module. One agent writes a script for that, and is done before a swarm has begun. A swarm is for parts that each need thought of their own. When you propose parts all the same, set `alike`.
+
+That is a good answer: one agent does such a job sooner and for less.

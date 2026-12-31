@@ -780,3 +780,35 @@ async fn a_file_that_a_rule_asks_about_is_not_shown() {
     assert!(!all.contains("the old a") && !all.contains("the type"), "{all}");
     assert!(!events.iter().any(|event| matches!(event.body, EventBody::PermissionRequested { .. })));
 }
+
+/// A repair belongs to no part and may change any file, except for what a rule closes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_holds_for_a_repair_too() {
+    let mut world = World::new(&[("key.txt", "the key itself")]);
+    let closed = Some(world.stage.cwd.join("key.txt"));
+    world.stage.rules = Arc::new(support::Rules { closed, ..support::Rules::default() });
+    world.worker("a", [step(&[write_of("a.txt", "ok"), ("Land", json!({}))])]);
+    world.worker("b", [step(&[write_of("b.txt", "ok"), ("Land", json!({}))])]);
+    let found = json!({"summary": "Two.", "findings": [
+        {"place": "key.txt:1", "problem": "is old"}, {"place": "c.txt:1", "problem": "is missing"},
+    ]});
+    let script = call(&[("r1", "ReportFindings", &found.to_string())]).costs(0.02);
+    world.stage.model.answer_for("There is only this one look", [script]);
+    world.worker(
+        "repairs",
+        [
+            step(&[write_of("key.txt", "mine"), write_of("c.txt", "made"), ("Land", json!({}))]),
+            step(&[("Land", json!({"note": "The key stays as it is."}))]),
+        ],
+    );
+    let session = world.stage.start();
+    let mut plan = two_parts();
+    plan["check"] = json!("has c.txt made");
+    world.start(&session, &plan).await;
+    let (end, _) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
+    assert_eq!((end.count(TaskState::Landed), end.progress[2].returned), (3, 0));
+    assert_eq!(end.progress[2].files.created, 1, "{:?}", end.progress[2].files);
+    let requests = world.requests_of("# Your part: repairs\n");
+    assert!(format!("{:?}", requests[1]).contains("keeps this file closed"));
+    assert!(!format!("{requests:?}").contains("the key itself"), "and it isn't shown to it either");
+}

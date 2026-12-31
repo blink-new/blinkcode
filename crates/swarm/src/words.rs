@@ -25,9 +25,14 @@ const PATCH: usize = 120_000;
 const MARKS: [&str; 7] =
     ["board", "report", "output", "change", "program-note", "instructions", "system-reminder"];
 
-pub fn for_lead(job: &str, check: Option<&str>, root: &Path) -> String {
+pub fn for_lead(job: &str, check: Option<&str>, root: &Path, writers: u32) -> String {
     let mut text = format!("{LEAD}\n<job>\n{job}\n</job>\n");
     let _ = write!(text, "\nThe root of the project, from which files are named: {}\n", root.display());
+    let _ = write!(
+        text,
+        "\nUp to {writers} workers write at the same time. Parts of about the same size end together, and fewer parts \
+         than that leave places empty.\n"
+    );
     if let Some(check) = check {
         let _ = write!(text, "\nThe person names the command that proves the whole: `{check}`\n");
     }
