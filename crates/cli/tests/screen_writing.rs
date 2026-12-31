@@ -466,8 +466,7 @@ async fn a_picture_from_the_clipboard() {
     let tools = stage.home.path().join("tools");
     std::fs::create_dir_all(&tools).unwrap();
     // A stand-in for the clipboard of Wayland, which a machine without a screen doesn't have.
-    let clipboard =
-        "#!/bin/sh\ncase \"$*\" in *image/png*) cat \"$HOME/picture\" ;; *) printf 'copied text' ;; esac\n";
+    let clipboard = "#!/bin/sh\ncase \"$*\" in *image/png*) cat \"$HOME/picture\" ;; *) [ -e \"$HOME/picture\" ] || printf 'copied text' ;; esac\n";
     std::fs::write(tools.join("wl-paste"), clipboard).unwrap();
     std::fs::set_permissions(tools.join("wl-paste"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let png = POINT;
@@ -503,6 +502,27 @@ async fn a_picture_from_the_clipboard() {
     paste("copied text");
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Three.", "copied text");
+}
+
+/// TUI-202: a clipboard that `xclip` holds answers every question with the text in it, also the one for a
+/// picture. The text is put in, all of its lines.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+async fn text_from_a_clipboard_that_answers_everything_with_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([Reply::text("One.")]).await;
+    let tools = stage.home.path().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::write(tools.join("xclip"), "#!/bin/sh\nprintf 'first line\\nsecond line\\n'\n").unwrap();
+    std::fs::set_permissions(tools.join("xclip"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let terminal = open(&stage, &[], &[("DISPLAY", ":0"), ("PATH", &path)]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.press(Key::Ctrl('v')).unwrap();
+    terminal.wait_for("second line").unwrap();
+    assert!(!terminal.screen().contains("picture"), "{}", terminal.screen());
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "One.", &person::pasted("first line\nsecond line"));
 }
 
 /// F-0589: the list after `/` has our commands and the person's own, a word that is nearly right
