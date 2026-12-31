@@ -259,6 +259,7 @@ impl Agent {
         self.turn += 1;
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
+        let asked = shared.asking.so_far();
         let mark = shared.evidence.mark(event, shared.meter.read());
         (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
         if self.host.id.is_none() && !shared.is_prepared.swap(true, Ordering::Relaxed) {
@@ -293,8 +294,8 @@ impl Agent {
                 TurnOutcome::Failed
             }
         };
-        // Only what the person waited for: the model, and what it did.
-        let took = started.elapsed();
+        // Only what the person waited for: the model, and what it did. Not what waited for them.
+        let took = started.elapsed().saturating_sub(shared.asking.so_far() - asked);
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }

@@ -20,4 +20,5 @@
 
 - `/review` starts a review on the screen too. It opened `/diff`, also for those with a skill of that name.
 - `ctrl+o` shows all that a command or a server's tool printed, read from its file. What isn't kept any more is named at its place, with how many lines it is.
+- The time of a turn doesn't count how long a question waited for you.
 - What you stop says "stopped after 4.3s", whoever began it. It isn't red and doesn't say "failed".

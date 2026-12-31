@@ -132,7 +132,10 @@ impl Printed {
     /// Where in the text that is here the sign for the middle stands, and how many lines are missing there.
     pub fn sign(&self) -> Option<(usize, Option<usize>)> {
         let Hole { lines, after } = self.hole?;
-        Some((self.lines_here().checked_sub(after + SIGN - 1)?, lines))
+        // A blank row can stand between the sign and what is counted as behind it.
+        let mut near = self.text.trim_end().rsplit('\n').enumerate().skip(after).take(2);
+        let (behind, _) = near.find(|(_, line)| is_sign(line))?;
+        Some((self.lines_here() - 1 - behind, lines))
     }
 
     /// How many lines the command printed after its file had ended, when that has so many bytes and lines. `None`
@@ -162,10 +165,11 @@ impl Printed {
 
 /// How many lines stand behind one like `[… 900 lines, 48 KB left out. …]`.
 fn sign_in(text: &str) -> Option<usize> {
-    let is_sign = |line: &str| {
-        line.len() < 2_000 && line.starts_with('[') && line.ends_with(']') && line.contains(" left out")
-    };
     text.rsplit('\n').position(is_sign)
+}
+
+fn is_sign(line: &str) -> bool {
+    line.len() < 2_000 && line.starts_with('[') && line.ends_with(']') && line.contains(" left out")
 }
 
 #[cfg(test)]

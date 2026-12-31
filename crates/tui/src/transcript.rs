@@ -1708,7 +1708,8 @@ impl Tool {
 
     pub fn is_open(&self, all: bool) -> bool {
         let is_change = matches!(self.detail, Detail::Diff(_)) && !self.is_folded;
-        let is_usually = self.is_own || is_change || self.state == State::Failed;
+        // With a no only what the person wrote is there.
+        let is_usually = self.is_own || is_change || self.is_declined || self.state == State::Failed;
         self.open.unwrap_or(all || is_usually)
     }
 
@@ -1774,7 +1775,6 @@ impl Tool {
             let words = output.split_once("They said: ").map(|(_, words)| words);
             (self.state, self.result) = (State::Done, Line::new("declined", SOFT));
             self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
-            self.open = words.map(|_| true);
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
             self.detail = Detail::output(reason, None);

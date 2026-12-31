@@ -427,6 +427,30 @@ fn what_is_missing_is_said_at_its_place() {
     assert!(screen.contains(says) && screen.contains("5000") && screen.contains("19981"), "{screen}");
 }
 
+/// What a tool of a server answered is cut in the same way, and says no number.
+#[test]
+fn the_page_of_a_server_reads_its_file_too() {
+    let answers = || {
+        let mut person = Person::with_agents(0);
+        person.size = (90, 40);
+        let text = "first\n\n[90000 characters left out. The whole result is in /out/o.txt]\n\nlast";
+        let display = json!({"file": "/out/o.txt", "saved": {"bytes": 95_000, "all": true}});
+        calls(&mut person, "o", "mcp__shop__list", json!({}), text, display);
+        person.ctrl('o');
+        assert_eq!(asked(&mut person).as_deref(), Some("/out/o.txt"));
+        person
+    };
+    let mut person = answers();
+    person.app.output_is_read("o", Ok(file_of(18_000)));
+    let screen = looks_for(&mut person, "12345");
+    assert!(screen.contains("1 of 1") && !screen.contains("left out"), "{screen}");
+    let mut person = answers();
+    person.app.output_is_read("o", Err("is gone".into()));
+    let screen = person.screen();
+    assert!(screen.contains("Lines are missing here. They were in /out/o.txt, which is gone"), "{screen}");
+    assert!(!screen.contains("left out") && screen.contains("first") && screen.contains("last"), "{screen}");
+}
+
 /// The file is complete when the command has ended, and nobody who reads along has to press anything.
 #[test]
 fn a_page_that_is_open_gets_the_rest_at_the_end() {

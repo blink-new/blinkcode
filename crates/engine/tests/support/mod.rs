@@ -874,6 +874,17 @@ pub fn messages(events: &[Event]) -> Vec<Message> {
         .collect()
 }
 
+/// The calls that the screen is told somebody stopped.
+pub fn stopped(events: &[Event]) -> Vec<&str> {
+    let ids = events.iter().filter_map(|event| match &event.body {
+        EventBody::ToolFinished { call_id, display: Some(display), .. } if display["stopped"] == true => {
+            Some(call_id.as_str())
+        }
+        _ => None,
+    });
+    ids.collect()
+}
+
 pub fn count(events: &[Event], fits: impl Fn(&EventBody) -> bool) -> usize {
     events.iter().filter(|event| fits(&event.body)).count()
 }

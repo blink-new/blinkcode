@@ -77,6 +77,14 @@ impl ToolOutput {
     pub fn text(text: impl Into<String>) -> Self {
         Self { content: vec![ToolContent::Text { text: text.into() }], ..Self::default() }
     }
+
+    fn words(&self) -> String {
+        let texts = self.content.iter().filter_map(|content| match content {
+            ToolContent::Text { text } => Some(text.as_str()),
+            ToolContent::Image { .. } => None,
+        });
+        texts.collect::<Vec<_>>().join("\n")
+    }
 }
 
 /// Goes to the model as a failed result, so it should say how to do it right.
@@ -87,6 +95,6 @@ pub enum ToolError {
     #[error("interrupted: {0}")]
     Interrupted(String),
     /// The same, with what the call had done until then and what the screen shows of it.
-    #[error("interrupted")]
+    #[error("interrupted: {}", .0.words())]
     Stopped(Box<ToolOutput>),
 }
