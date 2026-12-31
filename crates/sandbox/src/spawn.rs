@@ -98,6 +98,19 @@ pub fn terminal(rows: u16, columns: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((ours, theirs))
 }
 
+/// Starts a small program that writes whatever comes out of a pipe to the end of a file, for as long
+/// as anybody has the other end, also when we have ended.
+pub fn copy_on(from: OwnedFd, to: std::fs::File) -> io::Result<()> {
+    let mut command = std::process::Command::new("/bin/cat");
+    command.stdin(from).stdout(to).stderr(Stdio::null()).env_clear().current_dir("/");
+    // SAFETY: the call is allowed between fork and exec. With a session of its own, no signal that is
+    // meant for us or for the command reaches it.
+    unsafe {
+        command.pre_exec(|| check(libc::setsid()));
+    }
+    command.spawn().map(drop)
+}
+
 fn high(fd: OwnedFd) -> io::Result<OwnedFd> {
     // SAFETY: the new number is ours alone.
     unsafe {

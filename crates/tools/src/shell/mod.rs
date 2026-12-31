@@ -17,8 +17,8 @@ use blinkcode_api::{CommandRequest, Confinement, SecretWant, Tool, ToolContext, 
 use blinkcode_protocol::{Access, Masker, ToolSpec};
 use output::Output;
 use regex::Regex;
-pub use running::Shells;
 use running::{BY_THE_MODEL, Phase, Running, Start, Wake};
+pub use running::{Background, LeftRunning, Shells};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, sleep_until};
@@ -281,7 +281,7 @@ impl Bash {
             output: Output::new(options.output_limit, file, Arc::clone(&options.room)),
             live: Some(context.live.clone()),
             folder_mark: mark.into_bytes(),
-            log: log.map(|(_, file)| file),
+            log,
             is_confined,
             lost,
             limit: options.background_limit,
@@ -350,7 +350,7 @@ impl Bash {
         }
         let on =
             wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
-        if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
+        if let Some(code) = running.to_background(Arc::clone(&context.session), wake, true) {
             return Ok(finished(running, code, "", &context.confinement));
         }
         running.take_fresh();
@@ -358,19 +358,22 @@ impl Bash {
         let file =
             running.file().map(|file| format!(" All output goes to {}.", file.display())).unwrap_or_default();
         let id = &running.id;
-        let note = format!("[{id} runs in the background. You are told when it ends{on}.{file}]");
+        let alone = alone(&context.confinement);
+        let note = format!("[{id} runs in the background. You are told when it ends{on}{alone}.{file}]");
         Ok(output(join(&said, &note), None, running))
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
         let mut notes = self.moved(running, folder, context);
         if matches!(running.phase(), Phase::LeftRunning(_))
-            && running.to_background(Arc::clone(&context.session), Wake::default()).is_none()
+            && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
         {
             running.take_fresh();
+            let after = if context.session.outlives_the_answer() { "" } else { ", also when you are done" };
             notes.push_str(&format!(
-                "[something it started goes on as {0}; KillShell stops it]\n",
-                running.id
+                "[something it started goes on as {0}{after}; KillShell stops it{1}]\n",
+                running.id,
+                alone(&context.confinement)
             ));
         }
         finished(running, code, &notes, &context.confinement)
@@ -384,14 +387,17 @@ impl Bash {
         folder: &Path,
         why: &str,
     ) -> ToolOutput {
-        if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
+        if let Some(code) = running.to_background(Arc::clone(&context.session), wake, false) {
             return self.ended(running, code, folder, context);
         }
         running.take_fresh();
-        let note = format!(
-            "[{why} as {id}. You are told when it ends. BashOutput shows more, KillShell stops it.]",
-            id = running.id
-        );
+        let then = if context.session.outlives_the_answer() {
+            "You are told when it ends. BashOutput shows more, KillShell stops it."
+        } else {
+            "It ends with your last answer. If you need it, wait with BashOutput and a timeout; KillShell \
+             stops it."
+        };
+        let note = format!("[{why} as {id}. {then}]", id = running.id);
         output(join(&running.text(), &note), None, running)
     }
 
@@ -471,6 +477,16 @@ fn output(mut text: String, code: Option<i32>, running: &Running) -> ToolOutput 
         "file": running.file(),
     });
     ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(text) }
+}
+
+/// A server is of no use to anybody there, and models don't know it.
+fn alone(confinement: &Confinement) -> &'static str {
+    match confinement {
+        Confinement::None => "",
+        Confinement::Sandbox { .. } => {
+            ". Inside the sandbox nobody outside can connect to it: a server for others needs unconfined_reason"
+        }
+    }
 }
 
 fn join(said: &str, notes: &str) -> String {

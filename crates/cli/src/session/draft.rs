@@ -8,7 +8,7 @@ use blinkcode_engine::{
 };
 use blinkcode_protocol::{Masker, RuleScope};
 use blinkcode_store::ChangeLimits;
-use blinkcode_tools::ToolOptions;
+use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
 use super::{
@@ -42,6 +42,8 @@ pub struct Handles {
     pub servers: Option<crate::servers::Servers>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
+    /// What still runs when the session is over.
+    pub background: Background,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of

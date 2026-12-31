@@ -629,7 +629,16 @@ impl SessionHost for AgentHost {
 
     fn background_started(&self, id: &str, title: &str) {
         lock(&self.background).insert(id.to_owned(), title.to_owned());
-        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into() });
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: false });
+    }
+
+    fn background_left(&self, id: &str, title: &str) {
+        lock(&self.background).insert(id.to_owned(), title.to_owned());
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into(), late: true });
+    }
+
+    fn outlives_the_answer(&self) -> bool {
+        self.shared.attended
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {

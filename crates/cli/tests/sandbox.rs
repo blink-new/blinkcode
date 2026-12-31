@@ -471,16 +471,15 @@ const GO_ON: &[&str] = &["--dangerously-skip-permissions"];
 async fn a_command_has_a_time_limit_and_is_not_lost_at_its_end() {
     let stage = Stage::apart().await;
     let slow = json!({"command": format!("echo early; {}; echo late", until("go")), "timeout": 1000});
-    plan(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow)]);
-    stage.model.push(Reply::text("It has ended."));
+    let wait = ("BashOutput", json!({"shell_id": "shell_2", "timeout": 60000}));
+    plan(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow), wait]);
     let (ended, ()) = tokio::join!(stage.run(GO), make_when_asked(&stage, 3, "go"));
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let got = results(&stage);
     assert_eq!(got[0], "out\nerr\n[exit code 3]");
     assert!(got[1].contains("early\n[It still runs after 1 s"), "{}", got[1]);
-    // The run waits for it, and the end comes by itself.
-    let last = last_text(stage.asked().last().unwrap());
-    assert!(last.contains("shell_2") && last.contains("exit code 0") && last.contains("late"), "{last}");
+    assert!(got[1].contains("It ends with your last answer"), "{}", got[1]);
+    assert!(got[2].contains("late") && got[2].contains("exit code 0"), "{}", got[2]);
 }
 
 /// F-0523
@@ -586,6 +585,17 @@ async fn a_background_command_reports_its_end() {
     assert!(at_once[0].contains("shell_1 runs in the background"), "{}", at_once[0]);
     let told = last_text(&asked[2]);
     assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
+}
+
+/// A script has its answer, so a command that only took too long doesn't hold it up. The model was told
+/// so, and can wait for one it needs: see the test before.
+#[tokio::test]
+async fn a_run_does_not_wait_for_a_command_that_took_too_long() {
+    let stage = stage().await;
+    plan(&stage, &[("Bash", json!({"command": "echo $$ > pid; exec sleep 600", "timeout": 1000}))]);
+    let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(GO)).await.expect("the run ends");
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("shell_1 took longer than its time"), "{}", ended.stderr);
 }
 
 /// F-0526

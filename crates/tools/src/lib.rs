@@ -31,6 +31,7 @@ pub use options::{
     ToolOptions, Variables, disk_has_room,
 };
 pub use secret::name_problem as secret_name_problem;
+pub use shell::{Background, LeftRunning};
 pub use web::{BlinkSearch, searches_of_this_person};
 
 /// Every built-in tool, for one session.

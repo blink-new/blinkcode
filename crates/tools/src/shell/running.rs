@@ -6,13 +6,13 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 
-use blinkcode_api::{CommandOutput, RunningCommand, SessionHost};
+use blinkcode_api::{CommandOutput, LetGo, RunningCommand, SessionHost};
 use blinkcode_protocol::{MaskStream, Masker};
 use regex::Regex;
 use tokio::{
@@ -84,7 +84,20 @@ pub struct Running {
     output: Mutex<Output>,
     facts: Mutex<Facts>,
     stop: CancellationToken,
+    /// The session is over, and this one goes on.
+    leave: CancellationToken,
     input: mpsc::Sender<Vec<u8>>,
+}
+
+/// A command, or something it started, that goes on when the session is over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftRunning {
+    pub id: String,
+    pub command: String,
+    /// The number of its process group, as long as it is in one of ours.
+    pub group: Option<u32>,
+    /// Where its output goes.
+    pub file: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -100,6 +113,9 @@ struct Facts {
     host: Option<Arc<dyn SessionHost>>,
     wake: Wake,
     stopped_because: Option<String>,
+    /// The model sent it to the background itself.
+    wanted: bool,
+    left: Option<LeftRunning>,
 }
 
 pub struct Start {
@@ -111,7 +127,7 @@ pub struct Start {
     /// What the shell writes in front of the folder it ended in.
     pub folder_mark: Vec<u8>,
     /// The command writes here instead of to us, so that it can outlive us.
-    pub log: Option<File>,
+    pub log: Option<(PathBuf, File)>,
     pub is_confined: bool,
     /// Variables it would have had in the sandbox.
     pub lost: Vec<String>,
@@ -142,6 +158,7 @@ impl Running {
             output: Mutex::new(start.output),
             facts: Mutex::default(),
             stop,
+            leave: CancellationToken::new(),
             input,
         });
         let driver = Driver {
@@ -155,7 +172,8 @@ impl Running {
             matches: Vec::new(),
             next_note: None,
             notes: 0,
-            log: start.log,
+            log_path: start.log.as_ref().map(|(path, _)| path.clone()),
+            log: start.log.map(|(_, file)| file),
             limit: start.limit,
             keep_running: start.keep_running,
             place: Some(start.place),
@@ -234,15 +252,22 @@ impl Running {
 
     /// From here on nobody waits for this command, so its host hears about it. Gives the exit
     /// code instead when it has just ended.
-    pub fn to_background(&self, host: Arc<dyn SessionHost>, wake: Wake) -> Option<i32> {
+    ///
+    /// `wanted` is false when its time was up, or when only something it started goes on.
+    pub fn to_background(&self, host: Arc<dyn SessionHost>, wake: Wake, wanted: bool) -> Option<i32> {
         lock(&self.output).save();
         let mut facts = lock(&self.facts);
         // The end is announced under the same lock, so it can't slip in between.
         if let Phase::Ended(code) = self.phase() {
             return Some(code);
         }
-        host.background_started(&self.id, short(&self.command));
+        if wanted {
+            host.background_started(&self.id, short(&self.command));
+        } else {
+            host.background_left(&self.id, short(&self.command));
+        }
         facts.host = Some(host);
+        facts.wanted = wanted;
         facts.wake = wake;
         None
     }
@@ -254,6 +279,16 @@ impl Running {
 
     pub async fn write(&self, input: Vec<u8>) -> bool {
         self.input.send(input).await.is_ok()
+    }
+
+    /// Whether it stays when the session is over: something that a finished command left behind, as a
+    /// shell would leave it, and with `wanted` also what the model sent to the background.
+    fn stays(&self, wanted: bool) -> bool {
+        match self.phase() {
+            Phase::LeftRunning(_) => true,
+            Phase::Running => wanted && lock(&self.facts).wanted,
+            Phase::Ended(_) => false,
+        }
     }
 
     pub fn was_stopped(&self) -> bool {
@@ -315,6 +350,7 @@ struct Driver {
     notes: u32,
     /// The file the command writes to by itself. Held open, so that nobody can swap it.
     log: Option<File>,
+    log_path: Option<PathBuf>,
     limit: Option<Duration>,
     keep_running: bool,
     /// Among the commands that run.
@@ -340,7 +376,7 @@ impl Driver {
         let mut output = std::mem::replace(command.output(), mpsc::channel(1).1);
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let stop = self.running.stop.clone();
+        let (stop, leave) = (self.running.stop.clone(), self.running.leave.clone());
         let mut open = true;
         let code = loop {
             let Some(command) = &mut self.command else { return };
@@ -354,6 +390,7 @@ impl Driver {
                     let _ = command.write(&bytes).await;
                     Next::Tick
                 }
+                () = leave.cancelled() => return self.let_go(output).await,
                 code = command.wait() => Next::End(code.unwrap_or(-1)),
                 _ = tick.tick() => Next::Tick,
             };
@@ -377,9 +414,10 @@ impl Driver {
         };
         self.last_words(&mut output, &mut open).await;
         self.settle();
-        if !stop.is_cancelled() && self.left_something().await {
+        if !stop.is_cancelled() && (open || self.left_something().await) {
             self.running.phase.send_replace(Phase::LeftRunning(code));
-            self.follow_the_rest(output, open).await;
+            let Some(output) = self.follow_the_rest(output, open).await else { return };
+            drop(output);
             self.settle();
         }
         // Before anyone hears of the end: whoever does may ask for the port or the lock.
@@ -437,28 +475,68 @@ impl Driver {
     }
 
     /// The shell is gone, a server it started is not.
-    async fn follow_the_rest(&mut self, mut output: mpsc::Receiver<CommandOutput>, mut open: bool) {
+    async fn follow_the_rest(
+        &mut self,
+        mut output: mpsc::Receiver<CommandOutput>,
+        mut open: bool,
+    ) -> Option<mpsc::Receiver<CommandOutput>> {
         let mut look = tokio::time::interval(Duration::from_millis(500));
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let stop = self.running.stop.clone();
+        let (stop, leave) = (self.running.stop.clone(), self.running.leave.clone());
         loop {
             tokio::select! {
-                () = stop.cancelled() => return self.end_now().await,
+                () = stop.cancelled() => {
+                    self.end_now().await;
+                    return Some(output);
+                }
+                () = leave.cancelled() => {
+                    self.let_go(output).await;
+                    return None;
+                }
                 chunk = output.recv(), if open => match chunk {
                     Some(chunk) => self.hear(&chunk.bytes),
                     None => open = false,
                 },
                 _ = look.tick() => {
                     self.tick();
-                    if !self.is_alive() {
+                    // One that left our process group may still print to us.
+                    if !self.is_alive() && !open {
                         while let Ok(chunk) = output.try_recv() {
                             self.hear(&chunk.bytes);
                         }
-                        return;
+                        return Some(output);
                     }
                 }
             }
         }
+    }
+
+    /// The session is over. What it still prints goes to the file with its output.
+    async fn let_go(&mut self, output: mpsc::Receiver<CommandOutput>) {
+        let left = self.try_to_let_go(output).await;
+        lock(&self.running.facts).left = left;
+        self.running.phase.send_replace(Phase::Ended(0));
+    }
+
+    async fn try_to_let_go(&mut self, output: mpsc::Receiver<CommandOutput>) -> Option<LeftRunning> {
+        let mut command = self.command.take()?;
+        *command.output() = output;
+        let LetGo { group, unread, print_to } = command.let_go().await?;
+        unread.iter().for_each(|chunk| self.hear(&chunk.bytes));
+        let file = if let Some(log) = self.log_path.take() {
+            Some(log)
+        } else {
+            lock(&self.running.output).save();
+            self.settle();
+            self.running.file()
+        };
+        let append = |file: &PathBuf| std::fs::OpenOptions::new().append(true).open(file);
+        if let Some(end) = file.as_ref().and_then(|file| append(file).ok()) {
+            // Without a reader it would get a broken pipe with its next word, as in any shell.
+            let _ = print_to(end);
+        }
+        let running = &self.running;
+        Some(LeftRunning { id: running.id.clone(), command: running.command.clone(), group, file })
     }
 
     async fn end_now(&mut self) {
@@ -707,6 +785,18 @@ impl Shells {
         all.insert(running.id.clone(), running);
     }
 
+    /// The session is over: lets go of what stays, and says what that is. The rest ends with it.
+    pub async fn leave(&self, wanted: bool) -> Vec<LeftRunning> {
+        let staying: Vec<_> = self.alive().into_iter().filter(|running| running.stays(wanted)).collect();
+        staying.iter().for_each(|running| running.leave.cancel());
+        let mut left = Vec::new();
+        for running in staying {
+            running.all_ended().await;
+            left.extend(lock(&running.facts).left.take());
+        }
+        left
+    }
+
     pub fn is_full(&self) -> bool {
         self.alive().len() >= MOST_ALIVE
     }
@@ -721,5 +811,25 @@ impl Shells {
         let mut alive: Vec<_> = lock(&self.all).values().filter(|r| !r.has_ended()).cloned().collect();
         alive.sort_by_key(|running| running.started);
         alive
+    }
+}
+
+/// The commands of a session, for whoever ends it.
+#[derive(Clone, Default)]
+pub struct Background(Arc<OnceLock<Weak<Shells>>>);
+
+impl Background {
+    pub(crate) fn is_of(&self, shells: &Arc<Shells>) {
+        // One session has one set of tools.
+        self.0.set(Arc::downgrade(shells)).ok();
+    }
+
+    /// Lets go of what a shell would leave running: whatever a finished command left behind. With `wanted`
+    /// also of what the model sent to the background. Everything else ends with the session.
+    pub async fn leave(&self, wanted: bool) -> Vec<LeftRunning> {
+        match self.0.get().and_then(Weak::upgrade) {
+            Some(shells) => shells.leave(wanted).await,
+            None => Vec::new(),
+        }
     }
 }
