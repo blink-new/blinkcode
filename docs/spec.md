@@ -21,6 +21,7 @@ It is for a developer who runs coding agents for hours a day and wants open mode
 | Project settings | `.blinkcode/settings.json`, shared; `.blinkcode/settings.local.json`, yours |
 | Company policy | `/etc/blinkcode/managed.json`, `/Library/Application Support/Blinkcode/managed.json`, `C:\Program Files\Blinkcode\managed.json` |
 | Data | `~/.local/share/blinkcode/`: `sessions/`, `changes/`, `logs/`, `memory/`, `plugins/` (`XDG_DATA_HOME` is honoured) |
+| Copies of a project for a swarm | `~/.local/share/blinkcode-swarms/` |
 | Environment | `BLINKCODE_*`; `BLINKCODE_HOME` moves settings and data together, for tests |
 | Sign-in shared with the `blink` CLI | `~/.config/blink/config.toml` |
 
@@ -124,6 +125,21 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 **A goal** (`/goal for 2h max $3 all tests pass`) goes on round after round. After each answer the agent says whether it is open, reached or impossible, and our exit codes decide whether "reached" counts: a check has to pass after the last change. When no command can show it, the goal ends as reached without proof, and says so. It rests at its budget ($10 unless the person writes another), its time (8 hours), an interrupt, a failed round, or after three rounds that changed and checked nothing. `/goal go on` continues it, also after a resume, and what was spent still counts. The goal goes along with every round word for word, and gives no rights.
 
 **Prompts that come by themselves.** `/loop 5m …` sends a prompt again after each pause, `/loop …` lets the agent name the next time, and `/schedule 17:30 …`, `in 2h …` and `daily 9:00 …` plan one. None comes while another turn runs. They go by the clock on the wall and the time zone they were made in: one that was missed because the computer slept comes once, late, and says so. Each has a budget and an end, shown before the first round: $5 and a day for a loop, $5 and 30 days for a daily one, or what the person writes (`/loop 5m for 2h max $3 …`). Nobody may be looking, so what would need a question is refused. A loop also ends with an interrupt, a failed round, or the session. Nothing comes after the program has ended: the others are still there after a resume, and one that was due meanwhile is named and doesn't start.
+
+**A swarm** (`/swarm <job>`) is several agents on one large job. **The program runs the schedule, not a model:** models plan, write and review; code starts workers, sees them end, joins their work, runs the checks and counts the money. So nobody has to remember to wake anybody.
+
+1. The lead, on the person's model, reads the project and proposes tasks: a goal, the files it alone may change, the command that proves it, and what it comes after. The program refuses a plan in which two tasks that can run together own one file, a task that writes has no check, or tasks wait for each other in a circle. The lead gets five tries. Fewer than two parts that can be checked apart: one agent should do the job, and the person is told. A session that can't run commands or doesn't know the price of a model gets no swarm.
+2. The person sees the plan, can change it, and starts it. No tool of a model leads there.
+3. Each worker that writes gets a copy of the project, uncommitted changes included, in a Git repository of our own beside our data (`…/blinkcode-swarms`). The person's repository and folder are only read. Workers use the cheap model, only the tools their task needs, and may change only the files of their task. An edit there asks nobody. A rule about a file of the project holds for the same file in every copy, and a question names the worker. Four write and eight read at a time, up to 64. The first starts alone until its answer begins, so that what all of them read first is in the provider's cache.
+4. Finished work is joined one piece at a time, and its check runs on the joined result. It stays only when the check passes, it changed no file of others, and no test was removed or switched off. Else it goes back to its worker once with the exact output, then to a fresh worker, then to the lead's model. Then the task has failed, and what doesn't depend on it goes on.
+5. When all have landed, a fresh reviewer on the lead's model reads the whole change once. What it finds, or a failing check of the whole, becomes one more task for the lead's model.
+6. `/swarm apply` puts the result into the project, as one change that undo takes back, unless a file changed there meanwhile. `/swarm discard` deletes the copies, and says first what would be lost.
+
+Workers share one board: short facts, and ways that lead nowhere. Each reads what is new before its next step. There are no private messages.
+
+A swarm has one limit, $3 unless the person says otherwise, for planning, workers, retries and review together. From 80% on no task starts for the first time; at 100% the swarm pauses with everything kept. Every step is an event of the session, so after a crash it goes on where it was, and nothing that landed runs again.
+
+**Not proved yet:** whether a swarm is faster or better than one agent. Until there are measurements, nothing here says so.
 
 **Limits** count model calls for one prompt, and dollars and tokens for the whole session. The least a call will cost is set aside before it is sent, so agents that work side by side can't cross a limit together. Without a known price a limit in dollars for a session refuses to start.
 
