@@ -54,15 +54,6 @@ impl SandboxRunner {
         self.session.network.set(policy);
     }
 
-    /// Hosts that commands asked for and the policy refused, since the last call. This is what
-    /// to ask the person about.
-    pub fn take_refused_hosts(&self) -> Vec<String> {
-        #[cfg(unix)]
-        return self.session.network.take_refused();
-        #[cfg(not(unix))]
-        Vec::new()
-    }
-
     #[cfg(all(test, unix))]
     pub(crate) fn hosts(&self) -> &crate::proxy::Policy {
         &self.session.network
@@ -136,7 +127,10 @@ mod unix {
     use std::{
         ffi::{OsStr, OsString},
         fs::File,
-        os::{fd::OwnedFd, unix::fs::FileTypeExt},
+        os::{
+            fd::OwnedFd,
+            unix::{ffi::OsStrExt, fs::FileTypeExt},
+        },
         path::{Path, PathBuf},
         sync::OnceLock,
         time::Duration,
@@ -151,7 +145,7 @@ mod unix {
         folders::{self, Temporary},
         plan::{self, real},
         private,
-        proxy::Policy,
+        proxy::{Pass, Policy},
         running::{Ends, Running},
         spawn::{self, Launch, STATUS},
         system,
@@ -182,18 +176,28 @@ mod unix {
         pub temporary: &'a Temporary,
         #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "mounts and namespaces do it there"))]
         pub session: &'a system::Session,
-        /// The hosts it may reach, if it may reach any.
-        pub network: Option<&'a Policy>,
+        /// Whether it may use the network.
+        pub network: bool,
+        /// The hosts it may reach. Without a network there are none, and the names are only noted.
+        pub hosts: Policy,
         /// It shares its network with nobody.
         pub alone: bool,
+        /// Its way through the proxy, once there is one.
+        pub pass: Option<Pass>,
     }
 
     impl Confined<'_> {
         /// Programs find the proxy through these. One that doesn't look finds no way out. Its own
         /// servers are on this side of it.
-        pub fn reach_through(&mut self, proxy: &str) {
-            let proxy = OsString::from(proxy);
-            let local = OsString::from("localhost,127.0.0.1,::1");
+        pub fn reach_through(&mut self, pass: Pass) {
+            let proxy = OsString::from(pass.address());
+            self.pass = Some(pass);
+            let mut local = OsString::from("localhost,.localhost,127.0.0.1,0.0.0.0,::1,::");
+            // Its own servers answer to this name too.
+            if let Some(name) = name_of_this_computer() {
+                local.push(",");
+                local.push(name);
+            }
             self.environment.retain(|(name, _)| !is_about_proxies(name));
             for name in ["http_proxy", "https_proxy", "all_proxy"] {
                 self.environment.push((name.into(), proxy.clone()));
@@ -203,6 +207,14 @@ mod unix {
             // Node looks at the others only when it is told to.
             self.environment.push(("NODE_USE_ENV_PROXY".into(), "1".into()));
         }
+    }
+
+    fn name_of_this_computer() -> Option<OsString> {
+        let mut name = [0_u8; 256];
+        // SAFETY: the system writes no more than there is room for.
+        let done = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
+        let name = name.split(|byte| *byte == 0).next().filter(|name| done == 0 && !name.is_empty())?;
+        Some(OsStr::from_bytes(name).to_owned())
     }
 
     fn is_about_proxies(name: &OsStr) -> bool {
@@ -338,7 +350,7 @@ mod unix {
                 without_retries(&mut environment);
             }
             let hosts = &self.session.network;
-            let own = only_hosts.as_ref().map(|only| hosts.for_one(only));
+            let own = hosts.for_one(if *network { only_hosts.as_deref() } else { Some(&[]) });
 
             let mut why = String::new();
             for _ in 0..TRIES {
@@ -358,12 +370,17 @@ mod unix {
                     terminal: request.terminal.is_some().then_some(&theirs[0]),
                     temporary: &temporary,
                     session: &self.session.here,
-                    network: network.then_some(own.as_ref().unwrap_or(hosts)),
+                    network: *network,
+                    hosts: own.clone(),
                     alone: *alone,
+                    pass: None,
                 };
                 let (launch, setup) = system::launch(&mut confined).await?;
+                let pass = confined.pass.take();
                 match enter(launch, setup, theirs).await {
-                    Ok((child, walls)) => return Ok(Running::new(child, ends, Some((walls, temporary)))),
+                    Ok((child, walls)) => {
+                        return Ok(Running::new(child, ends, Some((walls, temporary)), pass));
+                    }
                     Err(error) => why = error,
                 }
             }
@@ -397,7 +414,7 @@ mod unix {
             terminal: request.terminal.map(|_| 0),
             ..Launch::default()
         };
-        Ok(Running::new(launch.start(theirs)?, ends, None))
+        Ok(Running::new(launch.start(theirs)?, ends, None, None))
     }
 
     /// Builds the walls and waits until the command starts behind them. What goes wrong before

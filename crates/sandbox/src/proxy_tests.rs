@@ -25,6 +25,8 @@ struct Session {
     /// Answers `hello from <host>`, or sends on to `refused.test` when asked for `/on`, and to
     /// `inside.test` for `/home`.
     server: SocketAddr,
+    /// What the last command asked for in vain.
+    refused: Mutex<Vec<String>>,
 }
 
 impl Session {
@@ -41,7 +43,7 @@ impl Session {
         for host in ["allowed.test", "refused.test"] {
             runner.hosts().stand_in(host, server);
         }
-        Self { _folder: folder, project, runner, server }
+        Self { _folder: folder, project, runner, server, refused: Mutex::default() }
     }
 
     fn request(&self, command: &str, network: Option<bool>) -> CommandRequest {
@@ -73,12 +75,29 @@ impl Session {
     }
 
     async fn run_for(&self, only: &[&str], command: &str) -> (i32, String) {
-        ended(self.runner.start(self.request_for(only, command)).await.unwrap()).await
+        self.end(self.runner.start(self.request_for(only, command)).await.unwrap()).await
     }
 
     /// Its exit code and everything it said.
     async fn run(&self, command: &str, network: Option<bool>) -> (i32, String) {
-        ended(self.start(command, network).await).await
+        self.end(self.start(command, network).await).await
+    }
+
+    async fn end(&self, running: Box<dyn RunningCommand>) -> (i32, String) {
+        let (code, said, refused) = ended(running).await;
+        *self.refused.lock().unwrap() = refused;
+        (code, said)
+    }
+
+    /// A command that may use the network and goes on, and its way through the proxy.
+    async fn start_with_address(&self) -> (Box<dyn RunningCommand>, String) {
+        let mut running = self.start("printf %s \"$http_proxy\"; read end", Some(true)).await;
+        let said = running.output().recv().await.unwrap().bytes;
+        (running, String::from_utf8(said).unwrap())
+    }
+
+    fn refused(&self) -> Vec<String> {
+        self.refused.lock().unwrap().clone()
     }
 }
 
@@ -100,7 +119,7 @@ fn answer(mut connection: std::net::TcpStream) {
     let _ = connection.write_all(answer.as_bytes());
 }
 
-async fn ended(mut running: Box<dyn RunningCommand>) -> (i32, String) {
+async fn ended(mut running: Box<dyn RunningCommand>) -> (i32, String, Vec<String>) {
     let mut said = Vec::new();
     let read = async {
         while let Some(chunk) = running.output().recv().await {
@@ -109,7 +128,7 @@ async fn ended(mut running: Box<dyn RunningCommand>) -> (i32, String) {
         running.wait().await.unwrap()
     };
     let code = tokio::time::timeout(Duration::from_secs(25), read).await.expect("it takes too long");
-    (code, String::from_utf8_lossy(&said).into_owned())
+    (code, String::from_utf8_lossy(&said).into_owned(), running.refused_hosts())
 }
 
 /// Why there is no connection to this host.
@@ -129,10 +148,11 @@ async fn only_allowed_hosts_can_be_reached() {
     let ask = async |more: &str| session.run(&format!("{CURL} {more}"), Some(true)).await;
     assert_eq!(ask("http://allowed.test/").await, (0, "hello from allowed.test\n".into()));
     assert_eq!(ask("--proxytunnel http://allowed.test/").await, (0, "hello from allowed.test\n".into()));
-    assert_eq!(session.runner.take_refused_hosts(), [""; 0]);
+    assert_eq!(session.refused(), [""; 0]);
 
     let (_, said) = ask("http://refused.test/").await;
     assert!(said.contains("doesn't allow refused.test"), "{said}");
+    assert_eq!(session.refused(), ["refused.test"]);
     let (code, said) = ask("--proxytunnel http://refused.test/").await;
     assert!(code != 0 && said.contains("403"), "{said}");
     let (_, said) = ask("-L http://allowed.test/on").await;
@@ -140,8 +160,7 @@ async fn only_allowed_hosts_can_be_reached() {
     // The name in the address counts, not the one in a header.
     let (_, said) = ask("-H 'Host: refused.test' http://allowed.test/").await;
     assert_eq!(said, "hello from allowed.test\n");
-    assert_eq!(session.runner.take_refused_hosts(), ["refused.test"]);
-    assert_eq!(session.runner.take_refused_hosts(), [""; 0], "told once");
+    assert_eq!(session.refused(), [""; 0], "that was another command");
 }
 
 /// F-0464: a yes of the person counts at once, for a command that runs already too.
@@ -291,13 +310,16 @@ async fn a_server_of_a_command_is_out_of_reach_for_the_network() {
 #[tokio::test]
 async fn a_command_without_the_network_does_not_find_the_proxy() {
     let session = Session::new(&["allowed.test"]);
-    let (_, proxy) = session.run("printf %s \"$http_proxy\"", Some(true)).await;
+    let (_goes_on, proxy) = session.start_with_address().await;
     assert!(proxy.starts_with("http://sandbox:") && proxy.contains("@127.0.0.1:"), "{proxy}");
     let ask = format!("{CURL} -x {proxy} http://allowed.test/");
-    assert_eq!(session.run(&ask, Some(true)).await.0, 0);
+    assert!(session.run(&ask, Some(true)).await.1.contains("hello"));
     let (code, said) = session.run(&ask, Some(false)).await;
     assert!(code != 0 && !said.contains("hello"), "{said}");
-    assert_eq!(session.run("env | grep -ci '_proxy='", Some(false)).await.1, "0\n");
+    // It has one of its own, which only notes what it wanted.
+    let (_, said) = session.run(&format!("{CURL} http://allowed.test/"), Some(false)).await;
+    assert!(said.contains("doesn't allow allowed.test"), "{said}");
+    assert_eq!(session.refused(), ["allowed.test"]);
 }
 
 /// Nor does one that was there first, once the network is opened for another.
@@ -307,8 +329,9 @@ async fn the_network_of_a_later_command_is_not_open_to_an_earlier_one() {
     let wait = format!("echo up; read proxy; {CURL} -x $proxy http://allowed.test/ || echo refused");
     let mut first = session.start(&wait, Some(false)).await;
     first.output().recv().await.unwrap();
-    let (_, proxy) = session.run("printf %s \"$http_proxy\"", Some(true)).await;
-    assert_eq!(session.run(&format!("{CURL} -x {proxy} http://allowed.test/"), Some(true)).await.0, 0);
+    let (_goes_on, proxy) = session.start_with_address().await;
+    let twin = session.run(&format!("{CURL} -x {proxy} http://allowed.test/"), Some(true)).await;
+    assert!(twin.1.contains("hello"), "{}", twin.1);
     first.write(format!("{proxy}\n").as_bytes()).await.unwrap();
     let mut said = String::new();
     while let Some(chunk) = first.output().recv().await {
@@ -328,9 +351,9 @@ async fn the_proxy_of_another_session_is_out_of_reach() {
         command.output().recv().await.unwrap();
         earlier.push(command);
     }
-    let (_, proxy) = free.run("printf %s \"$http_proxy\"", Some(true)).await;
+    let (_goes_on, proxy) = free.start_with_address().await;
     let ask = format!("{CURL} -x {proxy} http://allowed.test/");
-    assert_eq!(free.run(&ask, Some(true)).await.0, 0);
+    assert!(free.run(&ask, Some(true)).await.1.contains("hello"));
     for mut command in earlier {
         command.write(format!("{proxy}\n").as_bytes()).await.unwrap();
         let mut said = String::new();
@@ -456,13 +479,13 @@ async fn the_name_inside_an_encrypted_connection_has_to_be_allowed_too() {
     let ask = |more: &str| format!("{CURL} -k {more}");
     session.run(&ask("https://allowed.test/"), Some(true)).await;
     assert_eq!(std::mem::take(&mut *heard.lock().unwrap()), ["[22]"], "what is allowed goes through");
-    assert_eq!(session.runner.take_refused_hosts(), [""; 0]);
+    assert_eq!(session.refused(), [""; 0]);
 
     let through = "--connect-to refused.test:443:allowed.test:443 https://refused.test/";
     let (code, said) = session.run(&ask(through), Some(true)).await;
     assert!(code != 0 && said.contains("unrecognized name"), "{said}");
     assert!(heard.lock().unwrap().iter().all(|first| first == "[]"), "it heard: {heard:?}");
-    assert_eq!(session.runner.take_refused_hosts(), ["refused.test"]);
+    assert_eq!(session.refused(), ["refused.test"]);
     // Without a name nobody can tell.
     let silent = "printf 'SSH-2.0-x\\r\\n' | curl -sS --max-time 3 --proxytunnel telnet://allowed.test:443";
     session.run(silent, Some(true)).await;
@@ -495,7 +518,8 @@ async fn speak_for_long(
     let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut client = tokio::net::TcpStream::connect(door.local_addr().unwrap()).await.unwrap();
     let (accepted, policy) = (door.accept().await.unwrap().0, policy.clone());
-    tokio::spawn(async move { http(accepted, &policy, &login("right")).await });
+    let callers = Arc::new(Mutex::new([(login("right"), policy)].into()));
+    tokio::spawn(async move { http(accepted, &callers).await });
     client
         .write_all(
             format!(
@@ -554,14 +578,14 @@ async fn there_is_no_way_around_the_name_inside() {
             assert_eq!(speak(&policy, port, "", parts).await.0, parts.concat());
         }
     }
-    assert_eq!(policy.take_refused(), ["refused.test"]);
+    assert_eq!(policy.refused(), ["refused.test"]);
     let (heard, _) = speak(&policy, 443, "SSH-2.0-server\r\n", &[b"SSH-2.0-client\r\n"]).await;
     assert_eq!(heard, b"SSH-2.0-client\r\n");
 
     // The name of a whole network is nothing to ask a person about.
     let hidden = records(&asks("network.test", &extension([0xfe, 0x0d], &[0; 40])), 5000);
     assert!(speak(&policy, 443, "", &[&hidden]).await.0.is_empty());
-    assert_eq!(policy.take_refused(), [""; 0]);
+    assert_eq!(policy.refused(), ["refused.test"]);
 }
 
 /// `*` stands for the internet. What only the proxy of a company knows may lie inside it.
@@ -574,9 +598,9 @@ async fn a_star_opens_nothing_inside_a_company() {
     for host in ["intranet", "git.corp", "db.internal"] {
         let (_, said) = ask(host).await;
         assert!(said.contains("not a name of the internet"), "{host}: {said}");
+        assert_eq!(session.refused(), [host]);
     }
     assert_eq!(*heard.lock().unwrap(), [""; 0]);
-    assert_eq!(session.runner.take_refused_hosts(), ["db.internal", "git.corp", "intranet"]);
     assert_eq!(ask("far.test").await, (0, "page\n".into()));
     ask("wiki.corp").await;
     let heard = heard.lock().unwrap();
@@ -732,17 +756,20 @@ async fn a_command_with_hosts_of_its_own_reaches_those_and_no_others() {
         (&[], "allowed.test"),
     ] {
         let (reached, said) = reaches(only, host).await;
-        assert!(!reached && said.contains("not one of the hosts that this command may reach"), "{said}");
+        assert!(!reached && said.contains("Ask the person"), "{said}");
+        let asked = if host.contains("-L") { "refused.test" } else { host };
+        assert_eq!(session.refused(), [asked], "a yes can add it to the list");
     }
     assert!(reaches(&["*.allowed.test"], "below.allowed.test").await.0);
-    assert_eq!(session.runner.take_refused_hosts(), [""; 0], "a yes for the session would change nothing");
 
-    // Its list opens nothing. That is what the person can be asked about.
+    // Its list opens nothing that the session may not reach.
     let (reached, said) = reaches(&["refused.test"], "refused.test").await;
     assert!(!reached && said.contains("doesn't allow refused.test"), "{said}");
-    assert_eq!(session.runner.take_refused_hosts(), ["refused.test"]);
+    assert_eq!(session.refused(), ["refused.test"]);
     session.runner.set_network_policy(NetworkPolicy::with_denied_domains(["*"], ["allowed.test"]));
-    assert!(!reaches(&["allowed.test"], "allowed.test").await.0, "a refusal counts for it at once");
+    let (reached, said) = reaches(&["allowed.test"], "allowed.test").await;
+    assert!(!reached && said.contains("the settings of the sandbox close allowed.test"), "{said}");
+    assert_eq!(session.refused(), [""; 0], "no yes opens it, so nobody is asked");
 }
 
 /// Neither finds the way out of the other, nor a server of it that could send things on.
@@ -803,7 +830,7 @@ async fn such_a_command_gets_no_socket_of_a_program_outside() {
             unreachable!()
         };
         (*unix_sockets, *only_hosts) = (vec![socket.clone()], only);
-        let (_, got) = ended(session.runner.start(request).await.unwrap()).await;
+        let (_, got, _) = ended(session.runner.start(request).await.unwrap()).await;
         assert_eq!(got.contains("TAKEN"), is_open, "{got}");
     }
 }
@@ -822,25 +849,97 @@ async fn the_way_out_of_such_a_command_ends_with_it() {
 #[tokio::test]
 async fn the_proxy_serves_only_who_knows_its_password() {
     let session = Session::new(&["allowed.test"]);
-    let (_, address) = session.run("printf %s \"$http_proxy\"", Some(true)).await;
-    let (_, other) = Session::new(&["allowed.test"]).run("printf %s \"$http_proxy\"", Some(true)).await;
+    let other = Session::new(&["allowed.test"]);
+    let (mut one, address) = session.start_with_address().await;
+    let (_two, foreign) = other.start_with_address().await;
     let place = address.split_once('@').unwrap().1;
-    let old = format!("{}@{place}", other.split_once('@').unwrap().0);
-    assert_ne!(address, old, "each session has its own");
+    let old = format!("{}@{place}", foreign.split_once('@').unwrap().0);
+    assert_ne!(address, old, "each has its own");
     let ask = |proxy: &str, more: &str| format!("curl -sS -m 5 {more} --proxy {proxy} http://allowed.test/");
+    let is_refused = |said: &str| {
+        !said.contains("hello from") && (said.contains("407") || said.contains("name and the password"))
+    };
     for more in ["", "--proxytunnel", "--proxy-anyauth"] {
         let (_, said) = session.run(&ask(&address, more), Some(true)).await;
         assert!(said.contains("hello from allowed.test"), "{more}: {said}");
         for wrong in [&old, &format!("http://{place}")] {
             let (_, said) = session.run(&ask(wrong, more), Some(true)).await;
-            assert!(
-                !said.contains("hello from") && said.contains("407")
-                    || said.contains("name and the password"),
-                "{said}"
-            );
+            assert!(is_refused(&said), "{said}");
         }
     }
-    assert_eq!(session.runner.take_refused_hosts(), [""; 0]);
+    // Whoever finds it in a file later has nothing of it.
+    one.stop(Duration::from_millis(100)).await.unwrap();
+    let (_, said) = session.run(&ask(&address, ""), Some(true)).await;
+    assert!(is_refused(&said), "it ended with its command: {said}");
+}
+
+/// Two that run side by side, and one without a network. Each knows its own, for the question to the
+/// person.
+#[tokio::test]
+async fn each_command_knows_which_hosts_it_did_not_get() {
+    let session = Session::new(&["allowed.test"]);
+    let ask =
+        |hosts: &[&str]| hosts.iter().map(|host| format!("{CURL} http://{host}/; ")).collect::<String>();
+    let first = ask(&["b.test", "allowed.test", "a.test", "B.test.", "b.test"]);
+    let (first, second, closed) = tokio::join!(
+        async { ended(session.start(&first, Some(true)).await).await },
+        async { ended(session.start(&ask(&["c.test"]), Some(true)).await).await },
+        async { ended(session.start(&ask(&["allowed.test", "d.test"]), Some(false)).await).await },
+    );
+    assert_eq!(first.2, ["b.test", "a.test"], "{}", first.1);
+    assert_eq!(second.2, ["c.test"]);
+    assert_eq!(closed.2, ["allowed.test", "d.test"]);
+    assert!(!closed.1.contains("hello from"), "{}", closed.1);
+
+    // The command chooses the names. Nobody is asked about a hundred, or about what isn't one.
+    let many = "for n in $(seq 100); do curl -sS -m 5 http://h$n.test/; done";
+    let (_, said) = session.run(many, Some(false)).await;
+    assert_eq!(session.refused().len(), 20, "{said}");
+    let odd = "import os, socket, base64\n\
+               login, place = os.environ['http_proxy'][7:].split('@')\n\
+               for name in [b'\\x1b[2Jclean.test', b'a b.test', b'x' * 300, b'fine.test']:\n  \
+                 s = socket.create_connection(('127.0.0.1', int(place.split(':')[1])))\n  \
+                 s.sendall(b'CONNECT ' + name + b':443 HTTP/1.1\\r\\nProxy-Authorization: Basic ' + \
+                 base64.b64encode(login.encode()) + b'\\r\\n\\r\\n'); s.recv(99)\n";
+    std::fs::write(session.project.join("odd.py"), odd).unwrap();
+    let (code, said) = session.run("python3 odd.py", Some(false)).await;
+    assert_eq!((code, session.refused()), (0, vec!["fine.test".to_owned()]), "{said}");
+}
+
+/// They must not get into the log, so whoever keeps the output has to know them from the start.
+#[tokio::test]
+async fn a_command_tells_what_must_not_be_shown() {
+    let session = Session::new(&[]);
+    for network in [true, false] {
+        let mut running = session.start("env; curl -v -m 5 http://a.test/ 2>&1", Some(network)).await;
+        let secrets = running.own_secrets();
+        assert_eq!(secrets.len(), 2);
+        let mut said = Vec::new();
+        while let Some(chunk) = running.output().recv().await {
+            said.extend(chunk.bytes);
+        }
+        let mut said = String::from_utf8(said).unwrap();
+        for secret in &secrets {
+            assert!(said.contains(secret.expose()), "{said}");
+            said = said.replace(secret.expose(), "");
+        }
+        assert!(said.contains("http_proxy=http://sandbox:@127.0.0.1:"), "{said}");
+        assert!(said.contains("Proxy-Authorization: Basic \r\n") || said.contains("Basic \n"), "{said}");
+    }
+    assert!(session.start("true", None).await.own_secrets().is_empty());
+}
+
+/// A server of its own is never looked for behind the proxy, by whatever name it is called.
+#[tokio::test]
+async fn own_servers_answer_by_each_name_of_this_computer() {
+    let session = Session::new(&[]);
+    let ask = "port=$((20000 + $$ % 20000)); python3 -m http.server --bind 0.0.0.0 $port >/dev/null 2>&1 & \
+               until curl -s -o /dev/null http://127.0.0.1:$port/; do sleep 0.1; done; \
+               for name in localhost 0.0.0.0 app.localhost; do curl -s -o /dev/null -w \"$name %{http_code}\\n\" \
+               http://$name:$port/; done; kill %1";
+    let (_, said) = session.run(ask, Some(false)).await;
+    assert_eq!(said, "localhost 200\n0.0.0.0 200\napp.localhost 200\n");
+    assert_eq!(session.refused(), [""; 0]);
 }
 
 /// Its port is free again, and the server left behind may still connect to it.

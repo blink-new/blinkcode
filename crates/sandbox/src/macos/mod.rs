@@ -18,7 +18,7 @@ use tokio::net::TcpSocket;
 use crate::{
     doors::{self, Note},
     plan::{Lookup, Plan, Rule, Wanted},
-    proxy::{Policy as Hosts, Proxy},
+    proxy::{Pass, Policy as Hosts, Proxy},
     runner::Confined,
     spawn::{Launch, STATUS, entrance},
 };
@@ -31,7 +31,10 @@ const POLICY: &str = include_str!("policy.sbpl");
 #[derive(Debug, Default)]
 pub struct Session {
     groups: Groups,
-    door: tokio::sync::Mutex<Option<Door>>,
+    /// For commands that may use the network, and for those that may not. A command can read the variables
+    /// of another one here, so nobody without a network may even connect to the first.
+    open: tokio::sync::Mutex<Option<Door>>,
+    closed: tokio::sync::Mutex<Option<Door>>,
 }
 
 /// Every proxy of ours listens on one of these, whichever session, person and version it belongs
@@ -40,24 +43,23 @@ pub struct Session {
 /// to a program that asks for any port.
 const DOORS: std::ops::Range<u16> = 42_600..42_664;
 
-/// The one of this session, once a command may use the network.
 #[derive(Debug)]
 struct Door(Proxy);
 
 impl Door {
-    fn open(hosts: &Hosts) -> io::Result<Self> {
+    fn open() -> io::Result<Self> {
         let known = doors::still_known(&notes()?);
         let listener = DOORS.into_iter().filter(|port| !known.contains(port)).find_map(|port| {
             let socket = TcpSocket::new_v4().ok()?;
             socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).ok()?;
             socket.listen(CALLERS_WAITING).ok()
         });
-        Proxy::start(listener.ok_or(io::ErrorKind::AddrInUse)?, hosts.clone()).map(Self)
+        Proxy::start(listener.ok_or(io::ErrorKind::AddrInUse)?).map(Self)
     }
 
-    /// Its port, and its address for the command.
-    fn way(&self) -> (u16, String) {
-        (self.0.port(), self.0.address())
+    /// Its port, and what the command needs to get through.
+    fn way(&self, hosts: &Hosts) -> io::Result<(u16, Pass)> {
+        Ok((self.0.port(), self.0.admit(hosts.clone())?))
     }
 }
 
@@ -78,12 +80,12 @@ impl Groups {
 
 impl Session {
     /// The way to the proxy, which listens from now on.
-    async fn open_door(&self, hosts: &Hosts) -> io::Result<(u16, String)> {
-        let mut door = self.door.lock().await;
+    async fn open_door(&self, is_open: bool, hosts: &Hosts) -> io::Result<(u16, Pass)> {
+        let mut door = if is_open { &self.open } else { &self.closed }.lock().await;
         if let Some(door) = &*door {
-            return Ok(door.way());
+            return door.way(hosts);
         }
-        Ok(door.insert(Door::open(hosts)?).way())
+        door.insert(Door::open()?).way(hosts)
     }
 }
 
@@ -161,23 +163,28 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         );
     }
     let (mut door, mut known) = (None, None);
-    if confined.alone || confined.network.is_some_and(Hosts::is_for_one) {
+    let apart = confined.alone || confined.network && confined.hosts.has_own();
+    if apart {
         // Another command's server could send on what it is told.
         policy.rules.push_str("(deny network-outbound (remote ip \"localhost:*\"))\n");
     } else {
         policy.servers(&confined.session.groups)?;
     }
     policy.doors();
-    if let Some(hosts) = confined.network {
-        let way = if hosts.is_for_one() {
-            Door::open(hosts).map(|own| door.insert(own).way())
-        } else {
-            confined.session.open_door(hosts).await
-        };
-        let (port, address) = way.map_err(|error| format!("there is no port for the proxy: {error}"))?;
-        let _ = writeln!(policy.rules, "(allow network-outbound (remote ip \"localhost:{port}\"))");
-        confined.reach_through(&address);
-        known = Some(port);
+    let way = if apart {
+        Door::open().and_then(|own| door.insert(own).way(&confined.hosts))
+    } else {
+        confined.session.open_door(confined.network, &confined.hosts).await
+    };
+    match way {
+        Ok((port, pass)) => {
+            let _ = writeln!(policy.rules, "(allow network-outbound (remote ip \"localhost:{port}\"))");
+            confined.reach_through(pass);
+            known = Some(port);
+        }
+        Err(error) if confined.network => return Err(format!("there is no port for the proxy: {error}")),
+        // Only the names of the hosts are missing then that it asks for.
+        Err(_) => {}
     }
     // Two commands to the disk that change a file which is only open for reading.
     policy.rules.push_str("(deny system-fcntl (fcntl-command 80 110))\n");
