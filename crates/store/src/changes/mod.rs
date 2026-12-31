@@ -292,6 +292,17 @@ impl ChangeJournal {
             not_in_git: false,
             is_ignored: false,
         });
+        let mut notes = Vec::new();
+        let mut uncovered = plan.uncovered.clone();
+        uncovered.retain(|one| match one.note(&root) {
+            Some(note) => {
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+                false
+            }
+            None => true,
+        });
         report::RewindPlan {
             to_event: plan.to_event,
             prompt,
@@ -323,11 +334,12 @@ impl ChangeJournal {
                 .filter(|conflict| conflict.during_command)
                 .map(|conflict| shown(&conflict.path))
                 .collect(),
-            uncovered: plan
-                .uncovered
+            uncovered: uncovered
                 .iter()
                 .map(|one| report::Uncovered { path: shown(&one.path), reason: one.reason.to_string() })
                 .collect(),
+            notes,
+            is_only: false,
         }
     }
 
@@ -436,6 +448,50 @@ pub struct Uncovered {
     pub reason: UncoveredReason,
     /// It did change, as far as can be told, and that change can't be undone.
     pub changed: bool,
+}
+
+impl Uncovered {
+    /// A sentence for a person when this is about a whole folder. Nobody knows of a file that is lost.
+    fn note(&self, project: &Path) -> Option<String> {
+        use UncoveredReason::*;
+        let is_all = self.path == project;
+        let place = self.path.display();
+        Some(match self.reason {
+            TooWide => {
+                let homes = ["HOME", "USERPROFILE"].into_iter().filter_map(std::env::var_os);
+                let is_home =
+                    homes.filter_map(|home| crate::project::real(home.as_ref()).ok()).any(|h| h == self.path);
+                match (is_home, is_all) {
+                    (true, true) => "Changes made by commands can't be undone here, because this is your \
+                                     home folder. Edits can."
+                        .into(),
+                    (true, false) => format!(
+                        "Changes made by commands in {place} can't be undone, because it is your home folder. \
+                         Edits can."
+                    ),
+                    _ => format!(
+                        "Changes made by commands in {place} can't be undone, because it holds home folders. \
+                         Edits can."
+                    ),
+                }
+            }
+            Elsewhere => {
+                format!("This session also changed files in {place}. Use /undo there to undo those.")
+            }
+            Replaced => format!(
+                "This session also changed files in an earlier folder at {place}. This is another one, so they \
+                 are left alone."
+            ),
+            Forgotten if is_all => "Older changes were cleaned up and can't be undone.".into(),
+            NotReady if is_all => {
+                "A command ran before the project was saved, so its changes can't be undone.".into()
+            }
+            TooManyFiles if is_all => {
+                "This project has too many files, so not all changes made by commands can be undone.".into()
+            }
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
