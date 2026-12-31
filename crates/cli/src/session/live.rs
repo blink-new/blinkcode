@@ -7,6 +7,7 @@ use std::sync::{
 
 use blinkcode_config::{Config, Sandbox, Severity};
 use blinkcode_permissions::RuleSet;
+use blinkcode_protocol::PermissionMode;
 
 /// Shared by all that ask what holds in a session.
 pub struct Live(Mutex<State>, AtomicUsize);
@@ -73,6 +74,16 @@ impl Live {
             }
         }
         Arc::clone(&state.config)
+    }
+
+    /// Whether the company lets a session change to this mode now. While its rules can't be read, only
+    /// to one that asks.
+    pub fn may_use_mode(&self, mode: PermissionMode) -> Result<(), String> {
+        let config = self.now();
+        if self.is_broken() && !matches!(mode, PermissionMode::Default | PermissionMode::Plan) {
+            return Err("The rules of your company can't be read right now.".into());
+        }
+        config.may_use_mode(mode).map_err(|refused| format!("{refused}."))
     }
 
     /// The company's file can't be read right now.

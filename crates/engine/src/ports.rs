@@ -99,10 +99,9 @@ pub trait ModelCatalog: Send + Sync {
     fn learn_window(&self, _model: &str, _window: u64) {}
 
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
-    /// the company doesn't allow it.
-    fn find(&self, name: &str) -> Result<String, String> {
-        Ok(name.to_owned())
-    }
+    /// the company doesn't allow it. Asked for every way to a model, also during a session, so
+    /// there is no default.
+    fn find(&self, name: &str) -> Result<String, String>;
 
     /// The effort this model really works at when somebody chose this one, or none.
     fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
@@ -314,6 +313,10 @@ pub trait Permissions: Send + Sync {
         true
     }
 
+    /// Whether the company and the settings allow a mode at all. The error names who doesn't.
+    /// Asked for every way into a mode, also during a session, so there is no default.
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String>;
+
     /// The files with code that a command runs, for a yes that has to end when one of them changes.
     /// Shell scripts are followed to those they start. `Err` says why nobody can tell which files
     /// these are, and then no earlier yes covers the command.
@@ -453,6 +456,12 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
 pub trait SessionLog: Send + Sync {
     /// Gives the event its number and its time, and saves it.
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event;
+
+    /// What an agent of this session had read and said, also in an earlier program. `None` when
+    /// nothing was kept.
+    fn conversation_of(&self, _agent_id: &str) -> Option<Vec<blinkcode_protocol::Message>> {
+        None
+    }
 
     /// Keeps a text that is too long for the conversation, in a file the model can read. `None`
     /// when it can't be kept.

@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
     asides::RunLimits,
-    crew::{Crew, held_to},
+    crew::{Crew, Touched, held_to},
     hooks::HookSet,
     lock,
     meter::{Meter, Purses},
@@ -82,7 +82,10 @@ pub(crate) struct Shared {
     pub attended: bool,
     /// A prompt runs that came by itself, so nobody may be looking.
     pub is_alone: AtomicBool,
+    /// Changed only by [`set_mode`](Self::set_mode).
     pub mode: Mutex<PermissionMode>,
+    /// The session was started without limits. Only then can it go back to that.
+    pub may_bypass: bool,
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,
     pub last_request: AtomicU64,
@@ -270,12 +273,26 @@ impl Shared {
         self.check_open_requests();
     }
 
-    pub fn set_mode(&self, mode: PermissionMode) {
+    /// The one way into another mode while the session runs, whoever asks. False when it isn't
+    /// allowed: the mode stays as it was, and a notice says who forbids it.
+    pub fn set_mode(&self, mode: PermissionMode) -> bool {
+        let allowed = match self.parts.permissions.may_use(mode) {
+            Ok(()) if mode == PermissionMode::Bypass && !self.may_bypass => {
+                Err("Only a session that was started without limits can go back to that.".to_owned())
+            }
+            allowed => allowed,
+        };
+        if let Err(reason) = allowed {
+            let text = format!("The permission mode stays as it was. {reason}");
+            self.outbox.emit(None, EventBody::Notice { text });
+            return false;
+        }
         if std::mem::replace(&mut *lock(&self.mode), mode) == mode {
-            return;
+            return true;
         }
         self.outbox.emit(None, EventBody::PermissionModeChanged { mode });
         self.check_open_requests();
+        true
     }
 
     /// Asks first from now on, if `from` is still the mode.
@@ -385,6 +402,8 @@ pub(crate) struct AgentHost {
     pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
+    /// What became of its changes to files, since its last report.
+    pub touched: Mutex<Touched>,
     me: Weak<AgentHost>,
 }
 
@@ -426,6 +445,7 @@ impl AgentHost {
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
+                touched: Mutex::default(),
                 me: me.clone(),
             };
             set(&mut host);
@@ -670,11 +690,11 @@ impl SessionHost for AgentHost {
                 };
                 *lock(&self.shared.plan) = Some(changed.unwrap_or(plan));
                 // A yes to a plan that left us planning would mean nothing.
-                self.shared.set_mode(if mode == PermissionMode::Plan {
-                    PermissionMode::Default
-                } else {
-                    mode
-                });
+                let mode = if mode == PermissionMode::Plan { PermissionMode::Default } else { mode };
+                if !self.shared.set_mode(mode) {
+                    // The yes holds. In a mode nobody may use, each change is asked about instead.
+                    self.shared.set_mode(PermissionMode::Default);
+                }
                 Ok(ToolOutput::text(said))
             }
             Some(PlanAnswer::Revise { feedback }) => {
@@ -736,6 +756,6 @@ impl SessionHost for AgentHost {
     }
 
     async fn sent_to_background(&self, call_id: &str) {
-        self.shared.switches.sent_behind(call_id).await;
+        self.shared.switches.sent_behind(self.id.as_deref(), call_id).await;
     }
 }

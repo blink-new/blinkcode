@@ -67,6 +67,10 @@ impl Permissions for InCopy {
         self.rules.scripts(request)
     }
 
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
+        self.rules.may_use(mode)
+    }
+
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
         self.rules.remember(rule, scope)
     }
@@ -412,6 +416,9 @@ mod tests {
                 }
                 _ => allowed(confinement),
             }
+        }
+        fn may_use(&self, _: PermissionMode) -> Result<(), String> {
+            Ok(())
         }
         fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
             Ok(())
