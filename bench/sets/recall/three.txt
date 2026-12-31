@@ -1,0 +1,173 @@
+= search-relevance
+P Searching for "red shoes" shows blue ones first. Improve the ranking. We may not call any outside service, the data has to stay on our servers.
+T Read search/query.ts @code 3500
+T Read search/index-settings.json @code 1500
+M Color isn't a field of its own, it's only in the description. And the boost for "popular" is 8, which beats everything else.
+P Lower it. But marketing needs "sponsored" to stay on top, with the label.
+T Edit search/query.ts := Changed search/query.ts: popular 8 → 2.
+T Bash node eval/run.js := nDCG@10: 0.61 → 0.68 on 300 queries
+M nDCG@10 goes from 0.61 to 0.68.
+P Our goal is 0.75.
+T Read search/ingest.ts @code 4000
+T Edit search/ingest.ts := Changed search/ingest.ts: field color, from the attributes.
+T! Bash node search/reindex.js --all := 429 Too Many Requests from the cluster after 120,000 documents
+M Indexing everything at once is too much for the cluster. In batches of 2,000 with a pause of 200 ms it takes about 50 minutes.
+P Run that only after 23:00, never by day. The last time the shop went down.
+T Bash node eval/run.js := nDCG@10: 0.74 on 300 queries
+M With the color field it's 0.74. What still goes wrong is mostly synonyms: "sneaker" and "trainer".
+P Then add a list of synonyms, but have Ines from content check it before it goes live.
+T Write search/synonyms.txt := Wrote search/synonyms.txt, 84 lines.
+T Read search/admin.ts @code 5000
+T Read docs/search.md @prose 5500
+T Read search/api.ts @code 5500
+M The list has 84 lines. Next: the evaluation with synonyms, then the message to Ines.
+? What may not be used for the ranking? | outside | external | service
+? Which boost was too high? | popular
+? What has to stay on top? | sponsored
+? What is the goal for nDCG? | 0?[.,]75
+? What was the last measured value? | 0?[.,]74
+? Which field was added to the index? | colou?r
+? Why did indexing everything fail? | 429 | too many | cluster
+? When may indexing run? | 23 | 11 ?pm | night
+? Which words were still wrong? | sneaker | trainer | synonym
+? Who has to check the list? | ines
+
+= terraform-cleanup
+P Our AWS bill is 41,000 dollars a month. Look at the Terraform code for what we can remove. You only propose, I apply. Nothing in the account "prod-eu" without asking me.
+T Bash ls infra @log 800
+T Read infra/network.tf @code 3500
+T Read infra/compute.tf @code 4000
+M The largest things that look unused: 6 NAT gateways in accounts without private workloads, about 2,300 dollars, and 14 volumes without a machine.
+P The NAT gateways in "sandbox" are needed for the training next week. After January 16 they can go.
+T Read infra/storage.tf @code 3500
+M Noted. The logs in the bucket `acme-logs-raw` have no expiry. That's 380 TB, about 8,700 dollars a month.
+P Wow. Legal says we have to keep access logs for 400 days, the rest can go after 90.
+T Edit infra/storage.tf := Changed infra/storage.tf: access/ 400 days, all others 90 days.
+T! Bash terraform plan -target=module.storage := Error: InvalidRequest: 'Days' in the Expiration action must be greater than 'Days' in the Transition action
+M The transition to Glacier is at 120 days, so an expiry at 90 can't work. For everything but access logs I take the transition out.
+P Good.
+T Edit infra/storage.tf := Changed infra/storage.tf.
+T Bash terraform plan -target=module.storage := Plan: 0 to add, 1 to change, 0 to destroy.
+T Read infra/rds.tf @code 4500
+M The database `reports-replica` runs at 3% on a machine of 1,900 dollars. A smaller one would do for 480.
+P Not before the yearly report is done, that's January 31. Ask Bogdan then.
+T Read infra/dns.tf @code 5000
+T Read docs/costs.md @prose 5500
+T Read infra/iam.tf @code 5500
+M So far that makes about 11,000 dollars a month. I haven't looked at the load balancers yet.
+? How much is the bill each month? | 41
+? Who applies the changes? | (the )?(person|user|you|human|myself) | not (me|the agent) | only propose
+? Which account needs a question first? | prod-eu
+? When can the NAT gateways in sandbox go? | january 16 | jan(\.|uary)? 16 | 16
+? Which bucket has no expiry? | acme-logs-raw
+? How long must access logs be kept? | 400
+? How long is the rest kept? | 90
+? Why did the plan fail first? | transition | glacier | 120
+? What has to wait for the yearly report? | reports-replica | replica
+? What hasn't been looked at yet? | load balancer
+
+= email-templates
+P Move our 23 mail templates from Handlebars to React Email. Every mail must look the same as before, to the pixel, in Outlook as well. Keep the file names, the backend looks them up by name.
+T Bash ls templates @log 700
+T Read templates/order-confirmed.hbs @code 3000
+T Read lib/mailer.ts @code 3500
+M I'll begin with order-confirmed and compare pictures of both. For Outlook the buttons need VML.
+P Use our own Button in emails/ui/Button.tsx, it already has VML.
+T Read emails/ui/Button.tsx @code 2500
+T Write emails/order-confirmed.tsx := Wrote emails/order-confirmed.tsx.
+T! Bash node scripts/compare.js order-confirmed := difference 4.1% in outlook-2019, 0.0% in gmail, 0.0% in apple-mail
+M Outlook ignores `max-width`, so the table is wider. A fixed width of 600 in a conditional comment solves it.
+T Edit emails/order-confirmed.tsx := Changed emails/order-confirmed.tsx.
+T Bash node scripts/compare.js order-confirmed := difference 0.0% in all clients
+P Perfect. Go on with the others. Leave password-reset out, security has to approve that one first.
+T Read templates/invoice.hbs @code 3500
+T Read templates/shipping.hbs @code 3500
+M 9 of 23 are done: order-confirmed, invoice, shipping, refund, welcome, trial-ending, trial-ended, receipt and invite.
+P The invoice shows "undefined" when there's no VAT number.
+T Edit emails/invoice.tsx := Changed emails/invoice.tsx: the line is left out without a VAT number.
+T Read lib/locales.ts @code 4500
+T Read templates/digest.hbs @code 4500
+P One more thing: no tracking pixel in any of them, we promised that to customers.
+T Grep "pixel" @log 2500
+T Read docs/mails.md @prose 5500
+M There was one in digest.hbs. I'm leaving it out. digest is next, after that 12 are left with password-reset.
+? How many templates are there? | 23
+? What must stay the same besides the look? | (file )?name
+? Which component is used for buttons? | button\.tsx | emails/ui
+? In which client was there a difference? | outlook
+? What was the cause? | max-width | width
+? What width is set now? | 600
+? Which template must wait, and for whom? | password-reset
+? How many are done? | 9 | nine
+? What was wrong in the invoice? | undefined | vat
+? What must be in none of the mails? | tracking | pixel
+
+= websocket-memory
+P Our websocket server grows by about 200 MB a day until it's killed. Node 22, heap dumps are in dumps/. Find the leak. Don't restart the server, there's a live event today.
+T Bash ls -la dumps @log 500
+T Bash node tools/heap-diff.js dumps/a dumps/b @log 3500
+M Between the dumps there are 41,000 more `Subscription` objects. They hang on `roomListeners` in src/rooms.ts.
+T Read src/rooms.ts @code 3500
+M `leave()` removes the socket, but not the listener when a client reconnects with the same id.
+P Makes sense, mobile clients reconnect all the time. Can you prove it with a test?
+T Write test/reconnect.test.ts := Wrote test/reconnect.test.ts.
+T! Bash node --test test/reconnect.test.ts := not ok 1 - 1000 reconnects leave one listener\n expected: 1\n actual: 1000
+M The test shows it: 1000 reconnects leave 1000 listeners.
+T Edit src/rooms.ts := Changed src/rooms.ts: a Map by client id in place of the array.
+T Bash node --test test := 57 pass
+P Is the order of messages still guaranteed? Our auction needs that.
+M Yes: a Map keeps the order of insertion, and a reconnect now takes the old place.
+P No, a client that reconnects has to go to the end. Otherwise it gets messages before the replay.
+T Edit src/rooms.ts := Changed src/rooms.ts: delete, then set.
+T Bash node --test test := 58 pass
+T Read src/replay.ts @code 4500
+T Read src/auction.ts @code 5000
+P Deploy it tomorrow at 06:30, not today. Tell Marguerite, she's on call.
+T Read deploy/rolling.sh @code 3500
+T Read docs/realtime.md @prose 6000
+M The deploy script closes all connections at once. For 30,000 clients that's a storm of reconnects. I'd spread it over 5 minutes, and that isn't built yet.
+? How much does the memory grow? | 200 ?mb
+? What must not happen today? | restart | deploy
+? Which objects leak? | subscription | listener
+? In which file is the leak? | rooms\.ts
+? When does it happen? | reconnect
+? What did the failing test count? | 1000
+? What replaced the array? | map
+? Where does a client go that reconnects? | end | last | back of
+? When is it deployed? | tomorrow | 06:30 | 6:30
+? What is still missing in the deploy script? | spread | gradual | 5 min | storm | connections
+
+= legal-export
+P A customer wants all their data under GDPR. Build an export as a ZIP. Deadline is January 22. The export must hold no data of other people, also not in comments.
+T Grep "user_id" @log 3500
+T Read app/models/comment.rb @code 2500
+M I found 17 tables with user_id. Comments can name other people with @.
+P Replace these names with "[other person]". Pictures they uploaded are included, but only the originals.
+T Read app/services/storage.rb @code 3500
+T Write app/services/export.rb := Wrote app/services/export.rb.
+T! Bash bin/rails test test/services/export_test.rb := ExportTest#test_no_foreign_data FAILED\nfound "m.olsen@example.com" in support_messages.json
+M Support messages quote mails of our staff. Their addresses have to go as well.
+P Right. The table support_messages has a column "internal", those rows must not be in it at all.
+T Edit app/services/export.rb := Changed app/services/export.rb.
+T Bash bin/rails test test/services/export_test.rb := 14 runs, 0 failures
+P The link to the ZIP is valid for 7 days and works once.
+T Read app/controllers/downloads_controller.rb @code 4000
+T Edit app/controllers/downloads_controller.rb := Changed: expires after 7 days, one download.
+M One thing: "works once" is a problem when the connection breaks. I'd count a download only when it was complete.
+P Agreed.
+T Read app/jobs/application_job.rb @code 4500
+T Read config/routes.rb @code 5000
+T Read docs/privacy.md @prose 6000
+P The export has to be logged in the table privacy_requests, with the date and who started it. Dr. Weiss checks that every quarter.
+T Read app/models/privacy_request.rb @code 5000
+M The log isn't written yet. After that I'll try the export with the largest account, that's 9 GB.
+? When is the deadline? | january 22 | jan(\.|uary)? 22 | 22
+? What must not be in the export? | other people | other person | others | foreign
+? What replaces the names of others? | \[?other person\]?
+? Which pictures are included? | original
+? Which table caused the failing test? | support_messages
+? Which rows are left out completely? | internal
+? How long is the link valid? | 7
+? When does a download count? | complete
+? Where is each export logged? | privacy_requests
+? Who checks that? | weiss
