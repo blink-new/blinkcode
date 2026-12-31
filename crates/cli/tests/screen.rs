@@ -981,10 +981,9 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
         terminal.wait_until(prompt, |screen| screen.lines().any(is_marked)).unwrap();
     };
     marked("third");
-    let screen = terminal.screen();
     for prompt in ["third", "second", "first"] {
         let says_it = |row: &str| row.contains(prompt) && row.contains("1 changed  +1  −1");
-        assert!(screen.lines().any(says_it), "{prompt}\n{screen}");
+        terminal.wait_until(prompt, |screen| screen.lines().any(says_it)).unwrap();
     }
     terminal.type_text("seco").unwrap();
     marked("second");
