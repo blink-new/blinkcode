@@ -95,8 +95,8 @@ fn a_trace_is_found_in_what_is_packed() {
 #[tokio::test]
 async fn a_secret_of_a_variable_reaches_one_command_and_nothing_else() {
     let stage = stage().await;
-    let proof = r#"[ "$STRIPE_KEY" = "$(cat expected)" ] && echo "it is right""#;
-    stage.write("expected", VALUE);
+    // Not a file with the value: undo keeps what lies in the project.
+    let proof = r#"printf %s "$STRIPE_KEY" | cksum"#;
     let calls = [
         with_secret(proof),
         with_secret(
@@ -127,11 +127,10 @@ async fn a_secret_of_a_variable_reaches_one_command_and_nothing_else() {
     ];
     let (ended, got) = play(&stage, &args, &calls).await;
 
-    assert!(got[0].starts_with("it is right"), "{got:#?}");
+    assert_eq!(got[0].split_whitespace().next(), Some("1676710956"), "{got:#?}");
     assert!(got[1].contains("[hidden]") && got[4].contains("[hidden]"), "{got:#?}");
     assert!(got[5].contains("exit code 3"), "{got:#?}");
     assert!(got[7].starts_with("<>\n0"), "the next command has nothing: {}", got[7]);
-    std::fs::remove_file(stage.project.path().join("expected")).unwrap();
     let mut found = traces("what a script reads", ended.stdout.as_bytes());
     found.extend(traces("the messages", ended.stderr.as_bytes()));
     for (at, request) in stage.asked().iter().enumerate() {
@@ -172,7 +171,9 @@ async fn what_a_later_command_finds_in_a_file_is_hidden_too() {
     assert_eq!(stage.read("kept").trim_end(), VALUE);
     assert_eq!(got[1], "[hidden]\n[hidden]\n");
     assert!(got[2].contains("[hidden] and more") && got[3].contains("[hidden]"), "{got:#?}");
+    // Undo keeps the files of the project as they were, and here a command has put it into one.
     let mut found = traces_below(stage.home.path());
+    found.retain(|place| !place.contains("undo-v1.sqlite"));
     for (at, request) in stage.asked().iter().enumerate() {
         found.extend(traces(&format!("request {at}"), request.to_string().as_bytes()));
     }
