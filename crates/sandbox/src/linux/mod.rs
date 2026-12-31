@@ -139,7 +139,12 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         lookup: &lookup,
     })?;
     // Any `.git` can be made by a command, and lead to a repository that is hidden from it.
-    let is_open = |place: &Path| matches!(plan.rule(place), Some(Rule::Writable | Rule::Pinned));
+    let is_open = |place: &Path| match plan.rule(place) {
+        Some(Rule::Writable | Rule::Pinned) => true,
+        Some(Rule::Hidden) => false,
+        // That of a worktree is a file, which stays as it is. Where it leads has to be open.
+        _ => place.ends_with(".git") && place.is_file(),
+    };
     let missing = left_out::settled(&plan.missing, confined.at_home, &is_open);
     let left_out = left_out::left_out(&missing, &is_open);
     plan.missing = missing;
