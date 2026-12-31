@@ -5,7 +5,7 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{FakeModel, Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
