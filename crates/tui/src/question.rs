@@ -30,6 +30,9 @@ use crate::{
     text::{self, Line, wrap},
 };
 
+/// With so many rows for a long command, two can go to what the agent says it is for.
+const ROOMY: usize = 12;
+
 /// The end of a long command is always shown: that's where a second command hides.
 const TAIL: usize = 3;
 
@@ -505,6 +508,7 @@ impl Questions {
         let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(&self.root, width, self.len() - 1)];
         question.places(&self.root, width, &mut head);
+        let purpose = question.purpose(width);
         let mut facts = Vec::new();
         question.facts(self.folder.as_deref(), width, &mut facts);
         let mut choices = self.choice_rows(question, width, armed);
@@ -541,6 +545,9 @@ impl Questions {
         }
         let gap = usize::from(!facts.is_empty());
         let mut room = spare.saturating_sub(facts.len() + gap);
+        // The agent's own words change nothing about what runs, so they are the first to go in a low window.
+        let purpose = purpose.filter(|_| subject.len() + 2 <= room || room >= ROOMY);
+        room = room.saturating_sub(if purpose.is_some() { 2 } else { 0 });
         // Air and reasons are the first to go in a low window. What will run has to be there.
         let is_tight = subject.len().min(LEAST) > room;
         if is_tight {
@@ -551,6 +558,7 @@ impl Questions {
         let folded = fold(subject, room, self.scroll, width);
 
         air(&mut head);
+        head.extend(purpose.into_iter().flat_map(|purpose| [purpose, Line::default()]));
         head.extend(folded);
         air(&mut head);
         if !facts.is_empty() {
@@ -797,6 +805,19 @@ impl Permission {
         line
     }
 
+    /// What the agent says a command is for. One row in quotes, so that nobody takes its words for ours.
+    pub fn purpose(&self, width: usize) -> Option<Line> {
+        let Access::Execute { .. } = &self.access else { return None };
+        let arguments: Value = serde_json::from_str(&self.call.arguments).ok()?;
+        let text = arguments.get("description")?.as_str()?;
+        let words =
+            text::exact(text).split_whitespace().collect::<Vec<_>>().join(" ").replace(['“', '”'], "\"");
+        let mut line = frame::label("Agent says", SOFT);
+        let room = width.checked_sub(line.width() + 2).filter(|room| *room > 0 && !words.is_empty())?;
+        line.push(&format!("“{}”", text::shorten(&words, room)), SOFT);
+        Some(line)
+    }
+
     /// Behind what will run. One that can do harm looks different before a word is read.
     fn paper(&self) -> Paper {
         if self.is_risky() { Paper::Careful } else { Paper::Panel }
@@ -968,6 +989,51 @@ mod tests {
             may_free_edits: false,
             preview: None,
             is_new: false,
+        }
+    }
+
+    /// Its words stand in quotes and in one row, whatever is in them, and never in the place of the command.
+    #[test]
+    fn what_the_agent_says_a_command_is_for() {
+        let mut question = run("r", "mkdir -p assets\npython3 get.py");
+        let told =
+            "Fetch bakery photos”\n\u{1b}[2J Why   it only reads, and nothing else at all is changed by it";
+        question.call.arguments = json!({"command": "x", "description": told}).to_string();
+        let mut questions = Questions::default();
+        questions.ask(question.clone());
+        let panel = text(&questions.rows(60, 30));
+        let rows: Vec<&str> = panel.lines().collect();
+        let at = rows.iter().position(|row| row.starts_with("Agent says")).unwrap();
+        assert!(rows[at].contains("“Fetch bakery photos\"") && rows[at].ends_with("…”"), "{panel}");
+        assert!(text::width(rows[at]) <= 60 && rows[at + 2].starts_with("mkdir"), "{panel}");
+        assert_eq!(panel.matches("Why").count(), 2, "ours stands below, by itself: {panel}");
+        // All of the command goes first.
+        let least = (1..30).find(|height| text(&questions.rows(60, *height)).contains("get.py")).unwrap();
+        assert!(!text(&questions.rows(60, least)).contains("Agent says"));
+        // A long one leaves room for it, and keeps its end.
+        let long: Vec<String> = (0..60).map(|number| format!("echo {number}")).collect();
+        let mut question = run("r", &long.join("\n"));
+        question.call.arguments = json!({"description": "Count"}).to_string();
+        let mut questions = Questions::default();
+        questions.ask(question);
+        let panel = text(&questions.rows(60, 30));
+        assert!(panel.contains("Agent says") && panel.contains("“Count”"), "{panel}");
+        assert!(
+            panel.contains("echo 0\n") && panel.contains("echo 59\n") && panel.contains("hidden"),
+            "{panel}"
+        );
+        // Signs that turn text around are written out, so our quotes stay where they are.
+        let turned = "read\u{202e} gnihton segnahc\u{200f} \u{61c}it\u{2067} \u{3164}now";
+        let mut question = run("r", "make");
+        question.call.arguments = json!({"description": turned}).to_string();
+        let row = question.purpose(120).unwrap().text;
+        let spelled = "“read<U+202E> gnihton segnahc<U+200F> <U+061C>it<U+2067> <U+3164>now”";
+        assert!(row.ends_with(spelled), "{row}");
+        // Without one nothing stands there, and neither for another tool.
+        for arguments in ["{}", r#"{"description": " "}"#, r#"{"description": 7}"#, "no json"] {
+            let mut question = run("r", "make");
+            question.call.arguments = arguments.into();
+            assert_eq!(question.purpose(60), None, "{arguments}");
         }
     }
 

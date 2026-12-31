@@ -17,6 +17,7 @@ pub mod report;
 pub mod schedule;
 pub mod secret;
 pub mod swarm;
+pub mod unseen;
 pub mod usage;
 
 pub use access::{Access, AnsweredBy, Decision, PermissionMode, PlanAnswer, RuleScope, ScriptSum};
@@ -32,4 +33,5 @@ pub use report::{Receipt, RewindPlan, Takeover, TakeoverText};
 pub use schedule::{Schedule, When};
 pub use secret::{MaskStream, Masker, Secret};
 pub use swarm::{Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};
+pub use unseen::hides;
 pub use usage::{Cost, PaidInCredits, Usage};
