@@ -287,7 +287,11 @@ async fn a_second_window_reads_and_goes_on_in_a_copy() {
 
     let second = open(&stage, &["--resume", &id], &[]);
     second.wait_for("The only answer.").unwrap();
-    second.wait_for("The original is open in another window").unwrap();
+    // Before anything is typed, below all that was said: first that this is a copy, and then why.
+    let screen = second.wait_for("The original is open in another window").unwrap();
+    let at = |words: &str| screen.find(words).unwrap_or_else(|| panic!("{words:?} is not in\n{screen}"));
+    let copy = at("This is a copy, called “the only question (fork)”");
+    assert!(at("The only answer.") < copy && copy < at("The original is open"), "{screen}");
     assert_eq!(leave(second), 0);
     assert_eq!(sessions(), 1, "it was only read");
 
