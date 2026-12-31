@@ -3,7 +3,7 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, look::is_idle};
+use blinkcode_testkit::{Key, Reply};
 use support::{person::*, *};
 
 /// Five megabytes are pasted. The model gets the beginning, the end and the name of a file with all of it, for
@@ -12,7 +12,7 @@ use support::{person::*, *};
 async fn a_huge_paste_costs_little_and_the_person_hears_of_it() {
     let stage = Stage::new([Reply::text("The disk is full.")]).await;
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
     terminal.type_text("What broke? ").unwrap();
     let log: String =
         (0..95_000).map(|n| format!("{n:06} the server wrote a line of its log, all is well\n")).collect();

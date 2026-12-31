@@ -964,7 +964,7 @@ impl App {
         let is_known = !commands::choices(name).is_empty()
             || is("keys", name)
             || (is("mcp", name) && !self.servers.is_empty())
-            || (is("model", name) && !self.models.is_empty());
+            || is("model", name);
         // Sessions are found by what was said in them, so by any number of words. Modes have names of two.
         ((is_one_word && is_known) || is("resume", name) || is("mode", name))
             .then(|| before.len() - rest.len())
