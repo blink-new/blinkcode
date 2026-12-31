@@ -7,7 +7,7 @@ use clap::{Args, ValueEnum};
 
 /// Printed below the options.
 pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage, 3 sign-in, 4 payment, 5 turn limit, \
-                              6 budget limit,\n7 provider not available, 8 refused, 9 answer doesn't fit the \
+                              6 budget limit, 7 provider not available, 8 refused, 9 answer doesn't fit the \
                               schema, 10 out of time, 11 a review found something, 130 and 143 interrupted, 141 reader gone";
 
 /// What to do and how. The program adds its subcommands beside it.
