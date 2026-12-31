@@ -407,7 +407,11 @@ async fn a_person_goes_back_to_any_prompt() {
     go_back("make two");
     terminal.wait_for("The conversation loses 2 prompts and their answers").unwrap();
     terminal.type_text("3").unwrap();
-    terminal.wait_until("the prompt to go", |screen| !screen.contains("Answer to make two.")).unwrap();
+    // The plan hides that answer too, so it has to be gone first. What is typed before that comes
+    // together with the digit, and text is no answer.
+    let is_gone =
+        |screen: &str| !screen.contains("Back to before") && !screen.contains("Answer to make two.");
+    terminal.wait_until("the prompt to go", is_gone).unwrap();
     assert_eq!(files(), now, "only the conversation");
     say(&terminal, "/redo");
     terminal.wait_for("Answer to make three.").unwrap();
