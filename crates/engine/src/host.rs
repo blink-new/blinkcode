@@ -14,7 +14,7 @@ use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, ModelRequest, Part, PermissionMode, PlanAnswer, Question,
     RuleScope, Todo, ToolCall, ToolSpec,
-    message::BROUGHT,
+    message::{as_brought, brought, is_short_paste},
     report::{ContextKind, UsageReport},
 };
 use serde_json::Value;
@@ -424,19 +424,22 @@ impl AgentHost {
         host
     }
 
-    /// The person wrote this beside a no. A limit in it holds like one in a prompt.
+    /// The person wrote this beside a no or as an answer. A limit in it holds like one in a prompt.
+    /// It comes as one text, whatever they pasted into it, so a long one can be somebody else's.
     pub fn hear(&self, words: &str) {
-        if !words.trim().is_empty() {
-            lock(&self.main().words).push(words.to_owned());
+        if words.trim().is_empty() {
+            return;
         }
+        let is_marked = is_short_paste(words) || as_brought(words).is_some();
+        let words = if is_marked { words.to_owned() } else { brought(words) };
+        lock(&self.main().words).push(words);
     }
 
     /// An answer in the person's own words is theirs. One they picked was written by the agent: it
     /// tells what they want, and can't be the words of a yes.
     fn hear_answer(&self, question: &Question, answer: &str) {
         if question.options.iter().any(|option| answer.contains(&option.label)) {
-            let (begin, end) = BROUGHT;
-            self.hear(&format!("{begin}Asked: {}\nThey picked: {answer}{end}", question.question));
+            self.hear(&brought(&format!("Asked: {}\nThey picked: {answer}", question.question)));
         } else {
             self.hear(answer);
         }

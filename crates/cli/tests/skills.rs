@@ -403,3 +403,20 @@ async fn instructions_are_read_from_the_root_down_to_here() {
             .collect();
     assert!(places.is_sorted(), "{places:?}");
 }
+
+/// A paste behind the name is what the skill is about, and it comes without the marks that say it
+/// was pasted.
+#[tokio::test]
+async fn what_was_pasted_behind_a_name_belongs_to_the_skill() {
+    let stage = Stage::new([Reply::text("a")]).await;
+    home_file(&stage, ".claude/commands/fix.md", "Repair this: $ARGUMENTS (end)");
+    let content = json!([
+        {"type": "text", "text": "/fix the crash "},
+        {"type": "text", "text": "<pasted>\nline 1\nline 2\n</pasted>"},
+    ]);
+    let line = json!({"type": "user", "message": {"content": content}}).to_string();
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let ended = stage.run_with_stdin(&args, &format!("{line}\n")).await;
+    let sent = last_text(&stage.asked()[0]);
+    assert!(sent.contains("Repair this: the crash line 1\nline 2 (end)"), "{sent}\n{}", ended.stderr);
+}

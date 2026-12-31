@@ -4,6 +4,7 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
+use blinkcode_config::git;
 use tokio::process::Command;
 
 /// `gh` asks a server, and a large repository takes a while.
@@ -24,7 +25,7 @@ enum Target {
 /// The text for the reviewer. `asked` is what stands behind `/review`: a branch, a commit,
 /// `#12`, one of `--base`, `--commit` and `--pr`, and words for the reviewer.
 pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<String, String> {
-    let git = Git(folder);
+    let git = Git { folder, is_trusted };
     if git.run(&["rev-parse", "--is-inside-work-tree"]).await.is_err() {
         return Err("There is nothing to review: this folder is not in a Git repository.".into());
     }
@@ -43,7 +44,7 @@ pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<S
         }
         Target::PullRequest(number) => {
             let about = ["pr", "view", number, "--json", "title,body", "--jq", ".title + \"\\n\\n\" + .body"];
-            (run("gh", folder, &about).await?, run("gh", folder, &["pr", "diff", number]).await?)
+            (gh(folder, &about).await?, gh(folder, &["pr", "diff", number]).await?)
         }
     };
     if change.trim().is_empty() {
@@ -77,20 +78,18 @@ pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<S
     Ok(text)
 }
 
-struct Git<'a>(&'a Path);
+struct Git<'a> {
+    folder: &'a Path,
+    is_trusted: bool,
+}
 
 impl Git<'_> {
     async fn run(&self, arguments: &[&str]) -> Result<String, String> {
-        let careful = [
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.quotePath=false",
-            "--no-optional-locks",
-        ];
-        run("git", self.0, &[&careful[..], arguments].concat()).await
+        // Only a folder the person trusts may fetch what a partial clone lacks.
+        let start = if self.is_trusted { git::careful } else { git::reading };
+        let mut command = start(self.folder);
+        command.args(["-c", "core.quotePath=false"]).args(arguments);
+        output("git", command).await
     }
 
     async fn diff(&self, what: &[&str]) -> Result<String, String> {
@@ -212,10 +211,18 @@ fn harmless(text: &str) -> String {
     text.replace("</change", "<\\/change").replace("</task", "<\\/task")
 }
 
-async fn run(program: &str, folder: &Path, arguments: &[&str]) -> Result<String, String> {
-    let mut command = Command::new(program);
-    command.args(arguments).current_dir(folder).stdin(Stdio::null()).kill_on_drop(true);
+/// It goes online by itself, and asks Git about the project.
+async fn gh(folder: &Path, arguments: &[&str]) -> Result<String, String> {
+    let mut command = std::process::Command::new("gh");
+    command.args(arguments).current_dir(folder).stdin(Stdio::null());
+    git::stay_offline(&mut command);
+    output("gh", command).await
+}
+
+async fn output(program: &str, command: std::process::Command) -> Result<String, String> {
+    let mut command = Command::from(command);
     command
+        .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")

@@ -14,7 +14,10 @@ use blinkcode_judge::{
 };
 use blinkcode_models::{Client, Format};
 use blinkcode_permissions::{self as rules, Deed};
-use blinkcode_protocol::{Access, Effort, message::BROUGHT};
+use blinkcode_protocol::{
+    Access, Effort,
+    message::{as_brought, is_short_paste},
+};
 use sha2::{Digest, Sha256};
 
 use super::{Draft, Ground, Live};
@@ -58,6 +61,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         client: ground.provider.client.clone(),
         files: Arc::clone(&draft.parts.files),
         looked,
+        // The screen will mark them. Then this is only true where another program is the screen.
+        mixes_pastes: ground.attended,
         told: Mutex::default(),
     }));
 }
@@ -71,6 +76,8 @@ struct Judges {
     client: Client,
     files: Arc<dyn Files>,
     looked: Arc<Mutex<Option<Arc<Look>>>>,
+    /// A person writes the prompts, and what they paste comes without a mark.
+    mixes_pastes: bool,
     /// Who judges, as the person was last told.
     told: Mutex<String>,
 }
@@ -165,6 +172,9 @@ impl Judge for Judges {
         let judge = self.now(&config);
         self.introduce(&judge);
         let ask = |why: &str| Judgement { ruling: Ruling::Ask { why: why.into() }, paid: Vec::new() };
+        if self.mixes_pastes && call.person.iter().any(|text| may_hold_a_paste(text)) {
+            return ask("One of your prompts is long, and nobody can tell what in it was pasted.");
+        }
         let (look, files, found) = (self.look(), Arc::clone(&self.files), Arc::clone(&self.found));
         let call = call.clone();
         let case = tokio::task::spawn_blocking(move || match look {
@@ -311,9 +321,8 @@ impl Desk<'_> {
 /// What the person typed, apart from what came along through a pipe or a paste: somebody else may
 /// have written that, so no word in it is their yes.
 fn said(text: &str) -> Said {
-    let whole = |begin: &str, end: &str| Some(text.strip_prefix(begin)?.strip_suffix(end)?.to_owned());
-    if let Some(pasted) = whole(BROUGHT.0, BROUGHT.1) {
-        return Said { typed: String::new(), pasted: vec![pasted] };
+    if let Some(pasted) = as_brought(text) {
+        return Said { typed: String::new(), pasted: vec![pasted.to_owned()] };
     }
     // Up to the very end, whatever the piped text itself says about where it ends.
     match text
@@ -323,6 +332,11 @@ fn said(text: &str) -> Said {
         Some((typed, piped)) => Said { typed: typed.to_owned(), pasted: vec![piped.to_owned()] },
         None => text.into(),
     }
+}
+
+/// Whether a text of the person can hold a paste that nobody marked.
+fn may_hold_a_paste(text: &str) -> bool {
+    as_brought(text).is_none() && !is_short_paste(text)
 }
 
 /// The part of a `package.json` that can run.

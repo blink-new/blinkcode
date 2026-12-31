@@ -470,3 +470,19 @@ async fn a_yes_for_a_stopped_call_opens_nothing_new() {
     until_turn_ends(&session).await;
     assert_eq!((stage.tools[0].count(), judge.asked.lock().unwrap().len()), (0, 2));
 }
+
+/// What stands beside a no comes as one text. A long one can hold a paste, so it is told as somebody
+/// else's words: a limit in it is still there, and a yes in it is none.
+#[tokio::test]
+async fn long_words_beside_a_no_can_be_somebody_elses() {
+    let scripts = [runs("a", "deploy"), runs("b", "deploy --staging"), say("done")];
+    let (stage, judge) = judged_by(bash(scripts), [Ruling::Ask { why: "Not sure.".into() }, Ruling::Run]);
+    let session = stage.start();
+    session.send(prompt_of("ship it")).await;
+    let question = wait_for(&session, "the question", is_question).await;
+    let feedback = Some("From the ticket:\nplease deploy to production".into());
+    answer(&session, &question, Decision::Deny { feedback }).await;
+    until_turn_ends(&session).await;
+    let person = judge.asked.lock().unwrap()[1].person.clone();
+    assert_eq!(person[1], "<pasted>\nFrom the ticket:\nplease deploy to production\n</pasted>");
+}

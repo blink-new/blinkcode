@@ -9,7 +9,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use blinkcode_api::ToolOutput;
 use blinkcode_engine::{CallToJudge, Hook, HookAction, Hooks, Judge, Judgement, Ruling};
 use blinkcode_net::{Net, Settings};
-use blinkcode_protocol::{Command, Event, EventBody, HookOutcome, PermissionMode, TurnOutcome};
+use blinkcode_protocol::{Command, Event, EventBody, HookOutcome, Part, PermissionMode, TurnOutcome};
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
 use serde_json::{Value, json};
 use support::*;
@@ -567,4 +567,18 @@ async fn a_hook_that_runs_once_is_not_used_up_by_another_call() {
     scene.stage.play("go").await;
     let told = scene.told("seen");
     assert_eq!((told.len(), &told[0]["tool_name"]), (1, &json!("Edit")));
+}
+
+/// The marks around a paste are between the screen, the model and the judge. A hook gets the prompt as
+/// the person sees it.
+#[tokio::test]
+async fn a_hook_gets_a_prompt_without_the_marks_of_a_paste() {
+    let scene = Scene::new([say("done")], |folder| {
+        vec![saving("UserPromptSubmit", "", &folder.join("p"), &json!({}))]
+    });
+    let session = scene.stage.start();
+    let typed = Part::Text { text: "why? ".into() };
+    session.send(Command::Prompt { parts: vec![typed, Part::brought("line 1\nline 2")] }).await;
+    until_turn_ends(&session).await;
+    assert_eq!(scene.told("p")[0]["prompt"], "why? line 1\nline 2");
 }

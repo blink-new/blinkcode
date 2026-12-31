@@ -440,7 +440,7 @@ impl Agent {
                 allowed.push(input);
                 continue;
             };
-            let text = Message { role: Role::User, parts: parts.clone() }.plain_text();
+            let text = Message::as_sent(&parts);
             let moment = Moment::new("UserPromptSubmit", "", json!({"prompt": text}));
             let said = self.host.hooks(moment, cancel).await;
             if cancel.is_cancelled() {
@@ -538,14 +538,13 @@ impl Agent {
         let mut ready = Vec::with_capacity(inputs.len());
         for mut input in inputs {
             if let Input::Prompt(parts) = &mut input
-                && let Some(Part::Text { text }) = parts.first()
-                && let Some((name, arguments)) = skill_call(text)
-                && let Some(skill) = self.host.shared.skill(name, arguments, true).await
+                && let Some((name, arguments)) = skill_in(parts)
+                && let Some(skill) = self.host.shared.skill(&name, &arguments, true).await
             {
                 let skill = skill.map_err(cant_be_done)?;
                 if let Some(kind) = skill.fork {
                     let order =
-                        self.host.order_for(name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
+                        self.host.order_for(&name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
                     self.add(Message { role: Role::User, parts: std::mem::take(parts) });
                     self.answer_through(order, cancel).await?;
                     continue;
@@ -1095,12 +1094,20 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
     Stop::Failed { kind, message, url }
 }
 
-/// Takes `/name arguments` apart. A path such as `/etc/hosts` is no name.
+/// The skill a prompt names, with what was typed and pasted behind it.
+fn skill_in(parts: &[Part]) -> Option<(String, String)> {
+    let texts = parts.iter().take_while(|part| matches!(part, Part::Text { .. })).count();
+    let text = Message::as_sent(&parts[..texts]);
+    let (name, arguments) = skill_call(&text)?;
+    Some((name.to_owned(), arguments.to_owned()))
+}
+
 /// What the person asked for by its name can't be done, and nothing was sent.
 fn cant_be_done(message: String) -> Stop {
     Stop::Failed { kind: ErrorKind::BadRequest, message, url: None }
 }
 
+/// Takes `/name arguments` apart. A path such as `/etc/hosts` is no name.
 fn skill_call(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_start().strip_prefix('/')?;
     let end = rest.find(char::is_whitespace).unwrap_or(rest.len());

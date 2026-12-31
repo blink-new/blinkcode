@@ -2,7 +2,6 @@
 
 use std::{path::Path, process::Stdio, time::Duration};
 
-use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::{Attribution, Config, Instructions};
 use blinkcode_engine::Opening;
 use tokio::process::Command;
@@ -134,18 +133,8 @@ pub async fn brings_filters(cwd: &Path) -> bool {
 /// The configuration of a repository can name programs to run. None of them may run just
 /// because a folder was opened.
 pub async fn run_git(cwd: &Path, arguments: &[&str], time: Duration) -> Option<String> {
-    let mut command = Command::new("git");
-    command
-        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks"])
-        .args(arguments)
-        .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    for name in SECRET_VARIABLES {
-        command.env_remove(name);
-    }
+    let mut command = Command::from(blinkcode_config::git::reading(cwd));
+    command.args(arguments).stderr(Stdio::null()).kill_on_drop(true);
     let output = tokio::time::timeout(time, command.output()).await.ok()?.ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }

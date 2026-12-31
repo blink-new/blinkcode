@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -272,7 +272,7 @@ fn names(project: &Path) -> BTreeSet<String> {
 fn git_status(folder: &Path, arguments: &[&str]) -> Option<String> {
     let listed = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
     let listed = git(folder, &listed).unwrap_or_default();
-    let mut without: Vec<String> = vec!["--no-optional-locks".into()];
+    let mut without: Vec<String> = Vec::new();
     for line in listed.lines() {
         let (scope, key) = line.split_once('\t')?;
         if !matches!(scope, "local" | "worktree") {
@@ -290,20 +290,20 @@ fn git_status(folder: &Path, arguments: &[&str]) -> Option<String> {
     let status = ["status", "--ignore-submodules=all"];
     let all: Vec<&str> =
         without.iter().map(String::as_str).chain(status).chain(arguments.iter().copied()).collect();
-    git(folder, &all)
+    output(folder, &all)
 }
 
 /// What `git` prints, unless it fails or takes too long. The settings of a repository can name
 /// programs to run, and none of them may.
 fn git(folder: &Path, arguments: &[&str]) -> Option<String> {
     debug_assert_ne!(arguments.first(), Some(&"status"), "it runs filters, see `git_status`");
-    let nowhere = if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" };
-    let mut child = Command::new("git")
-        .args(["-c", "core.fsmonitor=false", "-c", nowhere, "--no-optional-locks", "--literal-pathspecs"])
+    output(folder, arguments)
+}
+
+fn output(folder: &Path, arguments: &[&str]) -> Option<String> {
+    let mut child = blinkcode_config::git::reading(folder)
+        .arg("--literal-pathspecs")
         .args(arguments)
-        .current_dir(folder)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

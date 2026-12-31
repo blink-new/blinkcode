@@ -75,9 +75,32 @@ pub const OWN_COMMAND: &str = "<own-command>\n";
 /// picked it from what an agent offered.
 pub const BROUGHT: (&str, &str) = ("<pasted>\n", "\n</pasted>");
 
+/// The text with that around it.
+pub fn brought(text: &str) -> String {
+    format!("{}{text}{}", BROUGHT.0, BROUGHT.1)
+}
+
+/// What came along, when this whole text is such a one. An end mark inside it ends nothing.
+pub fn as_brought(text: &str) -> Option<&str> {
+    text.strip_prefix(BROUGHT.0)?.strip_suffix(BROUGHT.1)
+}
+
+/// A paste this short, on one line, is a path, an address or a command. Somebody pastes that on
+/// purpose, so it counts as typed.
+pub fn is_short_paste(text: &str) -> bool {
+    text.chars().count() <= 200 && !text.trim_end().contains(['\n', '\r'])
+}
+
 /// Whether the program put this text into a message, and not the person.
 pub fn is_of_program(text: &str) -> bool {
     PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark))
+}
+
+impl Part {
+    /// A text that came along from elsewhere, as a part of its own between what was typed.
+    pub fn brought(text: &str) -> Self {
+        Self::Text { text: brought(text) }
+    }
 }
 
 impl Message {
@@ -131,6 +154,23 @@ impl Message {
             Part::Text { text } if !is_of_program(text) => Some(text.as_str()),
             _ => None,
         })
+    }
+
+    /// What the person sent as they see it: typed and pasted in one, without marks.
+    pub fn as_sent(parts: &[Part]) -> String {
+        let (mut text, mut follows) = (String::new(), true);
+        for part in parts {
+            let Part::Text { text: more } = part else {
+                follows = text.is_empty();
+                continue;
+            };
+            if !follows {
+                text.push('\n');
+            }
+            text.push_str(as_brought(more).unwrap_or(more));
+            follows = true;
+        }
+        text
     }
 
     /// The visible text, without thinking, images or tool traffic.
