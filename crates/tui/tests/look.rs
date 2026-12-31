@@ -352,7 +352,7 @@ mod several_agents {
         app.event(serde_json::from_str::<Event>(ask).unwrap());
         let shown = press(&mut app, Code::Char('t'), true);
         assert!(shown.contains("invoices: Run this command?"), "{shown}");
-        assert!(shown.contains("1 needs you") && shown.contains("!    invoices"), "{shown}");
+        assert!(shown.contains("1 needs you") && shown.contains("!   invoices"), "{shown}");
     }
 
     #[test]

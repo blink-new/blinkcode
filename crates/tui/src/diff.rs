@@ -104,6 +104,8 @@ impl Diff {
     /// each change.
     pub fn rows(&self, width: usize, limit: usize, out: &mut Vec<Line>) {
         let around = if limit > DIFF_PREVIEW { usize::MAX } else { 1 };
+        // Instead of saying that one or two are hidden, they can stand there.
+        let limit = if self.len() <= limit.saturating_add(2) { usize::MAX } else { limit };
         let last = self.hunks.iter().map(|hunk| hunk.old_start.max(hunk.new_start) + hunk.lines.len()).max();
         let digits = last.unwrap_or(0).to_string().len().max(2);
         let language = Language::of_file(&self.path);

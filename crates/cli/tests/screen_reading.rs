@@ -276,7 +276,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/model test/other").unwrap();
     terminal.wait_for_marked("/model test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Asks first   other").unwrap();
+    terminal.wait_for("other    Asks first").unwrap();
     say(&terminal, "third");
     terminal.wait_for("Three.").unwrap();
     let request = stage.asked().last().unwrap().clone();
@@ -709,9 +709,9 @@ async fn an_inline_session_stays_in_the_scrollback() {
     let all = terminal.scrollback();
     let mut from = 0;
     let lines = |name: &str| (1..=30).map(|line| format!("{name} line {line}\n")).collect::<Vec<_>>();
-    let mut wanted = vec!["before\n".to_owned(), "›    the first prompt".to_owned()];
+    let mut wanted = vec!["before\n".to_owned(), "›   the first prompt".to_owned()];
     wanted.extend(lines("first"));
-    wanted.extend(["›    the second prompt".to_owned(), "Read        a.txt".to_owned()]);
+    wanted.extend(["›   the second prompt".to_owned(), "Read        a.txt".to_owned()]);
     wanted.extend(lines("second"));
     wanted.push("after\n".to_owned());
     for text in &wanted {
@@ -945,7 +945,7 @@ async fn a_theme_of_ones_own_is_a_file() {
     terminal.press(Key::Ctrl('u')).unwrap();
 
     say(&terminal, "/theme fog");
-    terminal.wait_for("some words can't be read on their background: muted text (1.1 : 1)").unwrap();
+    terminal.wait_for("some words can't be read on their background: muted text (1.1").unwrap();
     say(&terminal, "/theme broken");
     // The list says it too, so the command has to be gone first.
     let is_said = |screen: &str| screen.contains("broken can't be used") && !screen.marks("/theme broken");

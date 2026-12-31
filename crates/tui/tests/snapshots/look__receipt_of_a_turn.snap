@@ -3,35 +3,35 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"receipt\", 80, 34)"
 ---
 
-    █▂█▂▛ orders  /  main                  2 files changed  +40  −2    /undo
-    █▆▄▆▙
+    █━█━▛ orders  /  main        2 files changed  +40 −2   /diff turn  /undo
+    █━━━█ The client ignores Retry-After when the server sends a date. Fix …
 
-          Search      RETRY_AFTER                                  3 matches
-          Read        src/http/retry.rs                            214 lines
 
           header_secs only reads a number, so a date becomes no wait at all.
           I'll read both forms in one place and keep the longest wait at
           self.longest, so a bad header can't stop the client for hours.
 
-          Edit        src/http/retry.rs    /diff turn  view changes    +9 −2
+          Edit        src/http/retry.rs                                +9 −2
           Write       tests/retry.rs                                     +31
           Run         cargo test retry                              4 passed
 
-          The client now honours both forms of Retry-After:
+          A date in Retry-After counts now
+
+          The client honours both forms of the header:
 
           • Seconds work as before.
           • A date waits until then, and a date in the past means no wait.
 
           No wait is longer than self.longest.
 
-    ▐✓▙   5 passed    cargo test retry        1m 12s   ·   $0.006 this turn
+      ✓   5 passed    cargo test retry        1m 12s   ·   $0.006 this turn
           Passed      cargo clippy --all-targets
           Review      Found one missed case, a date in the past. Fixed, with
                       a test.
           Unchecked   Dates with a time zone other than GMT
 
 
-     ›     Ask a follow-up                 @ files    / commands    ? help
+      ›    Ask a follow-up                 @ files    / commands    ? help
 
 
           deepseek-v4.1-flash    Asks first      45k / 1M    $0.006 of $2.00

@@ -37,6 +37,8 @@ pub enum Paper {
     Panel,
     Added,
     AddedWord,
+    /// Behind the row that says what was proved.
+    Passed,
     Removed,
     RemovedWord,
     /// Where the person writes, and what they have said.

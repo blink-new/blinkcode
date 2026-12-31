@@ -117,6 +117,8 @@ pub struct Questions {
     /// A no in the person's own words, and whether they are writing it.
     words: Composer,
     is_writing: bool,
+    /// The folder that the head of the window names.
+    folder: Option<String>,
 }
 
 /// What can be read in a frame. The same as before only when nothing about it has changed.
@@ -212,6 +214,10 @@ impl Questions {
         if self.waiting.len() == 1 {
             self.reset();
         }
+    }
+
+    pub fn set_folder(&mut self, folder: Option<String>) {
+        self.folder = folder;
     }
 
     /// Look at the next question first. This one waits behind the others. False when it is alone.
@@ -462,7 +468,7 @@ impl Questions {
         let mut head = vec![question.title(width, self.len() - 1)];
         question.places(width, &mut head);
         let mut facts = Vec::new();
-        question.facts(width, &mut facts);
+        question.facts(self.folder.as_deref(), width, &mut facts);
         let mut choices: Vec<_> =
             self.choice_rows(question, width, armed).into_iter().map(|row| vec![row]).collect();
         let mut cursor = None;
@@ -538,7 +544,11 @@ impl Questions {
         } else {
             let label = |choice: &Choice| match choice {
                 Choice::Yes => {
-                    choices::Choice::new("Yes, this once", if question.is_risky() { "y" } else { "" })
+                    let yes = match question.access {
+                        Access::Execute { .. } => "Yes, run it once",
+                        _ => "Yes, this once",
+                    };
+                    choices::Choice::new(yes, if question.is_risky() { "y" } else { "" })
                 }
                 Choice::FreeEdits => {
                     choices::Choice::new("Yes, and don't ask again for edits in this session", "")
@@ -785,7 +795,8 @@ impl Permission {
     }
 
     /// Why it is asked, and where it would happen.
-    pub fn facts(&self, width: usize, out: &mut Vec<Line>) {
+    /// `known` is the folder that the window names already.
+    pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
         let mut fact = |name: &str, value: &str| {
             let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
             frame::fact(name, TEXT.bold(), &value, width, out);
@@ -797,7 +808,10 @@ impl Permission {
             if let Some(reason) = unconfined_reason {
                 fact("Agent", reason.trim());
             }
-            fact("Folder", &cwd.display().to_string());
+            let folder = cwd.display().to_string();
+            if known != Some(folder.as_str()) {
+                fact("Folder", &folder);
+            }
         }
     }
 }
@@ -989,7 +1003,7 @@ mod tests {
                 let shown = text(&panel);
                 assert!(panel.rows.len() <= height, "{}\n{shown}", panel.rows.len());
                 assert!(shown.contains("rm -rf ~") && shown.contains("hidden"), "{shown}");
-                assert!(shown.contains("\nYes, this") && shown.contains("\nNo"), "{shown}");
+                assert!(shown.contains("\nYes, run") && shown.contains("\nNo"), "{shown}");
                 assert!(panel.rows.iter().all(|row| row.width() <= width), "{shown}");
             }
         }
@@ -1092,7 +1106,7 @@ mod tests {
             assert!(questions.takes_y());
             let shown = text(&questions.rows(60, 30));
             assert!(!shown.contains("don't ask again"), "{shown}");
-            assert!(shown.lines().any(|line| line.contains("Yes, this once")), "{shown}");
+            assert!(shown.lines().any(|line| line.contains("Yes, run it once")), "{shown}");
             let denied = Decision::Deny { feedback: None };
             assert_eq!(questions.choose(), answered(&risky.request_id, denied));
         }

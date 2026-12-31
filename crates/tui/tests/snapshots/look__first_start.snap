@@ -11,23 +11,23 @@ expression: "of_any_version(&screen(\"first-start\", 110, 30))"
 
 
            ███████████
-           ███  ▄▄ ███     Blink Code   v0.1.1
-           ███▄▄▀▀▄██▀
+           ███▛▀██▀▜██     Blink Code   v0.1.1
+           ███▙▄██▄▟█▀
            ███▀████▀█▄▄    ~/code/orders  /  main
            ███▄    ▄███
            ████████████
 
 
-            ›    What should we work on?
+             ›    What should we work on?
 
 
-                @ files    / commands    ? help    shift+tab permissions    alt+p model
-
-
-
+                 @ files    / commands    ? help    shift+tab permissions    alt+p model
 
 
 
 
 
-                deepseek-v4.1-flash  high    Asks first                              $0.00 of $2.00
+
+
+
+                 deepseek-v4.1-flash  high    Asks first                             $0.00 of $2.00

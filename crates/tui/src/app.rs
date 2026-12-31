@@ -806,6 +806,13 @@ impl App {
         let now = self.now;
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
+        // It winks when something was proved, and not only because the turn is over.
+        let has_passed = self.receipt.as_ref().is_some_and(crate::receipt::has_passed);
+        self.ended = match outcome {
+            TurnOutcome::Done if has_passed => Face::Content,
+            TurnOutcome::Failed => Face::Sorry,
+            _ => Face::Waiting,
+        };
         if let Some(receipt) = self.receipt.take() {
             {
                 let now = self.now;
@@ -813,14 +820,17 @@ impl App {
             };
         }
         self.transcript_of(None).fold_changes();
-        self.ended = match outcome {
-            TurnOutcome::Done => Face::Content,
-            TurnOutcome::Failed => Face::Sorry,
-            _ => Face::Waiting,
-        };
         match outcome {
             TurnOutcome::Done => {}
-            TurnOutcome::Interrupted => self.transcript_of(None).note(&format!("Stopped after {took}"), WARN),
+            TurnOutcome::Interrupted => {
+                // Whoever works in the background isn't part of the turn.
+                let go_on = match self.agents.running() {
+                    0 => String::new(),
+                    1 => ". 1 agent goes on, alt+x twice stops it".to_owned(),
+                    count => format!(". {count} agents go on, alt+x twice stops them"),
+                };
+                self.transcript_of(None).note(&format!("Stopped after {took}{go_on}"), WARN);
+            }
             TurnOutcome::Failed => self.transcript_of(None).note(&format!("Failed after {took}"), BAD),
             TurnOutcome::TurnLimit => self.transcript_of(None).note("Stopped at the turn limit", WARN),
             TurnOutcome::BudgetLimit => self.transcript_of(None).note("Stopped at the budget", WARN),

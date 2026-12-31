@@ -262,7 +262,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.wait_for_marked("medium").unwrap();
     terminal.press(Key::Enter).unwrap();
     // This one knows low and high only, and the screen has what is really used.
-    terminal.wait_for("model low").unwrap();
+    terminal.wait_for("model  low").unwrap();
     terminal.wait_for_marked("half a tho").unwrap();
 
     // The models of the account, also in the first session, which has to fetch them.
@@ -718,14 +718,14 @@ async fn the_receipt_is_short_and_opens() {
     };
     let screen = terminal.screen();
     assert!(row(&screen, "4 files changed").contains("/undo"), "{screen}");
-    let proved = row(&screen, "Proved");
+    let proved = row(&screen, "Passed");
     assert!(proved.contains("./pytest -q") && proved.contains("and 2 more"), "{screen}");
-    assert_eq!(screen.matches("Proved").count(), 1, "{screen}");
+    assert_eq!(screen.matches("Passed").count(), 1, "{screen}");
     click(&terminal, "and 2 more");
-    terminal.wait_until("each check", |screen| screen.matches("Proved").count() == 3).unwrap();
+    terminal.wait_until("each check", |screen| screen.matches("Passed").count() == 3).unwrap();
     let screen = terminal.screen();
     for check in ["./ruff check .", "./mypy .", "./pytest -q"] {
-        let is_there = |row: &str| row.contains("Proved") && row.contains(check) && row.contains("exit 0");
+        let is_there = |row: &str| row.contains("Passed") && row.contains(check);
         assert!(screen.lines().any(is_there), "{check}\n{screen}");
     }
 }

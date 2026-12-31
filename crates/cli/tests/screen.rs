@@ -144,7 +144,7 @@ async fn undo_gives_the_file_and_the_prompt_back_and_redo_returns() {
     stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
     stage.model.push(Reply::text("Fixed."));
     let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
-    terminal.wait_for("/undo takes back").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "fix the typo");
     terminal.wait_for("Fixed.").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();

@@ -3,13 +3,13 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"permission\", 110, 44)"
 ---
 
-    █▄█▄▛ Blink Code    ~/code/orders  /  main
-    █▆▄▆▙
+    █■█■▛ Blink Code    ~/code/orders  /  main
+    █ ■ █
 
-     ›    Add a browser test for the checkout page.
+      ›   Add a browser test for the checkout page.
 
-          The project has no browser tests yet. I'd use Playwright, because package.json already has its
-          config from an earlier try:
+          The project has no browser tests yet. I'd use Playwright, because package.json already
+          has its config from an earlier try:
 
           File                   State
           ─────────────────────────────────────────────────
@@ -22,7 +22,12 @@ expression: "screen(\"permission\", 110, 44)"
           Read        package.json                                                                48 lines
           Run         curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 && …
 
-    ▐?▙   Run this outside the sandbox?                                               1 more waiting   tab
+
+
+
+
+
+      ?   Run this outside the sandbox?                                               1 more waiting   tab
 
           curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 &&
             playwright install chromium --with-deps
@@ -31,17 +36,12 @@ expression: "screen(\"permission\", 110, 44)"
           Agent       The installer and the browser come from the internet, which the sandbox blocks.
           Folder      ~/code/orders
 
-     1    Yes, this once
+      1   Yes, run it once
 
-     2    No
+      2   No
 
-     3    No, and say what to do instead
+      3   No, and say what to do instead
 
           ↑↓ move    enter choose    esc no
-
-
-
-
-
 
           deepseek-v4.1-flash  high    Asks first    1 agent           19k / 1M context    $0.001 of $2.00

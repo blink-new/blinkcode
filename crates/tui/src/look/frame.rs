@@ -28,10 +28,6 @@ impl Place {
             10..TINY => SMALL_HANG,
             _ => HANG,
         };
-        Self::with_hang(cols, widest, hang)
-    }
-
-    pub fn with_hang(cols: usize, widest: usize, hang: usize) -> Self {
         let margin = match cols {
             ..TINY => 0,
             TINY..NARROW => 2,
@@ -52,8 +48,11 @@ impl Place {
 
 /// Put a sign at the left edge of a row.
 pub fn put_sign(screen: &mut Screen, place: &Place, row: usize, Sign(cells): Sign) {
-    for (at, (cell, style)) in cells.into_iter().enumerate() {
-        screen.put(place.mark + at, row, place.left, cell, style);
+    let hang = place.left - place.mark;
+    // Where there are few columns, one cell less at each side.
+    let cells = if hang < HANG { &cells[1..4] } else { &cells[..] };
+    for (at, (cell, style)) in cells.iter().enumerate() {
+        screen.put(place.mark + at, row, place.left, cell, *style);
     }
 }
 

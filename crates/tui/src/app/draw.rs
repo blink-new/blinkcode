@@ -12,7 +12,7 @@ use crate::{
         frame::{self, ledger, put_row, put_sign},
         letters::{self, Face},
         rows::step_rows,
-        signs::{GAP, VERBS},
+        signs::{GAP, NARROW, VERBS},
         start::{self, Start},
     },
     quiet::QUIET_MS,
@@ -27,11 +27,9 @@ const LOW: usize = 20;
 pub const HIGH: usize = 24;
 /// Shows what the numbers at the top of the window count.
 const DIFF: &str = "/diff turn";
-/// From this height on nothing has to stand close together.
-const ROOMY: usize = 30;
 /// The first screen needs this many rows, and is never wider than this.
 const START: usize = 14;
-const START_TEXT: usize = 83;
+const START_TEXT: usize = 82;
 /// More that the program has to say about the start goes before it.
 const MOST_NOTES: usize = 6;
 
@@ -122,6 +120,7 @@ impl App {
         bottom = self.draw_now(screen, place, bottom);
         let first = self.draw_header(screen, place);
         self.draw_transcript(screen, place, first, bottom);
+        self.draw_request(screen, place, first);
         if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_), .. })) {
             screen.fade(bottom);
         }
@@ -141,7 +140,7 @@ impl App {
             return false;
         }
         let widest = self.look.text_width.unwrap_or(START_TEXT).clamp(20, START_TEXT);
-        let place = Start::place(screen.cols(), widest);
+        let place = Place::new(screen.cols(), widest);
         let is_large = Start::is_large(screen.cols(), screen.rows());
         let notes: Vec<Line> = if self.transcript.is_empty() {
             Vec::new()
@@ -156,7 +155,7 @@ impl App {
         let now = self.now;
         let ms = is_large.then(|| now.saturating_sub(*self.arrived.get_or_insert(now)));
         let ms = ms.filter(|_| !self.options.still);
-        let arranged = self.start(&place, notes).arrange(&place, is_large, floor);
+        let arranged = self.start(notes).arrange(&place, is_large, floor);
         let usual = arranged.field_end - 3;
         let rows = self.draft.rows(place.width).len().min((screen.rows() / 3).max(1));
         let field_end = usual + rows + 2;
@@ -180,14 +179,14 @@ impl App {
         true
     }
 
-    fn start(&self, place: &Place, notes: Vec<Line>) -> Start<'_> {
+    fn start(&self, notes: Vec<Line>) -> Start<'_> {
         let options = &self.options;
         let is_held = !self.held.things.is_empty();
         Start {
             folder: &options.folder,
             branch: options.branch.as_deref(),
             pull_request: self.pull_request.as_ref(),
-            model: (!self.foot().has_model(place.width)).then(|| self.model.rsplit('/').next()).flatten(),
+            draws_sixths: self.draws_sixths,
             held: is_held.then(|| trust::notice(&self.held)),
             notes,
         }
@@ -205,29 +204,36 @@ impl App {
         }
     }
 
-    /// What changed, at the right edge of the head, and how to take that back while it can be.
-    fn changed(&self) -> Option<Line> {
+    /// What changed, at the right edge of the head, and how to see it and take it back while that can be. In
+    /// `room` cells, or not at all.
+    fn changed(&self, room: usize) -> Option<Line> {
         let works = self.turn.is_some();
-        let mut line = receipt::total(&self.transcript.changed(works)?);
-        if !works && self.transcript.offers_undo() {
-            line.push(GAP, TEXT);
-            line.push(DIFF, ACCENT.bold());
-            line.push("  ", TEXT);
-            line.push(receipt::UNDO, ACCENT.bold());
-        }
-        Some(line)
+        let files = self.transcript.changed(works)?;
+        let can_undo = !works && self.transcript.offers_undo();
+        let line = |commands: &[&str], is_short: bool| {
+            let mut line = receipt::total(&files, is_short);
+            for (at, command) in commands.iter().enumerate() {
+                line.push(if at == 0 { GAP } else { "  " }, TEXT);
+                line.push(command, ACCENT.bold());
+            }
+            line
+        };
+        let all = if can_undo { &[DIFF, receipt::UNDO][..] } else { &[] };
+        let last = &all[all.len().saturating_sub(1)..];
+        let sizes = [line(all, false), line(last, false), line(last, true)];
+        sizes.into_iter().find(|line| line.width() <= room)
     }
 
     /// Whose window this is and where it works, when there is room. Gives the first row after it.
     fn draw_header(&mut self, screen: &mut Screen, place: &Place) -> usize {
-        let has_head = !self.is_inline && screen.rows() >= HIGH;
-        self.transcript.set_head(has_head && self.shown_agent.is_none());
-        if !has_head {
+        if self.is_inline || screen.rows() < HIGH {
+            self.transcript.set_head(false);
             return 0;
         }
-        // Where it is comes first: in a narrow window there is no room for more.
-        let fits = |line: &Line| self.shown_agent.is_none() && line.width() + 12 <= place.width;
-        let changed = self.changed().filter(fits).unwrap_or_default();
+        // Where it is comes first: what has no room here stays in the receipt.
+        let changed = self.changed(place.width.saturating_sub(16)).filter(|_| self.shown_agent.is_none());
+        self.transcript.set_head(changed.is_some());
+        let changed = changed.unwrap_or_default();
         let room = place.width.saturating_sub(changed.width() + 3);
         let (folder, branch) = (&self.options.folder, self.options.branch.as_deref());
         let mut line = Line::new("Blink Code    ", TEXT);
@@ -246,10 +252,12 @@ impl App {
         if changed.text.ends_with(receipt::UNDO) {
             let undo = place.right - receipt::UNDO.len();
             screen.areas.push(Area::new(1, undo..place.right, Hit::Undo));
-            screen.areas.push(Area::new(1, undo - 2 - DIFF.len()..undo - 2, Hit::Run(DIFF)));
+            if changed.text.contains(DIFF) {
+                screen.areas.push(Area::new(1, undo - 2 - DIFF.len()..undo - 2, Hit::Run(DIFF)));
+            }
         }
-        // A blank row below the face, where there is room for one.
-        if screen.rows() < ROOMY { 3 } else { 4 }
+        // A blank row stands below the face.
+        4
     }
 
     /// The person's own lines stand at the very bottom, when there is room for them.
@@ -508,17 +516,17 @@ impl App {
         }
     }
 
-    /// A question stands right below what it is about, as if the agent had said it. Where the conversation
-    /// fills the window, the question stands at its foot.
+    /// A question stands at the foot of the window, so that its answers are always in one place. What was said
+    /// right before it stays in sight above.
     fn draw_asked(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
         let first = self.draw_header(screen, place);
+        // The folder is said when nobody can see it, or when it is another one.
+        self.questions.set_folder((first > 0).then(|| self.folder.clone()));
         let panel = self.question_panel(place, bottom.saturating_sub(first + 2));
-        let lowest = bottom.saturating_sub(panel.rows.len());
-        self.draw_transcript(screen, place, first, lowest);
-        let (from, count) = self.places.transcript;
-        let below = if self.is_inline || count == 0 { lowest } else { from + count + 1 };
-        let top = below.min(lowest);
-        // What was said before is there to look something up, and must not call louder than the question.
+        let top = bottom.saturating_sub(panel.rows.len());
+        self.draw_transcript(screen, place, first, top);
+        self.draw_request(screen, place, first);
+        // It is there to look something up, and must not call louder than the question.
         screen.fade(top);
         if let Some((col, row)) = panel.cursor {
             screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row));
@@ -526,6 +534,23 @@ impl App {
         frame::put_rows(screen, place, top, &panel.rows);
         put_sign(screen, place, top, signs::QUESTION);
         screen.areas.extend(panel.areas.into_iter().map(|area| area.moved(place.left, top)));
+    }
+
+    /// What the turn on the screen began with, in one row beside the face, when its first row is above the
+    /// window. In a narrow window also how much of the answer is there.
+    fn draw_request(&self, screen: &mut Screen, place: &Place, first: usize) {
+        let (Some(spot), true) = (self.places.spots.first(), first > 0 && self.agent_list.is_none()) else {
+            return;
+        };
+        let Some((request, parts)) = self.transcript.above(spot.item) else { return };
+        let hint = format!("↑ {parts} more  pgup");
+        let mut room = place.width;
+        if parts > 0 && screen.cols() < NARROW {
+            let from = place.right.saturating_sub(text::width(&hint));
+            screen.put_hint(from, 2, place.right, &hint, SOFT, Code::PageUp.into());
+            room = room.saturating_sub(text::width(&hint) + 2);
+        }
+        screen.put(place.left, 2, place.right, &text::shorten(&request, room), Style::ink(Ink::Past));
     }
 
     /// The question in `height` rows: at least a little of the conversation stays above it.
@@ -709,7 +734,7 @@ impl App {
     /// The name and the folder while something else than the first prompt is asked, and in the terminal's own
     /// scrollback.
     fn draw_name(&self, screen: &mut Screen, place: &Place, first: usize, end: usize) {
-        let rows = self.start(place, Vec::new()).head(place.width);
+        let rows = self.start(Vec::new()).head(place.width);
         if first > 0 || rows.len() > end {
             return;
         }

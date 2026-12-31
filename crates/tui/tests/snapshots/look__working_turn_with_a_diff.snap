@@ -3,18 +3,18 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"working-turn\", 110, 44)"
 ---
 
-    █▂█▂▛ Blink Code    ~/code/orders  /  main                                              1 file changed
-    █▆▄▆▙
+    █━█━▛ Blink Code    ~/code/orders  /  main                                              1 file changed
+    █━━━█
 
-     ›    The client ignores Retry-After when the server sends a date. Fix it and prove it with a test.
+      ›   The client ignores Retry-After when the server sends a date. Fix it and prove it with a test.
 
           Thought     Find where it is parsed first                                                   2.4s
           Search      RETRY_AFTER                                                                3 matches
           Read        src/http/retry.rs                                                          214 lines
 
-          header_secs only reads a number, so a date becomes no wait at all. I'll read both forms in one
-          place and keep the longest wait at self.longest, so a bad header can't stop the client for
-          hours.
+          header_secs only reads a number, so a date becomes no wait at all. I'll read both forms
+          in one place and keep the longest wait at self.longest, so a bad header can't stop the
+          client for hours.
 
           Edit        src/http/retry.rs                                                              +9 −2
           39         pub fn wait(&self, attempt: u32, headers: &HeaderMap) -> Duration {
@@ -38,10 +38,10 @@ expression: "screen(\"working-turn\", 110, 44)"
                       running 4 tests
 
 
-    ▂▄▆   Working    18s    1.4k tokens written    esc to stop
+     ▂▄▆  Working    18s    1.4k tokens written    esc to stop
 
 
-     ›     Say more while it works                                       @ files    / commands    ? help
+      ›    Say more while it works                                       @ files    / commands    ? help
 
 
           deepseek-v4.1-flash  high    Asks first                      39k / 1M context    $0.004 of $2.00

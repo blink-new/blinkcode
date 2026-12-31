@@ -86,6 +86,8 @@ async fn every_screen_can_be_clicked_through() {
     assert!(!terminal.screen().contains("+  two"), "a turn that is over shows its changes as rows");
     click(&terminal, "Edit        ");
     terminal.wait_for("+  two").unwrap();
+    // Two clicks at once mark the word.
+    a_moment();
     click(&terminal, "Edit        ");
     terminal.wait_until("the change to fold", |screen| !screen.contains("+  two")).unwrap();
     click(&terminal, "/undo");

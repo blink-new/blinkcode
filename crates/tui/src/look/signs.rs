@@ -4,27 +4,20 @@ use crate::style::{ACCENT, BAD, GOOD, Ink, Paper, SOFT, Style, WARN};
 
 pub type Cell = (&'static str, Style);
 
-/// What stands in the three cells at the left edge of a row.
+/// What stands at the left edge of a row: one sign in the middle of five cells, on their color. The face at
+/// the top of the window is as wide.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Sign(pub [Cell; 3]);
+pub struct Sign(pub [Cell; 5]);
 
 /// A letter or a number on a field of its color.
 pub const fn badge(sign: &'static str, style: Style) -> Sign {
-    Sign([(" ", style), (sign, style), (" ", style)])
-}
-
-/// The B of Blink with something in the middle. The step at its right side makes it a B.
-const fn b(sign: &'static str, ink: Ink, paper: Paper) -> Sign {
-    let shape = Style::ink(ink);
-    Sign([("▐", shape), (sign, tag(paper)), ("▙", shape)])
+    let side = (" ", style);
+    Sign([side, side, (sign, style), side, side])
 }
 
 const fn tag(paper: Paper) -> Style {
     Style::ink(Ink::Tag).on(paper).bold()
 }
-
-/// The name of the program in a window that has no room for its face.
-pub const OURS: Sign = b("■", Ink::Brand, Paper::Brand);
 
 // At the left edge, beside the text that it is about: who speaks, or what happens there.
 
@@ -45,16 +38,17 @@ pub const ALIVE: Sign = steps(Ink::Brand);
 /// It is, but nothing was heard of it for a while.
 pub const SILENT: Sign = steps(Ink::Faint);
 /// Somebody is asked.
-pub const QUESTION: Sign = b("?", Ink::Warn, Paper::Asks);
+pub const QUESTION: Sign = badge("?", tag(Paper::Asks));
 /// A command proved the work.
-pub const PROVED: Sign = b("✓", Ink::Good, Paper::Proved);
-pub const NOT_PROVED: Sign = b("!", Ink::Bad, Paper::Failed);
+pub const PROVED: Sign = badge("✓", tag(Paper::Proved));
+pub const NOT_PROVED: Sign = badge("!", tag(Paper::Failed));
 /// Nothing was checked, or not all.
-pub const UNCHECKED: Sign = b("?", Ink::Soft, Paper::Slate);
+pub const UNCHECKED: Sign = badge("?", tag(Paper::Slate));
 
 const fn steps(ink: Ink) -> Sign {
     let style = Style::ink(ink);
-    Sign([("▂", style), ("▄", style), ("▆", style)])
+    let side = (" ", Style::ink(Ink::Text));
+    Sign([side, ("▂", style), ("▄", style), ("▆", style), side])
 }
 
 /// The number of a choice, which is also its key.
@@ -92,10 +86,10 @@ pub const PROSE: usize = 88;
 /// A window narrower than this has small margins, and one narrower than [`TINY`] none.
 pub const NARROW: usize = 80;
 pub const TINY: usize = 40;
-/// From the left edge to the text, with the signs in it. The face at the top is as wide.
+/// From the left edge to the text: the signs and one empty cell. In a window with few columns the signs have
+/// three cells.
 pub const HANG: usize = 6;
-/// The same where nothing but the field stands, and in a window with few columns.
-pub const SMALL_HANG: usize = 5;
+pub const SMALL_HANG: usize = 4;
 /// The column that says what something is or does, with the space after it.
 pub const VERBS: usize = 12;
 /// Between two things in one row that have nothing to do with each other.

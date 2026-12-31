@@ -87,7 +87,7 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
     }
     if !receipt.checks.is_empty() {
         // The proof is a row of its color, which one finds without reading.
-        let paper = if has_failed { Paper::Removed } else { Paper::Added };
+        let paper = if has_failed { Paper::Removed } else { Paper::Passed };
         let first = &mut out[first];
         first.restyle(0, first.text.len(), |style| style.on(paper));
         first.fill = TEXT.on(paper);
@@ -133,21 +133,28 @@ pub fn is_all_proved(receipt: &Receipt) -> bool {
         && receipt.review.as_ref().is_none_or(|review| review.passed)
 }
 
+/// Something was checked, and nothing failed.
+pub fn has_passed(receipt: &Receipt) -> bool {
+    !receipt.checks.is_empty() && receipt.checks.iter().all(|check| check.exit_code == 0)
+}
+
 /// What takes the turn back. A click on it does, and so does `u` in an empty prompt.
 pub const UNDO: &str = "/undo";
 
 /// `3 files changed  +40  −2`, for the head of the window.
-pub fn total(files: &FileCount) -> Line {
-    let count = files.changed + files.created + files.deleted;
-    let mut line = Line::new(&format!("{} changed", format::plural(count as usize, "file", "files")), SOFT);
+pub fn total(files: &FileCount, is_short: bool) -> Line {
+    let count = format::plural((files.changed + files.created + files.deleted) as usize, "file", "files");
+    let mut line = Line::new(&if is_short { count } else { format!("{count} changed") }, SOFT);
     push_lines(&mut line, files);
     line
 }
 
 fn push_lines(line: &mut Line, files: &FileCount) {
+    let mut gap = "  ";
     for (count, sign, style) in [(files.lines_added, '+', GOOD), (files.lines_removed, '−', BAD)] {
         if count > 0 {
-            line.push(&format!("  {sign}{}", format::count(count)), style);
+            line.push(&format!("{gap}{sign}{}", format::count(count)), style);
+            gap = " ";
         }
     }
 }

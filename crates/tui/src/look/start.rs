@@ -3,8 +3,8 @@
 use super::{
     foot::in_short,
     frame::{self, Place, put_row},
-    letters,
-    signs::{self, GAP, SMALL_HANG},
+    letters::{self, Face},
+    signs::{GAP, HANG, NARROW},
 };
 use crate::{
     app::PullRequest,
@@ -19,8 +19,8 @@ pub struct Start<'a> {
     pub folder: &'a str,
     pub branch: Option<&'a str>,
     pub pull_request: Option<&'a PullRequest>,
-    /// The model, when the last line has no room for it.
-    pub model: Option<&'a str>,
+    /// The terminal draws fine blocks itself.
+    pub draws_sixths: bool,
     /// What the project brings and may not run yet.
     pub held: Option<String>,
     /// What the program has to say about the start.
@@ -32,8 +32,10 @@ pub struct Arranged {
     rows: Vec<(usize, Place, Drawn)>,
     /// The row after the last one of the field to write in, when it has three.
     pub field_end: usize,
-    /// The first row of the large sign.
-    sign: Option<usize>,
+    /// The first row of the sign, large or small.
+    top: usize,
+    is_large: bool,
+    draws_sixths: bool,
 }
 
 /// A row, with what a click on its parts does.
@@ -55,54 +57,43 @@ impl Drawn {
     }
 }
 
-/// A smaller window has the sign in three cells beside the name.
+/// A smaller window has the small face.
 const ROWS_FOR_SIGN: usize = 20;
-const COLS_FOR_SIGN: usize = 48;
 const FIELD: usize = 3;
 
 impl Start<'_> {
-    /// The columns of the first screen: one block in the middle, whose parts all begin at its left edge.
-    pub fn place(cols: usize, widest: usize) -> Place {
-        Place::with_hang(cols, widest, if cols < 10 { 0 } else { SMALL_HANG })
-    }
-
     /// The parts in a window of `rows` rows, in its middle, with one blank row between them.
     pub fn arrange(&self, place: &Place, is_large: bool, rows: usize) -> Arranged {
         let known = self.known(place.width);
-        // The large sign is higher than the name and the folder beside it.
-        let (head, beside) = if is_large {
-            (letters::mark(None).len(), place.indented(letters::WIDTH + 4 - SMALL_HANG))
+        // Beside the large sign there is air. The small one is as high as the two rows beside it.
+        let (head, beside, first, folder) = if is_large {
+            (letters::mark(None).len(), place.indented(letters::WIDTH + 4 - HANG), 1, 3)
         } else {
-            (3, *place)
+            (2, *place, 0, 1)
         };
         let needs = head + 1 + FIELD + 1 + 1 + if known.is_empty() { 0 } else { known.len() + 1 };
         let top = rows.saturating_sub(needs) / 2;
-        let name = top + usize::from(is_large);
         let field_end = top + head + 1 + FIELD;
-        let mut out = vec![(name, beside, self.name()), (name + 2, beside, self.folder(beside.width))];
-        if let Some(model) = self.model.filter(|_| is_large) {
-            let mut row = Drawn::default();
-            row.push(&text::shorten(&text::exact(model), beside.width), TEXT, Hit::List("/model "));
-            out.push((name + 3, beside, row));
-        }
+        let mut out =
+            vec![(top + first, beside, self.name()), (top + folder, beside, self.folder(beside.width))];
         out.push((field_end + 1, *place, keys(place.width)));
         let known = known.into_iter().enumerate();
         out.extend(known.map(|(at, line)| (field_end + 3 + at, *place, line)));
-        Arranged { rows: out, field_end, sign: is_large.then_some(top) }
+        Arranged { rows: out, field_end, top, is_large, draws_sixths: self.draws_sixths }
     }
 
     /// Is there room for the large sign?
     pub fn is_large(cols: usize, rows: usize) -> bool {
-        cols >= COLS_FOR_SIGN && rows >= ROWS_FOR_SIGN
+        cols >= NARROW && rows >= ROWS_FOR_SIGN
     }
 
     /// Only the name and the folder, in the terminal's own scrollback.
-    pub fn head(&self, width: usize) -> [Line; 3] {
-        [self.name().line, Line::default(), self.folder(width).line]
+    pub fn head(&self, width: usize) -> [Line; 2] {
+        [self.name().line, self.folder(width).line]
     }
 
     fn name(&self) -> Drawn {
-        let mut line = Line::new("Blink Code", TEXT.bold()).with_sign(signs::OURS);
+        let mut line = Line::new("Blink Code", TEXT.bold());
         line.push(&format!("{GAP}v{}", env!("CARGO_PKG_VERSION")), SOFT);
         Drawn::new(line)
     }
@@ -171,17 +162,20 @@ impl Arranged {
             if row >= rows {
                 continue;
             }
-            // The large sign takes the place of the small one.
-            let line = if self.sign.is_some() { &Line { sign: None, ..line.clone() } } else { line };
             put_row(screen, place, row, line);
             let moved = |(cols, hit): &(std::ops::Range<usize>, Hit)| {
                 Area::new(row, place.left + cols.start..place.left + cols.end, hit.clone())
             };
             screen.areas.extend(areas.iter().map(moved));
         }
-        let mark = letters::mark(ms);
-        for (row, line) in self.sign.iter().flat_map(|top| *top..).zip(&mark) {
-            screen.put_line(place.mark, row, place.right, line);
+        // In the smallest windows there is no place for a face.
+        let mark = match self.is_large {
+            true => letters::mark(ms),
+            false if place.left - place.mark < HANG => Vec::new(),
+            false => letters::small(Face::Waiting, self.draws_sixths).to_vec(),
+        };
+        for (at, line) in mark.iter().enumerate() {
+            screen.put_line(place.mark, self.top + at, place.right, line);
         }
     }
 }

@@ -44,12 +44,6 @@ impl Foot<'_> {
         screen.put_line(start, row, place.right, &right);
     }
 
-    /// Is there room for the name of the model? What it may do without asking, and what it costs, go first.
-    pub fn has_model(&self, width: usize) -> bool {
-        let model = text::exact(self.model);
-        self.left(width).0.text.starts_with(&*model)
-    }
-
     /// Everything but the meter, and what a click on each part does.
     fn left(&self, width: usize) -> (Line, Vec<(std::ops::Range<usize>, Hit)>) {
         let list = |command| self.can_change.then_some(Hit::List(command));

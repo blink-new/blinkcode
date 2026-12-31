@@ -3,10 +3,10 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"takeover\", 80, 24)"
 ---
 
-    █▄█▄▛ Blink Code    ~/code/orders  /  main
-    █▆▄▆▙
+    █■█■▛ Blink Code    ~/code/orders  /  main
+    █ ■ █
 
-    ▐?▙   Claude Code stopped here 6 minutes ago, at its usage limit
+      ?   Claude Code stopped here 6 minutes ago, at its usage limit
 
           “Make refunds idempotent, so that a webhook sent twice never pays
           a customer twice. Keep the old endpoint working.”
@@ -16,12 +16,12 @@ expression: "screen(\"takeover\", 80, 24)"
           Reads       142k tokens, about $0.04, to core.blink.new only after
                       your yes
 
-     1    Go on with deepseek-v4.1-flash
-     2    See what would be sent
-     3    Start fresh
+      1   Go on with deepseek-v4.1-flash
+      2   See what would be sent
+      3   Start fresh
 
 
-     ›     Or ask for something else       @ files    / commands    ? help
+      ›    Or ask for something else       @ files    / commands    ? help
 
 
           deepseek-v4.1-flash  high    Asks first             $0.00 of $2.00

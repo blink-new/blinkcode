@@ -883,6 +883,18 @@ impl Transcript {
         }
     }
 
+    /// The prompt of the turn that `item` belongs to, when `item` comes after it, and how many parts of the
+    /// turn stand between the two.
+    pub fn above(&self, item: usize) -> Option<(String, usize)> {
+        if self.items.get(item)?.body.is_prompt() {
+            return None;
+        }
+        let from = self.prompt(item, Direction::Up)?;
+        let Body::Prompt { text, .. } = &self.items[from].body else { return None };
+        let parts = self.items[from + 1..item].iter().filter(|item| !item.is_hidden).count();
+        Some((text::prose(text.trim()).replace('\n', " "), parts))
+    }
+
     /// What the turn that goes on has changed so far, or else the last one that changed something.
     pub fn changed(&self, works: bool) -> Option<FileCount> {
         let mut files = Vec::new();

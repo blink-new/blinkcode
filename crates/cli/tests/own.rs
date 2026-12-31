@@ -88,7 +88,7 @@ async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
     terminal.press(Key::Backspace).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.press(Key::Up).unwrap();
-    terminal.wait_until("the last prompt", |screen| last_line(screen, "a prompt")).unwrap();
+    terminal.wait_until("the last prompt", |screen| last_line(screen, "› a prompt")).unwrap();
 }
 
 /// The prompt itself, below everything that was said.

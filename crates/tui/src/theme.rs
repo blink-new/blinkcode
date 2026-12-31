@@ -241,6 +241,7 @@ struct Papers {
     panel: Sheet,
     added: Sheet,
     added_word: Sheet,
+    passed: Sheet,
     removed: Sheet,
     removed_word: Sheet,
     field: Sheet,
@@ -428,6 +429,7 @@ impl Palette {
                 panel: named(own.panel, sheet(tones.brand, by_ground(0.115, 0.07))),
                 added: named(own.added, sheet(tones.good, added)),
                 added_word: sheet(tones.good, 0.32),
+                passed: sheet(tones.good, by_ground(0.09, 0.06)),
                 removed: named(own.removed, sheet(tones.bad, removed)),
                 removed_word: sheet(tones.bad, 0.30),
                 field: sheet(tones.brand, by_ground(0.115, 0.07)),
@@ -507,6 +509,7 @@ impl Palette {
             Paper::Panel => &papers.panel,
             Paper::Added => &papers.added,
             Paper::AddedWord => &papers.added_word,
+            Paper::Passed => &papers.passed,
             Paper::Removed => &papers.removed,
             Paper::RemovedWord => &papers.removed_word,
             Paper::Selected => &papers.selected,
@@ -722,7 +725,7 @@ mod tests {
                 let (color, _) = theme.colors(Style::ink(ink));
                 assert!(contrast(color, paper) >= wanted - 0.01, "{name}: {ink:?} {color:?}");
             }
-            for paper in [Paper::Panel, Paper::Added, Paper::Removed, Paper::Selected] {
+            for paper in [Paper::Panel, Paper::Added, Paper::Passed, Paper::Removed, Paper::Selected] {
                 let (color, behind) = theme.colors(TEXT.on(paper));
                 let most = contrast(color, behind.unwrap());
                 assert!(most >= wanted * 0.75, "{name}: {paper:?}");

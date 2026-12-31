@@ -3,15 +3,19 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"plan\", 100, 40)"
 ---
 
-    █▄█▄▛ Blink Code    ~/code/orders  /  main
-    █▆▄▆▙
+    █■█■▛ Blink Code    ~/code/orders  /  main
+    █ ■ █
 
-     ›    Orders that time out are charged twice. Fix it.
+      ›   Orders that time out are charged twice. Fix it.
 
           Read        src/payments/retry.ts                                               1 line
           Search      idempotencyKey                                                     1 match
 
-    ▐?▙   Plan                                                    ctrl+g opens it in your editor
+
+
+
+
+      ?   Plan                                                    ctrl+g opens it in your editor
 
           Charge a timed-out order once
 
@@ -30,14 +34,10 @@ expression: "screen(\"plan\", 100, 40)"
 
           npm test -- payments, and the new test fails without the change.
 
-     1    Yes, and ask before each change
-     2    Yes, and change files without asking
-     3    No, go on planning
+      1   Yes, and ask before each change
+      2   Yes, and change files without asking
+      3   No, go on planning
 
           ↑↓ move    enter choose    esc go on planning
-
-
-
-
 
           deepseek-v4.1-flash    Plans only                                       $0.00 of $2.00

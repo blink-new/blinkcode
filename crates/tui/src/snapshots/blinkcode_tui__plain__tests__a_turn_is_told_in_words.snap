@@ -9,7 +9,9 @@ Edit: src/http/retry.rs
 Write: tests/retry.rs
 Run: cargo test retry
 Done after 13s: Run cargo test retry
-The client now honours both forms of `Retry-After`:
+# A date in Retry-After counts now
+
+The client honours both forms of the header:
 
 - **Seconds** work as before.
 - **A date** waits until then, and a date in the past means no wait.

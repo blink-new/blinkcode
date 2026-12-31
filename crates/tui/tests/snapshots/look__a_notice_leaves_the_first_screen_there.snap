@@ -7,21 +7,21 @@ expression: of_any_version(&screen.text())
 
 
     ███████████
-    ███  ▄▄ ███     Blink Code   v0.1.1
-    ███▄▄▀▀▄██▀
+    ███▛▀██▀▜██     Blink Code   v0.1.1
+    ███▙▄██▄▟█▀
     ███▀████▀█▄▄    ~/code
     ███▄    ▄███
     ████████████
 
 
-     ›    What should we work on?
+      ›    What should we work on?
 
 
-         @ files    / commands    ? help    alt+p model
+          @ files    / commands    ? help    alt+p model
 
-         settings.json:3: `colour` isn't a setting
-
-
+          settings.json:3: `colour` isn't a setting
 
 
-         Asks first                                                    $0.00
+
+
+          Asks first                                                   $0.00
