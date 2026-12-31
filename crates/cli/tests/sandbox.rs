@@ -626,6 +626,24 @@ async fn a_background_command_reports_its_end() {
     assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
 }
 
+/// F-0474: what the agent starts to try out its work, its next command finds, though each command has walls
+/// of its own.
+#[tokio::test]
+async fn a_command_reaches_the_server_that_another_started() {
+    let stage = Stage::apart().await;
+    let serve = "import socket\ns = socket.create_server(('127.0.0.1', 0))\n\
+                 open('port', 'w').write(str(s.getsockname()[1]))\nprint('up', flush=True)\n\
+                 while True: s.accept()[0].send(b'SERVED')\n";
+    stage.write("serve.py", serve);
+    let ask = "import socket\nplace = ('127.0.0.1', int(open('port').read()))\n\
+               print(socket.create_connection(place, 5).recv(9))\n";
+    stage.write("ask.py", ask);
+    let server = json!({"command": "python3 serve.py", "run_in_background": true, "wake_on": "up"});
+    let end = ("KillShell", json!({"shell_id": "shell_1"}));
+    let got = call(&stage, &[("Bash", server), run("python3 ask.py"), end]).await;
+    assert!(got[1].contains("SERVED"), "{got:?}");
+}
+
 /// A script has its answer, so a command that only took too long doesn't hold it up. The model was told
 /// so, and can wait for one it needs: see the test before.
 #[tokio::test]

@@ -930,6 +930,8 @@ impl<'a> Loader<'a> {
                 true,
             ),
             Err(Unread::Missing) => {}
+            // On Linux the sandbox puts one there while a command runs, so that nobody can make the file.
+            Err(Unread::Unusable(_)) if file.read_dir().is_ok_and(|mut inside| inside.next().is_none()) => {}
             Err(Unread::Unusable(why)) => {
                 self.report(
                     Level::Project,

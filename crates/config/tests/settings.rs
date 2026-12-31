@@ -550,3 +550,16 @@ fn a_folder_linked_into_itself_ends() {
     assert_eq!(config.settings().model.as_deref(), Some("a"));
     assert!(config.find_extensions(&[]).skills().is_empty());
 }
+
+/// While a command runs, the sandbox keeps the place of a missing file with an empty folder.
+#[test]
+fn an_empty_folder_in_the_place_of_the_servers_is_no_mistake() {
+    let world = World::new();
+    let place = world.at("project/.mcp.json");
+    std::fs::create_dir_all(&place).unwrap();
+    let config = world.load();
+    assert!(config.problems().is_empty(), "{:?}", config.problems());
+    std::fs::write(place.join("x"), "").unwrap();
+    let config = world.load();
+    assert!(config.problems()[0].message.contains("a folder, not a file"), "{:?}", config.problems());
+}
