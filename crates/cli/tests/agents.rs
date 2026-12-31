@@ -356,7 +356,8 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
 /// AGENT-039: an agent can say what it likes. What it changed, and what it could not, is told by us.
 #[tokio::test]
 async fn what_an_agent_changed_is_told_by_us() {
-    let stage = Stage::new([]).await;
+    // In `/tmp` an agent may write.
+    let stage = Stage::apart().await;
     let write = |name: &str| json!({"file_path": name, "content": "x\n"});
     let outside = stage.home.path().join("outside.ts");
     stage.model.push(start(&[task("c1", json!({"prompt": "Make both files."}))]));
