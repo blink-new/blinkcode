@@ -40,6 +40,7 @@ impl App {
             }
             Hit::Agents => self.open_agents(),
             Hit::Key(key) => self.known_key(key),
+            Hit::Address(address) => self.effects.push(Effect::Open(address)),
             Hit::Undo => self.commands.push(Command::PlanRewind { to_event: None }),
             Hit::List(command) if self.questions.is_empty() => self.type_command(command),
             Hit::List(_) => {}
