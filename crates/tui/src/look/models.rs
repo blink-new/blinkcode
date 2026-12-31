@@ -149,10 +149,10 @@ impl Page<'_> {
         line.push(current, ACCENT);
         push_to(&mut line, width - columns.window, &window, style);
         let Some(price) = row.model.and_then(|model| model.price) else { return line };
-        for (end, usd) in columns.prices.iter().flatten().zip([price.read, price.cached, price.written]) {
+        for (at, (end, usd)) in columns.prices.iter().flatten().zip(three(&price)).enumerate() {
             // Its point stands below that of the others.
             let price = in_full(usd);
-            let spare = self.digits().saturating_sub(digits(&price));
+            let spare = self.digits(at).saturating_sub(digits(&price));
             push_to(&mut line, width - end, &format!("{price}{}", " ".repeat(spare)), style);
         }
         if self.tokens > 0 {
@@ -162,11 +162,10 @@ impl Page<'_> {
         line
     }
 
-    /// Digits behind the point of the longest price in the table.
-    fn digits(&self) -> usize {
+    /// Digits behind the point of the longest price in this column.
+    fn digits(&self, column: usize) -> usize {
         let prices = self.rows.iter().filter_map(|row| row.model?.price);
-        let all = prices.flat_map(|price| [price.read, price.cached, price.written]);
-        all.map(|usd| digits(&in_full(usd))).max().unwrap_or(0)
+        prices.map(|price| digits(&in_full(three(&price)[column]))).max().unwrap_or(0)
     }
 
     /// Another model has read nothing yet, so all of it is new to it.
@@ -269,6 +268,11 @@ fn in_full(usd: f64) -> String {
         ((usd * unit).round() / unit - usd).abs() < 1e-9
     });
     format!("${usd:.*}", digits.unwrap_or(5) as usize)
+}
+
+/// In the order of the columns.
+fn three(price: &Price) -> [f64; 3] {
+    [price.read, price.cached, price.written]
 }
 
 /// How many stand behind the point.

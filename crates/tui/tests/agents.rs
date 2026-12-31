@@ -323,5 +323,6 @@ fn agents_stand_side_by_side_as_they_were_asked_for() {
     let names = screen.lines().find(|row| row.contains("the parser") && row.contains("the docs")).unwrap();
     let at = |name: &str| names.find(name).unwrap();
     assert!(at("the parser") < at("the tests") && at("the tests") < at("the docs"), "{screen}");
-    assert!(screen.contains("The lexer is odd.") && !screen.contains("First this."), "{screen}");
+    let says = screen.lines().find(|row| row.contains("Look at it.")).unwrap();
+    assert!(says.contains("The lexer is odd.") && !says.contains("First this."), "{screen}");
 }
