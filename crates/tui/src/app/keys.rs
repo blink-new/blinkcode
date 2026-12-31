@@ -1069,7 +1069,7 @@ impl App {
                 Code::Escape | Code::Char('v' | 'q') => {
                     *shown = None;
                     // What was read a moment ago can be answered again only after a quiet moment.
-                    panel.quiet_since = Some(self.now);
+                    panel.quiet.begin_again(self.now);
                 }
                 _ => {}
             }
