@@ -36,9 +36,11 @@ pub struct Page {
     pub hints: Vec<String>,
     /// A page for the browser. It is one link over all of its rows, and the key `c` copies it.
     pub address: Option<String>,
-    /// The last answer is marked first, and takes nothing that matters. For answers that can't be taken back,
-    /// where an Enter that was meant for something else must not take one.
-    pub starts_at_the_end: bool,
+    /// Nothing is marked until the person marks it. For answers that can't be taken back, where Enter alone must not
+    /// take one.
+    pub starts_unmarked: bool,
+    /// The question in a few words, for somebody who presses what means nothing here.
+    pub in_short: String,
     /// Esc goes to the page before, and else leaves the program.
     pub has_a_page_before: bool,
 }
@@ -94,7 +96,7 @@ pub struct Connect {
     branch: Option<String>,
     is_inline: bool,
     page: Page,
-    marked: usize,
+    marked: Option<usize>,
     key: Option<Field>,
     /// What may still become a key, and when its last letter came: so far the beginning of one that we know, or
     /// too short.
@@ -102,6 +104,8 @@ pub struct Connect {
     number: Option<(char, u64)>,
     /// When Enter took a key.
     taken_at: Option<u64>,
+    /// Somebody has pressed what means nothing here, and is told what does.
+    is_lost: bool,
     /// The address, until somebody has taken it to the clipboard.
     to_copy: Option<String>,
     /// What came of that.
@@ -144,7 +148,8 @@ impl Connect {
     }
 
     pub fn set(&mut self, page: Page) {
-        self.marked = if page.starts_at_the_end { page.ways.len().saturating_sub(1) } else { 0 };
+        self.marked = (!page.starts_unmarked).then_some(0);
+        self.is_lost = false;
         (self.page, self.key, self.number) = (page, None, None);
         (self.to_copy, self.copied) = (None, None);
         self.begun.0.clear();
@@ -175,7 +180,7 @@ impl Connect {
             Input::Key(key) => self.press(key, now),
             // Not every terminal puts marks around a paste, and a word that is typed quickly is none.
             Input::Burst(text) if !self.has_key() && !self.may_be_a_key(&text) => {
-                self.number = None;
+                (self.number, self.is_lost) = (None, true);
                 None
             }
             Input::Paste(text) | Input::Burst(text) => {
@@ -225,8 +230,10 @@ impl Connect {
         }
         if !is_letter {
             self.begun.0.clear();
+            self.is_lost = false;
         }
-        let is_once_more = self.taken_at.take().is_some_and(|at| now < at + ENTER_OF_KEY_MS);
+        // However often it is pressed until then.
+        let is_once_more = self.taken_at.is_some_and(|at| now < at + ENTER_OF_KEY_MS);
         match key.code {
             Code::Char('c' | 'd') if key.ctrl => return Some(Picked::Back),
             Code::Escape if self.has_key() => self.key = None,
@@ -235,12 +242,16 @@ impl Connect {
                 self.taken_at = Some(now);
                 return self.key.take().map(|mut key| Picked::Key(key.take()));
             }
-            Code::Enter if is_once_more || key.burst => {}
+            Code::Enter if is_once_more || key.burst || key.repeat => {}
             Code::Enter => {
-                return (self.marked < self.page.ways.len()).then_some(Picked::Way(self.marked));
+                self.is_lost = self.marked.is_none();
+                return self.marked.filter(|at| *at < self.page.ways.len()).map(Picked::Way);
             }
-            Code::Up => self.marked = self.marked.saturating_sub(1),
-            Code::Down => self.marked = (self.marked + 1).min(self.page.ways.len().saturating_sub(1)),
+            Code::Up => self.marked = Some(self.marked.map_or(0, |at| at.saturating_sub(1))),
+            Code::Down => {
+                let last = self.page.ways.len().saturating_sub(1);
+                self.marked = Some(self.marked.map_or(0, |at| (at + 1).min(last)));
+            }
             // Another digit begins a key.
             Code::Char(number)
                 if is_letter && !key.burst && !self.has_key() && self.numbered(number).is_some() =>
@@ -256,13 +267,14 @@ impl Connect {
             _ if self.page.key.is_some() => {
                 let before: String = number.into_iter().collect();
                 let before = self.begins_a_key(&before, key, now)?;
+                self.is_lost = false;
                 let field = self.key.get_or_insert_with(Field::hidden);
                 for letter in before.chars() {
                     field.key(Key::new(Code::Char(letter)));
                 }
                 field.key(key);
             }
-            _ => {}
+            _ => self.is_lost |= is_letter,
         }
         None
     }
@@ -283,12 +295,13 @@ impl Connect {
         }
         // `ssk-` is a slip of the finger, and the second letter begins again.
         let goes_on = |text: &String| self.begins().iter().any(|begin| begin.starts_with(text.as_str()));
+        let is_lost = !goes_on(&text) && !goes_on(&letter.to_string());
         let begun = if key.burst && !letter.is_whitespace() {
             Some(text)
         } else {
             [text, letter.to_string()].into_iter().find(goes_on)
         };
-        self.begun = (begun.unwrap_or_default(), now);
+        (self.begun, self.is_lost) = ((begun.unwrap_or_default(), now), is_lost);
         None
     }
 
@@ -305,6 +318,29 @@ impl Connect {
     /// No key that is pasted beside an address begins with that letter.
     fn may_copy(&self) -> bool {
         self.page.address.is_some() && !self.has_key()
+    }
+
+    /// What to press, once somebody has pressed something else.
+    pub fn way_out(&self) -> Option<String> {
+        let Page { ways, key, in_short, .. } = &self.page;
+        if !self.is_lost || self.has_key() {
+            return None;
+        }
+        let numbers = match ways.len() {
+            0 if key.is_some() => return Some("Paste a key, or press esc to go back".into()),
+            0 => return None,
+            count @ 1..=4 => {
+                let (last, start): (usize, Vec<_>) = (count, (1..count).map(|n| n.to_string()).collect());
+                if start.is_empty() { last.to_string() } else { format!("{} or {last}", start.join(", ")) }
+            }
+            count @ ..TENTH => format!("1 to {count}"),
+            _ => "1 to 9, or 0".to_owned(),
+        };
+        Some(match (in_short.is_empty(), key) {
+            (false, _) => format!("Press {numbers}: {in_short}"),
+            (true, Some(_)) => format!("Choose {numbers}, or paste a key"),
+            (true, None) => format!("Choose {numbers}"),
+        })
     }
 
     // ---- How it looks ----
@@ -382,7 +418,7 @@ impl Connect {
         if body.len() > room {
             let first = body.iter().position(|row| row.way.is_some()).unwrap_or(0).min(room);
             let marked =
-                body.iter().rposition(|row| row.way.is_some() && row.way == Some(self.marked)).unwrap_or(0);
+                body.iter().rposition(|row| row.way.is_some() && row.way == self.marked).unwrap_or(0);
             let end = (first + (marked + 1).saturating_sub(room)).min(body.len());
             body.drain(first..end);
             body.truncate(room);
@@ -427,9 +463,16 @@ impl Connect {
             rows.push(Row::new(Line::default()));
             rows.push(Row::new(self.key_row(width)));
         }
-        for hint in &page.hints {
+        // It takes the place of other words, so nothing moves away from the person. Where a key can be pasted, that is
+        // where what they typed would stand.
+        let instead = self.way_out().filter(|_| page.key.is_none());
+        for (at, hint) in page.hints.iter().enumerate() {
+            let line = match &instead {
+                Some(words) if at + 1 == page.hints.len() => Line::new(words, TEXT.bold()),
+                _ => Line::new(&text::prose(hint), SOFT),
+            };
             rows.push(Row::new(Line::default()));
-            rows.extend(wrapped(&Line::new(&text::prose(hint), SOFT), width).into_iter().map(Row::new));
+            rows.extend(wrapped(&line, width).into_iter().map(Row::new));
         }
         if let Some(address) = &page.address {
             let mut line = Line::default();
@@ -452,7 +495,7 @@ impl Connect {
     fn way(&self, at: usize, width: usize, dense: Dense) -> Vec<Line> {
         let Way { name, about } = &self.page.ways[at];
         // While a key waits, that is what Enter takes.
-        let is_marked = at == self.marked && !self.has_key();
+        let is_marked = Some(at) == self.marked && !self.has_key();
         let style = if is_marked || self.says_more() { TEXT.bold() } else { TEXT };
         let mut line = Line::new(&text::shorten(&text::exact(name), width), style);
         let about = Line::new(&text::exact(about), if is_marked { TEXT } else { SOFT });
@@ -480,7 +523,10 @@ impl Connect {
     fn key_row(&self, width: usize) -> Line {
         let hint = self.page.key.as_ref().map_or("", |key| &key.hint);
         let empty = Field::hidden();
-        let (line, _) = self.key.as_ref().unwrap_or(&empty).row(width, hint);
+        let line = match self.way_out() {
+            Some(words) => Line::new(&text::shorten(&words, width), TEXT.bold()),
+            None => self.key.as_ref().unwrap_or(&empty).row(width, hint).0,
+        };
         // Without answers it is what the page is for.
         if self.has_key() || self.page.ways.is_empty() {
             line.with_fill(TEXT.on(Paper::Field)).with_sign(signs::PROMPT)
@@ -497,6 +543,13 @@ impl Connect {
             choices::keys_of(&[("c", "copy the address"), ("esc", leave)], width)
         } else if self.page.ways.is_empty() {
             choices::keys_of(&[("esc", leave)], width)
+        } else if self.marked.is_none() {
+            let numbers = match self.page.ways.len() {
+                1 => "1".to_owned(),
+                count @ ..TENTH => format!("1 to {count}"),
+                _ => "1 to 9, 0".to_owned(),
+            };
+            choices::keys_of(&[(&numbers, "choose"), ("↑↓", "move"), ("esc", leave)], width)
         } else {
             choices::keys("choose", leave, true, width)
         };
@@ -532,7 +585,7 @@ impl Connect {
         let leaves = if page.has_a_page_before { "Esc goes back." } else { "Esc leaves." };
         out.push(match page.ways.len() {
             0 => leaves.to_owned(),
-            1 => format!("Enter takes it. {leaves}"),
+            1 if !page.starts_unmarked => format!("Enter takes it. {leaves}"),
             count @ ..=TENTH => format!("Type a number from 1 to {count}. {leaves}"),
             _ => format!("Type a number from 1 to 9, or 0 for the tenth. {leaves}"),
         });
@@ -676,30 +729,84 @@ mod tests {
         assert_eq!(press(&mut one, Code::Enter, 100), Some(Picked::Key(Secret::new("sk-1234"))));
         one.set(Page { key: None, ..page() });
         assert_eq!(press(&mut one, Code::Enter, 200), None);
-        assert_eq!(press(&mut one, Code::Enter, 300), Some(Picked::Way(0)));
+        assert_eq!(press(&mut one, Code::Enter, 1_300), Some(Picked::Way(0)));
     }
 
-    /// A key can't be taken back from the wrong provider, so the mark begins at the answer that sends it to nobody:
-    /// also an Enter that comes long after the paste, or one more than took the key.
+    /// A key can't be taken back from the wrong provider. Where nothing says whose it is, nothing is marked, and Enter
+    /// says what to press.
     #[test]
     fn whose_key_it_is_nobody_says_by_accident() {
-        let whose = || Page { key: None, starts_at_the_end: true, ..page() };
-        let mut one = connect(page());
-        one.input(Input::Paste("sk-1234".into()), 0);
-        assert!(press(&mut one, Code::Enter, 10).is_some());
-        one.set(whose());
-        assert_eq!(press(&mut one, Code::Enter, 5_000), Some(Picked::Way(2)));
-        let mut one = connect(page());
-        typed(&mut one, "sk-1234");
-        assert!(press(&mut one, Code::Enter, 100).is_some(), "the line break of a paste without marks");
-        one.set(whose());
-        assert_eq!(press(&mut one, Code::Enter, 101), None);
-        assert!(drawn(&one, 120, 36)[34].contains("enter choose"));
-        assert_eq!(press(&mut one, Code::Enter, 5_000), Some(Picked::Way(2)));
-        press(&mut one, Code::Up, 5_001);
-        assert_eq!(press(&mut one, Code::Enter, 5_002), Some(Picked::Way(1)));
+        let whose = || Page {
+            key: None,
+            starts_unmarked: true,
+            in_short: "whose key is it?".into(),
+            hints: vec!["It goes only to the one you choose.".into()],
+            ..page()
+        };
+        let mut one = connect(whose());
+        let before = drawn(&one, 120, 36);
+        assert!(before[34].contains("1 to 3 choose") && !before[34].contains("enter"), "{}", before[34]);
+        assert_eq!(press(&mut one, Code::Enter, 5_000), None);
+        let after = drawn(&one, 120, 36);
+        assert!(
+            after.iter().any(|row| row.contains("Press 1, 2 or 3: whose key is it?")),
+            "{}",
+            after.join("\n")
+        );
+        let moved: Vec<_> = (0..36).filter(|row| before[*row] != after[*row]).collect();
+        assert_eq!(moved.len(), 1, "no other row has changed: {moved:?}");
+        // An arrow marks the first one, and then Enter counts.
+        press(&mut one, Code::Down, 5_001);
+        let rows = drawn(&one, 120, 36);
+        assert!(
+            rows[34].contains("enter choose") && !rows.join("").contains("Press 1"),
+            "{}",
+            rows.join("\n")
+        );
+        assert_eq!(press(&mut one, Code::Enter, 5_002), Some(Picked::Way(0)));
         one.set(whose());
         assert_eq!(press(&mut one, Code::Char('2'), 5_003), Some(Picked::Way(1)));
+    }
+
+    /// Where one is marked, no Enter of the paste takes it: not the line break behind it, not a held one, and none
+    /// within a second, however many they are.
+    #[test]
+    fn a_quick_enter_takes_nothing_that_is_marked() {
+        let mut one = connect(page());
+        typed(&mut one, "sk-1234");
+        assert!(press(&mut one, Code::Enter, 100).is_some());
+        one.set(Page { key: None, ..page() });
+        for now in [101, 300, 600, 1_099] {
+            assert_eq!(press(&mut one, Code::Enter, now), None, "{now}");
+        }
+        let held = Key { repeat: true, ..Key::new(Code::Enter) };
+        assert_eq!(one.input(Input::Key(held), 5_000), None);
+        assert_eq!(press(&mut one, Code::Enter, 5_001), Some(Picked::Way(0)));
+    }
+
+    /// 3N2: a word did nothing, and nobody was told what does.
+    #[test]
+    fn a_word_that_means_nothing_is_answered_with_what_does() {
+        let begins = ["sk-", "blnk_"].map(str::to_owned).to_vec();
+        let key = KeyHere { below: Some(1), begins, ..KeyHere::default() };
+        let mut one = connect(Page { key: Some(key), ..page() });
+        let says = |one: &Connect| {
+            drawn(one, 120, 36).iter().any(|row| row.contains("Choose 1, 2 or 3, or paste a key"))
+        };
+        typed(&mut one, "s");
+        assert!(!says(&one), "a key can begin like that");
+        typed(&mut one, "udo");
+        assert!(says(&one));
+        press(&mut one, Code::Down, 10);
+        assert!(!says(&one), "they have found it");
+        at_once(&mut one, "make me a page", 20);
+        assert!(says(&one));
+        one.input(Input::Paste("sk-1234".into()), 30);
+        assert!(!says(&one) && one.has_key());
+        // Where nothing can be chosen or pasted, there is nothing to say.
+        let mut waits = connect(Page { key: None, ways: Vec::new(), ..page() });
+        typed(&mut waits, "x");
+        assert_eq!(waits.way_out(), None);
     }
 
     /// 2N7: `q` and `hello` became the dots of a key, and somebody who wanted to leave or to look around was asked to use it.

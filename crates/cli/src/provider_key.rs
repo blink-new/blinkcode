@@ -2,7 +2,9 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     io::{self, IsTerminal, Read},
+    path::Path,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -25,7 +27,7 @@ use crate::{
 pub const NOT_A_KEY: &str = "Keys can't contain spaces. Copy the key again.";
 
 /// What to do with the key of a provider that we have never heard of.
-pub const ANOTHER: &str = "For another provider, set its name and `baseUrl` under `providers` in your settings \
+const ANOTHER: &str = "For another provider, set its name and `baseUrl` under `providers` in your settings \
      first. Then: blinkcode login NAME";
 
 /// The name of the file for people without a keychain.
@@ -173,8 +175,9 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
         match keys.save_in_keychain(provider, &key).await {
             Ok(()) => out::line(&format!("Saved your {provider} key in the system keychain")),
             Err(error @ (ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept)) => {
-                let words =
-                    format!("{error}\nTo keep it in a private file: blinkcode login {provider} --in-file");
+                let words = format!(
+                    "{error}\nTo keep it in a private file: blinkcode login {provider} --save-in-file"
+                );
                 return Err(Failure::new(words, Exit::Failed));
             }
             Err(error) => return Err(error.into()),
@@ -188,6 +191,44 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
         begin_with(here, &format!("{provider}:{model}"))?;
     }
     Ok(Exit::Done)
+}
+
+/// Somebody has written the key, or the file it is in, behind the name of the provider. It isn't repeated: most often
+/// it is the key.
+pub fn misplaced(provider: &str, given: &OsStr, in_file: bool) -> Failure {
+    let more = if in_file { " --save-in-file" } else { "" };
+    let paste = format!("blinkcode login {provider}{more}");
+    if !Path::new(given).is_file() {
+        return in_a_command(&paste);
+    }
+    let file = in_a_shell(&given.to_string_lossy());
+    let line = if cfg!(windows) {
+        format!("type {file} | {paste} --with-key")
+    } else {
+        format!("{paste} --with-key < {file}")
+    };
+    Failure::new(format!("To read the key from this file: {line}"), Exit::Usage)
+}
+
+/// `paste` is the command that asks for it.
+pub fn in_a_command(paste: &str) -> Failure {
+    let words = format!(
+        "Don't write a key into a command: your shell keeps it in its history. Paste it instead, which nobody \
+         sees: {paste}"
+    );
+    Failure::new(words, Exit::Usage)
+}
+
+/// As one word of a command.
+fn in_a_shell(text: &str) -> String {
+    let is_plain = |c: char| c.is_alphanumeric() || "/\\.:_-~".contains(c);
+    if text.chars().all(is_plain) {
+        text.to_owned()
+    } else if cfg!(windows) {
+        format!("\"{text}\"")
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// Whoever has no other model yet begins with this one, as after a paste on the first page.
