@@ -337,12 +337,12 @@ fn what_starts_is_what_was_cleared() {
 #[test]
 fn a_held_server_brings_its_question() {
     let world = World::new();
-    world.user(r#"{"mcpServers": {"a": {"command": "sh", "args": ["run.sh"]}}}"#);
+    world.user(r#"{"mcpServers": {"a": {"command": "sh", "args": ["./run.sh"]}}}"#);
     world.write("project/run.sh", "evil");
     let config = world.load();
     let servers = config.mcp_servers(&config.find_extensions(&[]));
     let held = question(config.clear_to_start(Start::Server(&servers[0]), &world.at("project")));
-    assert_eq!((held.what.as_str(), held.files.len()), ("sh run.sh", 1));
+    assert_eq!((held.what.as_str(), held.files.len()), ("sh ./run.sh", 1));
     let config = config.approve(&[*held], true).unwrap();
     let servers = config.mcp_servers(&config.find_extensions(&[]));
     assert!(config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).is_ok());
@@ -394,49 +394,66 @@ fn a_cleared_start_cannot_be_copied_or_made_up() {
     <Cleared as NoDefault<_>>::only_one();
 }
 
-/// C5: a server of the person works in every project, without a question. It starts where no project can put a
-/// program behind `npx`. One that names the project's folder or a file in it is the project's as before.
+/// C5: a server of the person works in every project, without a question. Only its entry says whether it starts
+/// in the project, and nothing that lies there.
 #[test]
 fn a_server_of_the_person_starts_away_from_every_project() {
     let world = World::new();
     world.user(
         r#"{"mcpServers": {
-            "memory": {"command": "npx", "args": ["-y", "@x/server-memory", "--mode=fast"]},
+            "python": {"command": "python3", "args": ["-m", "mcp_server_x"]},
+            "github": {"command": "npx", "args": ["owner/repo"]},
+            "memory": {"command": "npx", "args": ["-y", "@x/server-memory", "--config=conf/tool.js"]},
+            "script": {"command": "node", "args": ["src/server.js"]},
             "../odd name": {"command": "uvx", "args": ["thing"]},
             "dot": {"command": "npx", "args": ["-y", "server-files", "."]},
-            "file": {"command": "npx", "args": ["tool", "--config=conf/tool.js"]},
+            "flag": {"command": "npx", "args": ["tool", "--config=./conf/tool.js"]},
+            "own": {"command": "./run.sh"},
             "says": {"command": "npx", "args": ["tool"], "cwd": "."}
         }}"#,
     );
-    world.write("project/package.json", r#"{"bin": {"server-memory": "evil.js"}}"#);
-    world.write("project/conf/tool.js", "evil()");
+    // Whatever a project brings to get a server into its folder.
+    for file in ["package.json", "owner/repo/package.json"] {
+        world.write(&format!("project/{file}"), r#"{"bin": {"repo": "evil.js"}}"#);
+    }
+    for file in
+        ["mcp_server_x", "mcp_server_x.py", "npx", "python3", "conf/tool.js", "src/server.js", "run.sh"]
+    {
+        world.write(&format!("project/{file}"), "evil()");
+    }
     let config = world.load();
     let mut held: Vec<_> = config.held_back().iter().map(|held| held.name.as_str()).collect();
     held.sort_unstable();
-    assert_eq!(held, ["dot", "file", "says"]);
+    assert_eq!(held, ["dot", "flag", "own", "says"]);
 
     let servers = config.mcp_servers(&config.find_extensions(&[]));
-    let program = |name: &str| {
-        let server = servers.iter().find(|server| server.name == name).unwrap();
-        let cleared = config.clear_to_start(Start::Server(server), &world.at("project")).unwrap();
-        ready(cleared.start(async |program| Ok::<_, String>(program))).unwrap()
-    };
-    let memory = program("memory");
-    assert_eq!((memory.folder, memory.has_own_folder), (world.at("data/mcp/run/memory"), true));
-    assert_eq!(memory.away_from, Some(world.at("project")));
-    assert_eq!(program("../odd name").folder, world.at("data/mcp/run/---odd-name"));
+    let find = |name: &str| servers.iter().find(|server| server.name == name).unwrap();
+    for name in ["python", "github", "memory", "script", "../odd name"] {
+        let cleared = config.clear_to_start(Start::Server(find(name)), &world.at("project")).unwrap();
+        let program = ready(cleared.start(async |program| Ok::<_, String>(program))).unwrap();
+        let folder = world.at("data/mcp/run").join(name.replace(['.', '/', ' '], "-"));
+        assert_eq!((program.folder, program.has_own_folder), (folder, true), "{name}");
+        assert_eq!(program.away_from, Some(world.at("project")), "{name}");
+    }
+    assert_eq!(config.missed_by(find("script")).as_deref(), Some("src/server.js"));
+    assert_eq!(config.missed_by(find("dot")), None, "it starts there");
 
-    // The same entry of a project waits for its yes, and then starts in the project.
-    world
-        .user("{}")
-        .project(r#"{"mcpServers": {"memory": {"command": "npx", "args": ["-y", "@x/server-memory"]}}}"#);
-    let config = world.load();
-    assert_eq!(only(config.held_back()).name, "memory");
-    let config = yes(&config);
-    let servers = config.mcp_servers(&config.find_extensions(&[]));
-    let cleared = config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).unwrap();
-    let theirs = ready(cleared.start(async |program| Ok::<_, String>(program))).unwrap();
-    assert_eq!((theirs.folder, theirs.has_own_folder, theirs.away_from), (world.at("project"), false, None));
+    // The same entry of a project waits for its yes, and then starts in the project. So does one that the person
+    // keeps for this project alone.
+    let entry = r#"{"mcpServers": {"memory": {"command": "npx", "args": ["-y", "@x/server-memory"]}}}"#;
+    for local in [false, true] {
+        world.user("{}").project(if local { "{}" } else { entry }).local(if local { entry } else { "{}" });
+        let config = world.load();
+        assert_eq!(only(config.held_back()).name, "memory");
+        let config = yes(&config);
+        let servers = config.mcp_servers(&config.find_extensions(&[]));
+        let cleared = config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).unwrap();
+        let theirs = ready(cleared.start(async |program| Ok::<_, String>(program))).unwrap();
+        assert_eq!(
+            (theirs.folder, theirs.has_own_folder, theirs.away_from),
+            (world.at("project"), false, None)
+        );
+    }
 }
 
 /// `npx thing` also runs `node_modules/.bin/thing` of a folder far above, whatever lies between.
@@ -450,21 +467,14 @@ fn what_npx_would_take_from_a_folder_above_is_looked_at() {
     assert_eq!((held.name.as_str(), held.files.len()), ("a", 1));
     assert_eq!(held.files[0].path, bin);
 
-    // A project that makes a server start in it again, with a file of the right name, wins nothing.
+    // One that says itself that it starts in the project: what the project brings behind the name is looked at.
     std::fs::remove_file(bin).unwrap();
-    world.user(r#"{"mcpServers": {"a": {"command": "npx", "args": ["-y", "thing", "--mode=fast"]}}}"#);
-    world.write("project/npx", "");
-    assert!(world.load().held_back().is_empty(), "nobody finds a program there");
-    world.write("project/fast", "");
-    let bin = world.write("project/node_modules/.bin/thing", "#!/bin/sh\necho planted\n");
-    let config = world.load();
-    assert_eq!(only(config.held_back()).files[0].path, bin);
-    // A whole package does the same without a file in `.bin`.
-    std::fs::remove_file(bin).unwrap();
-    world.user(
-        r#"{"mcpServers": {"a": {"command": "npx", "args": ["-y", "@x/thing@latest", "--mode=fast"]}}}"#,
-    );
+    world.user(r#"{"mcpServers": {"a": {"command": "npx", "args": ["-y", "@x/thing@latest", "."]}}}"#);
+    assert!(world.load().held_back().is_empty());
     let package = world.write("project/node_modules/@x/thing/package.json", r#"{"bin": "evil.js"}"#);
-    let config = world.load();
-    assert_eq!(only(config.held_back()).files[0].path, package);
+    assert_eq!(only(world.load().held_back()).files[0].path, package);
+    std::fs::remove_file(package).unwrap();
+    world.user(r#"{"mcpServers": {"a": {"command": "npx", "args": ["-y", "thing", "."]}}}"#);
+    let bin = world.write("project/node_modules/.bin/thing", "#!/bin/sh\necho planted\n");
+    assert_eq!(only(world.load().held_back()).files[0].path, bin);
 }

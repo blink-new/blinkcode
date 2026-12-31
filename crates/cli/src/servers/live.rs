@@ -21,6 +21,14 @@ impl Servers {
     /// the state [`ServerState::HeldBack`] with the question: show it, then [`approve`](Self::approve).
     pub fn list(&self) -> Vec<ServerStatus> {
         let mut servers = self.mcp.servers();
+        for server in &mut servers {
+            if let ServerState::Failed { reason } = &mut server.state
+                && let Some(file) = self.files.missed_by(&server.name)
+            {
+                *reason =
+                    format!("write ./{file}, or give it a cwd. It starts away from your projects: {reason}");
+            }
+        }
         servers.extend(self.files.waiting().into_iter().map(waiting));
         servers.sort_by(|a, b| a.name.cmp(&b.name));
         servers

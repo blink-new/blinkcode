@@ -86,6 +86,12 @@ impl ServerFiles {
         self.read().config.explain_at(&["mcpServers", name])
     }
 
+    fn missed_by(&self, name: &str) -> Option<String> {
+        let read = self.read();
+        let server = read.servers.iter().find(|server| server.name == name)?;
+        read.config.missed_by(server)
+    }
+
     /// The folder a server starts in, in words. `None` for one that is an address.
     pub fn starts_in(&self, name: &str) -> Option<String> {
         let read = self.read();

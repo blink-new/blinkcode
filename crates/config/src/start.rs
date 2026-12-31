@@ -236,6 +236,17 @@ impl Config {
         self.checker().own_folder(&Item::of_server(server))
     }
 
+    /// A file of the project that a server names and can't find, because it starts in a folder of its own. For
+    /// the reason why it failed, and for nothing else.
+    pub fn missed_by(&self, server: &McpServer) -> Option<String> {
+        self.own_folder_of(server)?;
+        let words = server.entry.command.iter().filter(|command| command.contains('/'));
+        let words = words.chain(&server.entry.args).map(|word| value_of(word));
+        let is_there =
+            |word: &&str| !Path::new(word).is_absolute() && self.project().root.join(word).is_file();
+        words.filter(|word| !word.is_empty()).find(is_there).map(str::to_owned)
+    }
+
     fn item_of(&self, start: Start<'_>) -> Item {
         match start {
             Start::Hook(hook) => Item::of_hook(hook),
@@ -462,27 +473,20 @@ impl Checker<'_> {
     }
 
     /// Where a server of the person starts that works in every project, such as `npx server`. Behind such a
-    /// name a project could put a program of its own, so it starts where no project can write, and
-    /// nobody has to be asked. `None` for a server that names a folder or a file of the project.
+    /// name a project could put a program of its own, so it starts where no project can write, and nobody has
+    /// to be asked. `None` for one that says itself that it means the project. Only its entry decides that, and
+    /// never what lies in the project.
     fn own_folder(&self, item: &Item) -> Option<PathBuf> {
         let is_persons = item.kind == "mcpServers" && item.origin.level == Level::User;
         if !is_persons || item.plugin.is_some() || self.view.is_some() {
             return None;
         }
         let Line { text, args: Some(args), folder: None, .. } = item.lines.first()? else { return None };
-        let is_of_project = |word: &String| {
-            let word =
-                word.split_once('=').filter(|_| word.starts_with('-')).map_or(&**word, |(_, value)| value);
-            let first = word.split(['/', '\\']).next().unwrap_or_default();
+        let means_the_project = |word: &String| {
+            let first = value_of(word).split(['/', '\\']).next().unwrap_or_default();
             matches!(first, "." | "..")
-                || [&self.project.root, &self.project.cwd].iter().any(|folder| {
-                    let path = folder.join(word);
-                    path.starts_with(&self.project.root) && path.is_file()
-                })
         };
-        // A bare name is looked up in `PATH`, and a file of that name in the project means nothing.
-        let is_path = |text: &&String| text.contains(['/', '\\']);
-        if std::iter::once(text).filter(is_path).chain(args).any(is_of_project) {
+        if std::iter::once(text).chain(args).any(means_the_project) {
             return None;
         }
         let safe = |letter: char| if letter.is_ascii_alphanumeric() || letter == '_' { letter } else { '-' };
@@ -527,6 +531,11 @@ impl Checker<'_> {
         let show = |text: &String| show_hidden(text).0;
         RunFile { before: before.as_ref().map(show), now: raw.as_ref().map(show), key, sha256, raw, path }
     }
+}
+
+/// `--config=x` names `x`.
+fn value_of(word: &str) -> &str {
+    word.split_once('=').filter(|_| word.starts_with('-')).map_or(word, |(_, value)| value)
 }
 
 /// `npx thing` runs `node_modules/.bin/thing` of the folder it starts in or of any above, whatever

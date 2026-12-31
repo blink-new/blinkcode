@@ -842,3 +842,26 @@ async fn a_slow_server_holds_up_no_list() {
     assert!(shown.starts_with("quick: works, "), "the quick one comes first: {shown}");
     assert!(shown.contains("slow: no answer after 10 s"), "{shown}");
 }
+
+/// Claude Code keeps a server for one project below its path in `~/.claude.json`. It belongs to that project here
+/// too, and starts there. One for everywhere that names a file of the project says how that is written.
+#[tokio::test]
+async fn a_server_kept_for_one_project_starts_in_it() {
+    let stage = Stage::new([]).await;
+    let project = stage.project.path().canonicalize().unwrap();
+    let project = project.to_str().unwrap().trim_start_matches(r"\\?\");
+    let here = json!({"command": test_server(), "args": ["good"]});
+    let script = json!({"command": test_server(), "args": ["crash", "src/server.js"]});
+    let all =
+        json!({"mcpServers": {"script": script}, "projects": {(project): {"mcpServers": {"here": here}}}});
+    std::fs::write(stage.home.path().join(".claude.json"), all.to_string()).unwrap();
+    stage.write("src/server.js", "");
+    done(&stage, &["mcp", "import", "--yes"]).await;
+    let shown = done(&stage, &["mcp", "get", "here"]).await.stdout;
+    assert!(shown.contains(&format!("Starts in: {project}\n")), "{shown}");
+    let shown = stage.run(&["mcp", "get", "script"]).await.stdout;
+    assert!(
+        shown.contains("its own") && shown.contains("write ./src/server.js, or give it a cwd"),
+        "{shown}"
+    );
+}
