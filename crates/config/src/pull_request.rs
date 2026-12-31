@@ -31,6 +31,22 @@ const ORDERS: &[&str] = &[
 const TEXTS: &[&str] =
     &[":(top,glob)**/*.md", ":(top,glob)**/*.mdx", ":(top,glob)**/*.mdc", ":(top,glob)**/*.txt"];
 
+/// Where the usual CI systems name the branch they build.
+const BRANCH: &[&str] = &[
+    "GITHUB_REF",
+    "BUILDKITE_BRANCH",
+    "CIRCLE_BRANCH",
+    "TRAVIS_BRANCH",
+    "BUILD_SOURCEBRANCH",
+    "BRANCH_NAME",
+    "CI_COMMIT_BRANCH",
+    "DRONE_BRANCH",
+    "APPVEYOR_REPO_BRANCH",
+    "CIRRUS_BRANCH",
+    "SEMAPHORE_GIT_BRANCH",
+    "CF_BRANCH",
+];
+
 /// A build of a pull request, or one in which what lies in the folder may be from one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PullRequest {
@@ -122,11 +138,15 @@ impl PullRequest {
         if let Some(base) = var("BLINKCODE_PULL_REQUEST_BASE") {
             return build("BLINKCODE_PULL_REQUEST_BASE", Some(base), None);
         }
+        // Whatever system builds it, and also where a push started the build: the queue pushes its branch.
+        if let Some(base) = BRANCH.iter().find_map(|name| base_of_queue(&var(name)?)) {
+            return build("a merge queue", Some(base), None);
+        }
         if is("GITHUB_ACTIONS") {
             let base = var("GITHUB_BASE_REF");
             let (base, commit) = match var("GITHUB_EVENT_NAME").unwrap_or_default().as_str() {
                 // Only two of the events of a pull request set the variable.
-                event if base.is_some() || event.starts_with("pull_request") => {
+                event if base.is_some() || event.starts_with("pull_request") || event == "merge_group" => {
                     (base.or_else(|| base_in(&var("GITHUB_EVENT_PATH")?)), None)
                 }
                 // Whoever can push writes the project.
@@ -169,7 +189,16 @@ impl PullRequest {
 /// The base branch in the file with which GitHub tells what happened.
 fn base_in(event: &str) -> Option<String> {
     let event: serde_json::Value = serde_json::from_slice(&fs::read(event).ok()?).ok()?;
-    event.pointer("/pull_request/base/ref")?.as_str().map(str::to_owned)
+    let base = event.pointer("/pull_request/base/ref").or_else(|| event.pointer("/merge_group/base_ref"))?;
+    base.as_str().map(str::to_owned)
+}
+
+/// The branch GitHub's merge queue merges into, from the name of its own: `gh-readonly-queue/main/pr-12-c0ffee`.
+/// What lies there isn't merged yet. Neither is its parent commit, `base_sha`, when others wait before it.
+fn base_of_queue(name: &str) -> Option<String> {
+    let name = name.trim_start_matches("refs/heads/").strip_prefix("gh-readonly-queue/")?;
+    let (base, _) = name.rsplit_once("/pr-")?;
+    Some(base.to_owned())
 }
 
 /// A copy of the base branch's files, deleted with the last `Config` that uses it.
@@ -465,6 +494,13 @@ mod tests {
                 found("Azure Pipelines", "main"),
             ),
             (vec![("TRAVIS_PULL_REQUEST", "false"), ("TRAVIS_BRANCH", "main")], None),
+            (
+                vec![
+                    ("BUILDKITE_PULL_REQUEST", "false"),
+                    ("BUILDKITE_BRANCH", "gh-readonly-queue/main/pr-12-c0ffee"),
+                ],
+                found("a merge queue", "main"),
+            ),
             (vec![("CIRCLE_PULL_REQUEST", "https://x/1")], Some(("CircleCI".into(), None))),
             (vec![], None),
         ] {
