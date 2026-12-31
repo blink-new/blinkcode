@@ -571,7 +571,7 @@ async fn a_star_opens_nothing_inside_a_company() {
     let ask = async |host: &str| session.run(&format!("{CURL} http://{host}/"), Some(true)).await;
     for host in ["intranet", "git.corp", "db.internal"] {
         let (_, said) = ask(host).await;
-        assert!(said.contains("not a name of the internet"), "{host}: {said}");
+        assert!(said.contains("`*` only allows public domains"), "{host}: {said}");
     }
     assert_eq!(*heard.lock().unwrap(), [""; 0]);
     assert_eq!(session.runner.take_refused_hosts(), ["db.internal", "git.corp", "intranet"]);
@@ -730,7 +730,7 @@ async fn a_command_with_hosts_of_its_own_reaches_those_and_no_others() {
         (&[], "allowed.test"),
     ] {
         let (reached, said) = reaches(only, host).await;
-        assert!(!reached && said.contains("not one of the hosts that this command may reach"), "{said}");
+        assert!(!reached && said.contains("This command isn't allowed to connect to"), "{said}");
     }
     assert!(reaches(&["*.allowed.test"], "below.allowed.test").await.0);
     assert_eq!(session.runner.take_refused_hosts(), [""; 0], "a yes for the session would change nothing");

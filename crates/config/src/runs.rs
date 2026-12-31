@@ -848,7 +848,7 @@ impl Finder<'_> {
         if inside.iter().any(|part| is_dependency(&part.to_string_lossy())) {
             let name = clean(&inside.display().to_string());
             self.unclear(format!(
-                "{name} comes from the project's packages Blink Code doesn't check the other files in those packages."
+                "{name} comes from the project's packages. Blink Code doesn't check the other files in those packages."
             ));
             return;
         }
