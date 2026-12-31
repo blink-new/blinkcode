@@ -104,6 +104,24 @@ async fn a_review_ends_after_ten_steps() {
     assert!(made.review.is_some_and(|review| review.passed) && made.not_reviewed.is_none());
 }
 
+/// The folder of a reviewer can't be written, so a test that writes a file fails there. That says
+/// nothing against the work. A run that passes speaks for it.
+#[tokio::test]
+async fn a_test_that_fails_only_for_the_reviewer_is_no_proof() {
+    let run = |id: &str, command: &str| call(&[(id, "Bash", &format!("{{\"command\":\"{command}\"}}"))]);
+    let good = "test result: ok. 3 passed; 0 failed";
+    for (code, output, checks) in [(101, "test result: FAILED. 2 passed; 1 failed", 1), (0, good, 2)] {
+        let review = [run("r", "cargo test -p shop"), say("It is right.\nVERDICT: ok")];
+        let mut stage = stage([edit(), run("b", "cargo test"), say("All tests pass.")], &review);
+        stage.tools.retain(|tool| tool.name() != "Bash");
+        let lines = vec![("cargo test", good, 0), ("cargo test -p shop", output, code)];
+        let stage = stage.with(FakeTool::shell(lines.leak()));
+        let made = receipt(&stage.play("go").await);
+        assert_eq!((made.checks.len(), &made.unproved), (checks, &Vec::new()), "exit code {code}: {made:?}");
+        assert!(made.review.unwrap().passed);
+    }
+}
+
 /// For measuring: the one who did the work gets all of it once more, and what the checks said.
 #[tokio::test]
 async fn the_agent_can_look_at_its_own_change_again() {
