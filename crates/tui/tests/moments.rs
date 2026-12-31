@@ -260,6 +260,10 @@ fn the_state_line_says_what_it_waits_for() {
     );
     let screen = person.screen();
     assert!(screen.contains("Trying again in 8s, 3 of 10: The service is overloaded (529)"), "{screen}");
+    assert!(screen.contains("enter to try now   esc to stop"), "{screen}");
+    person.sent();
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::RetryNow]);
     let call = json!({"id": "c", "name": "Bash", "arguments": "{\"command\":\"make all\"}"});
     person.sees(
         None,

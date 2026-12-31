@@ -378,9 +378,13 @@ impl App {
         let hint_at = place.right.saturating_sub(hint.len());
         if !asks && hint_at > end + 2 {
             screen.put_hint(hint_at, row, place.right, hint, Code::Escape.into());
-            let other = "ctrl+b to the background   ";
-            if own.is_some() && hint_at > end + 2 + other.len() {
+            let other = if own.is_some() {
                 let key = Key { ctrl: true, ..Key::new(Code::Char('b')) };
+                Some(("ctrl+b to the background   ", key))
+            } else {
+                self.waits_to_retry().then(|| ("enter to try now   ", Code::Enter.into()))
+            };
+            if let Some((other, key)) = other.filter(|(other, _)| hint_at > end + 2 + other.len()) {
                 screen.put_hint(hint_at - other.len(), row, hint_at, other.trim_end(), key);
             }
         }

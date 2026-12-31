@@ -11,6 +11,7 @@ mod folder;
 mod look;
 mod own_line;
 mod preview;
+mod servers;
 mod status;
 mod takeover;
 mod trust;
@@ -28,6 +29,7 @@ use clap::Args;
 use folder::Folder;
 pub use folder::{ago, branch};
 use serde_json::Value;
+use servers::Desk;
 use takeover::Takeover;
 use tempfile::TempDir;
 use tokio::{
@@ -40,6 +42,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
+    servers::Servers,
     session::{Assembled, Failure, Live, Request, assemble},
 };
 
@@ -250,6 +253,7 @@ struct Started {
     /// What the project would run, and may not yet.
     held: Vec<blinkcode_config::HeldBack>,
     commands: Vec<CustomCommand>,
+    servers: Option<Servers>,
     /// The first line of the session, with what it has at hand.
     start: Value,
     /// What the person's own status line is told, and the settings that name its command.
@@ -274,6 +278,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         model,
         held,
         skills,
+        handles,
         ..
     } = assemble(Request { args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
@@ -303,6 +308,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         before,
         held,
         commands: commands::of(skills),
+        servers: handles.servers,
         start,
         facts,
         config,
@@ -419,7 +425,9 @@ impl Current {
         before.into_iter().for_each(|event| inbox.send(event));
         inbox.commands(std::mem::take(&mut started.commands));
         let held = std::mem::take(&mut started.held);
-        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone()));
+        let root = started.config.project().root.clone();
+        let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));
+        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone(), desk));
         let (tell, told) = watch::channel(started.facts.clone());
         tokio::spawn(own_line::keep(started.config.clone(), told, inbox.clone()));
         Self { started, was_used, tell }

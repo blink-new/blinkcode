@@ -10,7 +10,9 @@ use std::{
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
 use blinkcode_store::{ListQuery, LiveList, LiveSession, SearchQuery, SessionState, SessionSummary, Store};
-use blinkcode_tui::{Beside, Choice, Group, Host, SessionReply, SessionWish, Since, Trusted, Who};
+use blinkcode_tui::{
+    Beside, Choice, Group, Host, ServerOrder, SessionReply, SessionWish, Since, Trusted, Who,
+};
 use ignore::WalkBuilder;
 
 use super::{changes, look, trust::Waiting};
@@ -144,6 +146,10 @@ impl Host for Folder {
 
     fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
         sessions::fulfil(wish, self.waiting.session_id().as_deref(), &self.path)
+    }
+
+    fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
+        self.waiting.server(name, order)
     }
 
     fn status(&self) -> Vec<(String, String)> {

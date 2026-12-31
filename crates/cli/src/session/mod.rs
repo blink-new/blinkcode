@@ -116,7 +116,6 @@ pub struct Assembled {
     pub held: Vec<HeldBack>,
     /// Skills and the person's own commands.
     pub skills: Vec<Skill>,
-    #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub handles: Handles,
 }
 
