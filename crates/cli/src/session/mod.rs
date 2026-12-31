@@ -45,7 +45,7 @@ use tempfile::TempDir;
 use crate::{exit::Exit, headless::args::RunArgs, out};
 pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
-pub use facts::{brings_filters, run_git};
+pub use facts::{needs_trust, run_git};
 use ground::Ground;
 pub use live::Live;
 use own_providers::other_provider;
@@ -113,6 +113,8 @@ pub struct Assembled {
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
     pub config: Config,
+    /// Who answers, for what is worked out before a session goes on.
+    pub model: String,
     /// The same settings, as they are at any moment of the session.
     pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
@@ -130,7 +132,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { notes, saved, config, live, waits, found, .. } = ground;
+    let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
@@ -138,6 +140,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         notes: notes.into_kept(),
         scratch: saved.scratch,
         config,
+        model: provider.model,
         live,
         held: waits,
         skills: found.skills().to_vec(),

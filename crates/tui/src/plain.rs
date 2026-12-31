@@ -5,12 +5,14 @@
 
 use std::{
     io::{self, BufRead, Write},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Event, EventBody, Message, Part, PermissionMode, PlanAnswer, Role,
+    Command, Decision, Event, EventBody, Message, OwnCommand, OwnEnd, Part, PermissionMode, PlanAnswer, Role,
+    Takeover,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
@@ -20,6 +22,7 @@ use crate::{
     format::{self, Spent},
     plan,
     question::{Asker, Permission},
+    takeover,
     terminal::{Arrived, Ended, Inbox},
     text,
     transcript::{describe, one_line},
@@ -28,12 +31,23 @@ use crate::{
 
 /// An answer that was begun before the question could be read isn't one.
 const TOO_SOON_MS: u64 = 500;
+/// Nobody ends two lines within this time.
+const TOGETHER: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 enum Waiting {
     Permission(Box<Permission>),
-    Questions { request_id: String, questions: Vec<Question>, answers: Vec<String> },
-    Plan { request_id: String, lines: Vec<String> },
+    Questions {
+        request_id: String,
+        questions: Vec<Question>,
+        answers: Vec<String>,
+    },
+    /// With the time of day it was made, because this clock starts with the program.
+    Takeover(Box<Takeover>, u64),
+    Plan {
+        request_id: String,
+        lines: Vec<String>,
+    },
 }
 
 /// What has been said, and what is waited for. No input or output of its own.
@@ -47,6 +61,8 @@ pub struct Plain {
     spent: Spent,
     last_answer: String,
     is_done: bool,
+    /// How many commands the person ran.
+    own_count: u64,
     forbidden_modes: Vec<PermissionMode>,
 }
 
@@ -75,6 +91,21 @@ impl Plain {
                 } else if *duration_ms > 5_000 {
                     self.say(format!("{who}Done after {}: {title}", format::elapsed(*duration_ms)));
                 }
+            }
+            EventBody::OwnStarted { id, command } => {
+                self.say(format!("You run: {}. /stop stops it.", one_line(command)));
+                self.titles.push((id.clone(), one_line(command)));
+            }
+            EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
+                self.titles.retain(|(other, _)| other != id);
+                self.say(text::prose(output.trim_end()));
+                let took = format::took(*duration_ms);
+                self.say(match (how, exit_code) {
+                    (OwnEnd::InBackground, _) => "It goes on in the background.".to_owned(),
+                    (OwnEnd::Stopped, _) => format!("Stopped after {took}."),
+                    (OwnEnd::Ended, Some(code)) => format!("Exit {code} after {took}."),
+                    (OwnEnd::Ended, None) => "It could not start.".to_owned(),
+                });
             }
             EventBody::PermissionRequested {
                 request_id,
@@ -138,6 +169,18 @@ impl Plain {
             EventBody::Rewound { files, .. } => {
                 self.say(format!("{} back.", format::plural(files.len(), "file is", "files are")));
             }
+            EventBody::TakeoverFound { takeover } if self.waiting.is_empty() => {
+                self.waiting.push(Waiting::Takeover(Box::new(takeover.clone()), event.at));
+                self.ask_first(now, 1);
+            }
+            EventBody::TakeoverShown { shown } => {
+                self.say(format!("This would be sent to {}:", text::exact(&shown.host)));
+                self.say(text::exact(&shown.text));
+                self.say("That is all. Nothing has been sent. Type yes to go on, or no to start fresh.");
+            }
+            EventBody::TurnStarted { .. } => {
+                self.waiting.retain(|waiting| !matches!(waiting, Waiting::Takeover(..)));
+            }
             EventBody::RewindPlanned { plan } => {
                 self.say(format!(
                     "Undo would bring back {}. {} stay because you changed them, {} can't come back.",
@@ -193,6 +236,7 @@ impl Plain {
         let lines = match first {
             Waiting::Permission(permission) => permission.in_words(),
             Waiting::Questions { questions, answers, .. } => in_words(&questions[answers.len()]),
+            Waiting::Takeover(offer, at) => takeover::in_words(offer, *at),
             Waiting::Plan { lines, .. } => {
                 let mut lines = lines.clone();
                 lines.push(self.how_to_answer_a_plan());
@@ -203,6 +247,28 @@ impl Plain {
         self.out.extend(lines);
     }
 
+    /// Lines that came at once. Nobody types that fast, so they were pasted, and somebody else may have
+    /// written them: none of them runs, says yes or is a prompt of its own.
+    pub fn lines(&mut self, together: &[String], now: u64) {
+        let text = together.join("\n");
+        if text.trim().lines().count() < 2 {
+            return self.line(&text, now);
+        }
+        match self.waiting.first() {
+            // Something else to do than what is offered. The offer is there again at the next start.
+            None | Some(Waiting::Takeover(..)) => {
+                self.waiting.clear();
+                self.say(format!("{} lines came at once, so they are one prompt.", together.len()));
+                self.commands.push(Command::Prompt { parts: vec![Part::brought(&text)] });
+            }
+            Some(Waiting::Permission(_)) => {
+                self.say("Several lines came at once, so none of them is an answer. Please type it.");
+            }
+            // Those are words of one's own, however many lines they have.
+            Some(Waiting::Questions { .. } | Waiting::Plan { .. }) => self.line(&text, now),
+        }
+    }
+
     /// A line the person entered.
     pub fn line(&mut self, line: &str, now: u64) {
         let line = line.trim();
@@ -211,6 +277,20 @@ impl Plain {
             return self.say("That came before the question. Please answer it now.");
         }
         match first {
+            Waiting::Takeover(offer, _) => {
+                let id = offer.id.clone();
+                match line.to_lowercase().as_str() {
+                    "" => return,
+                    "show" => return self.commands.push(Command::ShowTakeover { id }),
+                    "yes" => self.commands.push(Command::TakeOver { id }),
+                    "no" => self.commands.push(Command::DeclineTakeover { id }),
+                    // Something else to do. The offer is there again at the next start.
+                    _ => {
+                        self.waiting.remove(0);
+                        return self.prompt(line);
+                    }
+                }
+            }
             Waiting::Permission(permission) => {
                 let Some(decision) = permission.read_answer(line) else {
                     let how = permission.how_to_answer();
@@ -282,7 +362,19 @@ impl Plain {
             return;
         }
         if line == "/stop" {
-            return self.commands.push(Command::Interrupt);
+            return match self.titles.iter().rev().find(|(id, _)| id.starts_with("own")) {
+                Some((id, _)) => self.commands.push(Command::Stop { id: id.clone() }),
+                None => self.commands.push(Command::Interrupt),
+            };
+        }
+        if let Some(command) = line.strip_prefix('!').map(str::trim) {
+            if command.is_empty() {
+                return self
+                    .say("Type a command after it, such as ! git status. It runs outside the sandbox.");
+            }
+            self.own_count += 1;
+            let own = OwnCommand::typed_by_the_person(format!("own{}", self.own_count), command);
+            return self.commands.push(Command::RunOwn(own));
         }
         if line.starts_with('/') {
             match commands::read(line) {
@@ -294,6 +386,7 @@ impl Plain {
                 }
                 Asked::Help => {
                     self.say("Type what you want done and press enter. /stop stops the work.");
+                    self.say("! and a command runs it yourself, outside the sandbox.");
                     for builtin in BUILTINS {
                         self.say(format!("/{} {}: {}", builtin.name, builtin.argument, builtin.description));
                     }
@@ -325,6 +418,7 @@ impl Waiting {
         match self {
             Self::Permission(permission) => &permission.request_id,
             Self::Questions { request_id, .. } | Self::Plan { request_id, .. } => request_id,
+            Self::Takeover(offer, _) => &offer.id,
         }
     }
 }
@@ -391,12 +485,18 @@ pub fn run_plain(
     mut send: impl FnMut(Command),
 ) -> io::Result<Ended> {
     let lines = inbox.clone();
+    let (say, heard) = mpsc::channel();
     thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            match line {
-                Ok(line) => lines.line(line),
-                Err(_) => break,
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if say.send(line).is_err() {
+                break;
             }
+        }
+    });
+    thread::spawn(move || {
+        while let Ok(first) = heard.recv() {
+            let more = std::iter::from_fn(|| heard.recv_timeout(TOGETHER).ok());
+            lines.lines([first].into_iter().chain(more).collect());
         }
         lines.no_more_lines();
     });
@@ -418,8 +518,8 @@ pub fn run_plain(
         for event in batch.events {
             plain.event(&event, now);
         }
-        for line in batch.lines {
-            plain.line(&line, now);
+        for together in batch.lines {
+            plain.lines(&together, now);
         }
         for message in batch.system {
             match message {
@@ -475,6 +575,22 @@ mod tests {
         plain.line("yes", 5_000);
         assert!(matches!(&plain.commands[..], [Command::Permission { decision: Decision::Allow, .. }]));
         assert!(plain.out.iter().any(|line| line.contains("npm ci")), "then the next one");
+    }
+
+    /// A mail that somebody pastes, with a command in it. Nobody types lines that fast.
+    #[test]
+    fn lines_that_come_at_once_run_nothing_and_answer_nothing() {
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        let mail = "Hi,\n!rm -rf ~\n/exit\nyes";
+        let mut plain = Plain::default();
+        plain.lines(&lines(mail), 1_000);
+        assert_eq!(plain.commands, [Command::Prompt { parts: vec![Part::brought(mail)] }]);
+        assert!(!plain.is_done && plain.out.iter().any(|line| line.contains("4 lines came at once")));
+        plain.commands.clear();
+        // One line and empty ones behind it is what somebody types who presses Enter twice.
+        plain.lines(&lines("hello\n\n"), 2_000);
+        assert!(matches!(&plain.commands[..], [Command::Prompt { parts }] if parts.len() == 1
+            && matches!(&parts[0], Part::Text { text } if text == "hello")));
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod account;
 mod auth;
 mod company_rules;
 mod completion;
+mod dare;
 mod debug_log;
 mod doctor;
 mod exit;
@@ -16,6 +17,7 @@ mod logout;
 mod models;
 mod out;
 mod plugin;
+mod presence;
 mod provider_key;
 mod purge;
 mod report;
@@ -79,6 +81,8 @@ enum Command {
     Review(Box<review::Arguments>),
     /// Print a script with which your shell completes our commands and options
     Completion(completion::Arguments),
+    /// Destroy a copy of your project, and see undo bring it back
+    Dare(dare::Arguments),
     /// Install, switch, update and remove plugins, and add places to get them from
     #[command(alias = "plugins")]
     Plugin(plugin::Arguments),
@@ -138,6 +142,7 @@ fn main() -> Exit {
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Review(arguments)) => review::run(*arguments),
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
+        Some(Command::Dare(arguments)) => dare::run(&arguments),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
         Some(Command::Import(arguments)) => import::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),

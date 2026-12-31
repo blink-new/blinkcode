@@ -31,7 +31,7 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 17] = [
+const DATA: [&str; 20] = [
     "sessions",
     "changes",
     "outputs",
@@ -45,6 +45,9 @@ const DATA: [&str; 17] = [
     "plugins",
     "locks",
     "trust.json",
+    "takeovers.json",
+    ".takeovers.lock",
+    "dare",
     // What was said yes to, to show what changed since.
     "trusted",
     // The base branch, while a pull request is built.
