@@ -108,7 +108,9 @@ fn read(answer: &Value) -> Answer {
         // A check has a conclusion when it is over. The older kind has only a state.
         let how = [&check["conclusion"], &check["state"]].into_iter().filter_map(Value::as_str);
         match how.into_iter().find(|how| !how.is_empty()) {
-            Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => pull.passed += 1,
+            Some("SUCCESS") => pull.passed += 1,
+            // It says nothing about the code.
+            Some("NEUTRAL" | "SKIPPED") => {}
             None | Some("PENDING" | "EXPECTED") => pull.running += 1,
             Some(_) => pull.failed += 1,
         }
@@ -133,7 +135,13 @@ mod tests {
             ],
         });
         let Answer::Found(pull) = read(&answer) else { panic!("{answer}") };
-        assert_eq!((pull.number, pull.passed, pull.failed, pull.running), (7, 3, 2, 2));
+        assert_eq!((pull.number, pull.passed, pull.failed, pull.running), (7, 2, 2, 2));
+        let nothing_ran = serde_json::json!({
+            "number": 7, "state": "OPEN",
+            "statusCheckRollup": [{"conclusion": "SKIPPED"}, {"conclusion": "NEUTRAL"}],
+        });
+        let Answer::Found(pull) = read(&nothing_ran) else { panic!("{nothing_ran}") };
+        assert_eq!((pull.passed, pull.failed, pull.running), (0, 0, 0), "nothing has passed");
         let merged = serde_json::json!({"number": 7, "state": "MERGED"});
         assert!(matches!(read(&merged), Answer::None));
     }
