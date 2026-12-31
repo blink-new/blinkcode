@@ -19,6 +19,7 @@ use super::{
     own_models,
     parts::{Log, Models},
     prompt, rules, servers, stand_ins, start, tools,
+    walls::Held,
 };
 
 /// What the parts add to.
@@ -41,6 +42,8 @@ pub struct Handles {
     /// The MCP servers. `None` when there are none.
     #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub servers: Option<crate::servers::Servers>,
+    /// What holds the commands. Asking waits for the trial of the sandbox.
+    pub held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
@@ -109,7 +112,7 @@ impl Draft {
             options,
             tools: ToolOptions::new(&ground.outputs),
             start: json!({}),
-            handles: Handles { client, effort, servers: None },
+            handles: Handles { client, effort, servers: None, held_by: None },
         })
     }
 }

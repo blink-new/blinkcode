@@ -24,6 +24,7 @@ mod menu;
 mod meter;
 pub mod picture;
 mod plain;
+mod plan;
 mod question;
 mod receipt;
 mod screen;
@@ -39,6 +40,7 @@ mod undo;
 
 pub use app::{App, Effect, Look, Options};
 pub use commands::{Choice, CustomCommand};
+pub use history::{count as count_prompts, forget as forget_prompts};
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use plain::run_plain;
 pub use screen::{Abilities, Screen};

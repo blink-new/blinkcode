@@ -17,7 +17,7 @@ use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Durati
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
-use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
+use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
 use effort::RealEffort;
@@ -30,7 +30,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Live, Request, assemble},
+    session::{Assembled, Failure, Held, Live, Request, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -65,11 +65,12 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         return exit;
     }
     let look = config.as_ref().map(look::of).unwrap_or_default();
+    let forbidden = config.as_ref().map(look::forbidden_modes).unwrap_or_default();
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, &look, waits.take()) {
+        match one_session(&args, screen, &look, &forbidden, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -87,7 +88,13 @@ enum Next {
     Session(Option<String>),
 }
 
-fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<String>) -> Next {
+fn one_session(
+    args: &RunArgs,
+    screen: &ScreenArgs,
+    look: &Look,
+    forbidden: &[PermissionMode],
+    waits: Option<String>,
+) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
     let waiting = Waiting::default();
@@ -98,6 +105,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
+        forbidden_modes: forbidden.to_vec(),
         mode_comes: true,
         ..Options::default()
     });
@@ -115,6 +123,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
     setup.host = Arc::new(folder);
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
+    let plain = plain.then(|| forbidden.to_vec());
     show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
 }
 
@@ -130,6 +139,7 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
+    held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
     /// What the project would run, and may not yet.
     held: HeldBack,
     effort: RealEffort,
@@ -164,7 +174,8 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     }
     before.extend(notes.into_iter().map(notice));
     let held = waiting.hold(config.clone(), held, start);
-    Ok(Started { session, live, id, before, held, effort, facts, config, _scratch: scratch })
+    let held_by = handles.held_by;
+    Ok(Started { session, live, id, before, held_by, held, effort, facts, config, _scratch: scratch })
 }
 
 /// Something the person should know, beside what the session says.
@@ -172,12 +183,13 @@ fn notice(text: String) -> Event {
     Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } }
 }
 
-/// Shows the session that `start` puts together, until the person leaves.
+/// Shows the session that `start` puts together, until the person leaves. In plain lines when
+/// `plain` is there, with the modes that are not allowed.
 fn show(
     app: App,
     setup: &Setup,
     inbox: &Inbox,
-    plain: bool,
+    plain: Option<Vec<PermissionMode>>,
     first: Option<String>,
     start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
 ) -> Next {
@@ -200,7 +212,10 @@ fn show(
         let _ = commands.try_send(command);
     };
     // `send` goes with the screen, which is how the session learns that nobody is there.
-    let ended = if plain { run_plain(inbox, send) } else { blinkcode_tui::run(app, setup, inbox, send) };
+    let ended = match plain {
+        Some(forbidden) => run_plain(inbox, forbidden, send),
+        None => blinkcode_tui::run(app, setup, inbox, send),
+    };
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
     if over.is_err() {
         out::note("Something was still running and has been stopped.");
@@ -241,7 +256,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, live, id, before, held, mut effort, mut facts, config, _scratch } =
+    let Started { session, live, id, before, held_by, held, mut effort, mut facts, config, _scratch } =
         match start.await {
             Ok(started) => started,
             Err(Failure { exit, message }) => {
@@ -255,6 +270,15 @@ async fn relay(
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
+    if let Some(held_by) = held_by {
+        let unheld = inbox.clone();
+        tokio::task::spawn_blocking(move || {
+            // Whatever the mode is now: another one is one key away.
+            if held_by() != Held::Sandbox {
+                unheld.without_sandbox();
+            }
+        });
+    }
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let mut is_leaving = false;

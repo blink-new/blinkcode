@@ -16,6 +16,7 @@ mod ground;
 mod live;
 mod notes;
 pub mod offered;
+mod outputs;
 mod own_models;
 mod own_providers;
 mod parts;
@@ -46,6 +47,7 @@ use ground::Ground;
 pub use live::Live;
 use own_providers::other_provider;
 use provider::connect;
+pub use walls::Held;
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
