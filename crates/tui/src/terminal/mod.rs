@@ -41,7 +41,7 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, history,
+    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
     input::Input, own, shortcuts, small, theme::Wish, words::Words,
 };
 
@@ -387,6 +387,13 @@ impl Window<'_> {
                         });
                     }
                     Effect::Remember { words, is_own } => self.remember(app, words, is_own),
+                    Effect::KeepDraft { name, draft } => {
+                        let folder = app.folder().to_owned();
+                        self.write_beside_history(move |path| drafts::keep(path, &folder, &name, draft));
+                    }
+                    Effect::DropDraft(name) => {
+                        self.write_beside_history(move |path| drafts::drop_one(path, &name));
+                    }
                     Effect::Copy { text, what } => self.copy(text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
@@ -608,6 +615,10 @@ impl Window<'_> {
                 }
                 Message::Look(look) => {
                     app.set_look(look);
+                    self.is_dirty = true;
+                }
+                Message::PullRequest(pull) => {
+                    app.set_pull_request(pull);
                     self.is_dirty = true;
                 }
                 Message::WithoutSandbox => {
@@ -894,10 +905,15 @@ impl Window<'_> {
     }
 
     fn remember(&self, app: &App, words: Words, is_own: bool) {
-        let Some(path) = self.history.clone() else { return };
         let folder = app.folder().to_owned();
-        // A full disk costs the history, not the work.
-        self.saver.add(move || drop(history::add(&path, &folder, &words, is_own)));
+        self.write_beside_history(move |path| history::add(path, &folder, &words, is_own));
+    }
+
+    /// A full disk costs the history, not the work.
+    fn write_beside_history(&self, write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static) {
+        if let Some(path) = self.history.clone() {
+            self.saver.add(move || drop(write(&path)));
+        }
     }
 
     fn read_dropped(&self, text: String, paths: Vec<String>) {
