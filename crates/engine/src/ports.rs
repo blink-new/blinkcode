@@ -352,22 +352,38 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
         (Confinement::None, _) => true,
         (Confinement::Sandbox { .. }, Confinement::None) => false,
         (
-            Confinement::Sandbox { writable, readable, unix_sockets, network, unreadable, read_only },
+            Confinement::Sandbox {
+                writable,
+                readable,
+                unix_sockets,
+                network,
+                only_hosts,
+                unreadable,
+                read_only,
+            },
             Confinement::Sandbox {
                 writable: now_writable,
                 readable: now_readable,
                 unix_sockets: now_sockets,
                 network: now_network,
+                only_hosts: now_hosts,
                 unreadable: now_unreadable,
                 read_only: now_read_only,
             },
         ) => {
             let all_in = |some: &[PathBuf], all: &[PathBuf]| some.iter().all(|place| all.contains(place));
+            // Without a list the rules of the session say which hosts there are, and a list only takes away.
+            let hosts_are_in = match (only_hosts, now_hosts) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(before), Some(now)) => now.iter().all(|host| before.contains(host)),
+            };
             let still_kept = |place| now_read_only.contains(place) || now_unreadable.contains(place);
             all_in(now_writable, writable)
                 && all_in(now_readable, readable)
                 && all_in(now_sockets, unix_sockets)
                 && (*network || !now_network)
+                && hosts_are_in
                 && all_in(unreadable, now_unreadable)
                 && read_only.iter().all(still_kept)
         }
@@ -415,7 +431,16 @@ mod tests {
             let mut network = false;
             change(&mut places, &mut network);
             let [writable, readable, unix_sockets, unreadable, read_only] = places;
-            Confinement::Sandbox { writable, readable, unix_sockets, unreadable, read_only, network }
+            let only_hosts = None;
+            Confinement::Sandbox {
+                writable,
+                readable,
+                unix_sockets,
+                unreadable,
+                read_only,
+                network,
+                only_hosts,
+            }
         };
         let shown = walls(&|_, _| {});
         assert!(opens_no_more(&shown, &shown));
@@ -435,5 +460,22 @@ mod tests {
         assert!(!is_covered(&|_, network| *network = true));
         assert!(is_covered(&|places, _| places[3].append(&mut places[4].clone())), "hidden is kept as well");
         assert!(opens_no_more(&Confinement::None, &shown) && !opens_no_more(&shown, &Confinement::None));
+
+        let hosts = |hosts: Option<&[&str]>| {
+            let mut walls = walls(&|_, network| *network = true);
+            let Confinement::Sandbox { only_hosts, .. } = &mut walls else { unreachable!() };
+            *only_hosts = hosts.map(|hosts| hosts.iter().map(|host| (*host).to_owned()).collect());
+            walls
+        };
+        let (all, two, one, none) =
+            (hosts(None), hosts(Some(&["a.com", "*.b.com"])), hosts(Some(&["a.com"])), hosts(Some(&[])));
+        for (shown, now) in [(&all, &two), (&two, &one), (&one, &none), (&two, &two), (&all, &all)] {
+            assert!(opens_no_more(shown, now), "{shown:?} {now:?}");
+        }
+        for (shown, now) in [(&two, &all), (&none, &all), (&one, &two), (&none, &one)] {
+            assert!(!opens_no_more(shown, now), "{shown:?} {now:?}");
+        }
+        let other = hosts(Some(&["*.a.com"]));
+        assert!(!opens_no_more(&one, &other) && !opens_no_more(&other, &one), "a domain isn't its host");
     }
 }

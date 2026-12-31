@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::{
     Failure, Ground, around, extensions, facts, failed,
     files::ProjectFiles,
+    own_models,
     parts::{Log, Models},
     prompt, rules, secrets, servers, stand_ins, start, tools,
     walls::Held,
@@ -80,7 +81,7 @@ impl Draft {
             Arc::new(client.clone()),
             Arc::new(Models {
                 client: client.clone(),
-                settings: settings.models.clone(),
+                settings: own_models::settings(&ground.config, &provider.name),
                 has_own_share: settings.compaction.at_percent.is_some(),
                 config: Arc::new(ground.config.clone()),
                 provider: provider.name.clone(),

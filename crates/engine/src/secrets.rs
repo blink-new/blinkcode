@@ -538,7 +538,9 @@ fn how_to_use(name: &str) -> String {
 fn reach_of(confinement: &Confinement) -> Reach {
     match confinement {
         Confinement::Sandbox { network: false, .. } => Reach::Nowhere,
-        Confinement::Sandbox { network: true, .. } | Confinement::None => Reach::Anywhere,
+        Confinement::Sandbox { only_hosts: Some(list), .. } if list.is_empty() => Reach::Nowhere,
+        Confinement::Sandbox { only_hosts: Some(list), .. } => Reach::Hosts { list: list.clone() },
+        Confinement::Sandbox { only_hosts: None, .. } | Confinement::None => Reach::Anywhere,
     }
 }
 
@@ -569,6 +571,7 @@ mod tests {
             readable: Vec::new(),
             unix_sockets: Vec::new(),
             network,
+            only_hosts: None,
         };
         let sandbox = |writable: &[&str], network| hiding(&["/home/.ssh"], writable, network);
         let command = Access::Execute { command: "one".into(), cwd: "/p".into(), unconfined_reason: None };

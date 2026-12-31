@@ -353,6 +353,7 @@ version = "0.1.0"
 dependencies = [
  "blinkcode-protocol",
  "globset",
+ "indexmap",
  "nix 0.30.1",
  "plist",
  "serde",
