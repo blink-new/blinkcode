@@ -101,11 +101,12 @@ impl Desk {
         if added.is_empty() {
             return Err(said.join(". "));
         }
-        said.insert(0, format!("Added {}", added.join(", ")));
+        let what = if added.len() > 3 { format!("{} servers", added.len()) } else { added.join(", ") };
+        said.insert(0, format!("Added {what}"));
         match keys {
             Some(Kept::Keychain) => said.push("Keys are in the system keychain".into()),
-            Some(Kept::File(file)) => {
-                said.push(format!("Keys are in {}, which only you can read", file.display()));
+            Some(Kept::File(_)) => {
+                said.push("This computer has no keychain, so keys are in files only you can read".into());
             }
             None => {}
         }

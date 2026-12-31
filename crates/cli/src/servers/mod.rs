@@ -86,6 +86,18 @@ impl ServerFiles {
         self.read().config.explain_at(&["mcpServers", name])
     }
 
+    /// The folder a server starts in, in words. `None` for one that is an address.
+    pub fn starts_in(&self, name: &str) -> Option<String> {
+        let read = self.read();
+        let server =
+            read.servers.iter().find(|server| server.name == name && server.entry.command.is_some())?;
+        Some(match (read.config.own_folder_of(server), &server.entry.cwd) {
+            (Some(own), _) => format!("{} (its own; `cwd` in its entry changes that)", own.display()),
+            (None, Some(cwd)) => read.config.project().root.join(cwd).display().to_string(),
+            (None, None) => read.config.project().root.display().to_string(),
+        })
+    }
+
     /// What other tools on this computer have, without what is here.
     pub fn elsewhere(&self) -> Vec<Elsewhere> {
         let here = self.servers();

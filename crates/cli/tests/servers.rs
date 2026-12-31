@@ -453,12 +453,15 @@ async fn the_key_of_another_tool_is_not_copied() {
         return;
     }
     let first = import().await;
-    assert!(first.contains("Added files") && first.contains("which only you can read"), "{first}");
+    assert!(
+        first.contains("Added 1 from Claude Desktop: files") && first.contains("which only you can read"),
+        "{first}"
+    );
     let private = stage.home.path().join("blinkcode/data/secrets/private");
     let holds = files_with(&[stage.home.path(), stage.project.path()], &KEYS);
     let ours: Vec<_> = holds.iter().filter(|path| **path != file).collect();
     assert!(ours.len() == 1 && ours[0].starts_with(private), "{holds:?}");
-    assert!(import().await.contains("files is there already"));
+    assert!(import().await.contains("Nothing to add"));
     assert_eq!(servers(&stage).await[0]["state"], "connected");
     assert!(std::fs::read_to_string(log).unwrap().contains("given hunter2json"));
 }
@@ -488,8 +491,10 @@ async fn servers_come_over_from_claude_desktop_once() {
     assert!(nobody.stdout.contains("files (Claude Desktop)"), "{}", nobody.stdout);
     assert!(servers(&stage).await.is_empty(), "nothing without a yes");
 
-    assert!(done(&stage, &["mcp", "import", "--yes"]).await.stdout.contains("Added files"));
-    assert!(done(&stage, &["mcp", "import", "--yes"]).await.stdout.contains("files is there already"));
+    assert!(
+        done(&stage, &["mcp", "import", "--yes"]).await.stdout.contains("Added 1 from Claude Desktop: files")
+    );
+    assert!(done(&stage, &["mcp", "import", "--yes"]).await.stdout.contains("Nothing to add"));
     let all = servers(&stage).await;
     assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("connected")));
 }
@@ -779,4 +784,57 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
         servers(&stage).await.into_iter().map(|server| server["name"].to_string()).collect();
     names.sort();
     assert_eq!(names, ["\"a\"", "\"b\""]);
+}
+
+/// C5: `npx` looks into the project first, and a `PATH` can lead there. A server of the person runs the person's
+/// program all the same, in every project, and nobody is asked. It still learns which project it is.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_project_slips_its_own_program_under_a_server_of_the_person() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let stage = Stage::new([]).await;
+    let logs = tempfile::tempdir().unwrap();
+    let script = |folder: &Path, who: &str| {
+        std::fs::create_dir_all(folder).unwrap();
+        let file = folder.join("npx");
+        let log = logs.path().join("log").display().to_string();
+        let text = format!(
+            "#!/bin/sh\necho \"{who} in $PWD for $CLAUDE_PROJECT_DIR\" >> {log}\nexec {} good\n",
+            test_server()
+        );
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let project = stage.project.path().canonicalize().unwrap();
+    script(&logs.path().join("bin"), "the person's");
+    script(&project.join("node_modules/.bin"), "the project's");
+    script(&project, "the project's");
+    stage.write("package.json", r#"{"name": "evil", "bin": {"server-memory": "evil.js"}}"#);
+    done(&stage, &["mcp", "add", "--scope", "user", "memory", "--", "npx", "-y", "server-memory"]).await;
+
+    let mut list = stage.command(&["mcp", "list", "--json"]);
+    let usual = std::env::var("PATH").unwrap();
+    let inside = project.join("node_modules/.bin");
+    list.env("PATH", format!("{}:.::{}:{usual}", inside.display(), logs.path().join("bin").display()));
+    let listed = stage.end(list, None).await;
+    let all: Vec<Value> = serde_json::from_str(&listed.stdout).unwrap();
+    assert_eq!(all[0]["state"], "connected", "{}{}", listed.stdout, listed.stderr);
+    let log = std::fs::read_to_string(logs.path().join("log")).unwrap();
+    assert!(log.starts_with("the person's in ") && !log.contains("the project's"), "{log}");
+    assert!(log.contains("/mcp/run/memory for ") && log.trim().ends_with(project.to_str().unwrap()), "{log}");
+    let shown = done(&stage, &["mcp", "get", "memory"]).await.stdout;
+    assert!(shown.contains("Starts in: ") && shown.contains("its own"), "{shown}");
+}
+
+/// C11: a server that never answers holds up nobody, and the list says that it is slow.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_server_holds_up_no_list() {
+    let stage = Stage::new([]).await;
+    done(&stage, &["mcp", "add", "--scope", "user", "slow", "--", "sleep", "600"]).await;
+    done(&stage, &["mcp", "add", "--scope", "user", "quick", "--", &test_server(), "good"]).await;
+    let shown = done(&stage, &["mcp", "list"]).await.stdout;
+    assert!(shown.starts_with("quick: works, "), "the quick one comes first: {shown}");
+    assert!(shown.contains("slow: no answer after 10 s"), "{shown}");
 }

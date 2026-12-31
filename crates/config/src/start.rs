@@ -128,6 +128,11 @@ pub struct Program {
     pub folder: PathBuf,
     /// The folder its entry asks for, as written and seen from the project.
     pub cwd: Option<String>,
+    /// `folder` belongs to this program alone. It has to be made, so that nothing above it counts.
+    pub has_own_folder: bool,
+    /// No program may be found by its name in this folder: the project, for a server that has a `folder` of
+    /// its own.
+    pub away_from: Option<PathBuf>,
 }
 
 /// Values of variables may be secrets, so only their names are printed.
@@ -180,6 +185,8 @@ impl Start<'_> {
             env: BTreeMap::new(),
             folder: folder.to_owned(),
             cwd: None,
+            has_own_folder: false,
+            away_from: None,
         };
         match self {
             Self::Hook(hook) => {
@@ -213,8 +220,28 @@ impl Config {
     /// `Config` that [`Config::approve`] gives.
     pub fn clear_to_start(&self, start: Start<'_>, folder: &Path) -> Result<Cleared, Refusal> {
         let files = self.check_start(start, folder)?;
-        let program = start.program(folder).ok_or_else(|| "There is no command to start.".to_owned())?;
+        let none = || "There is no command to start.".to_owned();
+        let mut program = start.program(folder).ok_or_else(none)?;
+        let checker = self.checker();
+        if let Some(own) = checker.own_folder(&self.item_of(start)) {
+            (program.folder, program.has_own_folder) = (own, true);
+            program.away_from = (!checker.is_at_home()).then(|| self.project().root.clone());
+        }
         Ok(Cleared { program, files })
+    }
+
+    /// The folder of its own that a server starts in, when it has one. The others start in the project, or
+    /// where their entry says.
+    pub fn own_folder_of(&self, server: &McpServer) -> Option<PathBuf> {
+        self.checker().own_folder(&Item::of_server(server))
+    }
+
+    fn item_of(&self, start: Start<'_>) -> Item {
+        match start {
+            Start::Hook(hook) => Item::of_hook(hook),
+            Start::Server(server) => Item::of_server(server),
+            Start::Line { name, line } => Item::of_line(name, line, self.origin(name).unwrap_or_default()),
+        }
     }
 
     /// The files behind something that may start, or the question about it.
@@ -228,12 +255,7 @@ impl Config {
             return Err(Box::new(held.clone()));
         }
         let folders = [folder.to_owned(), self.project().root.clone()];
-        let item = match start {
-            Start::Hook(hook) => Item::of_hook(hook),
-            Start::Server(server) => Item::of_server(server),
-            Start::Line { name, line } => Item::of_line(name, line, self.origin(name).unwrap_or_default()),
-        };
-        self.checker().check(&item, &folders)
+        self.checker().check(&self.item_of(start), &folders)
     }
 
     pub(crate) fn checker(&self) -> Checker<'_> {
@@ -420,15 +442,50 @@ impl Checker<'_> {
         if item.origin.level != Level::User || item.plugin.is_some() || self.view.is_some() {
             return false;
         }
-        let home = self.paths.home.as_ref().and_then(|home| files::canonical(home).ok());
-        let own = self.paths.persons();
-        let root = &self.project.root;
-        // No project at all: the home folder, one above it, or one of the person's own.
-        if own.contains(root) || home.as_ref().is_some_and(|home| home.starts_with(root)) {
+        if self.is_at_home() {
             return true;
         }
+        let home = self.home();
+        let own = self.paths.persons();
         let real = files::canonical(path).unwrap_or_else(|_| path.to_owned());
         own.iter().any(|own| Some(own) != home.as_ref() && real.starts_with(own))
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        self.paths.home.as_ref().and_then(|home| files::canonical(home).ok())
+    }
+
+    /// No project at all: the home folder, one above it, or one of the person's own.
+    fn is_at_home(&self) -> bool {
+        let root = &self.project.root;
+        self.paths.persons().contains(root) || self.home().is_some_and(|home| home.starts_with(root))
+    }
+
+    /// Where a server of the person starts that works in every project, such as `npx server`. Behind such a
+    /// name a project could put a program of its own, so it starts where no project can write, and
+    /// nobody has to be asked. `None` for a server that names a folder or a file of the project.
+    fn own_folder(&self, item: &Item) -> Option<PathBuf> {
+        let is_persons = item.kind == "mcpServers" && item.origin.level == Level::User;
+        if !is_persons || item.plugin.is_some() || self.view.is_some() {
+            return None;
+        }
+        let Line { text, args: Some(args), folder: None, .. } = item.lines.first()? else { return None };
+        let is_of_project = |word: &String| {
+            let word =
+                word.split_once('=').filter(|_| word.starts_with('-')).map_or(&**word, |(_, value)| value);
+            let first = word.split(['/', '\\']).next().unwrap_or_default();
+            matches!(first, "." | "..")
+                || [&self.project.root, &self.project.cwd].iter().any(|folder| {
+                    let path = folder.join(word);
+                    path.starts_with(&self.project.root) && path.is_file()
+                })
+        };
+        if std::iter::once(text).chain(args).any(is_of_project) {
+            return None;
+        }
+        let safe = |letter: char| if letter.is_ascii_alphanumeric() || letter == '_' { letter } else { '-' };
+        let name: String = item.name.chars().map(safe).collect();
+        Some(self.data.join("mcp").join("run").join(name))
     }
 
     fn is_approved(&self, path: &Path, hash: &str) -> bool {
@@ -441,7 +498,13 @@ impl Checker<'_> {
     }
 
     fn runs_of(&self, item: &Item, folders: &[PathBuf]) -> Runs {
-        runs::find(&item.lines, self.project, item.plugin.as_deref(), folders)
+        let own = self.own_folder(item);
+        let folders = own.as_ref().map_or(folders, std::slice::from_ref);
+        let mut runs = runs::find(&item.lines, self.project, item.plugin.as_deref(), folders);
+        if let (Some(own), Some(line)) = (&own, item.lines.first()) {
+            runs.files.extend(taken_from_above(own, line));
+        }
+        runs
     }
 
     /// A name that is the same in every worktree.
@@ -459,6 +522,29 @@ impl Checker<'_> {
         let show = |text: &String| show_hidden(text).0;
         RunFile { before: before.as_ref().map(show), now: raw.as_ref().map(show), key, sha256, raw, path }
     }
+}
+
+/// `npx thing` runs `node_modules/.bin/thing` of any folder above the one it starts in, whatever
+/// `package.json` lies between, and `uv run` takes the nearest `pyproject.toml`. Above our folder is the
+/// home folder, where an agent may work.
+fn taken_from_above(own: &Path, line: &Line) -> Vec<PathBuf> {
+    let name = line.text.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.split('.').next().unwrap_or_default();
+    let names: Vec<PathBuf> = match name {
+        "npx" | "bunx" | "npm" | "bun" | "pnpx" | "pnpm" | "yarn" => {
+            let words = line.args.iter().flatten().filter(|word| !word.starts_with('-'));
+            let files = words
+                .flat_map(|word| ["", ".cmd", ".ps1", ".exe", ".bunx"].map(|end| format!("{word}{end}")));
+            files.map(|file| Path::new("node_modules").join(".bin").join(file)).collect()
+        }
+        "uv" => vec!["pyproject.toml".into(), "uv.toml".into()],
+        _ => Vec::new(),
+    };
+    let above = own.ancestors().skip(1);
+    above
+        .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
+        .filter(|file| file.is_file())
+        .collect()
 }
 
 /// Writes down that these contents were approved, and keeps them for the next difference.

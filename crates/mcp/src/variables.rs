@@ -78,13 +78,24 @@ pub(crate) struct ReadyRemote {
 }
 
 impl Variables {
-    pub(crate) fn launch(&self, launch: &Launch) -> Result<ReadyLaunch, String> {
+    /// `folder` is where it starts when its entry names none. No program is found by its name in
+    /// `away_from`.
+    pub(crate) fn launch(
+        &self,
+        launch: &Launch,
+        folder: &Path,
+        away_from: Option<&Path>,
+    ) -> Result<ReadyLaunch, String> {
         let mut env: BTreeMap<String, String> = self
             .environment
             .iter()
             .filter(|(name, _)| is_passed_on(name))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
+        if let Some(project) = away_from {
+            let paths = env.iter_mut().filter(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+            paths.for_each(|(_, path)| *path = path_without(path, project));
+        }
         for name in ["BLINKCODE_PROJECT_DIR", "CLAUDE_PROJECT_DIR"] {
             env.extend(self.get(name).map(|value| (name.to_owned(), value)));
         }
@@ -96,7 +107,7 @@ impl Variables {
                 let cwd = PathBuf::from(self.fill(&cwd.to_string_lossy())?);
                 Some(self.project.as_deref().unwrap_or(Path::new("")).join(cwd))
             }
-            None => self.project.clone(),
+            None => Some(folder.to_owned()),
         };
         Ok(ReadyLaunch {
             command: self.fill(&launch.command)?,
@@ -156,6 +167,16 @@ impl Variables {
             _ => self.environment.get(name).cloned(),
         }
     }
+}
+
+/// The folders of a `PATH` that no project can write to. A relative one is a folder of whoever starts it.
+fn path_without(path: &str, project: &Path) -> String {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let root = real(project);
+    let kept = std::env::split_paths(path).filter(|folder| {
+        folder.is_absolute() && !folder.starts_with(project) && !real(folder).starts_with(&root)
+    });
+    std::env::join_paths(kept).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Every variable an entry reads, for the question whether it may run.
@@ -255,12 +276,15 @@ mod tests {
             ServerConfig::parse("a", &json!({"command": "a", "env": {"TOKEN": "${KEY}"}, "cwd": "sub"}))
                 .unwrap();
         let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
-        let ready = variables().launch(launch).unwrap();
+        let ready = variables().launch(launch, Path::new("/own"), None).unwrap();
         assert_eq!(ready.env["TOKEN"], "k");
         assert_eq!(ready.env["PATH"], "/bin");
         assert_eq!(ready.env["CLAUDE_PROJECT_DIR"], "/work");
         assert!(!ready.env.contains_key("AWS_SECRET_ACCESS_KEY") && !ready.env.contains_key("KEY"));
         assert_eq!(ready.cwd, Some(Path::new("/work").join("sub")));
+        let config = ServerConfig::parse("a", &json!({"command": "a"})).unwrap();
+        let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
+        assert_eq!(variables().launch(launch, Path::new("/own"), None).unwrap().cwd, Some("/own".into()));
     }
 
     #[test]
