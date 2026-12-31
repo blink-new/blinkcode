@@ -288,6 +288,34 @@ async fn what_another_session_puts_into_the_project_is_known() {
     assert!(!is_placeholder(".claude"));
 }
 
+/// While a command runs in the home folder, the person works on in another terminal: Git works there, and what
+/// they write into one of these files is theirs. A second command changes nothing in that.
+#[tokio::test]
+async fn the_home_folder_works_for_the_person_meanwhile() {
+    let mut ground = Ground::new();
+    let home = ground.home.clone();
+    (ground.project, ground.writable) = (home.clone(), vec![home.clone(), "/tmp".into()]);
+    ground.without("git init -q . && rm -rf .git/info").await.ok();
+    let mut server = ground.start("echo up; read end; git status --short", ground.sandbox()).await;
+    support::until(&mut server, "up").await;
+    assert!(home.join(".gitconfig").is_file() && blinkcode_sandbox::is_placeholder(&home.join(".gitconfig")));
+    ground.without("cd /tmp && git config --global --list && git status 2>&1 | grep 'not a git'").await.ok();
+    // The second one ends first, and takes nothing away that the other still needs.
+    ground.inside("git status --short").await.ok();
+    assert!(home.join(".gitconfig").exists());
+    ground.without("git config --global user.name Ada").await.ok();
+    server.write(b"\n").await.unwrap();
+    let said = support::finish(server).await.ok();
+    assert!(!said.contains(".bashrc") && !said.contains(".zshrc"), "{said}");
+    assert!(std::fs::read_to_string(home.join(".gitconfig")).unwrap().contains("Ada"), "it is theirs");
+    let left: Vec<_> = std::fs::read_dir(&home).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert!(
+        ![".bashrc", ".bash_profile", ".zshrc"].iter().any(|name| left.contains(&name.into())),
+        "{left:?}"
+    );
+    assert!(!home.join(".git/info").exists());
+}
+
 /// Many at once in one program: what stood in the project is gone as soon as a command is, or it
 /// counts as something the command has made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

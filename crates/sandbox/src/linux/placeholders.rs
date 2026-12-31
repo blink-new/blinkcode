@@ -358,9 +358,12 @@ mod tests {
     #[test]
     fn what_was_left_is_known_without_its_mark() {
         let folder = tempfile::tempdir().unwrap();
-        let (locks, places) =
-            (folder.path().join("locks"), [".claude", "commondir"].map(|name| folder.path().join(name)));
-        let missing = [(places[0].clone(), Filler::Folder), (places[1].clone(), Filler::File(".\n"))];
+        let (locks, places) = (
+            folder.path().join("locks"),
+            [".claude", "commondir", ".bash_profile"].map(|name| folder.path().join(name)),
+        );
+        let fillers = [Filler::Folder, Filler::File(".\n"), Filler::File(". ~/.bash_login\n")];
+        let missing: Vec<_> = places.iter().cloned().zip(fillers).collect();
         let hold = || Placeholders::turn(&locks).unwrap().hold(&missing).unwrap();
         std::mem::forget(hold());
         std::fs::remove_dir_all(&locks).unwrap();
