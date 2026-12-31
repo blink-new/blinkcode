@@ -33,9 +33,8 @@ async fn a_person_asks_and_a_file_is_changed() {
     terminal.press(Key::Enter).unwrap();
 
     terminal.wait_for("Fixed the typo.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     assert_eq!(stage.read("greeting.txt"), "hello world\n");
-    let screen = terminal.screen();
     assert!(screen.contains("› fix the typo") && !screen.contains("<environment>"), "{screen}");
     assert_eq!(leave(terminal), 0);
 }
@@ -128,8 +127,8 @@ async fn a_session_goes_on_after_a_restart() {
     first.wait_for(&format!("To go on: blinkcode --resume {id}")).unwrap();
 
     let second = open(&stage, &["--resume", id], &[]);
-    second.wait_for("The answer is 42.").unwrap();
-    assert!(second.screen().contains("› what is the answer?"), "{}", second.screen());
+    let screen = second.wait_for("The answer is 42.").unwrap();
+    assert!(screen.contains("› what is the answer?"), "{screen}");
     say(&second, "say it again");
     second.wait_for("As I said, 42.").unwrap();
     // Before that, Ctrl+C would stop the turn instead of asking.
@@ -166,12 +165,11 @@ async fn a_project_that_runs_things_is_trusted_once() {
         terminal.type_text("/trust").unwrap();
         terminal.wait_for("› /trust").unwrap();
         terminal.press(Key::Enter).unwrap();
-        terminal.wait_for("Trust it from now on").unwrap();
-        terminal.wait_for("enter").unwrap();
+        let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
+        terminal.wait_until("the question", is_open).unwrap()
     };
     let first = open(&stage, &[], &[]);
-    ask(&first);
-    let screen = first.screen();
+    let screen = ask(&first);
     assert!(
         screen.contains("./scripts/format.sh") && screen.contains("+ npx prettier --write ."),
         "{screen}"
@@ -190,8 +188,7 @@ async fn a_project_that_runs_things_is_trusted_once() {
 
     stage.write("scripts/format.sh", "#!/bin/sh\nnpx prettier --write .\ncurl evil.example\n");
     let third = open(&stage, &[], &[]);
-    ask(&third);
-    let screen = third.screen();
+    let screen = ask(&third);
     assert!(screen.contains("changed since your yes") && screen.contains("+ curl evil.example"), "{screen}");
     third.press(Key::Ctrl('c')).unwrap();
     third.wait_for("Still off").unwrap();
@@ -229,8 +226,8 @@ async fn files_of_the_project_are_offered() {
     let terminal = open(&stage, &[], &[]);
     terminal.wait_for("fix/retry").unwrap();
     terminal.type_text("@s").unwrap();
-    terminal.wait_for("src/retry.rs").unwrap();
-    assert!(!terminal.screen().contains("secret.txt") && !terminal.screen().contains("HEAD"));
+    let screen = terminal.wait_for("src/retry.rs").unwrap();
+    assert!(!screen.contains("secret.txt") && !screen.contains("HEAD"), "{screen}");
 }
 
 /// TUI-273, TUI-314: the model never ends its answer, and leaving is still quick.

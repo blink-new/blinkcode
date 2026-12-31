@@ -302,6 +302,7 @@ dependencies = [
  "jiff",
  "jsonschema",
  "rcgen",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -381,7 +382,9 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "blinkcode-testkit",
+ "blinkcode-tools",
  "futures-core",
  "jiff",
  "regex",
@@ -522,6 +525,7 @@ dependencies = [
  "libc",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -589,6 +593,7 @@ dependencies = [
  "image",
  "memchr",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "similar 3.3.0",

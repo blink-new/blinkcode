@@ -89,7 +89,6 @@ pub fn without_retries(environment: &mut Variables) {
 /// The person's own variables without secrets, so that what works in their terminal works here.
 /// `added` comes last and is taken as it is, but for folders in `PATH` that aren't whole. A
 /// sandbox brings some of its own.
-#[cfg_attr(not(unix), allow(dead_code, reason = "no command runs there yet"))]
 pub fn environment(added: &[(String, String)], cwd: &Path, sandbox: Option<Variables>) -> Variables {
     from(std::env::vars_os(), added, cwd, sandbox)
 }
@@ -103,19 +102,27 @@ fn from(
     let mut all: Vec<_> = own
         .filter(|(name, value)| !is_left_out(name, value))
         .filter(|(name, _)| sandbox.is_none() || !LEADS_OUT.iter().any(|out| name == out))
-        .map(|(name, value)| if name == "PATH" { (name, absolute_only(&value)) } else { (name, value) })
+        .map(
+            |(name, value)| {
+                if is_same(&name, "PATH") { (name, absolute_only(&value)) } else { (name, value) }
+            },
+        )
         .collect();
-    if !all.iter().any(|(name, value)| name == "PATH" && !value.is_empty()) {
-        set(&mut all, "PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    if !all.iter().any(|(name, value)| is_same(name, "PATH") && !value.is_empty()) {
+        set(&mut all, "PATH", USUAL_PATH);
     }
-    set(&mut all, "PWD", cwd);
+    // The shells of Windows write the folder in their own way.
+    if cfg!(unix) {
+        set(&mut all, "PWD", cwd);
+    }
     for (name, value) in sandbox.into_iter().flatten() {
         set(&mut all, name, value);
     }
     for (name, value) in added {
         // Settings can come from a file of the project, and its programs don't go first.
-        let value = if name == "PATH" { absolute_only(value.as_ref()) } else { value.into() };
-        if name != "PATH" || !value.is_empty() {
+        let is_path = is_same(name.as_ref(), "PATH");
+        let value = if is_path { absolute_only(value.as_ref()) } else { value.into() };
+        if !is_path || !value.is_empty() {
             set(&mut all, name, value);
         }
     }
@@ -124,8 +131,19 @@ fn from(
 
 fn set(all: &mut Variables, name: impl Into<OsString>, value: impl Into<OsString>) {
     let name = name.into();
-    all.retain(|(old, _)| *old != name);
+    all.retain(|(old, _)| !is_same(old, &name));
     all.push((name, value.into()));
+}
+
+const USUAL_PATH: &str = if cfg!(windows) {
+    r"C:\Windows\System32;C:\Windows"
+} else {
+    "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+};
+
+/// Windows says `Path`, and takes `PATH` for the same.
+fn is_same(name: &OsStr, other: impl AsRef<OsStr>) -> bool {
+    if cfg!(windows) { name.eq_ignore_ascii_case(other) } else { name == other.as_ref() }
 }
 
 fn is_left_out(name: &OsStr, value: &OsStr) -> bool {
@@ -207,7 +225,8 @@ mod tests {
         let own = own.iter().map(|(name, value)| (OsString::from(name), OsString::from(value)));
         let added: Vec<_> = added.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
         let all = from(own, &added, Path::new("/work"), confined.then(Vec::new));
-        all.into_iter().map(|(n, v)| (n.into_string().unwrap(), v.into_string().unwrap())).collect()
+        let all = all.into_iter().map(|(n, v)| (n.into_string().unwrap(), v.into_string().unwrap()));
+        all.filter(|(name, _)| name != "PWD").collect()
     }
 
     fn names(all: &[(String, String)]) -> Vec<&str> {
@@ -229,7 +248,7 @@ mod tests {
             ("BLINKCODE_HOME", "x"),
             ("HARMLESS", "blnk_ak_0123456789abcdef0123456789abcdef"),
         ];
-        assert_eq!(names(&cleaned(&secret, &[], false)), ["PGPASSWORD_FILE", "PATH", "PWD"]);
+        assert_eq!(names(&cleaned(&secret, &[], false)), ["PGPASSWORD_FILE", "PATH"]);
         let by_value = [
             "postgres://user:password@db.example.com/x",
             "https://user:0123@pypi.example.com/simple",
@@ -300,12 +319,29 @@ mod tests {
         assert!(added("./bin").contains(&("PATH".into(), "/bin".into())), "nothing whole is left of it");
     }
 
+    /// Windows calls it `Path`, and both names are the same there.
+    #[cfg(windows)]
+    #[test]
+    fn the_path_has_only_whole_folders_by_each_of_its_names() {
+        for name in ["PATH", "Path"] {
+            let path_of = |added: &str| {
+                let all = cleaned(&[("Path", r".\bin;C:\own")], &[(name, added)], false);
+                let mut paths = all.into_iter().filter(|(name, _)| name.eq_ignore_ascii_case("path"));
+                let only = paths.next().unwrap().1;
+                assert!(paths.next().is_none(), "there is one of them");
+                only
+            };
+            assert_eq!(path_of(r".\bin;C:\tools;node_modules\.bin"), r"C:\tools");
+            assert_eq!(path_of(r".\bin"), r"C:\own");
+        }
+    }
+
     /// SAFE-012, SAFE-032: no profile is read, and no function takes the name of a program.
     #[test]
     fn nothing_steers_the_shell() {
         let steers =
             [("BASH_ENV", "/x"), ("ENV", "/x"), ("BASH_FUNC_git%%", "() { evil; }"), ("PS4", "$(x)")];
-        assert_eq!(names(&cleaned(&steers, &[], false)), ["PATH", "PWD"]);
+        assert_eq!(names(&cleaned(&steers, &[], false)), ["PATH"]);
     }
 
     #[cfg(unix)]
@@ -335,7 +371,7 @@ mod tests {
     #[test]
     fn agents_and_buses_stay_outside_the_sandbox() {
         let own = [("SSH_AUTH_SOCK", "/s"), ("TMUX", "/t"), ("HOME", "/h")];
-        assert_eq!(names(&cleaned(&own, &[], true)), ["HOME", "PATH", "PWD"]);
-        assert_eq!(names(&cleaned(&own, &[], false)), ["SSH_AUTH_SOCK", "TMUX", "HOME", "PATH", "PWD"]);
+        assert_eq!(names(&cleaned(&own, &[], true)), ["HOME", "PATH"]);
+        assert_eq!(names(&cleaned(&own, &[], false)), ["SSH_AUTH_SOCK", "TMUX", "HOME", "PATH"]);
     }
 }

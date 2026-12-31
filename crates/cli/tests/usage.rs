@@ -6,6 +6,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
+use blinkcode_store::{SessionId, Store};
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
@@ -124,6 +125,96 @@ async fn each_grouping_adds_up_to_what_the_files_say() {
     let month = report(&["--days", "30"]).await;
     assert!(near(sums(&month["by_day"])), "{month}");
     assert_eq!(month["by_day"].as_array().unwrap().len(), 2, "{month}");
+}
+
+/// Three sessions for 1, 2 and 4 dollars, the first archived and the second deleted, and an index that
+/// knows all of them. Gives the folder of the sessions and their files.
+async fn seven_dollars(stage: &Stage) -> (PathBuf, Vec<PathBuf>) {
+    let mut files: Vec<PathBuf> = Vec::new();
+    for usd in [1.0, 2.0, 4.0] {
+        stage.model.push(answer(&[], 10, 1, json!(usd)));
+        assert_eq!(stage.run(&["-p", "go"]).await.code, Some(0));
+        let new = logs(stage.home.path()).into_iter().find(|file| !files.contains(file));
+        files.push(new.unwrap());
+    }
+    let folder = files[0].ancestors().nth(2).unwrap().to_owned();
+    let store = Store::open(folder.parent().unwrap()).unwrap();
+    store.set_archived(&id_of(&files[0]), true).unwrap();
+    store.delete(&id_of(&files[1])).unwrap();
+    store.refresh_index().unwrap();
+    (folder, files)
+}
+
+fn id_of(file: &Path) -> SessionId {
+    file.file_stem().unwrap().to_str().unwrap().parse().unwrap()
+}
+
+/// What was spent this week, how many sessions could not be read, and what the last one cost.
+async fn told(stage: &Stage) -> (f64, u64, f64) {
+    let week = stage.run(&["usage", "--days", "7", "--json"]).await;
+    assert_eq!(week.code, Some(0), "{}", week.stderr);
+    let week: Value = serde_json::from_str(&week.stdout).unwrap();
+    let mut now = stage.command(&["usage", "--json"]);
+    now.env("BLINK_APIS_URL", "http://127.0.0.1:9");
+    let now: Value = serde_json::from_str(&stage.end(now, None).await.stdout).unwrap();
+    let last = now["last_session"]["usd"].as_f64().unwrap_or_default();
+    (week["total"]["usd"].as_f64().unwrap(), week["sessions_not_read"].as_u64().unwrap(), last)
+}
+
+/// The index of the sessions is a help for lists, and may be behind after a kill. Money is counted from
+/// the files, whatever is in the index, and without waiting for whoever holds it.
+#[tokio::test]
+async fn no_session_is_missing_because_of_the_index() {
+    let stage = Stage::new([]).await;
+    let (folder, files) = seven_dollars(&stage).await;
+    let index = folder.join("index-v1.sqlite");
+    let all = (7.0, 0, 4.0);
+    assert_eq!(told(&stage).await, all, "a good one");
+    let last = id_of(&files[2]);
+    for (what, change) in [
+        ("an old row", "UPDATE sessions SET used = 1, usd = 0, covered = 1 WHERE id = ?1"),
+        ("no row", "DELETE FROM sessions WHERE id = ?1"),
+    ] {
+        let index = rusqlite::Connection::open(&index).unwrap();
+        assert_eq!(index.execute(change, [last.as_str()]).unwrap(), 1);
+        drop(index);
+        assert_eq!(told(&stage).await, all, "{what}");
+    }
+
+    let held = rusqlite::Connection::open(&index).unwrap();
+    held.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; DELETE FROM sessions;").unwrap();
+    assert_eq!(told(&stage).await, all, "another program holds it");
+    drop(held);
+
+    let damage = "not a database ".repeat(1000);
+    std::fs::write(&index, &damage).unwrap();
+    assert_eq!(told(&stage).await, all, "a damaged one");
+    assert_eq!(std::fs::read_to_string(&index).unwrap(), damage, "nobody opened it");
+    std::fs::remove_file(&index).unwrap();
+    assert_eq!(told(&stage).await, all, "none");
+    assert!(!index.exists(), "nobody made it");
+}
+
+#[tokio::test]
+async fn what_cannot_be_read_is_counted() {
+    let stage = Stage::new([]).await;
+    let (folder, files) = seven_dollars(&stage).await;
+    std::fs::write(&files[0], "not a session\n").unwrap();
+    assert_eq!(told(&stage).await, (6.0, 1, 4.0));
+    // The copy of a folder is not spent twice.
+    let copy = folder.join("copy-of-it");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::copy(&files[2], copy.join(files[2].file_name().unwrap())).unwrap();
+    assert_eq!(told(&stage).await, (6.0, 1, 4.0));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |mode| std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let told = told(&stage).await;
+        mode(0o700);
+        assert_eq!(told, (6.0, 2, 4.0), "a folder that is closed to us");
+    }
 }
 
 #[tokio::test]

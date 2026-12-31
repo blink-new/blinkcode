@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use blinkcode_config::Paths;
 use blinkcode_protocol::{EventBody, Part, Role, Usage};
-use blinkcode_store::{ListQuery, SessionReader, SessionSummary, Store};
+use blinkcode_store::{SessionReader, Store};
 use clap::ValueEnum;
 use jiff::{Timestamp, ToSpan, ZonedDateTime, tz::TimeZone};
 use serde_json::{Value, json};
@@ -80,7 +80,7 @@ struct Spent {
     total: Sum,
     /// One for each [`By`].
     groups: [BTreeMap<String, Sum>; 4],
-    /// Sessions that can't be read. Their part is missing, and that is said.
+    /// Sessions that can't be read, or folders of them. Their part is missing, and that is said.
     unread: usize,
 }
 
@@ -98,12 +98,13 @@ pub fn run(days: u32, by: Option<By>, json: bool) -> Result<Exit, Failure> {
     let since = u64::try_from(first.timestamp().as_millisecond()).unwrap_or_default();
     let store = Store::open(Paths::from_env()?.data)?;
     let mut spent = Spent::default();
-    for session in sessions(&store, since)? {
-        match store.read(&session.id) {
-            Ok(reader) => {
-                let folder = store.project_path(&session.project);
+    // Archiving or deleting a session doesn't give the money back.
+    for session in store.changed_since(since)? {
+        match session {
+            Ok((project, reader)) => {
+                let folder = store.project_path(&project);
                 let folder =
-                    folder.map_or_else(|| session.project.as_str().into(), |path| path.display().to_string());
+                    folder.map_or_else(|| project.as_str().into(), |path| path.display().to_string());
                 read(&reader, &folder, since, &zone, &mut spent)?;
             }
             Err(_) => spent.unread += 1,
@@ -154,28 +155,9 @@ pub fn run(days: u32, by: Option<By>, json: bool) -> Result<Exit, Failure> {
         ));
     }
     if spent.unread > 0 {
-        out::note(&format!("Sessions that can't be read, and are missing here: {}", spent.unread));
+        out::note(&format!("Sessions or folders that can't be read, and are missing here: {}", spent.unread));
     }
     Ok(Exit::Done)
-}
-
-/// Every session used since then. Archiving or deleting one doesn't give the money back.
-fn sessions(store: &Store, since: u64) -> Result<Vec<SessionSummary>, Failure> {
-    let mut all = Vec::new();
-    for (archived, deleted) in [(false, false), (true, false), (false, true)] {
-        let mut query = ListQuery { archived, deleted, limit: 200, ..ListQuery::default() };
-        loop {
-            let page = store.list(&query)?;
-            all.extend(page.sessions.into_iter().filter(|session| session.used_at >= since));
-            query.after = page.next;
-            if query.after.is_none() {
-                break;
-            }
-        }
-    }
-    all.sort_by_key(|session| session.id.to_string());
-    all.dedup_by(|a, b| a.id == b.id);
-    Ok(all)
 }
 
 /// A call belongs to the tools its answer asked for, in equal parts.

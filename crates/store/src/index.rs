@@ -519,7 +519,7 @@ impl Index {
 
     /// Without an index: the newest files by their time, read one by one until the page is
     /// full.
-    fn list_files(&self, query: &ListQuery, limit: usize) -> Page {
+    pub fn list_files(&self, query: &ListQuery, limit: usize) -> Page {
         let mut files = session_files(&self.dir, query.project.as_ref());
         files.sort_by(|(a, _, x), (b, _, y)| y.cmp(x).then_with(|| b.id().cmp(a.id())));
         // A page that began with the index goes on by time.
