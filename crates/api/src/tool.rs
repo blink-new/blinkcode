@@ -71,6 +71,17 @@ pub struct ToolOutput {
     /// How the command ended that this call ran to its end. Set only by a tool that ran one:
     /// the receipt of a turn is made from it, and never from what the model says.
     pub exit_code: Option<i32>,
+    /// The command goes on after this call.
+    pub goes_on: Option<GoesOn>,
+}
+
+/// A command in the background.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoesOn {
+    /// As in [`SessionHost::background_event`](crate::SessionHost::background_event).
+    pub id: String,
+    /// The model wanted it there from the start. Otherwise it took too long, or the person sent it there.
+    pub began_there: bool,
 }
 
 impl ToolOutput {

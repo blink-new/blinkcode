@@ -373,6 +373,17 @@ impl CommandWatch {
         self.watch.map_or(Ok(()), |watch| self.core.nobody_else(watch))
     }
 
+    /// The command goes on in the background, or `began_there`. What it has changed until now is its work.
+    /// Whatever changes from now on may be somebody else's as well, so undo asks before it takes that back.
+    /// Like [`finish_within`](Self::finish_within), and the watch stays.
+    pub fn goes_on(&mut self, began_there: bool, wait: Duration) -> Result<Option<CommandChanges>> {
+        let Some(watch) = self.watch else { return Ok(None) };
+        let origin = self.core.origin(&self.call, self.agent.as_deref());
+        // First the new one, so that nothing falls between the two.
+        self.watch = Some(self.core.watch_behind(watch, began_there)?);
+        self.core.aside(wait, move |core| core.look(Some(&origin), Some(watch)))
+    }
+
     /// Compare, save and record. Call it when the command has ended, however it ended.
     pub fn finish(self) -> Result<CommandChanges> {
         let origin = self.core.origin(&self.call, self.agent.as_deref());

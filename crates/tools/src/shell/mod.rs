@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandRequest, Confinement, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{CommandRequest, Confinement, GoesOn, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{Access, ToolSpec};
 use output::{Gap, Output};
 use regex::Regex;
@@ -324,7 +324,8 @@ impl Bash {
         let id = &running.id;
         let alone = alone(&context.confinement);
         let note = format!("[{id} runs in the background. You are told when it ends{on}{alone}.{file}]");
-        Ok(output(join(&said, &note), gap, None, running))
+        let goes_on = Some(GoesOn { id: id.clone(), began_there: true });
+        Ok(ToolOutput { goes_on, ..output(join(&said, &note), gap, None, running) })
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
@@ -364,7 +365,8 @@ impl Bash {
         };
         let note = format!("[{why} as {id}. {then}]", id = running.id);
         let (said, gap) = running.text();
-        output(join(&said, &note), gap, None, running)
+        let goes_on = Some(GoesOn { id: running.id.clone(), began_there: false });
+        ToolOutput { goes_on, ..output(join(&said, &note), gap, None, running) }
     }
 
     /// Follow the shell to where it ended, and say so.

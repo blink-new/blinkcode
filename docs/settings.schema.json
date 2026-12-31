@@ -598,7 +598,7 @@
         "timeoutMs": {
           "type": "integer",
           "minimum": 0,
-          "description": "Milliseconds until a command is stopped, unless the model asks for another limit. In a project's file it counts once you trust it."
+          "description": "Milliseconds until a command moves to the background, where it goes on. The model can ask for another limit. In a project's file it counts once you trust it."
         },
         "maxOutput": {
           "type": "integer",

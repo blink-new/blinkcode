@@ -339,6 +339,12 @@ pub trait Watch: Send {
     /// How many of them the command changed, or `None` when nobody can say in time. Called when it has ended,
     /// however it ended.
     fn finish(self: Box<Self>) -> Option<usize>;
+
+    /// The same for a command that goes on in the background: what it has changed until now. The watch stays,
+    /// and is finished when the command ends.
+    fn goes_on(&mut self, _began_there: bool) -> Option<usize> {
+        None
+    }
 }
 
 /// What is known about a command before it runs.

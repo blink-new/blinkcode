@@ -543,14 +543,9 @@ impl Core {
                 && (!differences.is_empty() || uncovered.iter().any(|u| u.changed))
             {
                 absorbed = db::put_change(db, origin, ChangeSource::Command, &differences, true)?;
-                let theirs = if person_worked {
-                    differences.iter().map(|(name, ..)| name.as_str()).collect()
-                } else {
-                    self.maybe_theirs(db, watch, &differences)?
-                };
-                for name in theirs {
-                    db.prepare_cached("UPDATE files SET maybe_theirs = 1 WHERE change = ?1 AND path = ?2")?
-                        .execute(params![absorbed, name])?;
+                for (name, doubt) in self.maybe_theirs(db, watch, person_worked, &differences)? {
+                    db.prepare_cached("UPDATE files SET maybe_theirs = ?3 WHERE change = ?1 AND path = ?2")?
+                        .execute(params![absorbed, name, doubt])?;
                 }
                 db::put_uncovered(db, absorbed, &uncovered, |path| self.name(path))?;
             }
@@ -632,20 +627,29 @@ impl Core {
         }
     }
 
-    /// Which of these files the person may have written while the command ran.
+    /// Which of these files the person may have written while the command ran: 1, or 2 when it was rather them.
     fn maybe_theirs<'a>(
         &self,
         db: &rusqlite::Connection,
         watch: Option<i64>,
+        person_worked: bool,
         differences: &'a [Difference],
-    ) -> Result<Vec<&'a str>> {
+    ) -> Result<Vec<(&'a str, i64)>> {
         use rusqlite::OptionalExtension;
-        let query = "SELECT command, began FROM watches WHERE id = ?1 OR ?1 IS NULL ORDER BY id DESC LIMIT 1";
-        let found = db
-            .query_row(query, [watch], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
-            .optional()?;
+        let query = "SELECT command, began, behind FROM watches WHERE id = ?1 OR ?1 IS NULL
+                     ORDER BY behind > 0, id DESC LIMIT 1";
+        let read = |row: &rusqlite::Row<'_>| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?));
+        let (text, began, behind): (_, i64, i64) =
+            db.query_row(query, [watch], read).optional()?.unwrap_or_default();
+        let all = |doubt| Ok(differences.iter().map(|(name, ..)| (name.as_str(), doubt)).collect());
+        // A server that runs for hours changes little, and the person works beside it all the time.
+        if behind > 1 {
+            return all(2);
+        }
         // Without a time nobody else can have written anything.
-        let Some((text, began)) = found.filter(|(_, began)| *began > 0) else { return Ok(Vec::new()) };
+        if began == 0 || person_worked {
+            return if behind > 0 || person_worked { all(1) } else { Ok(Vec::new()) };
+        }
         let began = std::time::UNIX_EPOCH + std::time::Duration::from_millis(began as u64);
         let written: Vec<(&str, PathBuf, bool)> = differences
             .iter()
@@ -658,13 +662,18 @@ impl Core {
         let files: Vec<hand::Written> =
             written.iter().map(|(_, path, is_new)| hand::Written { path, is_new: *is_new }).collect();
         let theirs = hand::may_be_theirs(&hand::Command { text, began }, &self.project, &files);
-        Ok(written.iter().zip(theirs).filter(|(_, theirs)| *theirs).map(|((name, ..), _)| *name).collect())
+        let theirs: HashSet<&str> =
+            written.iter().zip(theirs).filter(|(_, theirs)| *theirs).map(|((name, ..), _)| *name).collect();
+        let names = differences.iter().map(|(name, ..)| name.as_str());
+        // In the background it runs beside whatever else happens, so nothing is only its own.
+        let doubts = names.map(|name| (name, behind + i64::from(theirs.contains(name))));
+        Ok(doubts.filter(|(_, doubt)| *doubt > 0).collect())
     }
 
     /// The command that runs now, for changes that show up while it does.
     fn running_command(&self, db: &rusqlite::Connection) -> Result<Option<Origin>> {
         use rusqlite::OptionalExtension;
-        let last = "SELECT session, event, call, agent FROM watches ORDER BY id DESC LIMIT 1";
+        let last = "SELECT session, event, call, agent FROM watches ORDER BY behind > 0, id DESC LIMIT 1";
         let found = db
             .query_row(last, [], |row| {
                 Ok(Origin {
@@ -1666,7 +1675,9 @@ impl Core {
         let contents = self.contents()?;
         let mut all: BTreeMap<String, (Kept, Kept, ChangeSource)> = BTreeMap::new();
         let own = self.own();
-        for row in rows.into_iter().filter(|row| row.ours && !self.is_own_work(row, &own)) {
+        for row in
+            rows.into_iter().filter(|row| row.ours && !row.rather_theirs && !self.is_own_work(row, &own))
+        {
             let after = row.after.clone();
             let entry = all.entry(row.path).or_insert((row.before, row.after, row.source));
             (entry.1, entry.2) = (after, row.source);
@@ -1683,6 +1694,17 @@ impl Core {
             }
         }
         Ok(out)
+    }
+
+    /// Another watch for the same command, which goes on in the background.
+    pub fn watch_behind(&self, watch: i64, began_there: bool) -> Result<i64> {
+        let db = locked(&self.db);
+        db.db.execute(
+            "INSERT INTO watches(session, event, call, agent, command, began, behind)
+             SELECT session, event, call, agent, command, began, ?2 FROM watches WHERE id = ?1",
+            params![watch, if began_there { 2 } else { 1 }],
+        )?;
+        Ok(db.db.last_insert_rowid())
     }
 
     pub fn start_watch(&self, origin: &Origin, command: &str) -> Result<i64> {

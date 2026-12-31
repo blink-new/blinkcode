@@ -122,18 +122,47 @@ async fn undo_leaves_alone_what_the_person_ran_beside_the_agent() {
         Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": wait}))]), Reply::text("Done.")])
             .await;
     stage.write("notes.txt", "mine\n");
-    let terminal = open(&stage, &["--permission-mode", "default", "--allowed-tools", "Bash"], &[]);
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "work");
     terminal.wait_for("Run         until").unwrap();
-    run(&terminal, "echo more >> notes.txt; touch go");
+    // The hint of an own command has no place while a turn runs.
+    terminal.type_text("!echo more >> notes.txt; touch go").unwrap();
+    terminal.wait_for("touch go").unwrap();
+    terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Done.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     say(&terminal, "/undo");
     let screen = terminal.wait_for("Leave everything as it is").unwrap();
     let is_kept = |name: &str| screen.lines().any(|row| row.contains("Keep") && row.contains(name));
     assert!(is_kept("notes.txt") && is_kept("agent.txt") && screen.contains("maybe by you"), "{screen}");
     assert_eq!(stage.read("notes.txt"), "mine\nmore\n");
+}
+
+/// Nobody waits longer than the settings say, and the command goes on. Undo knows what it writes then.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_knows_what_a_command_writes_after_its_time() {
+    let wait = "echo early > early.txt; until [ -e go ]; do sleep 0.02; done; rm go; echo late > late.txt";
+    let stage = Stage::new([
+        Reply::tool_calls(&[("b", "Bash", json!({"command": wait}))]),
+        Reply::text("It takes a while."),
+        Reply::text("Now it is done."),
+    ])
+    .await;
+    let settings = json!({"commands": {"timeoutMs": 1000}}).to_string();
+    let args = ["--permission-mode", "bypass", "--settings", &settings];
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "work");
+    terminal.wait_for("It takes a while.").unwrap();
+    std::fs::write(stage.project.path().join("go"), "").unwrap();
+    terminal.wait_for("Now it is done.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Leave everything as it is").unwrap();
+    let is_there =
+        |verb: &str, name: &str| screen.lines().any(|row| row.contains(verb) && row.contains(name));
+    assert!(is_there("Remove", "early.txt") && is_there("Keep", "late.txt"), "{screen}");
 }
 
 /// F-0587: a sign of its own, a history of its own, and the way back.
