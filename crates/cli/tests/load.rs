@@ -115,13 +115,15 @@ async fn a_tool_call_takes_10_ms() {
 fn the_first_frame_is_there_within_50_ms() {
     use blinkcode_testkit::{Answers, Terminal, TerminalOptions};
     let home = tempfile::tempdir().unwrap();
-    // Somebody who is signed in, and no network, as on a train.
-    let nowhere = "http://127.0.0.1:9";
+    // Somebody who is signed in, and a network that swallows everything, as on a train. One that
+    // refuses at once would bring the card about it in place of the prompt.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nowhere = &format!("http://{}", silent.local_addr().unwrap());
     let environment: Vec<(String, String)> = [
         ("HOME", home.path().to_str().unwrap()),
         ("BLINK_API_KEY", support::KEY),
-        ("BLINK_APIS_URL", nowhere),
-        ("BLINK_APP_URL", nowhere),
+        ("BLINK_APIS_URL", nowhere.as_str()),
+        ("BLINK_APP_URL", nowhere.as_str()),
     ]
     .map(|(name, value)| (name.to_owned(), value.to_owned()))
     .to_vec();

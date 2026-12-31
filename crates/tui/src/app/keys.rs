@@ -30,10 +30,12 @@ impl App {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),
             Input::Mouse(mouse) => self.mouse(mouse),
+            // Told again, it is no news, and nobody did anything.
+            Input::Focus(is_front) if self.is_in_front == Some(is_front) => {}
             Input::Focus(is_front) => {
                 self.questions.key_pressed(self.now);
                 self.focused_at = is_front.then_some(self.now);
-                self.is_away = !is_front;
+                self.is_in_front = Some(is_front);
             }
             Input::PasteKey => self.effects.push(Effect::TakeClipboard),
         }
@@ -75,6 +77,9 @@ impl App {
 
     pub(super) fn known_key(&mut self, key: Key) {
         self.asked_for_older = false;
+        if key.code == Code::Escape && self.stop_waiting() {
+            return self.say("Nobody waits any more. Write “go on” when the money is there");
+        }
         if key.ctrl && key.code == Code::Char('c') && self.copy_marked() {
             // A selection stands, so that is what the key is about. The next one stops the turn.
             self.selecting.clear();
@@ -212,15 +217,16 @@ impl App {
     /// Paging through the conversation never touches the prompt.
     fn scroll_key(&mut self, key: Key) -> bool {
         let page = self.places.transcript.1.saturating_sub(2).max(1) as isize;
-        let trust = self.panel.as_mut().and_then(|panel| match &mut panel.what {
-            What::Trust(question) => Some(question),
+        let scroll = self.panel.as_mut().and_then(|panel| match &mut panel.what {
+            What::Trust(question) => Some(&mut question.scroll),
+            What::Server(_, scroll) => Some(scroll),
             _ => None,
         });
-        if let Some(question) = trust.filter(|_| self.questions.is_empty() && !key.shift)
+        if let Some(scroll) = scroll.filter(|_| self.questions.is_empty() && !key.shift)
             && matches!(key.code, Code::PageUp | Code::PageDown)
         {
             let by = if key.code == Code::PageUp { -5 } else { 5 };
-            question.scroll = question.scroll.saturating_add_signed(by);
+            *scroll = scroll.saturating_add_signed(by);
             return true;
         }
         let is_reading_question = !self.questions.is_empty() && !key.shift;
@@ -285,6 +291,12 @@ impl App {
                 self.draft.key(Code::Backspace.into());
                 self.draft.type_text("\n");
             }
+            Code::Enter if is_plain && self.draft.is_blank() && self.waits_to_retry() => {
+                // No event says that a try has begun, so the clock is set to it.
+                let now = self.now;
+                self.turn.iter_mut().flat_map(|turn| &mut turn.retry).for_each(|retry| retry.at = now);
+                self.commands.push(Command::RetryNow);
+            }
             Code::Enter if is_plain => self.send(),
             // Its place is kept for the next look.
             Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
@@ -329,6 +341,12 @@ impl App {
             Code::Up | Code::Down if is_plain => {}
             _ => self.edit_draft(key),
         }
+    }
+
+    /// A countdown runs until the model is asked again.
+    pub(super) fn waits_to_retry(&self) -> bool {
+        let retry = self.turn.as_ref().and_then(|turn| turn.retry.as_ref());
+        self.shown_agent.is_none() && retry.is_some_and(|retry| retry.at > self.now)
     }
 
     /// A backslash and then Enter is a new line, as in a shell. In a paste that comes as keys
@@ -598,10 +616,16 @@ impl App {
             }
             Asked::New => self.go(None),
             Asked::Session(wish) => self.effects.push(Effect::Session(wish)),
-            Asked::Theme(name) => {
-                self.look.theme.clone_from(&name);
-                self.effects.push(Effect::Save { key: "screen.theme", value: name });
-            }
+            Asked::Line(words) if words.is_empty() => self.type_command("/statusline "),
+            Asked::Line(words) => self.change_line(words),
+            Asked::Theme(name) => match self.theme_named(&name) {
+                Ok(_) => {
+                    self.say_what_is_unreadable(&name);
+                    self.look.theme.clone_from(&name);
+                    self.effects.push(Effect::Save { key: "screen.theme", value: name });
+                }
+                Err(why) => self.say(&why),
+            },
             Asked::Changes(Since::Turn(turn)) => match self.transcript.changes_of_turn(turn) {
                 Some(files) => self.show_files(&Since::Turn(turn), files),
                 None => self.say("There is no such turn in this session"),
@@ -611,6 +635,16 @@ impl App {
                 self.rekeying = Some(action);
                 self.say(&format!("Press the new key for {action}. esc leaves it as it is"));
             }
+            Asked::Server(_) if self.servers.is_empty() => {
+                self.say("There are no servers here. blinkcode mcp add brings one");
+            }
+            Asked::Server(name) => match self.servers.iter().find(|server| server.name == name) {
+                Some(server) => self.open(What::Server(Box::new(server.clone()), 0)),
+                None => {
+                    let names: Vec<_> = self.servers.iter().map(|server| server.name.as_str()).collect();
+                    self.say(&format!("Which server? There are {}", names.join(", ")));
+                }
+            },
             Asked::Copy => self.copy_answer(),
             Asked::Plan => match self.plan.clone() {
                 Some(plan) => self.transcript.page(&plan),
@@ -636,6 +670,13 @@ impl App {
             Asked::Trust => self.open(What::Trust(trust::Question::new(self.held.clone()))),
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
+            Asked::Login => self.effects.push(Effect::SignIn),
+            Asked::Logout => {
+                if self.turn.is_some() {
+                    self.stop();
+                }
+                self.effects.push(Effect::SignOut);
+            }
             Asked::Status => self.effects.push(Effect::Status),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
@@ -755,6 +796,9 @@ impl App {
                 return;
             }
             self.menu = Some(Menu::new(kind, from));
+            if self.is_choosing_theme() {
+                self.effects.push(Effect::FindThemes);
+            }
         }
         self.search(before[from..].to_owned());
     }
@@ -765,6 +809,7 @@ impl App {
         let is_one_word = !rest.contains(char::is_whitespace);
         let is_known = !commands::choices(name).is_empty()
             || is("keys", name)
+            || (is("mcp", name) && !self.servers.is_empty())
             || (is("model", name) && !self.models.is_empty());
         // Sessions are found by what was said in them, so by any number of words.
         ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
@@ -784,6 +829,25 @@ impl App {
                 Item::new(*name, format!("{:<16} {what}", if keys.is_empty() { "no key" } else { &keys }))
             };
             return shortcuts::ACTIONS.iter().map(row).collect();
+        }
+        if is("mcp", name) {
+            let row = |server: &Server| Item::new(&server.name, server.summary());
+            return self.servers.iter().map(row).collect();
+        }
+        if is("statusline", name) {
+            let shown = |part: &str| self.look.line_parts.iter().any(|shown| shown == part);
+            let row = |(part, what): &(&str, &str)| {
+                Item::new(*part, format!("{} {what}", if shown(part) { "✓" } else { " " }))
+            };
+            return commands::LINE_PARTS.iter().map(row).collect();
+        }
+        if is("theme", name) {
+            let builtin = commands::choices(name).iter().map(|(name, detail)| item(name, detail));
+            let own = self.themes.iter().map(|(file, read)| match read {
+                Ok(_) => item(&file.name, &file.place),
+                Err(why) => item(&file.name, why),
+            });
+            return builtin.chain(own).collect();
         }
         if is("model", name) {
             return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
@@ -810,6 +874,53 @@ impl App {
             Asked::Theme(name) => name == self.look.theme || (name == "auto" && self.look.theme.is_empty()),
             _ => false,
         }
+    }
+
+    /// A part comes and goes with the same words, and the list stays open for the next one. Other words
+    /// are what somebody wants to have written.
+    fn change_line(&mut self, words: String) {
+        if !commands::LINE_PARTS.iter().any(|(part, _)| *part == words) {
+            return self.effects.push(Effect::WriteLine(words));
+        }
+        let parts = &mut self.look.line_parts;
+        match parts.iter().position(|part| *part == words) {
+            Some(at) => drop(parts.remove(at)),
+            None => parts.push(words),
+        }
+        self.effects.push(Effect::SaveLine(self.look.line_parts.clone()));
+        self.type_command("/statusline ");
+    }
+
+    /// Words of the program for the model, on behalf of the person.
+    pub fn send_words(&mut self, words: String) {
+        self.send_parts(vec![Part::Text { text: words }]);
+    }
+
+    /// Some words of a theme from a file can't be read. They are shown stronger, and that is said.
+    fn say_what_is_unreadable(&mut self, name: &str) {
+        let Some((_, Ok(theme))) = self.themes.iter().find(|(file, _)| file.name == name) else { return };
+        let faint = [&theme.dark, &theme.light].into_iter().flat_map(|side| side.unreadable(None));
+        let mut parts: Vec<String> = faint.map(|(what, found)| format!("{what} ({found:.1} : 1)")).collect();
+        parts.sort();
+        parts.dedup();
+        if !parts.is_empty() {
+            let said = format!(
+                "In the theme {name} some words can't be read on their background: {}. They are shown stronger",
+                parts.join(", ")
+            );
+            self.transcript.note(&said, WARN);
+        }
+    }
+
+    /// What the list holds has changed while it is open. The mark stays where somebody put it.
+    pub(super) fn list_again(&mut self) {
+        if let Some(query) = self.menu.as_ref().map(|menu| menu.query.clone()) {
+            self.look_for(query, false);
+        }
+    }
+
+    pub(super) fn is_choosing_server(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) && is("mcp", self.command_name())
     }
 
     pub(super) fn is_choosing_theme(&self) -> bool {
@@ -898,10 +1009,14 @@ impl App {
 
     fn all_commands(&self) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
-            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(matches!(
-                builtin.name,
-                "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys"
-            ))
+            let is_mcp = builtin.name == "mcp" && !self.servers.is_empty();
+            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(
+                is_mcp
+                    || matches!(
+                        builtin.name,
+                        "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys" | "statusline"
+                    ),
+            )
         });
         let custom = self.custom.iter().map(|custom| {
             let what = [&*custom.argument, &*custom.description].join(if custom.argument.is_empty() {
@@ -1150,15 +1265,19 @@ impl App {
     /// Whoever goes on typing wants the prompt, so what stands in its place goes away.
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
-            let was_undo = self.panel.take().is_some_and(|panel| matches!(panel.what, What::Undo(_)));
+            let what = self.panel.take().map(|panel| panel.what);
+            if matches!(what, Some(What::Server(..))) {
+                return;
+            }
             if self.asked_with_u {
                 // Somebody writes a word that begins with it, and never asked for anything.
                 return;
             }
-            self.say(if was_undo {
-                "Nothing was undone. /undo asks again"
-            } else {
-                "Still off. /trust asks again"
+            self.say(match what {
+                Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
+                Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
+                Some(What::Payer(_)) => "Nothing was changed. You are asked again after the next prompt",
+                _ => "Still off. /trust asks again",
             });
         }
     }
@@ -1191,8 +1310,13 @@ impl App {
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {
             What::Takeover(..) | What::Undo(_) => (count - 1, false),
+            What::Payer(question) => (question.leaves(), false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
+            What::Server(server, _) => {
+                let leaves = server.choices().1;
+                (leaves, leaves == 0)
+            }
         };
         let answer = match key.code {
             Code::Up => return panel.selected = panel.selected.saturating_sub(1),
@@ -1237,6 +1361,12 @@ impl App {
                 trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),
                 trust::Outcome::LeaveOff => {}
             },
+            (What::Payer(question), choice) => self.answer_payer(&question, choice),
+            (What::Server(server, _), choice) => {
+                if let Some(order) = server.order(choice) {
+                    self.effects.push(Effect::Server { name: server.name, order });
+                }
+            }
             (What::Undo(plan), choice) => match undo::answers(&plan).get(choice).map(|(_, act)| *act) {
                 Some(undo::Act::Go { files, conversation, overwrite }) => {
                     let overwrite = if overwrite { plan.conflicts } else { Vec::new() };

@@ -14,8 +14,7 @@ use blinkcode_protocol::{
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    ChangeJournal, ChangeLimits, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, Store,
-    StoreError,
+    ChangeJournal, ChangeLimits, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
 };
 use similar::TextDiff;
 
