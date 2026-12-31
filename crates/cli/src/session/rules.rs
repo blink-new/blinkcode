@@ -51,6 +51,20 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The same for calls from another program, where no session of a person is: the permissions, and what
+/// `Grep` and `Glob` leave out.
+pub fn for_others(
+    live: &Arc<Live>,
+    found: Extensions,
+    outputs: &Path,
+    build: impl Fn(bool) -> Walls,
+) -> (Arc<dyn Permissions>, PassesOver) {
+    let walls = Both { usual: build(false), careful: build(true) };
+    let rules = Rules::new(Arc::clone(live), walls, Arc::new(found), outputs);
+    let passes_over = rules.passes_over();
+    (rules, passes_over)
+}
+
 /// The walls of a session, and those for the time in which something that protects the person
 /// can't be honoured.
 struct Both {
@@ -221,6 +235,12 @@ impl Permissions for Rules {
 
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
         self.engine().speaks_about(rule, &call(request))
+    }
+
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
+        self.live.may_use_mode(mode)?;
+        let why = self.walls.usual.needs_questions().filter(|_| mode == PermissionMode::Bypass);
+        why.map_or(Ok(()), |why| Err(why.into()))
     }
 
     fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {

@@ -1,12 +1,14 @@
 //! From the state to a frame.
 
+use blinkcode_protocol::event::{Todo, TodoStatus};
+
 use super::*;
 use crate::{
     areas::Hit,
     quiet::QUIET_MS,
     search,
     style::{GOOD, Ink, OWN, Paper},
-    transcript::{MOMENT_MS, Moment, Row, counted, ledger, one_line},
+    transcript::{MOMENT_MS, Moment, Row, counted, ledger, one_line, step_rows},
 };
 
 impl App {
@@ -88,6 +90,7 @@ impl App {
         if !self.queue.is_empty() {
             bottom = self.draw_queue(screen, &place, bottom.saturating_sub(1));
         }
+        bottom = self.draw_steps(screen, &place, bottom);
         bottom = self.draw_now(screen, &place, bottom);
         self.draw_transcript(screen, &place, bottom);
         self.draw_menu(screen, &place, above_rule);
@@ -127,9 +130,12 @@ impl App {
         let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
         let effort = effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
         let model_width = left.width() - text::width(mode) - 3;
-        let (mut effort_name, mut agents_at) = (String::new(), None);
+        let (mut effort_name, mut agents_at, mut pull_at) = (String::new(), None, None);
         let walls = if self.has_no_sandbox { "no sandbox".to_owned() } else { String::new() };
-        let parts = [("", effort, SOFT, 0), ("   ", walls, SOFT, 1), ("   ", agents, TEXT, 2)];
+        let pull = self.pull_request.as_ref().filter(|_| agent.is_none());
+        let (pull, how) = pull.map(PullRequest::in_short).unwrap_or_default();
+        let parts =
+            [("", effort, SOFT, 0), ("   ", walls, SOFT, 1), ("   ", agents, TEXT, 2), ("   ", pull, how, 3)];
         for (gap, words, style, which) in parts {
             if words.is_empty() || left.width() + gap.len() + words.len() > most {
                 continue;
@@ -140,6 +146,7 @@ impl App {
             match which {
                 0 => effort_name = words,
                 2 => agents_at = Some(from..left.width()),
+                3 => pull_at = Some(from..left.width()),
                 _ => {}
             }
         }
@@ -154,6 +161,8 @@ impl App {
                 .then(|| (model.end + 1..model.end + effort_name.len(), Hit::List("/effort "))),
         );
         parts.extend(agents_at.map(|cols| (cols, Hit::Agents)));
+        let address = self.pull_request.as_ref().map(|pull| Hit::Address(pull.url.clone()));
+        parts.extend(pull_at.zip(address));
         // An agent has its own model, and nothing of it can be changed from here.
         for (cols, hit) in parts.into_iter().filter(|(_, hit)| agent.is_none() || *hit == Hit::Agents) {
             screen.areas.push(Area::new(row, place.left + cols.start..place.left + cols.end, hit));
@@ -200,6 +209,33 @@ impl App {
             }
         }
         row
+    }
+
+    /// All steps, or in a small window one row with how far it is.
+    fn draw_steps(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let steps = self.transcript.steps();
+        if !self.shows_steps || steps.is_empty() || bottom < 8 {
+            return bottom;
+        }
+        let mut rows = Vec::new();
+        steps.iter().for_each(|step| step_rows(step, place.width, &mut rows));
+        if rows.len() > bottom / 3 {
+            let is = |status: TodoStatus| move |step: &&Todo| step.status == status;
+            let done = steps.iter().filter(is(TodoStatus::Done)).count();
+            let now = steps.iter().find(is(TodoStatus::InProgress));
+            let mut row = Line::new(&format!("{done} of {} done", steps.len()), SOFT);
+            if let Some(now) = now.or_else(|| steps.iter().find(is(TodoStatus::Pending))) {
+                let room = place.width.saturating_sub(row.width() + 3);
+                row.push("   ", TEXT);
+                row.push(&text::shorten(&text::prose(&now.text).replace('\n', " "), room), TEXT);
+            }
+            rows = vec![row];
+        }
+        let top = bottom - 1 - rows.len();
+        for (at, row) in rows.iter().enumerate() {
+            screen.put_line(place.left, top + at, place.right, row);
+        }
+        top
     }
 
     fn draw_prompt(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
