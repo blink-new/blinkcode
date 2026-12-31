@@ -46,6 +46,12 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// What can be reviewed, each with how much it is. Its value is what stands behind `/review` for it, and
+    /// one that ends with a space opens the next list.
+    fn reviews(&self, _query: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
     /// Something about the session on the screen as a whole. The error is for the person.
     fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
         Err("There are no sessions here".into())

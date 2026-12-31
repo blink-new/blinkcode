@@ -362,6 +362,11 @@ pub enum Effect {
         asked: u64,
         query: String,
     },
+    /// Find what can be reviewed; answer with [`App::found_sessions`].
+    FindReviews {
+        asked: u64,
+        query: String,
+    },
     /// Close this session and open that one, or a new one.
     Switch(Option<String>),
     Session(SessionWish),

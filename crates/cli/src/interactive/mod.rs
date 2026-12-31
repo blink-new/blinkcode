@@ -16,6 +16,7 @@ mod own_line;
 mod paying;
 mod preview;
 mod pull_request;
+mod reviews;
 mod servers;
 mod settings;
 mod status;
@@ -638,7 +639,7 @@ impl Current {
         let folder = started.facts.folder().to_owned();
         tokio::spawn(pull_request::keep(folder.clone(), told.clone(), inbox.clone()));
         let (changed, rings) = watch::channel(());
-        tokio::spawn(changes::keep(folder, rings, inbox.clone()));
+        tokio::spawn(changes::keep(folder, rings, inbox.clone(), waiting.clone()));
         if was_used {
             changed.send_replace(());
         }
