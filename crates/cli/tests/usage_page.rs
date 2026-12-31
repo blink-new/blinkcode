@@ -102,3 +102,27 @@ async fn plain_lines_have_the_same_numbers() {
         assert!(screen.contains(words), "{words}: {screen}");
     }
 }
+
+/// Once in the life of an installation, and not in each session. `/usage` always has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn that_credits_pay_is_said_once_and_never_again() {
+    let explained = || {
+        let usage = json!({"prompt_tokens": 1, "completion_tokens": 1, "credits": 0.1, "paid_with": "plan_credits",
+            "cost": 0.025, "notice": "Plan credits paid for this, because the AI balance could not."});
+        let delta = json!({"content": "Hello."});
+        Reply::chunks(vec![
+            json!({"choices": [{"index": 0, "delta": delta, "finish_reason": "stop"}]}),
+            json!({"choices": [], "usage": usage}),
+        ])
+    };
+    let stage = Stage::new([explained(), explained(), explained()]).await;
+    for is_first in [true, false, false] {
+        let terminal = open(&stage, ASKS, &[]);
+        say(&terminal, "hi");
+        terminal.wait_for("Hello.").unwrap();
+        let screen =
+            terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        assert_eq!(screen.contains("Paid from your plan credits · /usage"), is_first, "{screen}");
+        assert_eq!(leave(terminal), 0);
+    }
+}
