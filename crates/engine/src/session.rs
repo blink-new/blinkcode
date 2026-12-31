@@ -8,7 +8,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
@@ -27,6 +27,7 @@ use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
     RewindWish, Spent, WentBack,
     agent::{Agent, from_program},
+    asides::RunLimits,
     compaction::ask_beside,
     crew::{Crew, TASK},
     goal::{After, Pursuit},
@@ -73,6 +74,9 @@ pub struct SessionOptions {
     /// session starts without it, and the first turn waits.
     pub opening_rest: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
     pub limits: Limits,
+    /// How long the whole run may take. Whoever starts the session ends it then; here the model
+    /// only hears of it in time.
+    pub max_time: Option<Duration>,
     pub compaction: Compaction,
     /// Whether a person can answer questions. Without one, what needs a question is refused.
     pub attended: bool,
@@ -108,6 +112,7 @@ impl SessionOptions {
             opening: None,
             opening_rest: None,
             limits: Limits::default(),
+            max_time: None,
             compaction: Compaction::default(),
             attended: false,
             retry: RetryPolicy::default(),
@@ -132,6 +137,9 @@ pub struct Agents {
     pub model: Option<String>,
     /// Like `opening`, without the instruction files, for agents that leave them out.
     pub facts: Option<String>,
+    /// Give each agent an address of its own at the provider, in place of a common one. Only to
+    /// measure what the common one is worth.
+    pub own_addresses: bool,
     /// The instruction files alone, for agents whose folder is not that of the session.
     pub instructions: Option<String>,
 }
@@ -144,6 +152,8 @@ pub struct Resume {
     pub todos: Vec<Todo>,
     /// The last plan the person said yes to.
     pub plan: Option<String>,
+    /// Where its shell was last.
+    pub folder: Option<String>,
     /// The number of the last turn.
     pub turn: u64,
     /// Limits go on counting from here.
@@ -183,6 +193,7 @@ impl Session {
             .into_iter()
             .flatten()
             .collect();
+        let for_agents = options.opening.clone();
         let all: Vec<String> = options.opening.into_iter().chain(lists.iter().cloned()).collect();
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
@@ -192,6 +203,7 @@ impl Session {
         let shared = Arc::new(Shared {
             outbox: Outbox::new(Arc::clone(&parts.log)),
             meter: Meter::new(options.limits, spent),
+            limits: RunLimits { usd: options.limits.usd, time: options.max_time, began: Instant::now() },
             usage: Mutex::new(resume.as_ref().map(|resume| resume.usage.clone()).unwrap_or_default()),
             masker: options.masker,
             retry: options.retry,
@@ -200,10 +212,11 @@ impl Session {
             plan: Mutex::default(),
             review: options.review,
             crew,
+            opening: for_agents,
             switches: Arc::default(),
-            opening: opening.clone(),
             facts: options.agents.facts,
             lists,
+            own_addresses: options.agents.own_addresses,
             instructions: options.agents.instructions,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
@@ -254,6 +267,11 @@ impl Session {
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             *lock(&host.shared.plan) = resume.plan;
+            // A new shell begins in the folder of the session, wherever the old one was.
+            let begins = host.shared.cwd.display().to_string();
+            if resume.folder.is_some_and(|folder| folder != begins) {
+                host.emit(EventBody::FolderChanged { folder: begins });
+            }
             agent.resume(resume.messages, resume.turn);
             agent.opening_due |= resume.needs_opening;
         }

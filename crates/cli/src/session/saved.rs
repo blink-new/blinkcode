@@ -69,6 +69,7 @@ fn resume(replay: Replay) -> Resume {
         messages,
         todos: replay.todos,
         plan: replay.plan,
+        folder: replay.folder,
         usage: replay.usage,
         turn: replay.turn,
         spent,

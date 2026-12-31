@@ -8,7 +8,7 @@ use std::{
 
 use blinkcode_api::FileJournal;
 use blinkcode_config::Sessions;
-use blinkcode_engine::{Files, RewindWish, Watch, WentBack};
+use blinkcode_engine::{Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
     report::{self, EarlierPrompt, FileCount, RewindAction},
@@ -68,7 +68,12 @@ const BY_THE_WAY: [&str; 10] = [
 pub struct ProjectFiles {
     pub journal: ChangeJournal,
     pub session: SessionWriter,
+    /// Names of files are shown from here.
+    pub root: PathBuf,
 }
+
+/// Lines around a change, for a reader who has nothing else.
+const AROUND: usize = 12;
 
 impl Files for ProjectFiles {
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal> {
@@ -109,10 +114,14 @@ impl Files for ProjectFiles {
             if is_by_the_way(&file.path) {
                 continue;
             }
-            let name = file.path.display().to_string();
+            let name = self.name(&file.path);
             let part = self.text_of(&file.before).zip(self.text_of(&file.after)).map(|(before, after)| {
                 let lines = TextDiff::from_lines(&before, &after);
-                lines.unified_diff().header(&format!("a/{name}"), &format!("b/{name}")).to_string()
+                lines
+                    .unified_diff()
+                    .context_radius(AROUND)
+                    .header(&format!("a/{name}"), &format!("b/{name}"))
+                    .to_string()
             });
             match part {
                 Some(part) if diff.len() + part.len() <= LONGEST_DIFF => diff.push_str(&part),
@@ -120,7 +129,7 @@ impl Files for ProjectFiles {
             }
         }
         if !left_out.is_empty() {
-            diff.push_str(&format!("Changed too, and not shown here: {}\n", left_out.join(", ")));
+            diff.push_str(&format!("{NOT_SHOWN}{}\n", left_out.join(", ")));
         }
         diff
     }
@@ -128,7 +137,7 @@ impl Files for ProjectFiles {
     fn changed_files(&self) -> Vec<String> {
         let files = self.journal.changed_since(0).unwrap_or_default();
         let ours = files.iter().filter(|file| !is_by_the_way(&file.path) && file.before != file.after);
-        ours.map(|file| file.path.display().to_string()).collect()
+        ours.map(|file| self.name(&file.path)).collect()
     }
 
     fn prompts(&self) -> Result<Vec<EarlierPrompt>, String> {
@@ -190,6 +199,11 @@ impl Files for ProjectFiles {
 }
 
 impl ProjectFiles {
+    /// As the person would write it: from the project, or the whole path for a file elsewhere.
+    fn name(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root).unwrap_or(path).display().to_string()
+    }
+
     /// `None` for what isn't text or is too long to read.
     fn text_of(&self, state: &FileState) -> Option<String> {
         match state {

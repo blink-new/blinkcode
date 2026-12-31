@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use blinkcode_protocol::{PermissionMode, Question, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
@@ -28,6 +30,9 @@ pub trait SessionHost: Send + Sync {
     async fn sent_to_background(&self, _call_id: &str) {
         std::future::pending().await
     }
+
+    /// The shell of this agent is in another folder now, and its next command begins there.
+    fn folder_changed(&self, _folder: &Path) {}
 
     /// A command goes on after its call returned. The session shows it, and a script waits for
     /// it before it ends.

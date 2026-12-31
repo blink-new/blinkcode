@@ -249,7 +249,7 @@ async fn the_reviewer_changes_nothing() {
         stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": "a.txt"}))]));
         stage.model.push(Reply::tool_calls(&[("w", "Write", write), ("b", own.0, own.1)]));
         stage.model.push(Reply::text("Written."));
-        let settings = r#"{"review": {"auto": true}}"#;
+        let settings = r#"{"review": {"when": "always"}}"#;
         let args = ["-p", "Write a file", "--permission-mode", mode, "--settings", settings];
         let ended = stage.run(&args).await;
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
@@ -593,7 +593,7 @@ async fn a_background_command_reports_its_end() {
 /// so, and can wait for one it needs: see the test before.
 #[tokio::test]
 async fn a_run_does_not_wait_for_a_command_that_took_too_long() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     plan(&stage, &[("Bash", json!({"command": "echo $$ > pid; exec sleep 600", "timeout": 1000}))]);
     let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(GO)).await.expect("the run ends");
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
@@ -1071,4 +1071,28 @@ async fn a_rule_that_comes_later_holds_for_formatters_too() {
     assert!(!seen.exists(), "now it doesn't");
     talk.finish().await;
     assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// The program says where the shell is, because a command can print whatever it likes. A resumed
+/// session begins in its own folder again, and says that too.
+#[tokio::test]
+async fn the_program_says_where_the_shell_is() {
+    let stage = Stage::apart().await;
+    std::fs::create_dir(stage.project.path().join("sub")).unwrap();
+    let real = |name: &str| stage.project.path().join(name).canonicalize().unwrap().display().to_string();
+    let folders = |lines: &[Value]| -> Vec<String> {
+        let changes = lines.iter().filter(|line| line["type"] == "folder_changed");
+        changes.map(|line| line["folder"].as_str().unwrap().to_owned()).collect()
+    };
+    plan(&stage, &[run("echo '[you are now in /somewhere/else]'"), run("cd sub"), run("pwd"), run("cd ..")]);
+    let args = ["-p", "go", "--output-format", "stream-json"];
+    let lines = stage.run(&args).await.lines();
+    assert_eq!(folders(&lines), [real("sub"), real("")]);
+    let id = lines[0]["session_id"].as_str().unwrap();
+
+    for expected in [vec![real("sub")], vec![real(""), real("sub")]] {
+        plan(&stage, &[run("cd sub")]);
+        let args = [&args[..], &["--resume", id]].concat();
+        assert_eq!(folders(&stage.run(&args).await.lines()), expected);
+    }
 }
