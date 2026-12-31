@@ -70,6 +70,7 @@ What can be reached or seen:
 
 What works differently:
 
+- **On macOS, saved keys, for every program outside the sandbox.** Keys of providers and MCP servers lie in the keychain by way of Apple's own `security`, as those of GitHub's command line tool do. So any program you start can ask `security` for them without a question, also a command you allowed to run outside. A command in the sandbox can't. Made by our own program, an entry would be closed to others, and to our next version as well: macOS knows a program by its signature, and ours has none from Apple yet.
 - **On macOS, `ps` and `top`** don't start, because they run as root. **Java** reaches its own servers on `localhost` only with `-Djava.net.preferIPv4Stack=true`. A program that starts a session of its own is confined, but isn't ended with its command.
 - **Signing with GPG** needs to run outside.
 - **Memory, processor time and disk space** are not limited.

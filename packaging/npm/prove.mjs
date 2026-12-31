@@ -76,8 +76,8 @@ class Computer {
   }
 
   /** Runs a line in the person's shell, and gives what it said. */
-  run(line, { cwd = this.project, code = 0 } = {}) {
-    const ended = spawnSync(line, { cwd, env: this.env, shell: true, encoding: 'utf8', input: '', timeout: 60_000 })
+  run(line, { cwd = this.project, code = 0, input = '', limit = 60_000 } = {}) {
+    const ended = spawnSync(line, { cwd, env: this.env, shell: true, encoding: 'utf8', input, timeout: limit })
     const said = `${ended.stdout}${ended.stderr}`
     assert.equal(ended.status, code, `${line}\nended with ${ended.status ?? ended.signal}\n${said}`)
     return said
@@ -194,6 +194,49 @@ async function manyStarts() {
   computer.done()
 }
 
+/**
+ * A key in the keychain of the system, saved by one version and read by the next. macOS asks a person
+ * when another program than the one that made an entry wants it, and knows programs by what they hold.
+ * Only on machines of CI: it needs the real keychain, and on a person's computer a window could open.
+ */
+function aKeyAfterAnUpdate() {
+  const computer = new Computer('keychain')
+  computer.env.HOME = os.homedir()
+  computer.env.USERPROFILE = os.homedir()
+  for (const name of ['APPDATA', 'LOCALAPPDATA']) if (process.env[name]) computer.env[name] = process.env[name]
+  const settings = { providers: { openrouter: { baseUrl: `${address}/locked/v1`, protocol: 'chat' } } }
+  fs.mkdirSync(computer.env.BLINKCODE_HOME)
+  fs.writeFileSync(path.join(computer.env.BLINKCODE_HOME, 'settings.json'), JSON.stringify(settings))
+  computer.run(`npm install -g ${MAIN}@${now}`)
+  const said = computer.run('blinkcode login openrouter --with-key', { input: 'sk-proof', limit: 10_000 })
+  assert.match(said, /in the system keychain/)
+  const turn = () => computer.run('blinkcode -p hello --model openrouter:one', { limit: 10_000 })
+  try {
+    assert.match(turn(), /It works\./)
+    computer.run(`npm install -g ${MAIN}@${next}`)
+    if (process.platform === 'darwin') {
+      // The newer package holds the same bytes. With another name in its signature it is another
+      // program for the system, as every new version of ours is.
+      const program = fs.realpathSync(findProgram(computer))
+      const print = () => computer.run(`codesign -dvvv "${program}"`).match(/CDHash=(\w+)/)[1]
+      const before = print()
+      computer.run(`codesign --force --sign - --identifier blinkcode-of-the-next-version "${program}"`)
+      assert.notEqual(print(), before)
+    }
+    assert.match(turn(), /It works\./)
+  } finally {
+    computer.run('blinkcode logout openrouter', { limit: 10_000 })
+  }
+  computer.done()
+}
+
+/** The program of this system, as npm has put it beside or below the starter. */
+function findProgram(computer) {
+  const system = `blinkcode-${process.platform}-${process.arch}/bin/blinkcode${isWindows ? '.exe' : ''}`
+  const places = ['..', '../blinkcode/node_modules/@blinkdotnew'].map((place) => path.join(own(computer), '../..', place, system))
+  return places.find((place) => fs.existsSync(place))
+}
+
 let failed = 0
 async function prove(name, what) {
   const started = Date.now()
@@ -213,6 +256,9 @@ for (const manager of managers) {
 if (managers.includes('npm')) {
   await prove('npm: in one project, with --ignore-scripts', inOneProject)
   await prove('npm: without optional dependencies', withoutTheProgram)
+  if (process.env.GITHUB_ACTIONS && process.platform !== 'linux') {
+    await prove('npm: a key in the keychain is there after an update', aKeyAfterAnUpdate)
+  }
   await prove('npm: 20 starts at once, in a folder that can’t be written', manyStarts)
 }
 stage.kill()

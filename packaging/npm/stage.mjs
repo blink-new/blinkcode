@@ -71,6 +71,10 @@ server.on('request', (request, response) => {
     response.writeHead(status, { 'content-type': type, 'content-length': body.length })
     response.end(body)
   }
+  // Another provider, which answers only to the key that prove.mjs has saved for it.
+  const isLocked = url.startsWith('/locked/') && request.headers.authorization !== 'Bearer sk-proof'
+  if (isLocked) return send(401, 'application/json', Buffer.from('{"error":{"message":"no such key"}}'))
+  if (url === '/locked/v1/models') return send(200, 'application/json', Buffer.from('{"data":[{"id":"one"}]}'))
   if (url.endsWith('/chat/completions')) return answer(response)
   if (url.startsWith('/api/')) return send(200, 'application/json', Buffer.from('{"data":{"plan":"pro"}}'))
   if (files.has(url)) return send(200, 'application/octet-stream', files.get(url))
