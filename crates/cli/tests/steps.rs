@@ -139,11 +139,19 @@ async fn several_edits_of_one_answer_are_made_in_order() {
 async fn words_that_are_measured_are_sent_only_when_asked_for() {
     let words = [
         ("many-edits", "every answer costs the person seconds"),
+        ("check-along", "Put an edit and the call that checks it in one answer"),
         ("edit-list", "Make all changes to a file in one call"),
         ("larger-reads", "read a file whole or one large part of it"),
         ("larger-reads", "not `cat`, `sed -n` or `head`"),
     ];
-    for asked in ["", "many-edits", "edit-list", "larger-reads", "larger-reads,many-edits,edit-list"] {
+    for asked in [
+        "",
+        "many-edits",
+        "edit-list",
+        "larger-reads",
+        "check-along",
+        "larger-reads,many-edits,edit-list,check-along",
+    ] {
         let stage = Stage::new([Reply::text("ok")]).await;
         let mut command = stage.command(&["-p", "go"]);
         command.env("BLINKCODE_MEASURE", asked);

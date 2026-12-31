@@ -13,8 +13,15 @@ const EDITS_TOO: &str = "- Put independent calls in one answer, because every an
                          reads and searches, and also edits, in one file or in several. Reads run side by side, \
                          edits in order.";
 
+/// Stands behind that line. A sixth of the answers in recorded work only check the edit before.
+const CHECK_ALONG: &str = "- Put an edit and the call that checks it in one answer. They run in order, so the \
+                           check sees the edit. Don't ask for a diff afterwards: the result of an edit shows it.";
+
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let mut text = system_prompt(ground.cli, ground.profile().prompt)?.text();
+    if measures("check-along") {
+        text = text.replace(TOGETHER, &format!("{TOGETHER}\n{CHECK_ALONG}"));
+    }
     if measures("many-edits") {
         text = text.replace(TOGETHER, EDITS_TOO);
     }
