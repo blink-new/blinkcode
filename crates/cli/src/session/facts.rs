@@ -171,6 +171,12 @@ pub async fn git(cwd: &Path) -> Option<String> {
     run_git(cwd, &git::STATUS, git_time()).await.map(|status| shorten(&status))
 }
 
+/// Whether Git would go through a whole home folder for a question about all files: this is one, or it lies in
+/// one that is a repository itself, as some people keep their settings.
+pub fn asks_about_a_home(cwd: &Path) -> bool {
+    holds_a_home(cwd) || cwd.ancestors().find(|folder| folder.join(".git").exists()).is_some_and(holds_a_home)
+}
+
 /// Whether Git may look at the files here only when the person trusts the folder. A yes also when
 /// nobody can tell.
 pub async fn needs_trust(cwd: &Path, time: Duration) -> bool {

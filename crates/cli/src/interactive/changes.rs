@@ -1,17 +1,22 @@
 //! What changed in the folder, from Git: for `/diff`, and counted for the head of the window.
 
-use std::{collections::HashSet, fs, path::Path, time::Duration};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use blinkcode_config::git::DIFF;
 use blinkcode_protocol::{Access, EventBody};
-use blinkcode_tui::{Inbox, Since, count_changes};
+use blinkcode_tui::{Before, Inbox, Since};
 use tokio::{
     sync::watch,
     time::{Instant, sleep},
 };
 
 use super::trust::Waiting;
-use crate::session::{needs_trust, run_git};
+use crate::session::{asks_about_a_home, needs_trust, run_git};
 
 /// A person waits for it, and a large repository may take a moment.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -50,16 +55,53 @@ impl Changing {
     }
 }
 
-/// Counts whenever `changed` rings, with the numbers of `/diff`, until the session is over.
-pub async fn keep(folder: String, mut changed: watch::Receiver<()>, inbox: Inbox, waiting: Waiting) {
-    while changed.changed().await.is_ok() {
+/// Counts whenever `changed` rings, until the session is over: what `/diff` shows, without what lay there already
+/// when the session began. One that goes on has changed `ours` before, and counts at once.
+pub async fn keep(
+    folder: String,
+    ours: Option<Vec<PathBuf>>,
+    mut changed: watch::Receiver<()>,
+    inbox: Inbox,
+    waiting: Waiting,
+) {
+    let folder = Path::new(&folder);
+    // Nobody has asked for anything yet, and Git would go through all documents of the person.
+    let looks = !asks_about_a_home(folder);
+    let mut before = Before::default();
+    if looks {
+        before = lies_there(folder, ours.as_deref().unwrap_or_default(), waiting.is_trusted()).await;
+        if changed.has_changed().unwrap_or(false) {
+            // Git took so long that work was done meanwhile, and nobody can tell the two apart.
+            before = Before::default();
+        }
+    }
+    let mut is_due = looks && ours.is_some();
+    while std::mem::take(&mut is_due) || changed.changed().await.is_ok() {
         sleep(SETTLED).await;
         changed.borrow_and_update();
         let began = Instant::now();
-        let found = find(Path::new(&folder), &Since::Commit, waiting.is_trusted()).await;
-        inbox.in_folder(found.ok().flatten().map(|unified| count_changes(&unified)));
+        let found = find(folder, &Since::Commit, waiting.is_trusted()).await;
+        inbox.in_folder(found.ok().flatten().map(|unified| before.count(&unified)));
         sleep(began.elapsed() * REST).await;
     }
+}
+
+async fn lies_there(folder: &Path, ours: &[PathBuf], is_trusted: bool) -> Before {
+    let Ok(Some(unified)) = find(folder, &Since::Commit, is_trusted).await else { return Before::default() };
+    let mut before = Before::of(&unified);
+    if !ours.is_empty()
+        && let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await
+        && let Ok(top) = fs::canonicalize(top.trim_end_matches(['\n', '\r']))
+    {
+        let real = |path: &PathBuf| {
+            // One that was deleted has no real path any more, but its folder may have one.
+            let folder = fs::canonicalize(path.parent()?).ok()?;
+            Some(folder.join(path.file_name()?).strip_prefix(&top).ok()?.to_owned())
+        };
+        let ours: HashSet<PathBuf> = ours.iter().filter_map(real).collect();
+        before.forget(|path| ours.contains(Path::new(path)));
+    }
+    before
 }
 
 /// A unified diff as Git writes it, or `None` in a folder without Git. In a folder the person trusts, Git may do
