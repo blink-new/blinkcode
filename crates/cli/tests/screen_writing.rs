@@ -241,7 +241,7 @@ async fn a_question_mark_shows_the_keys() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("?").unwrap();
     // In columns, so that all of them are there at once.
-    let keys = ["open your editor", "stop all agents", "more in /help"];
+    let keys = ["open your editor", "suspend", "more in /help"];
     terminal.wait_until("the keys", |screen| keys.iter().all(|words| screen.contains(words))).unwrap();
     terminal.type_text("?").unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
@@ -385,7 +385,7 @@ async fn who_started_with_full_access_finds_the_way_back() {
         terminal.wait_for(&format!("▸▸ {mode} on")).unwrap();
     }
     terminal.type_text("/mode full").unwrap();
-    terminal.wait_for("Doesn't ask").unwrap();
+    terminal.wait_for(if cfg!(windows) { "Runs without approval" } else { "Doesn't ask" }).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("▸▸ Full access on").unwrap();
 }
@@ -921,6 +921,7 @@ async fn the_receipt_is_short_and_opens() {
     let row = |screen: &str, words: &str| {
         screen.lines().rev().find(|row| row.contains(words)).unwrap_or_default().to_owned()
     };
+    turn_ends(&terminal);
     let screen = terminal.screen();
     assert!(row(&screen, "4 files changed").contains("/undo"), "{screen}");
     let proved = row(&screen, "Passed");

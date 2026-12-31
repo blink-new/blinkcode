@@ -467,14 +467,7 @@ impl Transcript {
         }
         // Its `ToolFinished` still comes, and says no more than this.
         if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(&call.id) {
-            // Keep the tool result and the model's context verbatim. Only the label on screen changes.
-            let reason = reason
-                .strip_prefix("It needs a person's permission, and nobody is here to give it. ")
-                .map_or_else(
-                    || reason.to_owned(),
-                    |why| format!("This needs approval, and this run can't ask for it. {why}"),
-                );
-            tool.refused = Some(reason);
+            tool.refused = Some(reason.to_owned());
             *rows = None;
         }
         self.live_from = self.items.len();

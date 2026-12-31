@@ -550,7 +550,7 @@ impl Permission {
     fn in_words(&self) -> Vec<String> {
         let mut lines = vec![format!("Permission needed: {}", self.title("", 400, 0).text.trim())];
         let mut subject = Vec::new();
-        self.places(100_000, &mut subject);
+        self.places("", 100_000, &mut subject);
         self.secrets(100_000, &mut subject);
         self.subject(None, 100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
@@ -670,6 +670,10 @@ pub fn run_plain(
             match message {
                 Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
                 Arrived::Sandbox(false) => plain.say("There is no sandbox here."),
+                Arrived::Elsewhere(what, place) => {
+                    plain.say(format!("{what} · {place}"));
+                    knows_of_notes = true;
+                }
                 // More can be found a moment later. The number is said once.
                 Arrived::SetUp(notes) if !std::mem::replace(&mut knows_of_notes, true) => {
                     plain.say(notes_in_words(notes));

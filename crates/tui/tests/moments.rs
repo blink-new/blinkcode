@@ -466,7 +466,8 @@ fn the_lists_of_prompts_have_a_title_and_keys() {
     opens(&[Code::Escape.into(), Code::Escape.into()], "Go back to before a prompt");
 }
 
-/// SAFE-070: the question is whole in a tiny window, and one answer counts once.
+/// SAFE-070: in a window without room for the question no answer counts, and in the smallest that has it one answer
+/// counts once.
 #[test]
 fn a_question_survives_a_tiny_window() {
     let mut person = working();
@@ -474,7 +475,13 @@ fn a_question_survives_a_tiny_window() {
     person.screen();
     person.size = (20, 4);
     let screen = person.screen();
-    assert!(screen.contains("make release") || screen.contains("Run this command?"), "{screen}");
+    assert!(screen.contains("Make the window"), "{screen}");
+    person.waits(1_000);
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), []);
+    person.size = (20, 9);
+    let screen = person.screen();
+    assert!(screen.contains("make release") && screen.contains("Yes, run it"), "{screen}");
     person.waits(1_000);
     person.press(Code::Enter);
     person.press(Code::Enter);
@@ -609,10 +616,11 @@ fn an_open_list_follows_what_it_lists() {
     };
     let mut person = Person::new();
     person.app.set_servers(servers(json!("starting")));
-    person.types("/mcp ");
+    person.types("/mcp");
+    person.press(Code::Enter);
     assert!(person.press(Code::Down).marks("second   starting"), "{}", person.screen());
     person.app.set_servers(servers(json!({"failed": "It ended"})));
-    assert!(person.screen().marks("second   failed"), "{}", person.screen());
+    assert!(person.screen().marks("second   It ended"), "{}", person.screen());
 
     let mut person = Person::new();
     person.types("/theme ");
@@ -646,9 +654,9 @@ fn models_that_come_late_show_without_another_key() {
 fn an_answer_to_a_command_waits_for_whoever_asked() {
     let mut person = Person::with_agents(0);
     person.turn_ends();
-    person.types("/mcp nowhere");
+    person.types("/redo");
     let answer = person.press(Code::Enter);
-    let said = "No servers configured";
+    let said = "Nothing to redo";
     assert!(answer.contains(said), "{answer}");
     person.waits(600_000);
     assert!(person.screen().contains(said));

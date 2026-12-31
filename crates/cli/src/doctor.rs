@@ -21,7 +21,7 @@ use serde_json::json;
 use crate::{
     auth,
     exit::Exit,
-    import, out,
+    import, out, servers,
     session::{self, company},
 };
 
@@ -209,7 +209,14 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         let there = folder.ancestors().find(|part| part.exists());
         let says = format!("{what} are in {}", folder.display());
         if there.is_some_and(|folder| !may_write(folder)) {
-            found.add("folders", State::Problem, format!("{says}, which can't be written"));
+            found.add(
+                "folders",
+                State::Problem,
+                format!(
+                    "Can't write to the {what} folder at {}. Check your write permissions.",
+                    folder.display()
+                ),
+            );
         } else {
             found.add("folders", State::Good, says);
         }
@@ -232,7 +239,7 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         found.add("settings", state, format!("{}: {}", problem.origin, problem.message));
     }
     if config.problems().is_empty() && rules.problems().is_empty() {
-        found.add("settings", State::Good, "every file can be read");
+        found.add("settings", State::Good, "All settings files are readable");
     }
     extensions(found, &config);
     for rules in config.company_rules() {
@@ -247,13 +254,24 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     if !config.spending_limits().is_empty() {
         found.add("spending", State::Good, session::spent_in_words(&config));
     }
-    if let Some(says) = import::found(&config) {
+    for open in servers::keys::open(&config) {
+        let says = format!(
+            "A key of the MCP server {} is written out in {}, where every command can read it. Put it in a variable \
+             and write `${{NAME}}`",
+            open.server,
+            open.file.display()
+        );
+        found.add("settings", State::Note, says);
+    }
+    let elsewhere = [import::found(&config), servers::elsewhere(&config).map(|offer| offer.in_words())];
+    for says in elsewhere.into_iter().flatten() {
         found.add("settings", State::Note, says);
     }
     if !config.held_back().is_empty() {
         let names: Vec<_> =
             config.held_back().iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
-        let says = format!("This folder isn't trusted, so what it brings is off: {}", names.join(", "));
+        let says =
+            format!("This folder isn't trusted. Run /trust to review what's disabled: {}.", names.join(", "));
         found.add("trust", State::Note, says);
     }
     Some(config)
@@ -272,7 +290,7 @@ fn extensions(found: &mut Findings, config: &Config) {
     if let Some(first) = hints.first() {
         let more =
             if hints.len() > 1 { format!(" And {} more like it.", hints.len() - 1) } else { String::new() };
-        let says = format!("Only to know: {}: {}{more}", first.origin, first.message);
+        let says = format!("{}: {}{more}", first.origin, first.message);
         found.add("skills", State::Note, says);
     }
     let instructions = Instructions::load(config, &session::refuses(config));
@@ -310,17 +328,17 @@ async fn proxy(found: &mut Findings, environment: &Environment, net: &Net) {
         let connect = tokio::net::TcpStream::connect(address.clone());
         match tokio::time::timeout(PROXY_TIME, connect).await {
             Ok(Ok(_)) => {
-                found.add("network", State::Good, format!("the proxy of {name} answers at {address}"))
+                found.add("network", State::Good, format!("The proxy set by {name} responded at {address}"))
             }
             Ok(Err(error)) => {
-                let says = format!("The proxy of {name} can't be reached at {address}: {error}");
+                let says = format!("Can't reach the proxy set by {name} at {address}: {error}");
                 found.add("network", State::Problem, says);
             }
             Err(_) => {
                 found.add(
                     "network",
                     State::Problem,
-                    format!("The proxy of {name} doesn't answer at {address}"),
+                    format!("The proxy set by {name} didn't respond at {address}"),
                 );
             }
         }
@@ -367,7 +385,7 @@ async fn sign_in(
         Ok(standing) => {
             let host = account.hosts().ai("/");
             let host = host.host_str().unwrap_or_default();
-            found.add("network", State::Good, format!("{host} answers"));
+            found.add("network", State::Good, format!("{host} responded"));
             let workspace =
                 standing.workspace.as_ref().map(|one| format!("{}, ", one.name)).unwrap_or_default();
             let plan = standing.key.plan.as_deref().unwrap_or("unknown");
@@ -393,7 +411,7 @@ fn helpers(found: &mut Findings) {
         None => found.add(
             "helpers",
             State::Note,
-            "There is no git in PATH. Undo works without it, but the model isn't told the branch and your changes.",
+            "Git isn't on your PATH. Undo still works, but the model won't see your branch or changes.",
         ),
     }
 }

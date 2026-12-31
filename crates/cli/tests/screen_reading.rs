@@ -369,8 +369,7 @@ async fn one_yes_covers_the_edits_of_the_session() {
     let terminal = ready(&stage, &[]);
     say(&terminal, "go");
     terminal.wait_for("Change a.txt?").unwrap();
-    for part in
-        ["2     two", "3  −  three", "3  +  3", "4     four", "Changing files needs your yes in this mode."]
+    for part in ["2     two", "3  −  three", "3  +  3", "4     four", "This mode asks before changing files"]
     {
         terminal.wait_for(part).unwrap();
     }
@@ -531,6 +530,10 @@ async fn the_head_and_the_page_of_changes_say_the_same() {
     terminal.wait_for("/undo").unwrap();
     std::fs::remove_file(stage.project.path().join("new.txt")).unwrap();
     terminal.type_text("!true").unwrap();
+    // Enter right behind it would be part of a paste.
+    terminal
+        .wait_until("the command", |screen| screen.lines().any(|row| row.trim().ends_with("true")))
+        .unwrap();
     terminal.press(Key::Enter).unwrap();
     let is_quiet = |screen: &str| !head(screen).contains("changed");
     terminal.wait_until("nothing to be left", is_quiet).unwrap();

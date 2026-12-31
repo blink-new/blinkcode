@@ -141,16 +141,54 @@ struct Learned {
     reasoning_from: HashMap<String, usize>,
     /// What each conversation was told already. Some notices would come with every call.
     told: HashSet<(Option<String>, String)>,
-    /// A packed request was refused, so all go as they are.
-    sends_unpacked: bool,
+    packing: Packing,
 }
 
-/// Whether a server may have refused a request because it came packed.
-fn is_unreadable(status: u16, said: &[u8]) -> bool {
-    let said = String::from_utf8_lossy(said).to_lowercase();
+/// Whether requests go packed. What stands between us and the service may not be able to read that, and says so
+/// in any way.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Packing {
+    /// Nobody knows before the service has answered a packed one, and there is one try to find out.
+    #[default]
+    Untried,
+    Works,
+    /// It works, but the last request failed for some other reason. Until one is answered they go as they are,
+    /// which leaves no doubt.
+    Paused,
+    /// For the rest of the session.
+    Off,
+}
+
+/// What a refusal says about a packed request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// It is in the form the service has for errors, about something else. So the request was read.
+    Read,
+    /// It can't be read. While a new version of the service is put in place, an older one may say so later on.
+    Unreadable,
+    /// Anybody may have said it, for any reason.
+    Nothing,
+}
+
+fn told(status: u16, said: &[u8]) -> Told {
+    let text = String::from_utf8_lossy(said).to_lowercase();
     let is_about_reading =
-        ["gzip", "encoding", "compress", "decode", "parse", "json"].iter().any(|word| said.contains(word));
-    status == 415 || (matches!(status, 400 | 422) && is_about_reading)
+        ["gzip", "encoding", "compress", "decode", "parse", "json"].iter().any(|word| text.contains(word));
+    let has_its_form = || {
+        serde_json::from_slice::<Value>(said)
+            .is_ok_and(|said| said.get("error").is_some_and(Value::is_object))
+    };
+    match status {
+        415 => Told::Unreadable,
+        400 | 422 if is_about_reading => Told::Unreadable,
+        _ if has_its_form() => Told::Read,
+        _ => Told::Nothing,
+    }
+}
+
+/// Those that a proxy gives for a request it can't read, and the ones for a fault of its own.
+fn may_be_about_packing(status: u16) -> bool {
+    !(400..500).contains(&status) || matches!(status, 400 | 403 | 411 | 413 | 415 | 422)
 }
 
 /// When a request began, and when its answer did.
@@ -465,7 +503,10 @@ impl Client {
     fn resolve(&self, url: &str, model: &str) -> Result<String, ModelError> {
         let endpoint = &self.0.endpoint;
         endpoint.resolve(url, model, |name| (self.0.options.variables)(name)).map_err(|name| {
-            let message = format!("{} needs {name}. Set this variable and start again.", endpoint.title());
+            let message = format!(
+                "{} requires {name}. Set this environment variable and restart Blink Code.",
+                endpoint.title()
+            );
             ModelError::BadRequest { message }
         })
     }
@@ -486,11 +527,13 @@ impl Client {
         let id = &self.0.endpoint.id;
         match &self.0.endpoint.key {
             Key::Command(command) => {
-                format!("Its key comes from `{}`. Run it to see what is wrong.", command.join(" "))
+                format!("The key comes from `{}`. Run the command to check for errors.", command.join(" "))
             }
             _ if id == "blink" => "Sign in again with `blinkcode login`.".into(),
             _ if has_key => format!("Save another key with `blinkcode login {id}`."),
-            _ => format!("Name the variable that holds its key: `apiKeyEnv` of the provider `{id}`."),
+            _ => format!(
+                "Set `apiKeyEnv` for `{id}` to the name of the environment variable that holds your key."
+            ),
         }
     }
 
@@ -517,7 +560,7 @@ impl Client {
                     Some(key) => Ok(Some(Secret::new(key))),
                     None => Err(ModelError::SignIn {
                         message: format!(
-                            "There is no key for {}. Set {}.",
+                            "No key found for {}. Set {}.",
                             endpoint.title(),
                             names.join(" or ")
                         ),
@@ -540,7 +583,7 @@ impl Client {
         let key = printed.trim();
         // What it printed is not shown, because it may be half a key.
         if key.is_empty() || key.contains(char::is_whitespace) {
-            return Err(self.gave_none(command, "key", "it did not print one word"));
+            return Err(self.gave_none(command, "key", "the output must be a single word"));
         }
         let key = Secret::new(key);
         *held = Some((key.clone(), Instant::now()));
@@ -550,7 +593,7 @@ impl Client {
     fn gave_none(&self, command: &[String], what: &str, why: &str) -> ModelError {
         let name = command.first().map(String::as_str).unwrap_or_default();
         ModelError::SignIn {
-            message: format!("`{name}` gave no {what} for {}: {why}.", self.0.endpoint.title()),
+            message: format!("`{name}` returned no {what} for {}: {why}", self.0.endpoint.title()),
         }
     }
 
@@ -560,10 +603,10 @@ impl Client {
         let run = program(command).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
-            .map_err(|_| failed("it took longer than 30 seconds"))?
+            .map_err(|_| failed("the command timed out after 30 s"))?
             .map_err(|error| failed(&error.to_string()))?;
         if !output.status.success() {
-            return Err(failed(&format!("it ended with {}", output.status)));
+            return Err(failed(&format!("the command exited with {}", output.status)));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -681,6 +724,30 @@ impl Client {
         Ok(Prepared { format, url, body, size: size + size / 8 + 4_096, names, origin, profile, model })
     }
 
+    /// A packed request failed. Says whether the same one has to go out at once as it is: when somebody says
+    /// that it can't be read, or while nobody knows that packing works here. That is once for each request, for
+    /// nothing goes packed after it.
+    fn doubt_packing(&self, was_packed: bool, told: Told) -> bool {
+        let mut learned = self.learned();
+        // Another one that was on its way with this one may have found out already.
+        let is_unknown = matches!(learned.packing, Packing::Untried | Packing::Off);
+        let goes_again = was_packed && (told == Told::Unreadable || is_unknown);
+        if goes_again {
+            learned.packing = Packing::Off;
+        } else if was_packed {
+            learned.packing = Packing::Paused;
+        }
+        goes_again
+    }
+
+    /// The service has answered.
+    fn trust_packing(&self, was_packed: bool) {
+        let mut learned = self.learned();
+        if learned.packing == Packing::Paused || (was_packed && learned.packing == Packing::Untried) {
+            learned.packing = Packing::Works;
+        }
+    }
+
     /// Sends it and waits for the first sign of life.
     async fn send(
         &self,
@@ -700,10 +767,11 @@ impl Client {
         // On a slow line the upload is a good part of the wait, and text gets to less than half.
         let is_packed =
             endpoint.dialect.gzip_up_to.is_some_and(|most| (SMALLEST_PACKED..=most).contains(&bytes))
-                && !self.learned().sends_unpacked;
+                && matches!(self.learned().packing, Packing::Untried | Packing::Works)
+                && !self.0.net.is_opened_on_the_way();
         if is_packed {
             body = gzip(&body).map_err(|error| ModelError::BadRequest {
-                message: format!("The request can't be packed: {error}."),
+                message: format!("Couldn't compress the request: {error}"),
             })?;
         }
         let patience = Duration::from_secs(endpoint.first_byte_seconds + body.len() as u64 / SLOWEST_UPLOAD);
@@ -719,25 +787,27 @@ impl Client {
         let mut response = match tokio::time::timeout(patience, self.ask(request, &prepared.url)).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
+                let was_unreadable = self.doubt_packing(is_packed, Told::Nothing);
                 self.0.net.renew().await;
                 let error = place.unreachable(error);
                 tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
-                return Err(error.into());
+                return Err(Refused { was_unreadable, ..error.into() });
             }
             Err(_) => {
+                let was_unreadable = self.doubt_packing(is_packed, Told::Nothing);
                 self.0.net.renew().await;
                 let message = format!(
-                    "{} did not begin to answer in {} seconds ({}).",
+                    "{} didn't start responding within {} s ({})",
                     endpoint.title(),
                     patience.as_secs(),
                     place.url
                 );
-                return Err(ModelError::Unavailable {
+                let error = ModelError::Unavailable {
                     message: place.clean(&message),
                     retry_after: None,
                     status: None,
-                }
-                .into());
+                };
+                return Err(Refused { was_unreadable, ..error.into() });
             }
         };
         let status = response.status().as_u16();
@@ -747,12 +817,20 @@ impl Client {
         }
         let is_page = header(&response, "content-type").is_some_and(|kind| kind.contains("text/html"));
         if response.status().is_success() && !is_page {
+            self.trust_packing(is_packed);
             response.extensions_mut().insert(Begun { at: started, first_byte: started.elapsed() });
             return Ok(response);
         }
         let mut refusal = refusal(&response);
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
         refusal.sent = bytes;
+        let was_unreadable = match told(status, &refusal.body) {
+            Told::Read if !is_page => {
+                self.trust_packing(is_packed);
+                false
+            }
+            told => may_be_about_packing(status) && self.doubt_packing(is_packed, told),
+        };
         let mut error = place.refused(&refusal);
         if is_without_tools(&refusal) {
             error = self.needs_tools(&place.model);
@@ -762,7 +840,7 @@ impl Client {
             no_such_model: is_no_model(&refusal),
             unreadable_call: unreadable_call(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
-            was_unreadable: is_packed && is_unreadable(status, &refusal.body),
+            was_unreadable,
         })
     }
 
@@ -799,17 +877,16 @@ impl Client {
             let mut learned = self.learned();
             let from = learned.reasoning_from.insert(conversation, request.messages.len());
             // It was left out already, so something else is wrong.
-            return (from != Some(request.messages.len())).then(|| {
-                format!(
-                    "{provider} no longer takes the earlier thinking of this conversation, so it is left out."
-                )
-            });
+            return (from != Some(request.messages.len()))
+                .then(|| format!("{provider} no longer accepts earlier reasoning, so Blink Code omits it"));
         }
         let own = self.own(&request.model);
         let field = refused_field(&said, &prepared.body)
             .filter(|field| !own.is_some_and(|own| own.fields.contains_key(field)))?;
         let added = self.learned().refused.entry(request.model.clone()).or_default().insert(field.clone());
-        added.then(|| format!("{provider} does not take the field `{field}`, so it is left out from now on."))
+        added.then(|| {
+            format!("{provider} doesn't accept `{field}`, so Blink Code will omit it from future requests")
+        })
     }
 
     pub(crate) async fn open(&self, mut request: ModelRequest) -> Result<ModelStream, Refused> {
@@ -850,9 +927,7 @@ impl Client {
                         key = self.key(true).await?;
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);
-                    } else if refused.was_unreadable
-                        && !std::mem::replace(&mut self.learned().sends_unpacked, true)
-                    {
+                    } else if refused.was_unreadable {
                         tracing::debug!(target: "model", "once more, unpacked");
                     } else {
                         return Err(refused);
@@ -945,7 +1020,7 @@ pub(crate) struct Refused {
     unreadable_call: Option<String>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
-    /// It went packed, and the server may not have been able to read that.
+    /// It went packed, and somebody on the way may not have been able to read that.
     was_unreadable: bool,
 }
 

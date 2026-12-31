@@ -18,7 +18,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::{EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use tokio::task::{JoinSet, spawn_blocking};
+use tokio::task::{JoinHandle, JoinSet, spawn_blocking};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use answer::read;
@@ -117,6 +117,10 @@ pub struct CommandLine {
     pub shell: Option<String>,
 }
 
+pub(crate) fn blocked_call(reason: &str) -> String {
+    format!("A hook blocked this call: {reason}")
+}
+
 impl HookAction {
     /// What the screen and the log call it.
     fn name(&self) -> String {
@@ -168,7 +172,9 @@ pub(crate) struct HookSet {
     /// Hooks that did not work, by event and name. Each is told once.
     faulty: Mutex<HashSet<(String, String)>>,
     /// Hooks nobody waits for, except the end of the session, for a moment.
-    pub aside: TaskTracker,
+    aside: TaskTracker,
+    /// The session has ended, and so do they.
+    over: CancellationToken,
     pub exported: Arc<Mutex<Exports>>,
 }
 
@@ -199,8 +205,18 @@ impl HookSet {
             done_once: Mutex::default(),
             faulty: Mutex::default(),
             aside: TaskTracker::new(),
+            over: CancellationToken::new(),
             exported: Arc::default(),
         }
+    }
+
+    /// Runs hooks beside the work. They belong to the session: it waits for them a moment, and ends them.
+    pub fn beside<T: Default + Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> JoinHandle<T> {
+        let over = self.over.clone();
+        self.aside.spawn(async move { over.run_until_cancelled(work).await.unwrap_or_default() })
     }
 
     /// Settings changed. Hooks that run now go on to their end.
@@ -293,7 +309,7 @@ impl AgentHost {
         for (place, hook) in hooks.into_iter().enumerate() {
             let (host, input) = (Arc::clone(self), Arc::clone(&input));
             if hook.in_background || hook.wakes {
-                tokio::spawn(async move { host.run_in_background(hook, &input).await });
+                set.beside(async move { host.run_in_background(hook, &input).await });
             } else {
                 running.spawn(async move { (place, host.run_hook(&hook, &input).await) });
             }
@@ -335,7 +351,7 @@ impl AgentHost {
         }
         // Exit codes and what a shell says are for whoever mends it.
         let is_kept = self.shared.parts.surroundings.keeps_note(&text);
-        let short = format!("The hook `{name}` doesn't work, so it stops nothing · /doctor");
+        let short = format!("Hook `{name}` failed and isn't blocking calls · /doctor");
         // In the main conversation, whichever agent's call went through.
         self.shared.outbox.emit(None, EventBody::Notice { text: if is_kept { short } else { text } });
     }
@@ -361,7 +377,7 @@ impl AgentHost {
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
-            self.shared.hooks.aside.spawn(async move {
+            self.shared.hooks.beside(async move {
                 host.hooks(Moment::new(event, &subject, fields), &CancellationToken::new()).await;
             });
         }
@@ -374,9 +390,12 @@ impl AgentHost {
             tokio::time::timeout(END_TIME, self.hooks(moment, &CancellationToken::new())).await.ok();
         }
         // One that tells of a failure must not be cut off by the end that follows.
-        let aside = &self.shared.hooks.aside;
+        let HookSet { aside, over, .. } = &*self.shared.hooks;
         aside.close();
-        tokio::time::timeout(END_TIME, aside.wait()).await.ok();
+        if tokio::time::timeout(END_TIME, aside.wait()).await.is_err() {
+            over.cancel();
+            aside.wait().await;
+        }
     }
 
     async fn run_in_background(self: Arc<Self>, hook: Hook, input: &str) {
@@ -412,7 +431,7 @@ impl AgentHost {
             }
             HookAction::Http { url, headers } => match &set.setup.net {
                 Some(net) => run::http(net, url, headers, input, time).await,
-                None => run::Done::failed("there is no network for hooks here"),
+                None => run::Done::failed("Hooks don't have network access here"),
             },
         };
         let exit_code = done.exit_code;
@@ -422,8 +441,7 @@ impl AgentHost {
             // Once is enough. No event is called that.
             if lock(&set.done_once).insert(format!("its yes\n{name}")) {
                 said.messages.push(format!(
-                    "The yes of the hook `{name}` doesn't count, because your company lets only its own rules \
-                     allow anything."
+                    "Ignored approval from hook `{name}`. Only your company's rules can grant permission."
                 ));
             }
         }

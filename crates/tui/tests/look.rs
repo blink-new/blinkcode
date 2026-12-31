@@ -22,7 +22,9 @@ fn screen(session: &str, cols: usize, rows: usize) -> String {
 
 /// The pictures hold a mark where our version stands, or each release would need new ones.
 fn of_any_version(text: &str) -> String {
-    text.replace(concat!("Blink Code   ", env!("CARGO_PKG_VERSION")), "Blink Code   (version)")
+    // As wide as it was, so that nothing else moves.
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    text.replace(version, &"v".repeat(version.len()))
 }
 
 #[test]
@@ -129,6 +131,31 @@ fn trust_shows_what_would_run() {
     app.set_time(20_000);
     app.input(key(Code::Char('y')));
     assert!(text(&mut app).contains("Trust this? 2 of 2"));
+}
+
+/// S3: a yes is a key by itself, here too.
+#[test]
+fn trust_takes_no_key_with_a_modifier() {
+    use blinkcode_tui::{Code, Effect, Input, Key};
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    for code in [Code::Char('y'), Code::Char('2'), Code::Enter] {
+        for (ctrl, alt) in [(true, false), (false, true)] {
+            let mut app = App::new(blinkcode_tui::Options::default());
+            app.set_time(10_000);
+            app.hold(
+                serde_json::from_str(&fs::read_to_string(format!("{folder}/held.json")).unwrap()).unwrap(),
+            );
+            app.ask_for_trust(None);
+            app.settle_for_picture(&mut Screen::new(80, 30));
+            app.input(Input::Key(Key::new(Code::Down)));
+            app.input(Input::Key(Key { ctrl, alt, ..Key::new(code) }));
+            let effects = app.take_effects();
+            assert!(
+                !effects.iter().any(|effect| matches!(effect, Effect::Trust(_))),
+                "{code:?} {ctrl} {alt}"
+            );
+        }
+    }
 }
 
 /// What the program has to say about the start stands under the first screen, not in its place.

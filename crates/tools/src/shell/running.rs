@@ -522,7 +522,7 @@ impl Driver {
         if let Some(command) = &mut self.command
             && let Err(error) = command.stop(GRACE).await
         {
-            lock(&self.running.output).line(&format!("[could not be stopped: {error}]"));
+            lock(&self.running.output).line(&format!("[couldn't stop the command: {error}]"));
         }
     }
 

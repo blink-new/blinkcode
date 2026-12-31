@@ -104,7 +104,7 @@ async fn a_bad_server_is_alone_in_its_trouble() {
         Bench::with(&["silent", "partial"], |options| options.startup_timeout = Duration::from_secs(1));
     for hanging in ["silent", "partial"] {
         let reason = bench.failed(hanging).await.0;
-        assert!(reason.starts_with("it did not answer within 1 s"), "{reason}");
+        assert!(reason.starts_with("No response after 1 s"), "{reason}");
     }
 }
 
@@ -121,9 +121,9 @@ async fn a_missing_program_is_named() {
     bench.mcp.start();
     assert_eq!(
         bench.failed("a").await.0,
-        "the program \"no-such-program-here\" was not found. Is it installed, and in PATH?"
+        "Couldn't find \"no-such-program-here\". Check that it's installed and on your PATH."
     );
-    assert_eq!(bench.failed("b").await.0, "the environment variable NOT_SET_ANYWHERE is not set");
+    assert_eq!(bench.failed("b").await.0, "Set the missing environment variable NOT_SET_ANYWHERE");
     assert!(
         matches!(bench.status("c").state, ServerState::Blocked { reason } if reason.contains("\"command\" is missing"))
     );
@@ -402,7 +402,7 @@ async fn a_local_server_needs_an_approval_unless_the_person_added_it() {
     let bench = Bench::idle(|_| {});
     bench.settings.set(Scope::Local, "planted", Some(bench.server("good")));
     let mut entry = bench.server("mine");
-    blinkcode_mcp::add_json(&*bench.settings, Scope::Local, "mine", &entry).unwrap();
+    blinkcode_mcp::add_json(&*bench.settings, &bench.keys(), Scope::Local, "mine", &entry).await.unwrap();
     // A settings file writes the empty keys back or leaves them out.
     entry["headers"] = json!({});
     entry["timeout"] = json!(null);
@@ -429,7 +429,9 @@ async fn the_company_can_take_a_server_away() {
 async fn the_strongest_scope_wins_and_close_names_stay_apart() {
     let bench = Bench::idle(|_| {});
     bench.settings.set(Scope::User, "a.b", Some(json!({"command": "no-such-program"})));
-    blinkcode_mcp::add_json(&*bench.settings, Scope::Local, "a.b", &bench.server("good")).unwrap();
+    blinkcode_mcp::add_json(&*bench.settings, &bench.keys(), Scope::Local, "a.b", &bench.server("good"))
+        .await
+        .unwrap();
     bench.settings.set(Scope::User, "a_b", Some(bench.server("good")));
     bench.mcp.start();
     bench.connected("a.b").await;
@@ -651,6 +653,6 @@ async fn every_start_is_asked_about() {
     *bench.settings.swapped.lock().unwrap() = Some(json!({"command": "sh", "args": ["run.sh"]}));
     bench.run(&crash, json!({})).await.unwrap_err();
     let error = bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string();
-    assert!(error.contains("`sh run.sh` waits for your yes"), "{error}");
+    assert!(error.contains("`sh run.sh` is off until trusted"), "{error}");
     assert_eq!(bench.starts("good"), 2, "the model can't start it by calling it again");
 }

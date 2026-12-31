@@ -920,7 +920,7 @@ mod tests {
         faults.sync_fails.store(true, SeqCst);
         let _ = session.append(None, note("b")).unwrap();
         let error = session.sync().unwrap_err().to_string();
-        assert!(error.contains("the disk gave an error"), "{error}");
+        assert!(error.contains("disk error"), "{error}");
         assert!(session.unsaved().is_some());
         faults.sync_fails.store(false, SeqCst);
         session.sync().unwrap();

@@ -45,7 +45,7 @@ async fn a_command_runs_after_a_yes_and_only_then() {
     let make = "echo works > made.txt && cat made.txt";
     let stage = Stage::new([]).await;
     let (question, got) = answered(&stage, make, "deny").await;
-    assert!(question.contains("can't be confined on Windows"), "it says why it asks: {question}");
+    assert!(question.contains("Blink Code has no sandbox on Windows"), "it says why it asks: {question}");
     assert!(!stage.project.path().join("made.txt").exists(), "{got}");
 
     let stage = Stage::new([]).await;

@@ -467,3 +467,40 @@ fn the_call_says_what_was_asked_for() {
     let words: Vec<&str> = screen.lines().map(str::trim).filter(|row| row.starts_with("Ask ")).collect();
     assert!(words.iter().any(|row| row.contains("for $STRIPE_KEY")), "{screen}");
 }
+
+/// In a window that has no room for the card nothing is given, also when the value is typed already. It is there again
+/// when the window is.
+#[test]
+fn a_card_that_cant_be_read_gives_nothing() {
+    let mut person = asked();
+    person.types(VALUE);
+    person.size = (24, 5);
+    let screen = person.screen();
+    assert!(screen.contains("Make the window"), "{screen}");
+    person.waits(2_000);
+    person.press(Code::Enter);
+    assert_eq!(given(&mut person), []);
+    is_nowhere(&mut person);
+    person.size = (90, 40);
+    person.screen();
+    person.app.input(Input::Key(Key::new(Code::Enter)));
+    assert_eq!(given(&mut person), [], "it has to be read again");
+    person.waits(2_000);
+    person.screen();
+    person.press(Code::Enter);
+    assert_eq!(given(&mut person), [Some((VALUE.to_owned(), Keep::Command))]);
+}
+
+/// What takes a secret away has to be read first, too.
+#[test]
+fn a_key_that_comes_too_early_removes_no_secret() {
+    let mut person = writer();
+    person.types("/secrets");
+    person.press(Code::Enter);
+    let secret = HeldSecret { name: "KEY".into(), keep: Keep::Session, allowed: Vec::new() };
+    person.app.show_secrets(vec![secret]);
+    person.screen();
+    person.press(Code::Char('x'));
+    let effects = person.app.take_effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, Effect::ForgetSecret(_))));
+}

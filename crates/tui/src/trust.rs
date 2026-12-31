@@ -66,6 +66,7 @@ pub struct Question {
     at: Option<usize>,
     /// Those that got a yes of their own.
     trusted: Vec<usize>,
+    /// Pages scrolled in what would run.
     pub scroll: usize,
 }
 

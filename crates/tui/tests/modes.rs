@@ -5,7 +5,7 @@
 mod support;
 
 use blinkcode_protocol::{Command, PermissionMode};
-use blinkcode_tui::{App, Code, Key, Options};
+use blinkcode_tui::{App, Code, Effect, Key, Options};
 use serde_json::json;
 use support::*;
 
@@ -17,6 +17,59 @@ fn starts_with(mode: &str) -> Person {
             "permission_mode": mode, "version": "0"}),
     );
     person
+}
+
+fn status(mode: &str, sandbox: bool) -> String {
+    let mut person = starts_with(mode);
+    person.size = (140, 40);
+    person.app.set_sandbox(sandbox);
+    person.types("/status");
+    person.press(Code::Enter)
+}
+
+/// F20: the sandbox can be left with approval in these modes.
+#[test]
+fn status_explains_approval_for_sandboxed_commands() {
+    for mode in ["default", "accept-edits", "auto"] {
+        let page = status(mode, true);
+        assert!(
+            page.contains("On · commands write only to allowed folders unless you or a rule approve more"),
+            "{page}"
+        );
+    }
+}
+
+/// F20: full access can leave the sandbox without asking.
+#[test]
+fn status_explains_full_access() {
+    let page = status("bypass", true);
+    assert!(
+        page.contains("On · commands can leave it without asking, if your settings allow (full access)"),
+        "{page}"
+    );
+}
+
+/// F20: Plan mode limits writes even inside the sandbox.
+#[test]
+fn status_explains_plan_mode() {
+    let page = status("plan", true);
+    assert!(page.contains("On · commands write only to a temporary folder"), "{page}");
+}
+
+/// F20: Allowed only requires a rule instead of asking.
+#[test]
+fn status_explains_allowed_only() {
+    let page = status("dont-ask", true);
+    assert!(page.contains("On · only a rule lets commands leave it"), "{page}");
+}
+
+/// F20: a missing sandbox takes precedence over the permission mode.
+#[test]
+fn status_explains_an_unavailable_sandbox() {
+    for mode in ["default", "bypass"] {
+        let page = status(mode, false);
+        assert!(page.contains("Off · any command that runs can change anything you can"), "{page}");
+    }
 }
 
 /// So many times Shift+Tab, and what each of them asks for.
@@ -114,4 +167,63 @@ fn a_mode_has_one_name_everywhere() {
     person.press(Code::Enter);
     assert_eq!(person.sent(), [Command::SetPermissionMode { mode: PermissionMode::AcceptEdits }]);
     assert!(person.types("/mode dont-a").contains("Allowed only   "), "{}", person.screen());
+}
+
+/// Opens the list of a row of `/config`, types these words and presses Enter.
+fn chooses(person: &mut Person, row: &str, typed: &str) {
+    person.types("/config");
+    person.press(Code::Enter);
+    while !person.screen().lines().any(|line| line.contains('›') && line.contains(row)) {
+        person.press(Code::Down);
+    }
+    person.waits(2_000);
+    person.press(Code::Enter);
+    person.types(typed);
+    person.waits(2_000);
+    person.press(Code::Enter);
+}
+
+fn saves(person: &mut Person) -> Vec<String> {
+    let effects = person.app.take_effects().into_iter();
+    effects
+        .filter_map(|effect| match effect {
+            Effect::Save { key, value } => Some(format!("{key}={value}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// F-0099: a choice on the page of the settings is kept once the engine has taken it over, and not before. One
+/// that it refuses is never written, also not by the next change.
+#[test]
+fn a_choice_is_kept_once_it_counts() {
+    let mut person = starts_with("default");
+    chooses(&mut person, "Mode ", "bypass");
+    assert_eq!((person.sent(), saves(&mut person)), (vec![], vec![]), "{}", person.screen());
+
+    let mut person = starts_with("default");
+    chooses(&mut person, "Mode ", "auto");
+    assert_eq!(person.sent(), [Command::SetPermissionMode { mode: PermissionMode::Auto }]);
+    assert!(saves(&mut person).is_empty(), "the engine hasn't said yes yet");
+    person.sees(None, json!({"type": "permission_mode_changed", "mode": "auto"}));
+    assert_eq!(saves(&mut person), ["permissions.defaultMode=auto"]);
+
+    // Refused, and the same mode comes later in another way.
+    let mut person = starts_with("default");
+    chooses(&mut person, "Mode ", "accept");
+    person.sees(None, json!({"type": "notice", "text": "The permission mode stays as it was."}));
+    round(&mut person, 1);
+    assert_eq!(saves(&mut person), Vec::<String>::new());
+
+    // The level of thinking waits for the same yes.
+    let mut person = starts_with("default");
+    chooses(&mut person, "Thinking", "low");
+    assert!(saves(&mut person).is_empty(), "the engine hasn't taken it over yet");
+    person.sees(None, json!({"type": "effort_changed", "effort": "low"}));
+    assert_eq!(saves(&mut person), ["effort=low"]);
+
+    // What counts already is only kept.
+    let mut person = starts_with("auto");
+    chooses(&mut person, "Mode ", "auto");
+    assert_eq!(saves(&mut person), ["permissions.defaultMode=auto"]);
 }

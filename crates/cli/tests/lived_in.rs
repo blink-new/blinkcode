@@ -151,7 +151,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     assert!(text.contains("Yours, ~/.claude/settings.json SessionStart echo '<shared-memory>"), "{screen}");
     close_the_page(terminal);
     say(terminal, "/context");
-    let screen = terminal.wait_for("Your own set-up adds about").unwrap();
+    let screen = terminal.wait_for("Your setup adds about").unwrap();
     let text = in_one_line(&screen);
     assert!(text.contains("~/.claude/CLAUDE.md") && text.contains("names of your skills"), "{screen}");
     close_the_page(terminal);
@@ -159,7 +159,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     let screen = terminal.wait_for("no such notifier").unwrap();
     let text = in_one_line(&screen);
     for words in
-        ["`modle` isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
+        ["`modle` isn't a setting", "It overrides the different key", "MCP server gone", "~/blinkcode"]
     {
         assert!(text.contains(words), "{words}: {screen}");
     }
@@ -254,15 +254,12 @@ async fn a_guard_that_does_not_work_speaks_up() {
     assert!(!text.contains("Bell"), "{screen}");
 
     let screen = ask(&terminal);
-    let line = "The hook `echo 'guard fell' >&2; exit 3` doesn't work, so it stops nothing · /doctor";
+    let line = "Hook `echo 'guard fell' >&2; exit 3` failed and isn't blocking calls · /doctor";
     assert_eq!(in_one_line(&screen).matches(line).count(), 1, "once, not at each call: {screen}");
     assert!(!screen.contains("bell fell") && !screen.contains("exit code"), "{screen}");
     say(&terminal, "/doctor");
     let doctor = in_one_line(&terminal.wait_for("bell fell").unwrap());
-    assert!(
-        doctor.contains("for PreToolUse did not work: it ended with exit code 3. guard fell"),
-        "{doctor}"
-    );
+    assert!(doctor.contains("for PreToolUse failed: exit code 3. guard fell"), "{doctor}");
 }
 
 /// The same hook isn't named again when some other setting changes, and the model, which can't mend it,
@@ -292,7 +289,7 @@ async fn a_hook_that_does_not_work_is_named_once_in_a_session() {
         put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
     }
     let screen = terminal.screen();
-    assert_eq!(in_one_line(&screen).matches("so it stops nothing").count(), 1, "{screen}");
+    assert_eq!(in_one_line(&screen).matches("isn't blocking calls").count(), 1, "{screen}");
     let asked = stage.asked();
     assert_eq!(asked.len(), 6);
     assert!(!asked.iter().any(|request| request.to_string().contains("fell")), "{}", asked[5]);
@@ -312,11 +309,11 @@ async fn the_page_of_the_hooks() {
     stage.write("tidy.sh", "exit 0\n");
     let terminal = open(&stage, ASKS, &[]);
     say(&terminal, "/hooks");
-    let text = in_one_line(&terminal.wait_for("waits for your yes").unwrap());
+    let text = in_one_line(&terminal.wait_for("off until trusted").unwrap());
     let mine =
         "Yours, ~/.claude/settings.json PreToolUse Bash $HOME/.claude/hooks/gone.sh not there Stop say done";
     assert!(text.contains(mine), "{text}");
-    let theirs = "This project's, .claude/settings.json PostToolUse sh ./tidy.sh waits for your yes · /trust";
+    let theirs = "This project's, .claude/settings.json PostToolUse sh ./tidy.sh off until trusted · /trust";
     assert!(
         text.contains(&theirs.replace('/', std::path::MAIN_SEPARATOR_STR)) || text.contains(theirs),
         "{text}"

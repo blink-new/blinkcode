@@ -11,7 +11,7 @@ use blinkcode_store::{
 use tempfile::TempDir;
 
 use super::{Failure, failed, usage};
-use crate::headless::args::RunArgs;
+use crate::{headless::args::RunArgs, uninstall::cache_folder};
 
 pub struct Saved {
     pub store: Store,
@@ -25,8 +25,8 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
-        let scratch = temporary_folder()
-            .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
+        let scratch =
+            temporary_folder().map_err(|error| usage(format!("Can't create a temporary folder: {error}")))?;
         let store = Store::open(scratch.path()).map_err(failed)?;
         let writer = store.create(new).map_err(failed)?;
         return Ok(Saved { store, writer, scratch: Some(scratch), resume: None });
@@ -39,7 +39,7 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
         Some(exact.map_or_else(|| store.find(text, Some(&project.id)), Ok).map_err(failed)?)
     } else if cli.continue_last {
         let last = store.latest(&project.id).map_err(failed)?;
-        Some(last.ok_or_else(|| usage("There is no session in this folder to continue."))?.id)
+        Some(last.ok_or_else(|| usage("No session to resume in this folder"))?.id)
     } else {
         None
     };
@@ -65,7 +65,7 @@ fn earlier_command(CommandLeft { id, title, goes_on }: CommandLeft) -> EarlierCo
 /// What undo looks at. Our own folders can lie in the project, and what we write there is nobody's change.
 pub fn undo_limits(paths: &Paths) -> ChangeLimits {
     ChangeLimits {
-        own: vec![paths.data.clone(), blinkcode_sandbox::cache_folder()],
+        own: [paths.data.clone()].into_iter().chain(cache_folder()).collect(),
         stands_in: blinkcode_sandbox::is_placeholder,
         ..Default::default()
     }

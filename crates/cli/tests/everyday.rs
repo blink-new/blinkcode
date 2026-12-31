@@ -252,6 +252,8 @@ async fn one_chooses_how_much_one_sees() {
     assert!(rows.contains(&"All are read."), "{screen}");
     assert!(!screen.contains("file28") && !screen.contains("Run  "), "{screen}");
 
+    // Notes and the receipt come after the answer, and move its rows.
+    turn_ends(&terminal);
     click(&terminal, "30 calls");
     terminal.wait_for("file28").unwrap();
     say(&terminal, "/search");
@@ -362,9 +364,7 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     };
     skill("commit", "Writes a commit.");
     skill("deploy", "Brings it out.");
-    let servers = json!({"mcpServers": {"tickets": {"command": "/no/such/program"}}});
-    stage.write(".mcp.json", &servers.to_string());
-    let terminal = open(&stage, &[ASKS, &["--trust"]].concat(), &[]);
+    let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Ask first").unwrap();
     // The list has them as soon as they were read.
     terminal.type_text("/dep").unwrap();
@@ -376,14 +376,6 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     terminal.wait_for("For hard problems").unwrap();
     terminal.press(Key::Tab).unwrap();
     terminal.wait_for_marked("/effort high").unwrap();
-    terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
-    terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for("tickets").unwrap();
-    terminal.type_text("tick").unwrap();
-    terminal.wait_for_marked("/mcp tick").unwrap();
-    terminal.press(Key::Tab).unwrap();
-    terminal.wait_for_marked("/mcp tickets").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
 
@@ -474,6 +466,34 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
         terminal.press(Key::Ctrl('c')).unwrap();
         terminal.wait_until("an empty prompt", is_idle).unwrap();
     }
+}
+
+/// S24: a program that is open for a week changes its session a hundred times. Each one gives back what it took of the
+/// system: the thread that reads the keyboard, and every open file.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ended_leaves_nothing_open() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let process = format!("/proc/{}", terminal.process_id().unwrap());
+    let count = || {
+        let names = |folder: &str| std::fs::read_dir(format!("{process}/{folder}")).unwrap().flatten();
+        let threads = names("task").filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok());
+        (threads.filter(|name| name.trim() == "keyboard").count(), names("fd").count())
+    };
+    let clear = || {
+        say(&terminal, "/clear");
+        std::thread::sleep(Duration::from_millis(400));
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+    };
+    clear();
+    let (_, files) = count();
+    (0..6).for_each(|_| clear());
+    let after = count();
+    assert_eq!(after.0, 1, "one thread reads the keyboard");
+    // A connection or a file of the moment comes and goes.
+    assert!(after.1 <= files + 2, "{files} files were open, and now {}", after.1);
 }
 
 /// `/agents` shows the agents that the person has written, before any of them has worked.

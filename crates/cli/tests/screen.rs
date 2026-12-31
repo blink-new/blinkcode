@@ -411,7 +411,7 @@ async fn a_long_list_of_notes_does_not_hide_the_conversation() {
 async fn without_an_earlier_session_nothing_opens() {
     let stage = Stage::new([]).await;
     for (args, says) in [
-        (&["-c"][..], "There is no session in this folder to go on with. `blinkcode` begins a new one."),
+        (&["-c"][..], "No session to resume in this folder. Run `blinkcode` to start a new session."),
         (&["--resume", "nothing like this"], "No session is called “nothing like this”."),
     ] {
         let mut terminal = open(&stage, args, &[]);
@@ -520,10 +520,10 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
         assert!(screen.contains(words), "{screen}");
         // The answer to the yes before may still be there.
         terminal
-            .wait_until("the old answer to go", |screen| !screen.contains("It counts from now on"))
+            .wait_until("the old answer to go", |screen| !screen.contains("It takes effect now."))
             .unwrap();
         terminal.type_text("y").unwrap();
-        terminal.wait_for("It counts from now on").unwrap();
+        terminal.wait_for("It takes effect now.").unwrap();
     };
     let read = |call: &str| {
         say(&terminal, "read it");
@@ -538,7 +538,7 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
     stage.write("scripts/count.sh", "echo two >> ran\n");
     let screen = read("c2");
     assert_eq!(stage.read("ran"), "one\n", "nobody has looked at it yet");
-    assert!(screen.contains("/trust shows it and asks you"), "{screen}");
+    assert!(screen.contains("Review it with /trust"), "{screen}");
     trust("+  echo two >> ran");
     read("c3");
     assert_eq!(stage.read("ran"), "one\ntwo\n");
@@ -547,7 +547,7 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
     // It can come a moment before the next prompt, too: the session looks at its files by itself.
     let is_told_since = |answer: &str, screen: &str| {
         let (_, latest) = screen.split_once(answer).unwrap();
-        latest.contains("/trust shows it and asks you")
+        latest.contains("Review it with /trust")
     };
     stage.write("scripts/count.sh", "echo three >> ran\n");
     let screen = read("c4");
@@ -686,7 +686,7 @@ async fn effort_and_thinking_change_with_the_next_request() {
     };
     command("/effort medium");
     say(&terminal, "one");
-    terminal.wait_for("has no effort level medium, so it works at low").unwrap();
+    terminal.wait_for("doesn't support medium effort, so it uses low").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     command("/model deepseek/deepseek-v4.1-flash-1214");
     command("/effort off");

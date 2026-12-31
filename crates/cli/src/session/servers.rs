@@ -16,7 +16,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if ground.cli.bare {
         return;
     }
-    if let Some(servers) = SessionServers::start(&ground.config, ground.outputs.join("servers")) {
+    let servers = SessionServers::start(&ground.config, ground.outputs.join("servers"), ground.attended);
+    if let Some(servers) = servers {
         draft.handles.servers = Some(servers.0.clone());
         draft.start["mcp_servers"] = shown(&servers);
         draft.parts.servers = Some(servers);
@@ -48,13 +49,13 @@ impl SessionServers {
         self.0.list().into_iter().map(|server| (server.name, state(server.state))).collect()
     }
 
-    /// Begins to start them and waits for none. `None` when there are none, not even one that
-    /// waits for a yes.
+    /// Begins to start them and waits for none. `None` when there are none, not even one that waits
+    /// for a yes, and none that `may_get_some` lets the person add while the session runs.
     ///
     /// What is too long for the model goes into `results`, where no other session looks.
-    pub fn start(config: &Config, results: PathBuf) -> Option<Arc<Self>> {
+    pub fn start(config: &Config, results: PathBuf, may_get_some: bool) -> Option<Arc<Self>> {
         let servers = servers::start_for(&ServerFiles::new(config.clone()), Some(results));
-        (!servers.list().is_empty()).then(|| Arc::new(Self(servers)))
+        (may_get_some || !servers.list().is_empty()).then(|| Arc::new(Self(servers)))
     }
 }
 
@@ -64,11 +65,13 @@ impl blinkcode_engine::Servers for SessionServers {
         self.0.mcp.settled(PATIENCE).await;
         let told = self.0.mcp.servers().into_iter().filter_map(|server| {
             let why = match server.state {
-                ServerState::Connecting => "still starts. Its tools come in when it is there".to_owned(),
-                ServerState::Failed { reason } => format!("could not be started: {reason}"),
-                ServerState::Blocked { reason } => format!("is not used: {reason}"),
+                ServerState::Connecting => {
+                    "is starting. Its tools will be available when it's ready".to_owned()
+                }
+                ServerState::Failed { reason } => format!("couldn't start: {reason}"),
+                ServerState::Blocked { reason } => format!("is blocked: {reason}"),
                 ServerState::NeedsSignIn => {
-                    format!("needs a sign-in. Run `blinkcode mcp login {}`", server.name)
+                    format!("requires sign-in. Run `blinkcode mcp login {}`", server.name)
                 }
                 _ => return None,
             };

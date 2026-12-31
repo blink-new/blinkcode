@@ -293,7 +293,8 @@ impl Emitter {
                 Some(usd) => Some(Cost { paid: self.paid, ..Cost::reported(usd) }),
                 // Nobody was asked for nothing: this server doesn't count, and the engine guesses.
                 None if usage.input == 0 => None,
-                None => self.prices.as_ref().map(|prices| prices.cost(&usage)),
+                // A price of the person's own says what it is worth, and not who paid for it.
+                None => self.prices.as_ref().map(|prices| Cost { paid: self.paid, ..prices.cost(&usage) }),
             };
             self.events.push(ModelEvent::Usage { usage, cost });
         } else if let Some(usd) = self.reported.take() {

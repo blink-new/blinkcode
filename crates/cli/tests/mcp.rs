@@ -115,8 +115,8 @@ async fn a_bad_server_holds_nothing_up() {
     let args = ["-p", "go", "--mcp-config", &bad.to_string()];
     let ended = stage.run(&args).await;
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Here.\n"), "{}", ended.stderr);
-    assert!(ended.stderr.contains("MCP server mute still starts"), "{}", ended.stderr);
-    assert!(ended.stderr.contains("MCP server gone could not be started"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("MCP server mute is starting"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("MCP server gone couldn't start"), "{}", ended.stderr);
     assert!(names(&stage.asked()[0]).contains(&"mcp__good__echo"));
 }
 

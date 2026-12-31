@@ -251,7 +251,7 @@ fn a_file_somebody_else_changed_is_only_replaced_when_the_person_says_so() {
     conflicts.sort_unstable();
     assert_eq!(conflicts, ["between.txt", "made.txt", "theirs.txt"]);
     let refused = work.journal.rewind(&plan, OnConflict::Stop).unwrap_err().to_string();
-    assert!(refused.contains("3 files were changed by somebody else"), "{refused}");
+    assert!(refused.contains("3 files were changed by someone else"), "{refused}");
     assert_eq!(work.get("ours.txt"), b"agent", "nothing was changed");
 
     let overwrite = OnConflict::Overwrite(vec![work.root.join("theirs.txt")]);
@@ -302,7 +302,7 @@ fn an_edit_of_a_file_the_agent_has_not_seen_is_refused() {
     work.edit("a.txt", "two").unwrap();
     work.edit("a.txt", "three").unwrap();
     let stale = other.apply("c", vec![FileChange { path: path.clone(), content: None }]).unwrap_err();
-    assert!(stale.to_string().contains("changed after you read it"), "{stale}");
+    assert!(stale.to_string().contains("changed after the last read"), "{stale}");
     fs::remove_file(&path).unwrap();
     assert!(work.write(vec![(path, Some("four"))]).unwrap_err().contains("deleted"));
 }
@@ -620,7 +620,7 @@ fn what_is_left_out_is_named() {
     assert_eq!((shown.file_count, shown.files[0].path.as_str()), (1, "a.txt"));
     assert_eq!(shown.files[0].lines, Some((1, 0)));
     assert!(shown.files[0].not_in_git);
-    assert_eq!(shown.uncovered[0].reason, "large folder that can be made again");
+    assert_eq!(shown.uncovered[0].reason, "large folder that can be recreated");
     work.journal.rewind(&plan, OnConflict::Stop).unwrap();
     assert!(work.exists("a.txt"));
 }

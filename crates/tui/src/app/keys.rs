@@ -138,7 +138,7 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
-        } else if self.page.is_some() {
+        } else if self.has_page() {
             self.page_key(key);
         } else if self.agent_list.is_some() {
             self.agents_key(key);
@@ -321,7 +321,7 @@ impl App {
         if let Some(scroll) = scroll.filter(|_| self.questions.is_empty() && !key.shift)
             && matches!(key.code, Code::PageUp | Code::PageDown)
         {
-            let by = if key.code == Code::PageUp { -5 } else { 5 };
+            let by = if key.code == Code::PageUp { -1 } else { 1 };
             *scroll = scroll.saturating_add_signed(by);
             return true;
         }
@@ -804,8 +804,11 @@ impl App {
             }
             _ => {}
         }
-        if std::mem::take(&mut self.keeps_choice) && self.covered.is_some() {
-            self.keep_choice(&asked);
+        if std::mem::take(&mut self.keeps_choice) && self.covered.is_some() && !self.keep_choice(&asked) {
+            self.type_command(&format!("/{name} "));
+            self.keeps_choice = true;
+            self.say("Choose one from the list");
+            return true;
         }
         self.remember();
         self.draft.take();
@@ -868,16 +871,12 @@ impl App {
                 self.rekeying = Some(action);
                 self.say(&format!("Press the new key for {action}    esc cancel"));
             }
-            Asked::Server(_) if self.servers.is_empty() => {
-                self.say("No servers configured. Run blinkcode mcp add to add one.");
-            }
-            Asked::Server(name) => match self.servers.iter().find(|server| server.name == name) {
-                Some(server) => self.open(What::Server(Box::new(server.clone()), 0)),
-                None => {
-                    let names: Vec<_> = self.servers.iter().map(|server| server.name.as_str()).collect();
-                    self.say(&format!("Which server? There are {}", names.join(", ")));
+            Asked::Server(name) => {
+                self.open_servers();
+                if !name.is_empty() && !self.open_server(&name) {
+                    self.servers_said(Err(format!("There is no server {name} here")));
                 }
-            },
+            }
             Asked::Copy => self.copy_answer(),
             Asked::Search(words) => self.search_conversation(&words),
             Asked::Plan => match self.plan.clone() {
@@ -1054,7 +1053,8 @@ impl App {
             return self.narrow_own(key);
         }
         let before = &self.draft.text()[..self.draft.cursor()];
-        let word = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+        // A space can be longer than one byte: the wide one of a Japanese or Chinese keyboard is.
+        let word = before.trim_end_matches(|letter: char| !letter.is_whitespace()).len();
         let word_text = &before[word..];
         let argument = self.argument_start(before);
         let found = if let Some(from) = argument {
@@ -1101,17 +1101,14 @@ impl App {
     fn argument_start(&self, before: &str) -> Option<usize> {
         let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
         let is_one_word = !rest.contains(char::is_whitespace);
-        let is_known = !commands::choices(name).is_empty()
-            || is("keys", name)
-            || (is("mcp", name) && !self.servers.is_empty())
-            || is("model", name);
+        let is_known = !commands::choices(name).is_empty() || is("keys", name) || is("model", name);
         // Sessions are found by what was said in them, so by any number of words. Modes have names of two, and
         // models are found by the words of theirs.
         let takes_words = ["resume", "mode", "model"].iter().any(|command| is(command, name));
         ((is_one_word && is_known) || takes_words).then(|| before.len() - rest.len())
     }
 
-    fn arguments(&self) -> Vec<Item> {
+    pub(super) fn arguments(&self) -> Vec<Item> {
         let name = self.command_name();
         let item = |label: &str, detail: &str| {
             Item::new(
@@ -1125,10 +1122,6 @@ impl App {
                 Item::new(*name, format!("{:<16} {what}", if keys.is_empty() { "no key" } else { &keys }))
             };
             return shortcuts::ACTIONS.iter().map(row).collect();
-        }
-        if is("mcp", name) {
-            let row = |server: &Server| Item::new(&server.name, server.summary());
-            return self.servers.iter().map(row).collect();
         }
         if is("statusline", name) {
             let shown = |part: &str| self.look.line_parts.iter().any(|shown| shown == part);
@@ -1257,10 +1250,6 @@ impl App {
         }
     }
 
-    pub(super) fn is_choosing_server(&self) -> bool {
-        self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) && is("mcp", self.command_name())
-    }
-
     pub(super) fn is_choosing_theme(&self) -> bool {
         self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) && is("theme", self.command_name())
     }
@@ -1379,9 +1368,7 @@ impl App {
             // Ours is the last one, so it wins where two are as near.
             let names = others.rev().chain([&builtin.name]);
             let name = names.max_by_key(|name| fuzzy::nearness(query, name)).unwrap_or(&builtin.name);
-            // Without servers there is none to name.
-            let takes_words =
-                !builtin.argument.is_empty() && (builtin.name != "mcp" || !self.servers.is_empty());
+            let takes_words = !builtin.argument.is_empty();
             Item::new(format!("/{name}"), builtin.description).that_wants_more(takes_words)
         });
         // One that is none here, for whoever typed the whole of it: else Enter took what begins like it.
@@ -1632,8 +1619,8 @@ impl App {
                 self.take_clipboard();
                 return true;
             }
-            // The end of a paste that came as keys sends nothing.
-            if key.code != Code::Enter || !(key.burst || key.repeat) {
+            // The end of a paste sends nothing, and neither does an Enter while the card can't be read.
+            if key.code != Code::Enter || is_seen && key.is_alone() {
                 let said = card.key(key);
                 self.secret_said(said);
             }
@@ -1641,11 +1628,12 @@ impl App {
         }
         let is_answer = match key.code {
             Code::Enter | Code::Escape | Code::Up | Code::Down | Code::PageUp | Code::PageDown => true,
-            Code::Char('1'..='9') => self.draft.is_empty() && !(key.ctrl || key.alt),
+            Code::Char('1'..='9') => self.draft.is_empty(),
             _ => false,
         };
         // Esc gives nothing away, so it counts at once.
-        let counts = is_answer && !key.repeat && (key.code == Code::Escape || is_seen && !key.burst);
+        let is_no = key.code == Code::Escape && !key.repeat;
+        let counts = is_answer && (is_no || is_seen && key.is_alone());
         if counts {
             let said = card.key(key);
             self.secret_said(said);
@@ -1684,10 +1672,10 @@ impl App {
         if is_no && !self.questions.was_shown() {
             return self.stop();
         }
-        let counts = is_no || self.questions.is_armed() && !key.repeat && !key.burst;
-        // Once it takes answers, typing is the answer in one's own words. Enter still has to
-        // stand alone.
-        let is_armed = is_no || self.questions.is_armed() && (counts || key.code != Code::Enter);
+        let counts = is_no || self.questions.is_armed() && key.is_alone();
+        // Once it takes answers, typing is the answer in one's own words. The end of a paste is no Enter.
+        let is_text = key.code != Code::Enter || !(key.repeat || key.burst);
+        let is_armed = is_no || self.questions.is_armed() && is_text;
         let is_new = self.questions.is_last_page_new();
         if is_armed && let Some(ask) = self.questions.asked() {
             let sends = matches!(key.code, Code::Enter | Code::Char('1'..='9'));
@@ -1706,7 +1694,11 @@ impl App {
         }
         let is_first = self.draft.is_empty();
         let answer = match key.code {
-            _ if !matches!(key.code, Code::Enter | Code::Escape) && self.questions.words().is_some() => {
+            _ if !matches!(
+                key,
+                Key { code: Code::Enter, shift: false, .. } | Key { code: Code::Escape, .. }
+            ) && self.questions.words().is_some() =>
+            {
                 if let Some(words) = self.questions.words() {
                     match key.code {
                         Code::Up if !words.go_row(false) => self.questions.leave_words(),
@@ -1734,6 +1726,10 @@ impl App {
             }
             Code::Char('y') if counts && is_first && self.questions.takes_y() => {
                 self.questions.answer(Decision::Allow)
+            }
+            Code::Char('1'..='9') if is_first && self.questions.is_next_step() => {
+                self.questions.key_pressed(self.now);
+                None
             }
             _ => {
                 self.questions.key_pressed(self.now);
@@ -1775,6 +1771,7 @@ impl App {
         if self.panel_covers_prompt() {
             let what = self.panel.take().map(|panel| panel.what);
             if matches!(what, Some(What::Server(..) | What::Key(_))) {
+                self.page = None;
                 return;
             }
             self.say(match what {
@@ -1791,7 +1788,7 @@ impl App {
         let is_empty = self.draft.is_empty();
         // Esc leaves everything as it is, so it counts at once.
         let is_no = key.code == Code::Escape && !key.repeat && covers;
-        let counts = is_no || self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
+        let counts = is_no || self.panel_is_armed() && key.is_alone() && (covers || is_empty);
         let Some(panel) = &mut self.panel else { return };
         if let What::Takeover(_, shown @ Some(_)) = &mut panel.what {
             match key.code {

@@ -198,7 +198,7 @@ async fn a_file_that_changed_meanwhile_is_not_overwritten() {
     tokio::join!(run_behind(&stage, &proxy), change);
     let mut got = results(&stage);
     got.remove(1);
-    assert!(got[1].contains("changed after you read it"), "{}", got[1]);
+    assert!(got[1].contains("changed after the last read"), "{}", got[1]);
     assert!(got[2].contains("old_string is not in a.txt"), "{}", got[2]);
     assert!(got[3].contains("yours"));
     assert!(got[4].starts_with("Wrote a.txt"), "{}", got[4]);
@@ -399,7 +399,7 @@ async fn a_web_page_is_read_as_clean_text() {
     assert!(!got[0].contains("Menu") && !got[0].contains("track"));
     assert_eq!(got[0], got[1]);
     assert_eq!(*asked.lock().unwrap(), ["http://shop.invalid/prices"], "the second look asks nobody");
-    assert!(got[2].contains("this machine or a private network"), "{}", got[2]);
+    assert!(got[2].contains("this computer or a private network"), "{}", got[2]);
 }
 
 /// F-0573: nobody gets an answer before all three have asked, so one after the other never ends.

@@ -149,7 +149,7 @@ async fn a_silent_pipe_does_not_hold_the_run() {
     let ended = ended(child).await;
     drop(open);
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Went on.\n"));
-    assert!(ended.stderr.contains("Nothing came through stdin in 3 seconds"));
+    assert!(ended.stderr.contains("No input on stdin after 3 seconds"));
 }
 
 /// F-0035, F-0036, F-0038, MODEL-307, CC-101: every way to fail has its own code and says why.
@@ -251,7 +251,7 @@ async fn what_needs_a_person_is_refused_and_listed() {
         (Some("Write"), Some("x"))
     );
     assert!(!path.exists());
-    assert!(last_text(&stage.asked()[1]).contains("nobody is here to give it"));
+    assert!(last_text(&stage.asked()[1]).contains("this run can't ask for it"));
 }
 
 /// F-0053, CC-048, CC-124, CX-048, MODEL-315

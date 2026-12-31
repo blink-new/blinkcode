@@ -46,7 +46,11 @@ async fn settings_are_changed_on_one_page() {
 
     // One with few values goes to the next, and the page stays.
     change(&terminal, "Notifications");
-    let screen = terminal.wait_for("the bell").unwrap();
+    let screen = terminal
+        .wait_until("bell only", |screen| {
+            screen.lines().any(|row| row.contains("Notifications") && row.trim_end().ends_with("bell"))
+        })
+        .unwrap();
     assert!(screen.contains("Mouse"), "{screen}");
     assert_eq!(written(&stage)["screen"]["notify"], "bell");
 
@@ -60,6 +64,43 @@ async fn settings_are_changed_on_one_page() {
     terminal.wait_for("Hello.").unwrap();
     assert!(stage.asked()[0].to_string().contains("\"low\""), "the running session has it too");
     assert_eq!(leave(terminal), 0);
+}
+
+/// The mode without questions isn't on the list of a session that began with questions. Typed by hand it is
+/// refused and leaves nothing behind, or the next session would start with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_list_does_not_have_is_neither_taken_nor_written() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask first").unwrap();
+    for (row, command, typed) in [("Mode ", "/mode", "bypass"), ("Thinking", "/effort", "enormous")] {
+        say(&terminal, "/config");
+        terminal.wait_for("key=value").unwrap();
+        change(&terminal, row);
+        terminal.wait_for_marked(command).unwrap();
+        terminal.type_text(typed).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        terminal.press(Key::Enter).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let screen = terminal.screen();
+        assert_eq!(written(&stage), Value::Null, "{row}: {screen}");
+        assert!(screen.contains("Ask first") && !screen.contains("from now on"), "{row}: {screen}");
+        terminal.press(Key::Escape).unwrap();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("the prompt is empty", |screen| !screen.contains(command)).unwrap();
+    }
+
+    // One that is on it counts now, and is written.
+    say(&terminal, "/config");
+    terminal.wait_for("key=value").unwrap();
+    change(&terminal, "Mode ");
+    terminal.wait_for_marked("/mode").unwrap();
+    terminal.type_text("accept").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Accept edits on").unwrap();
+    let is_written = |_: &str| written(&stage)["permissions"]["defaultMode"] == "accept-edits";
+    terminal.wait_until("it is written", is_written).unwrap();
 }
 
 /// The same list opened by hand is for this session only, as before.
@@ -89,10 +130,10 @@ async fn any_setting_is_changed_by_its_name() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Ask first").unwrap();
     for (typed, said) in [
-        ("/config screen.proseWidth=70", "screen.proseWidth is 70, from now on"),
+        ("/config screen.proseWidth=70", "screen.proseWidth is 70 · applies now"),
         ("/config screen.notify=loud", "It can be auto, bell, desktop, off"),
         ("/config screen.notifi=bell", "Did you mean `screen.notify`?"),
-        ("/config screen.proseWidth=unset", "screen.proseWidth not set any more"),
+        ("/config screen.proseWidth=unset", "screen.proseWidth is unset"),
     ] {
         say(&terminal, typed);
         wait_for_words(&terminal, said);

@@ -43,6 +43,8 @@ async fn the_log_says_what_happened_and_nothing_private() {
         given.split(' ').next().unwrap().parse::<u64>().unwrap()
     });
     assert!(times.is_sorted(), "{times:?}: {text}");
+    // At another address than Blink's own nothing goes packed.
+    assert!(stage.model.requests().iter().all(|request| request.header("content-encoding").is_none()));
     for hidden in ["private", KEY, "a-key-of-another-kind"] {
         assert!(!text.contains(hidden), "{hidden} is in it: {text}");
     }

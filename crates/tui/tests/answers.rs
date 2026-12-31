@@ -4,7 +4,8 @@
 
 mod support;
 
-use blinkcode_tui::Code;
+use blinkcode_protocol::{Command, Decision};
+use blinkcode_tui::{Code, Input, Key};
 use serde_json::{Value, json};
 use support::*;
 
@@ -67,4 +68,285 @@ fn the_answers_stand_together_and_say_how_long_they_last() {
     assert!(rows[first + 1].contains(lasting), "{screen}");
     assert!(rows[first + 2].contains("No") && rows[first + 3].contains("No, and say what"), "{screen}");
     person.press(Code::Escape);
+}
+
+/// Somebody who has read the question that is on the screen.
+fn has_read(person: &mut Person) -> String {
+    person.screen();
+    person.waits(2_000);
+    person.screen()
+}
+
+fn plan(person: &mut Person) {
+    person.sees(None, json!({"type": "plan_proposed", "request_id": "r1", "plan": "1. Rename it."}));
+    has_read(person);
+}
+
+fn question(person: &mut Person) {
+    let option = |label: &str| json!({"label": label, "description": ""});
+    person.sees(
+        None,
+        json!({"type": "question_asked", "request_id": "r1", "questions": [
+            {"question": "Which one?", "header": "One", "options": [option("Red"), option("Blue")]}]}),
+    );
+    has_read(person);
+}
+
+/// What the person said to the question, whatever kind of question it is.
+fn answers(person: &mut Person) -> Vec<Command> {
+    let sent = person.sent().into_iter();
+    sent.filter(|command| !matches!(command, Command::Prompt { .. } | Command::Interrupt)).collect()
+}
+
+/// S3: a yes is a key by itself. With Ctrl it means something else, and Esc with a quick letter behind it is Alt on
+/// an old terminal.
+#[test]
+fn a_key_with_a_modifier_answers_nothing() {
+    let with = |code, ctrl, alt| Key { ctrl, alt, ..Key::new(code) };
+    for (ctrl, alt) in [(true, false), (false, true), (true, true)] {
+        for code in [Code::Char('y'), Code::Char('1'), Code::Char('2'), Code::Enter] {
+            for destructive in [true, false] {
+                let mut person = Person::new();
+                person.types("typed before");
+                person.ctrl('u');
+                person.sees(
+                    None,
+                    json!({"type": "permission_requested", "request_id": "r1", "reason": "", "destructive": destructive,
+                        "call": {"id": "c1", "name": "Bash", "arguments": "{}"},
+                        "access": {"kind": "execute", "command": "rm -r build", "cwd": "/work/shop"}}),
+                );
+                has_read(&mut person);
+                person.press(with(code, ctrl, alt));
+                assert_eq!(answers(&mut person), [], "ctrl {ctrl} alt {alt} {code:?} {destructive}");
+            }
+            for ask in [plan, question] {
+                let mut person = Person::new();
+                ask(&mut person);
+                person.press(with(code, ctrl, alt));
+                assert_eq!(answers(&mut person), [], "ctrl {ctrl} alt {alt} {code:?}");
+            }
+        }
+    }
+    let mut person = Person::new();
+    wants(&mut person, None);
+    has_read(&mut person);
+    person.press(Key { shift: true, ..Key::new(Code::Enter) });
+    assert_eq!(answers(&mut person), [], "shift and enter is a new line everywhere else");
+    // On a French keyboard the numbers stand above Shift.
+    person.waits(2_000);
+    person.screen();
+    person.press(Key { shift: true, ..Key::new(Code::Char('1')) });
+    assert_eq!(answers(&mut person), allowed("r1"));
+}
+
+/// S4: what is allowed for ever is read before it is allowed. A key from before that says nothing about it.
+#[test]
+fn a_lasting_yes_is_read_first() {
+    let mut person = Person::new();
+    wants(&mut person, Some("Bash(make test:*)"));
+    has_read(&mut person);
+    let press = |person: &mut Person, code: Code| person.app.input(Input::Key(Key::new(code)));
+    press(&mut person, Code::Down);
+    press(&mut person, Code::Enter);
+    press(&mut person, Code::Char('1'));
+    assert_eq!(answers(&mut person), [], "nobody has seen what it allows");
+    let screen = person.screen();
+    assert!(screen.contains("Yes, always allow Bash(make test:*)"), "{screen}");
+    press(&mut person, Code::Char('1'));
+    assert_eq!(answers(&mut person), [], "nor read it");
+    has_read(&mut person);
+    // Back at the first question, that one is new again.
+    press(&mut person, Code::Escape);
+    press(&mut person, Code::Char('1'));
+    assert_eq!(answers(&mut person), [], "{}", person.screen());
+    has_read(&mut person);
+    press(&mut person, Code::Char('2'));
+    has_read(&mut person);
+    press(&mut person, Code::Char('1'));
+    let sent = answers(&mut person);
+    assert!(
+        matches!(sent.as_slice(), [Command::Permission { decision: Decision::AllowAlways { .. }, .. }]),
+        "{sent:?}"
+    );
+}
+
+/// Letters that come in one piece, as a terminal sends a paste that it doesn't mark.
+fn in_one_piece(person: &mut Person, text: &str) {
+    person.waits(100);
+    for letter in text.chars() {
+        let code = if letter == '\r' { Code::Enter } else { Code::Char(letter) };
+        person.app.input(Input::Key(Key { burst: true, ..Key::new(code) }));
+    }
+    person.screen();
+}
+
+/// S2: a number in a paste is text, for a plan, a question of the model and one of permission.
+#[test]
+fn a_number_in_a_paste_answers_nothing() {
+    for pasted in ["2abc", "1\r", "1", "2 1 2 1"] {
+        for ask in [plan, question, |person: &mut Person| {
+            wants(person, Some("Bash(make test:*)"));
+            has_read(person);
+        }] {
+            let mut person = Person::new();
+            ask(&mut person);
+            in_one_piece(&mut person, pasted);
+            assert_eq!(answers(&mut person), [], "{pasted:?}\n{}", person.screen());
+        }
+    }
+    // It isn't lost: it stands where one writes an answer in one's own words.
+    let mut person = Person::new();
+    question(&mut person);
+    in_one_piece(&mut person, "2abc");
+    assert!(person.screen().contains("2abc"), "{}", person.screen());
+}
+
+fn wants_to_write(person: &mut Person, path: &str) {
+    let arguments = json!({"file_path": path, "old_string": "a = 1", "new_string": "a = 2"}).to_string();
+    person.sees(
+        None,
+        json!({"type": "permission_requested", "request_id": "r1", "reason": "it is outside the project",
+            "call": {"id": "c1", "name": "Edit", "arguments": arguments},
+            "access": {"kind": "write", "paths": [path]}}),
+    );
+}
+
+/// The words of a screen without the breaks between its rows.
+fn joined(screen: &str) -> String {
+    screen.lines().map(|line| line.trim().trim_start_matches('?').trim()).collect()
+}
+
+/// S5: two files of one name in two folders are two questions, also where the path has no room in the title.
+#[test]
+fn a_question_about_a_file_has_all_of_its_path() {
+    let deep = |last: &str| format!("/srv/{}{last}/settings/production/.env", "a-long-name/".repeat(9));
+    for width in [40, 60, 90, 140] {
+        let screens = ["shop", "bank"].map(|last| {
+            let mut person = Person::new();
+            person.size = (width, 40);
+            wants_to_write(&mut person, &deep(last));
+            let screen = has_read(&mut person);
+            assert!(joined(&screen).contains(&deep(last)), "{width}\n{screen}");
+            screen
+        });
+        assert_ne!(screens[0], screens[1], "{width}");
+    }
+    // Letters that nobody sees are named, and a short path stands in the title alone.
+    let mut person = Person::new();
+    wants_to_write(&mut person, "/etc/ho\u{202e}sts");
+    let screen = has_read(&mut person);
+    assert_eq!(screen.matches("/etc/ho<U+202E>sts").count(), 1, "{screen}");
+}
+
+const TOO_SMALL: &str = "Make the window";
+
+/// S6: in a window of any size either everything about a command can be read, or it can't be allowed.
+#[test]
+fn what_can_be_allowed_can_be_read() {
+    let parts: Vec<String> = (100..160).map(|n| format!("echo {n};")).collect();
+    let command = parts.join(" ");
+    let mut sizes = Vec::new();
+    for width in [20, 24, 33, 48, 90] {
+        sizes.extend((3..30).map(|height| (width, height)));
+    }
+    let mut readable = 0;
+    for size in sizes {
+        let mut person = Person::new();
+        person.size = size;
+        person.asks(None, "p", &command);
+        let mut seen = has_read(&mut person);
+        for _ in 0..80 {
+            person.app.input(Input::Key(Key::new(Code::PageDown)));
+            seen += &person.screen();
+        }
+        // The first answer is yes.
+        has_read(&mut person);
+        person.press(Code::Enter);
+        let sent = answers(&mut person);
+        if sent.is_empty() {
+            assert!(joined(&seen).contains(TOO_SMALL), "{size:?}\n{}", person.screen());
+            // A no can be said to anything.
+            person.press(Code::Escape);
+            assert_eq!(answers(&mut person).len(), 1, "{size:?}");
+            continue;
+        }
+        readable += 1;
+        assert!(seen.contains("Yes, run it once"), "{size:?}\n{seen}");
+        for n in 100..160 {
+            assert!(seen.contains(&n.to_string()), "{n} was never there in {size:?}");
+        }
+    }
+    assert!(readable > 60, "it works in {readable} of 135 sizes");
+}
+
+/// S6: a window that got smaller hides what was read, and one that got larger again has to be read again.
+#[test]
+fn a_window_that_changes_asks_again() {
+    let mut person = Person::new();
+    person.asks(None, "p", "make");
+    has_read(&mut person);
+    person.size = (20, 4);
+    let screen = person.screen();
+    assert!(joined(&screen).contains(TOO_SMALL), "{screen}");
+    person.waits(2_000);
+    person.screen();
+    person.press(Code::Enter);
+    person.press(Code::Char('1'));
+    assert_eq!(answers(&mut person), []);
+    person.ctrl('u');
+    person.size = (90, 24);
+    person.screen();
+    person.app.input(Input::Key(Key::new(Code::Enter)));
+    assert_eq!(answers(&mut person), [], "nobody has read it yet");
+    has_read(&mut person);
+    person.press(Code::Enter);
+    assert_eq!(answers(&mut person), allowed("p"));
+}
+
+/// The same for a plan and for a question of the model: no answer where the answers can't be seen.
+#[test]
+fn no_question_is_answered_in_a_window_too_small_for_it() {
+    let mut readable = 0;
+    for ask in [plan, question] {
+        for height in 1..30 {
+            let mut person = Person::new();
+            person.size = (30, height);
+            ask(&mut person);
+            // A plan is read to its end with Enter first.
+            for _ in 0..12 {
+                let screen = has_read(&mut person);
+                person.press(Code::Enter);
+                if !answers(&mut person).is_empty() {
+                    assert!(screen.contains("Yes") || screen.contains("Red"), "{height}\n{screen}");
+                    readable += 1;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(readable > 30, "it works in {readable} of 58 windows");
+}
+
+/// S4, S6: all of what is allowed for ever stands there, also where it needs three rows.
+#[test]
+fn a_lasting_yes_says_all_of_what_it_allows() {
+    let command = "cargo run --package the-one-with-the-long-name --example another-long-name";
+    for width in [30, 44, 60, 90] {
+        let mut person = Person::new();
+        person.size = (width, 30);
+        person.sees(
+            None,
+            json!({"type": "permission_requested", "request_id": "r1", "reason": "no rule",
+                "call": {"id": "c1", "name": "Bash", "arguments": "{}"}, "suggested_rule": format!("Bash({command}:*)"),
+                "access": {"kind": "execute", "command": format!("{command} --release"), "cwd": "/work/shop"}}),
+        );
+        has_read(&mut person);
+        person.press(Code::Char('2'));
+        let screen = has_read(&mut person);
+        let words = |text: &str| text.split_whitespace().collect::<String>();
+        let allows = words(&format!("Yes, always allow Bash({command}:*) in this project"));
+        assert!(words(&screen).contains(&allows), "{width}\n{screen}");
+        person.press(Code::Char('1'));
+        assert_eq!(answers(&mut person).len(), 1, "{width}");
+    }
 }

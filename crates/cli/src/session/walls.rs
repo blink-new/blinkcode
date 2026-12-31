@@ -136,8 +136,8 @@ impl Walls {
     pub fn needs_questions(&self) -> Option<&'static str> {
         let is_held = || self.is_on && self.why_unconfined().is_none() || is_in_a_container();
         (is_root() && !is_held()).then_some(
-            "As root, commands without questions only run in a sandbox or a container, and here is \
-             neither. Use another user, or another permission mode.",
+            "Running commands as root without approval requires a sandbox or container, and neither is available. \
+             Switch to another account or permission mode.",
         )
     }
 
@@ -194,7 +194,7 @@ impl Walls {
     pub fn held(&self, mode: PermissionMode, attended: bool) -> Held {
         let why = match self.confinement(mode, &Hold::sandbox(), &Closed::default()) {
             Ok(Confinement::Sandbox { .. }) => return Held::Sandbox,
-            Ok(Confinement::None) => "The sandbox is switched off in the settings.".into(),
+            Ok(Confinement::None) => "The sandbox is off in settings.".into(),
             Err(Refused::NeedsYes(why)) => why,
             Err(Refused::Never(why)) => return Held::NoneRuns(why),
         };
@@ -214,7 +214,7 @@ impl Walls {
             Hold::Outside if self.may_leave => return Ok(Confinement::None),
             Hold::Outside => {
                 return Err(Refused::Never(
-                    "The settings let no command run outside the sandbox (`sandbox.allowUnconfined`).".into(),
+                    "Settings block all commands outside the sandbox (`sandbox.allowUnconfined`).".into(),
                 ));
             }
             Hold::Sandbox { .. } if !self.is_on => return Ok(Confinement::None),
@@ -224,7 +224,7 @@ impl Walls {
             return Err(if self.may_leave {
                 Refused::NeedsYes(why.to_owned())
             } else {
-                Refused::Never(format!("{why} The settings let none run without the sandbox."))
+                Refused::Never(format!("{why} Settings block all commands without a sandbox."))
             });
         }
         let mut writable = vec![self.outputs.clone()];

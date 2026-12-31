@@ -5,4 +5,4 @@
 
 ### Removed
 
-- Settings that never had an effect: `plansDirectory`, and in `screen` `syntaxColors`, `autoScroll`, `tips`, `workingWords`, `turnTime`, `suggestions`, `timeFormat` and `reasoning`.
+- Settings that never had an effect: `plansDirectory`, and in `screen` `syntaxColors`, `autoScroll`, `tips`, `workingWords`, `turnTime`, `suggestions`, `timeFormat` and `reasoning`. A file that still has one is no mistake, also not your company's.

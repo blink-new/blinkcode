@@ -148,6 +148,21 @@ fn a_typed_secret_is_in_no_crash_report() {
     assert_eq!(holds(&played, "4eC39"), [""; 0]);
 }
 
+/// S1: a paste that the terminal doesn't mark ends with a line break. That runs no command of the person's own, and
+/// says what does.
+#[test]
+fn a_paste_without_marks_runs_no_command() {
+    let played = play("first-start", &[], light());
+    played.terminal.wait_until("an empty prompt", is_idle).unwrap();
+    played.terminal.send(b"!echo demo\r").unwrap();
+    played.terminal.wait_for("Enter once more runs it").unwrap();
+    // A command of the person's own is written to no log, so all there is of it is that something came.
+    let log = || fs::read_to_string(played.home.path().join("commands")).unwrap_or_default();
+    assert_eq!(log(), "", "nothing ran");
+    played.terminal.press(Key::Enter).unwrap();
+    played.terminal.wait_until("the command", |_| log() == "\n").unwrap();
+}
+
 /// TUI-157, TUI-162, TUI-087
 #[test]
 #[cfg(unix)]
@@ -275,8 +290,8 @@ fn a_theme_is_seen_before_it_is_chosen() {
     assert!(paints_dark(&terminal.raw_output()) > before);
 }
 
-/// The servers are a list with their state. One that is chosen shows its tools and what can be
-/// done, and Esc does nothing to it.
+/// The servers stand on a page with their state. One that is chosen shows its tools and what can be
+/// done. Esc does nothing to it, and goes back to the page.
 #[test]
 fn a_server_is_looked_at_and_started_again() {
     let servers = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions/servers.json");
@@ -285,13 +300,14 @@ fn a_server_is_looked_at_and_started_again() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/mcp").unwrap();
     terminal.wait_for_marked("/mcp").unwrap();
-    terminal.press(Key::Tab).unwrap();
-    for state in ["sign-in required", "connected, 3 tools", "failed"] {
+    terminal.press(Key::Enter).unwrap();
+    for state in ["sign-in required", "connected, 3 tools", "It ended with code 1 right after its start"] {
         terminal.wait_for(state).unwrap();
     }
     let open = |name: &str| {
-        terminal.type_text(name).unwrap();
+        terminal.press(Key::Down).unwrap();
         terminal.wait_for_marked(name).unwrap();
+        terminal.wait_for("enter open").unwrap();
         terminal.press(Key::Enter).unwrap();
         // The key stands on the row once it counts.
         let is_ready = |screen: &str| is_chosen(screen, "1 ");
@@ -300,9 +316,7 @@ fn a_server_is_looked_at_and_started_again() {
     open("linear");
     terminal.wait_for("mcp__linear__create_issue").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
-    terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for_marked("github").unwrap();
+    terminal.wait_for_marked("linear").unwrap();
     open("orders-db");
     terminal.wait_for("DATABASE_URL is not set").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -736,6 +750,38 @@ mod leaving {
             assert_restored(&played, "code=101");
             assert!(played.terminal.screen().contains("broken on purpose"), "{thread}");
         }
+    }
+
+    /// S25: the terminal is already ours when the threads begin that read and write it. When the system gives us none,
+    /// the shell gets its terminal back all the same.
+    #[test]
+    fn by_a_start_that_fails_halfway() {
+        let home = tempfile::tempdir().unwrap();
+        // It runs in a shell of its own, because a limit can't be raised again.
+        let script = format!(
+            "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; \
+             /bin/bash -c 'ulimit -u 0; exec \"$0\" \"$@\"' {} {SESSIONS}/first-start.jsonl; \
+             echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; echo \"line=[$line]\"",
+            program().display()
+        );
+        let options = TerminalOptions {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: home.path().into(),
+            env: environment(),
+            rows: 30,
+            cols: 100,
+        };
+        let played = Played { terminal: Terminal::start_with(options, light()).unwrap(), home };
+        let terminal = &played.terminal;
+        terminal.wait_for("code=").unwrap();
+        let screen = terminal.screen();
+        assert!(screen.contains("code=2"), "it is an error, and no panic\n{screen}");
+        terminal.wait_for("same settings").unwrap();
+        terminal.type_text("ls\r").unwrap();
+        terminal.wait_for("line=[ls]").unwrap();
+        let raw = raw(terminal);
+        assert!(raw.rfind("?1049l") > raw.rfind("?1049h"), "{raw:?}");
     }
 
     /// TUI-307: after SIGKILL nothing can clean up, so the next start does.

@@ -24,7 +24,7 @@ async fn a_mistyped_command_is_no_prompt() {
     let stage = Stage::new([Reply::text("ok")]).await;
     let ended = stage.run(&["udpate"]).await;
     assert_eq!(ended.code, Some(2));
-    assert!(ended.stderr.contains("Did you mean `blinkcode update`?"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("Try `blinkcode update`"), "{}", ended.stderr);
     let ended = stage.run(&["lgoin", "--with-key"]).await;
     assert!(ended.code == Some(2) && ended.stderr.contains("`blinkcode login`"), "{}", ended.stderr);
     assert!(stage.model.requests().is_empty(), "nothing was sent");

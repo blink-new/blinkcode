@@ -71,6 +71,13 @@ impl Key {
     pub const fn new(code: Code) -> Self {
         Self { code, ctrl: false, alt: false, shift: false, repeat: false, burst: false }
     }
+
+    /// Pressed by itself: with no modifier, not held down, and not in one piece with others. Only such a key
+    /// answers a question. A sign that needs Shift is still that sign, as the numbers of a French keyboard are.
+    pub fn is_alone(&self) -> bool {
+        let is_shifted = self.shift && !matches!(self.code, Code::Char(_));
+        !(self.ctrl || self.alt || is_shifted || self.repeat || self.burst)
+    }
 }
 
 impl From<Code> for Key {

@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_mcp::{Error, Kept, Options, Scope, ServerState, Vault, VaultError};
+use blinkcode_mcp::{Error, Kept, Options, Scope, SecretPlace, ServerState, Vault, VaultError};
 use blinkcode_protocol::Secret;
 use serde_json::{Value, json};
 use support::{
@@ -88,10 +88,10 @@ async fn over_ssh_the_address_is_pasted() {
     let bench = bench(office.entry()).await;
     let sign_in = bench.mcp.sign_in("web").await.unwrap();
     let back = office.visit(sign_in.url());
-    assert!(text(sign_in.paste("hello")).contains("not a web address"));
+    assert!(text(sign_in.paste("hello")).contains("Invalid URL"));
     assert!(
         text(sign_in.paste("https://evil.example/callback?code=x&state=y"))
-            .contains("begins with http://localhost")
+            .contains("starts with http://localhost")
     );
     let forged = back.as_str().replace("state=", "state=x");
     assert!(text(sign_in.paste(&forged)).contains("another sign-in"));
@@ -111,7 +111,7 @@ async fn a_forged_way_back_changes_nothing() {
     assert_eq!(open(&forged).await, "403");
     let waiting = tokio::time::timeout(Duration::from_millis(200), sign_in.finish()).await;
     assert!(waiting.is_err(), "it still waits for the real one");
-    assert!(office.tokens().is_empty() && !bench.path("data/mcp/tokens").exists());
+    assert!(office.tokens().is_empty() && !bench.path("data/secrets/private").exists());
     let (_, done) = tokio::join!(open(&back), sign_in.finish());
     done.unwrap();
 }
@@ -130,7 +130,7 @@ async fn an_answer_from_another_issuer_is_refused() {
         }
         sign_in.paste(back.as_str()).unwrap();
         let error = text(sign_in.finish().await);
-        assert!(error.contains("doesn't come from the sign-in server we asked"), "{error}");
+        assert!(error.contains("didn't come from the expected sign-in server"), "{error}");
     }
     let sign_in = bench.mcp.sign_in("web").await.unwrap();
     let mut back = office.visit(sign_in.url());
@@ -169,14 +169,14 @@ async fn a_sign_in_server_cannot_send_us_elsewhere() {
     let place = thief.url("/register");
     let jump = Web::new(move |_| Reply::Status(307, vec![("location", place.clone())], String::new())).await;
     for (metadata, reason) in [
-        (json!({"registration_endpoint": jump.url("/register")}), "which is another server"),
-        (json!({"registration_endpoint": "http://sign-in.example/register"}), "is not https"),
-        (json!({"registration_endpoint": "http://10.0.0.1/register"}), "is not https"),
+        (json!({"registration_endpoint": jump.url("/register")}), "redirect to another server"),
+        (json!({"registration_endpoint": "http://sign-in.example/register"}), "doesn't use HTTPS"),
+        (json!({"registration_endpoint": "http://10.0.0.1/register"}), "doesn't use HTTPS"),
         (json!({"registration_endpoint": "https://169.254.169.254/register"}), "inside a private network"),
-        (json!({"token_endpoint": "http://sign-in.example/token"}), "is not https"),
+        (json!({"token_endpoint": "http://sign-in.example/token"}), "doesn't use HTTPS"),
         (json!({"authorization_endpoint": "https://192.168.1.1/reboot"}), "inside a private network"),
-        (json!({"authorization_endpoint": "javascript:alert(1)"}), "not https"),
-        (json!({"authorization_endpoint": "http://sign-in.example/"}), "not https"),
+        (json!({"authorization_endpoint": "javascript:alert(1)"}), "doesn't use HTTPS"),
+        (json!({"authorization_endpoint": "http://sign-in.example/"}), "doesn't use HTTPS"),
         (json!({"issuer": "https://evil.example"}), ""),
         (json!({"code_challenge_methods_supported": ["plain"]}), "PKCE"),
     ] {
@@ -267,10 +267,13 @@ async fn tokens_are_kept_in_the_keychain_and_go_to_their_server_only() {
     let office = Office::new(Manners::default()).await;
     let chain = Arc::new(Chain::default());
     let vault = chain.clone();
-    let bench = bench_with(office.entry(), move |options| options.vault = Some(vault)).await;
+    let bench = bench_with(office.entry(), move |options| {
+        options.secrets = Some(SecretPlace::new(Some(vault), &options.data_dir))
+    })
+    .await;
     assert_eq!(signed_in(&office, &bench).await, Kept::Keychain);
     assert_eq!(chain.entries.lock().unwrap().len(), 1);
-    assert!(!bench.path("data/mcp/tokens").exists());
+    assert!(!bench.path("data/secrets/private").exists());
     let access = office.books.lock().unwrap().valid.iter().next().unwrap().clone();
     assert!(!format!("{:?} {:?}", bench.mcp.servers(), bench.person.log.lock().unwrap()).contains(&access));
 
@@ -297,9 +300,12 @@ async fn without_a_keychain_tokens_go_to_a_private_file() {
     use std::os::unix::fs::PermissionsExt;
     let office = Office::new(Manners::default()).await;
     let none = Chain::that_says(VaultError::Missing);
-    let mut bench = bench_with(office.entry(), move |options| options.vault = Some(none)).await;
+    let mut bench = bench_with(office.entry(), move |options| {
+        options.secrets = Some(SecretPlace::new(Some(none), &options.data_dir))
+    })
+    .await;
     let kept = signed_in(&office, &bench).await;
-    let folder = bench.path("data/mcp/tokens");
+    let folder = bench.path("data/secrets/private");
     let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&folder), 0o700);
     let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|file| file.unwrap().path()).collect();
@@ -318,12 +324,15 @@ async fn a_keychain_that_refuses_is_not_passed_by() {
     let office = Office::new(Manners { lasts: 1, ..Manners::default() }).await;
     let chain = Chain::that_says(locked());
     let vault = chain.clone();
-    let bench = bench_with(office.entry(), move |options| options.vault = Some(vault)).await;
+    let bench = bench_with(office.entry(), move |options| {
+        options.secrets = Some(SecretPlace::new(Some(vault), &options.data_dir))
+    })
+    .await;
     let sign_in = bench.mcp.sign_in("web").await.unwrap();
     sign_in.paste(office.visit(sign_in.url()).as_str()).unwrap();
     let error = sign_in.finish().await.unwrap_err().to_string();
     assert!(error.contains("the keychain refused: it is locked. Unlock it"), "{error}");
-    assert!(!bench.path("data/mcp/tokens").exists());
+    assert!(!bench.path("data/secrets/private").exists());
 
     // It says no only later, when a token is renewed: what runs goes on.
     *chain.says.lock().unwrap() = None;
@@ -335,7 +344,7 @@ async fn a_keychain_that_refuses_is_not_passed_by() {
     }
     assert!(bench.person.log.lock().unwrap().iter().any(|(_, text)| text.contains("could not be kept")));
     // Only the lock that lets one window at a time renew.
-    let files = std::fs::read_dir(bench.path("data/mcp/tokens")).unwrap();
+    let files = std::fs::read_dir(bench.path("data/secrets/private")).unwrap();
     assert!(files.map(|file| file.unwrap().path()).all(|file| file.extension().unwrap() == "lock"));
 }
 
@@ -345,7 +354,10 @@ async fn a_broken_keychain_stops_no_server() {
     let web = Web::new(plain).await;
     let broken = Chain::that_says(locked());
     let entry = json!({"type": "http", "url": web.url("/")});
-    let bench = bench_with(entry, move |options| options.vault = Some(broken)).await;
+    let bench = bench_with(entry, move |options| {
+        options.secrets = Some(SecretPlace::new(Some(broken), &options.data_dir))
+    })
+    .await;
     assert_eq!(bench.status("web").state, ServerState::Connected);
 }
 
@@ -454,5 +466,5 @@ async fn more_scope_is_asked_for_together_with_the_old() {
 async fn a_program_has_no_sign_in() {
     let bench = Bench::new(&["good"]);
     let error = bench.mcp.sign_in("good").await.unwrap_err().to_string();
-    assert!(error.contains("a program on this machine"), "{error}");
+    assert!(error.contains("runs on your computer"), "{error}");
 }

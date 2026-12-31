@@ -72,19 +72,18 @@ impl Releases {
                 let answer = self.ask(&address).await?;
                 let location = answer.headers().get("location").and_then(|value| value.to_str().ok());
                 let tag = location.and_then(|to| to.trim_end_matches('/').rsplit('/').next());
-                tag.and_then(version_of_tag)
-                    .ok_or_else(|| UpdateError::Unreadable("there is no release yet".into()))
+                tag.and_then(version_of_tag).ok_or_else(|| UpdateError::Unreadable("no release found".into()))
             }
             Channel::Latest => {
                 let bytes = self.read(self.ask(&self.list).await?, LARGEST_LIST, |_, _| {}).await?;
                 let list: Value = serde_json::from_slice(&bytes)
-                    .map_err(|_| UpdateError::Unreadable("the list is not what we expect".into()))?;
+                    .map_err(|_| UpdateError::Unreadable("unexpected release list format".into()))?;
                 let listed = list.as_array().into_iter().flatten();
                 listed
                     .filter(|release| release["draft"] != true)
                     .filter_map(|release| version_of_tag(release["tag_name"].as_str()?))
                     .max()
-                    .ok_or_else(|| UpdateError::Unreadable("there is no release yet".into()))
+                    .ok_or_else(|| UpdateError::Unreadable("no release found".into()))
             }
         }
     }
@@ -92,14 +91,14 @@ impl Releases {
     async fn newest_on_npm(&self, channel: Channel) -> Result<Version, UpdateError> {
         let answer = self.ask(&self.list).await?;
         if answer.status().as_u16() == 404 {
-            return Err(UpdateError::Unreadable("there is no release on npm yet".into()));
+            return Err(UpdateError::Unreadable("no release on npm yet".into()));
         }
         let bytes = self.read(answer, LARGEST_LIST, |_, _| {}).await?;
         let tags: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| UpdateError::Unreadable("npm's answer is not what we expect".into()))?;
+            .map_err(|_| UpdateError::Unreadable("unexpected response from npm".into()))?;
         let names: &[&str] = if channel == Channel::Latest { &["latest", "next"] } else { &["latest"] };
         let versions = names.iter().filter_map(|name| Version::parse(tags[*name].as_str()?).ok());
-        versions.max().ok_or_else(|| UpdateError::Unreadable("npm names no version".into()))
+        versions.max().ok_or_else(|| UpdateError::Unreadable("npm didn't return a version".into()))
     }
 
     /// The packed program, checked against the checksum of its release.
@@ -139,15 +138,17 @@ impl Releases {
                 301 | 302 | 303 | 307 | 308 => {
                     let to = answer.headers().get("location").and_then(|value| value.to_str().ok());
                     let to = to.and_then(|to| address.join(to).ok());
-                    address = to.ok_or_else(|| UpdateError::Unreadable("a file leads nowhere".into()))?;
+                    address = to.ok_or_else(|| {
+                        UpdateError::Unreadable("missing or invalid download redirect".into())
+                    })?;
                     if !self.may_come_from(&address) {
                         return Err(UpdateError::WrongHost(address.host_str().unwrap_or_default().into()));
                     }
                 }
-                status => return Err(UpdateError::Unreadable(format!("the server answered with {status}"))),
+                status => return Err(UpdateError::Unreadable(format!("the server returned {status}"))),
             }
         }
-        Err(UpdateError::Unreadable("a file leads from one place to the next".into()))
+        Err(UpdateError::Unreadable("too many redirects".into()))
     }
 
     fn may_come_from(&self, address: &Url) -> bool {
@@ -193,7 +194,7 @@ impl Releases {
         while let Some(piece) = answer.chunk().await.map_err(|error| self.net.explain(&address, &error))? {
             bytes.extend_from_slice(&piece);
             if bytes.len() as u64 > most {
-                return Err(UpdateError::Unreadable("a file is far larger than it can be".into()));
+                return Err(UpdateError::Unreadable("the download exceeds the size limit".into()));
             }
             progress(bytes.len() as u64, size);
         }
