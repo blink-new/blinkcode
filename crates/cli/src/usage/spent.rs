@@ -44,6 +44,8 @@ struct Sum {
     /// The credits of a plan that paid for a part of `usd`, and what was paid in dollars.
     credits: f64,
     in_dollars: f64,
+    /// The balance paid a part beside the credits, and nobody told how much.
+    has_rest: bool,
 }
 
 impl Sum {
@@ -53,6 +55,7 @@ impl Sum {
         self.without_price += other.without_price;
         self.credits += other.credits;
         self.in_dollars += other.in_dollars;
+        self.has_rest |= other.has_rest;
     }
 
     /// Equal parts that together are the whole again, to the last token.
@@ -71,6 +74,7 @@ impl Sum {
             without_price: part(self.without_price, at),
             credits: self.credits / count as f64,
             in_dollars: self.in_dollars / count as f64,
+            has_rest: self.has_rest,
         };
         (0..count).map(of).collect()
     }
@@ -143,7 +147,7 @@ pub fn week() -> Option<Week> {
     models.sort_by(|a, b| b.1.total_cmp(&a.1));
     let paid = Paid {
         usd: total.usd,
-        has_unknown: total.without_price > 0,
+        has_unknown: total.without_price > 0 || total.has_rest,
         credits: total.credits,
         in_dollars: total.in_dollars,
     };
@@ -227,8 +231,9 @@ fn read(
                     let without_price = u64::from(cost.is_none());
                     let mut paid = Paid::default();
                     paid.add(*cost);
-                    let Paid { usd, credits, in_dollars, .. } = paid;
-                    let sum = Sum { usage: *usage, usd, without_price, credits, in_dollars };
+                    let Paid { usd, credits, in_dollars, has_unknown } = paid;
+                    let has_rest = has_unknown && cost.is_some();
+                    let sum = Sum { usage: *usage, usd, without_price, credits, in_dollars, has_rest };
                     let time = Timestamp::from_millisecond(i64::try_from(record.at).unwrap_or(i64::MAX))?;
                     let day = time.to_zoned_datetime(zone.clone()).date().to_string();
                     spent.total.add(&sum);
