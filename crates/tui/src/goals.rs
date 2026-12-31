@@ -173,6 +173,11 @@ impl Goals {
         self.planned.iter().any(|schedule| schedule.when.is_loop())
     }
 
+    /// One that goes on, or rests.
+    pub fn has_goal(&self) -> bool {
+        self.goal.is_some()
+    }
+
     /// The row above the prompt. Parts that don't fit are left out, the last ones first.
     pub fn row(&self, now: u64, width: usize) -> Option<Line> {
         const GAP: &str = "   ";

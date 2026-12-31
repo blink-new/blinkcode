@@ -32,6 +32,21 @@ fn stops(id: &str) -> Vec<Command> {
     vec![Command::Schedule { words: format!("stop {id}") }]
 }
 
+/// F-0269: a session with nothing but a goal that rests says so, though nothing was said in it yet.
+#[test]
+fn a_goal_that_rests_has_its_row_before_anything_was_said() {
+    let mut person = Person::new();
+    let ended =
+        json!({"type": "goal_ended", "goal": goal(0), "end": "stopped", "reason": "the program was closed"});
+    person.sees(None, json!({"type": "goal", "goal": goal(0)}));
+    person.sees(None, ended);
+    let screen = close(&person.screen());
+    assert!(
+        screen.contains("Goal all tests pass") && screen.contains("rests /goal go on continues it"),
+        "{screen}"
+    );
+}
+
 /// F-0269: `/goal` alone shows all of it, its time moves on, and Esc closes the page and not the work. One key
 /// stops the goal, and one lets it go on.
 #[test]

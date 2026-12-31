@@ -170,6 +170,8 @@ impl App {
             && self.shown_agent.is_none()
             && self.turn.is_none()
             && self.queue.is_empty()
+            // Its row has no place there, and a goal that rests is what one came back for.
+            && !self.goals.has_goal()
             && self.waits_for_money().is_none();
         if self.is_inline || !is_quiet || floor < START || !self.transcript.has_not_begun() {
             return false;
