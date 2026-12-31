@@ -17,7 +17,7 @@ use crate::{
     changes::Changed,
     diff::Diff,
     find, format,
-    look::rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
+    look::rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, OWN_PREVIEW},
     markdown::Document,
     own_folder::without_cd,
     printed::{Hidden, Printed},
@@ -33,6 +33,8 @@ const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
 /// Changed lines up to which a change stays open when its turn is over.
 const STAY_OPEN: usize = 20;
+/// Changed lines that stay of all changes of a turn: the beginnings of three large ones, or a few small ones.
+const STAY_IN_ALL: usize = 30;
 /// Changed lines up to which a view of changes shows all of them at once.
 const MOST_OPEN: usize = 80;
 
@@ -181,6 +183,14 @@ pub enum Body {
     Todos(Vec<Todo>),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Fold {
+    #[default]
+    Not,
+    ToItsBeginning,
+    ToARow,
+}
+
 #[derive(Debug)]
 pub struct Tool {
     pub call_id: String,
@@ -195,8 +205,8 @@ pub struct Tool {
     pub is_declined: bool,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
-    /// A large change of a turn that is over is one row.
-    pub is_folded: bool,
+    /// What is left of a change when its turn is over.
+    pub fold: Fold,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
 }
@@ -341,19 +351,31 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
-    /// The turn is over: of its large changes the first lines stay, and `/diff` shows them. Small ones stay as
-    /// they are. Not under the eyes of somebody who reads above.
+    /// The turn is over. Its last changes stay, a large one with its first lines, as long as they are few together.
+    /// Those before them are a row each: many changes would be a wall in front of the answer. Not under the eyes of
+    /// somebody who reads above.
     pub fn fold_changes(&mut self) {
         if self.anchor.is_some() {
             return;
         }
+        let mut left = Some(STAY_IN_ALL);
         for item in self.items.iter_mut().rev().take_while(|item| !item.body.is_prompt()) {
             let Body::Tool(tool) = &mut item.body else { continue };
-            let is_large =
-                matches!(&tool.detail, Detail::Diff(diff) if diff.added + diff.removed > STAY_OPEN);
-            if !tool.is_own && !tool.call_id.is_empty() && is_large {
-                (tool.is_folded, item.rows) = (true, None);
+            let Detail::Diff(diff) = &tool.detail else { continue };
+            if tool.is_own || tool.call_id.is_empty() {
+                continue;
             }
+            let changed = diff.added + diff.removed;
+            let is_large = changed > STAY_OPEN;
+            let takes = if is_large { FOLDED_PREVIEW } else { changed };
+            // Nothing before one that doesn't fit is shown, so that what stays is the end of the work.
+            left = left.and_then(|left: usize| left.checked_sub(takes));
+            tool.fold = match left {
+                None => Fold::ToARow,
+                Some(_) if is_large => Fold::ToItsBeginning,
+                Some(_) => Fold::Not,
+            };
+            item.rows = None;
         }
     }
 
@@ -661,7 +683,7 @@ impl Transcript {
             refused: None,
             is_declined: false,
             open: None,
-            is_folded: false,
+            fold: Fold::Not,
             is_own: true,
         })));
     }
@@ -1213,7 +1235,7 @@ impl Transcript {
             }
             Body::Tool(tool) if !matches!(tool.detail, Detail::None) => {
                 tool.open = Some(match tool.detail {
-                    _ if all || tool.is_folded => !tool.is_open(all),
+                    _ if all || tool.fold != Fold::Not => !tool.is_open(all),
                     // A change that is shown in part opens all the way first.
                     Detail::Diff(ref diff) if tool.open.is_none() => diff.len() > DIFF_PREVIEW,
                     Detail::Output(ref printed) if tool.open.is_none() && tool.is_own => {
@@ -1698,7 +1720,7 @@ impl Tool {
             refused: None,
             is_declined: false,
             open: None,
-            is_folded: false,
+            fold: Fold::Not,
             is_own: false,
         }
     }
@@ -1708,7 +1730,7 @@ impl Tool {
     }
 
     pub fn is_open(&self, all: bool) -> bool {
-        let is_change = matches!(self.detail, Detail::Diff(_)) && !self.is_folded;
+        let is_change = matches!(self.detail, Detail::Diff(_)) && self.fold == Fold::Not;
         // With a no only what the person wrote is there.
         let is_usually = self.is_own || is_change || self.is_declined || self.state == State::Failed;
         self.open.unwrap_or(all || is_usually)
@@ -1856,7 +1878,7 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         refused: None,
         is_declined: false,
         open: Some(is_open),
-        is_folded: false,
+        fold: Fold::Not,
         is_own: false,
     };
     (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
