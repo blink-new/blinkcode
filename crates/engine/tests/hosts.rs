@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use blinkcode_api::{Confinement, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
-use blinkcode_protocol::{Access, AnsweredBy, Command, Decision, Event, EventBody, RuleScope, ToolSpec};
+use blinkcode_protocol::{
+    Access, AnsweredBy, Command, Decision, Event, EventBody, PermissionMode, RuleScope, ToolSpec,
+};
 use serde_json::{Value, json};
 use support::*;
 
@@ -80,6 +82,10 @@ impl Permissions for Walls {
             facts: Value::Null,
             confinement,
         }
+    }
+
+    fn may_use(&self, _: PermissionMode) -> Result<(), String> {
+        Ok(())
     }
 
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
