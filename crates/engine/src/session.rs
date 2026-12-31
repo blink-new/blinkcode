@@ -703,8 +703,9 @@ impl Desk {
         }
     }
 
-    fn rest(&mut self, (agent, outcome): (Agent, TurnOutcome)) {
+    fn rest(&mut self, (mut agent, outcome): (Agent, TurnOutcome)) {
         self.running = None;
+        agent.say_end();
         if self.host.has_look() {
             agent.show_filling();
         }
@@ -892,7 +893,9 @@ impl Desk {
         self.end_loops("the session ended");
         if let Some(running) = &mut self.running {
             lock(&self.host.turn).cancel();
-            tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
+            if let Ok(Ok((mut agent, _))) = tokio::time::timeout(SHUTDOWN, &mut running.task).await {
+                agent.say_end();
+            }
         }
         self.host.shared.switches.stop_all();
         let own = async { while self.own.join_next().await.is_some() {} };

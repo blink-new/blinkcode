@@ -880,6 +880,7 @@ impl AgentHost {
             let turn = halt.child_token();
             *lock(&host.turn) = turn.clone();
             let outcome = agent.turn(turn).await;
+            agent.say_end();
             if outcome != TurnOutcome::Done || lock(&host.background).is_empty() {
                 return outcome;
             }
