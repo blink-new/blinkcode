@@ -182,9 +182,12 @@ async fn a_provider_describes_its_models() {
             "price": {"input": 1, "output": 10}, "extraFields": {"top_k": 5}, "efforts": ["off", "low", "high"], "name": "The quick one"},
         "plain": {},
     });
+    // `cmd` prints quotes as they are, and a shell takes them away.
+    let turn = r#"{"X-Turn":"nine"}"#;
+    let helper = if cfg!(windows) { format!("echo {turn}") } else { format!("echo '{turn}'") };
     let corp = json!({"baseUrl": format!("{}/v1", server.url()), "keyHeader": "x-corp-key", "apiKeyEnv": "CORP_KEY",
         "listModels": false, "extraFields": {"tier": "slow", "messages": []}, "models": models, "query": {"api-version": "7"},
-        "headersHelper": r#"echo {\"X-Turn\":\"nine\"}"#, "compatibility": {"maxTokensField": "max_completion_tokens", "flavour": 3}});
+        "headersHelper": helper, "compatibility": {"maxTokensField": "max_completion_tokens", "flavour": 3}});
     settings(
         &stage,
         &json!({"providers": {"corp": corp, "nowhere": {"models": ["a"]}}, "models": {"corp:quick": {"temperature": 0.5}}}),

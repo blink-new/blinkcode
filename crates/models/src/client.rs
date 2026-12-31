@@ -496,11 +496,7 @@ impl Client {
     /// What a program of the person prints.
     async fn printed_by(&self, command: &[String], what: &str) -> Result<String, ModelError> {
         let failed = |why: &str| self.gave_none(command, what, why);
-        let run = tokio::process::Command::new(command.first().map(String::as_str).unwrap_or_default())
-            .args(command.iter().skip(1))
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output();
+        let run = program(command).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
             .map_err(|_| failed("it took longer than 30 seconds"))?
@@ -1169,6 +1165,20 @@ fn silent_after(silent: Duration, step: Duration, passed: Duration, limit: Durat
         return silent.max(limit.saturating_sub(WAIT_AFTER_SLEEP));
     }
     silent
+}
+
+/// A program with its arguments. A line for `cmd` is handed over as it is written, because `cmd`
+/// doesn't know the usual way to escape quotes.
+fn program(command: &[String]) -> tokio::process::Command {
+    let (name, args) = command.split_first().map_or(("", &[][..]), |(name, args)| (name.as_str(), args));
+    let mut program = tokio::process::Command::new(name);
+    #[cfg(windows)]
+    if let ("cmd", [_, line]) = (name, args) {
+        program.raw_arg(format!("/D /S /C \"{line}\""));
+        return program;
+    }
+    program.args(args);
+    program
 }
 
 #[cfg(test)]
