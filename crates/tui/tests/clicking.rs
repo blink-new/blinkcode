@@ -98,8 +98,8 @@ fn a_click_goes_to_what_is_on_top() {
     person.sees(Some("a2"), json!({"type": "text_delta", "text": "looking looking"}));
     click(&mut person, "esc goes back");
     assert!(!person.screen().contains("Tell agent 2 something"), "{}", person.screen());
-    person.types("/");
-    click(&mut person, "/status");
+    person.types("/us");
+    click(&mut person, "/usage");
     assert!(person.screen().contains("in this session"));
     assert_eq!(person.sent(), []);
 }

@@ -392,7 +392,8 @@ pub struct Sight {
 }
 
 enum What {
-    Takeover(Takeover),
+    /// The card, and over it what would be sent when the person asked for that.
+    Takeover(Box<Takeover>, Option<takeover::Shown>),
     Undo(RewindPlan),
     Trust(trust::Question),
     /// One server, and how far its tools are scrolled.
@@ -403,7 +404,7 @@ impl What {
     /// How many answers it has.
     fn count(&self) -> usize {
         match self {
-            Self::Takeover(_) => 3,
+            Self::Takeover(..) => 3,
             Self::Undo(plan) => undo::choices(plan).len(),
             Self::Trust(question) => question.choices().len(),
             Self::Server(server, _) => server.choices().0.len(),
@@ -568,7 +569,18 @@ impl App {
                     preview: None,
                 });
             }
-            EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
+            // Whoever has begun something else isn't asked any more.
+            EventBody::TakeoverFound { takeover } if self.turn.is_none() && self.panel.is_none() => {
+                self.open(What::Takeover(Box::new(takeover), None));
+            }
+            EventBody::TakeoverFound { .. } => {}
+            EventBody::TakeoverShown { shown: text } => {
+                if let Some(Panel { what: What::Takeover(offer, shown), .. }) = &mut self.panel
+                    && offer.id == text.id
+                {
+                    *shown = Some(takeover::Shown::new(text));
+                }
+            }
             // Whoever went on writing after `u` never meant undo.
             EventBody::RewindPlanned { .. } if self.asked_with_u && !self.draft.is_empty() => {}
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
@@ -676,6 +688,9 @@ impl App {
                 (self.mode, self.mode_is_known) = (permission_mode, true);
             }
             EventBody::TurnStarted { .. } => {
+                if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
+                    self.panel = None;
+                }
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
                 self.tokens_this_turn = 0;
             }
@@ -987,6 +1002,9 @@ impl App {
         self.servers = servers;
         if self.is_choosing_server() {
             self.list_again();
+        } else if self.menu.is_none() {
+            // They come a moment after the start, and somebody may be waiting.
+            self.offer_what_follows("mcp");
         }
         let Some(panel) = &mut self.panel else { return };
         let What::Server(shown, _) = &mut panel.what else { return };

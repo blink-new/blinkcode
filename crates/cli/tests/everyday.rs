@@ -135,7 +135,9 @@ async fn the_steps_are_shown_and_hidden_with_a_key() {
         todo("Test it", "pending")]});
     // Long enough that the list in the conversation is out of sight.
     let long: String = (1..=60).map(|line| format!("- line {line}\n")).collect();
-    let stage = Stage::new([Reply::tool_calls(&[("t", "TodoWrite", todos)]), Reply::text(&long)]).await;
+    let stage = Stage::new([Reply::tool_calls(&[("t", "TodoWrite", todos)])]).await;
+    // The model is told more than once that something is left to do.
+    (0..4).for_each(|_| stage.model.push(Reply::text(&long)));
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Asks first").unwrap();
     say(&terminal, "go");
@@ -178,13 +180,15 @@ async fn one_chooses_how_much_one_sees() {
     terminal.wait_for("focus, from now on").unwrap();
     say(&terminal, "go");
     terminal.wait_for("All are read.").unwrap();
-    let screen = terminal.wait_for("Worked   29 calls").unwrap();
+    let screen = terminal.wait_for("Worked   30 calls").unwrap();
     let from = screen.lines().position(|row| row.trim() == "› go").unwrap_or_else(|| panic!("{screen}"));
-    let rows: Vec<&str> = screen.lines().skip(from + 1).take(4).map(str::trim).collect();
-    assert_eq!([rows[0], rows[2], rows[3]], ["", "", "All are read."], "{screen}");
-    assert!(rows[1].ends_with("1 failed") && !screen.contains("file28"), "{screen}");
+    let rows: Vec<&str> =
+        screen.lines().skip(from + 1).map(str::trim).filter(|row| !row.is_empty()).collect();
+    assert!(rows[0].starts_with("Worked ") && rows[0].ends_with("1 failed"), "{screen}");
+    assert!(rows.contains(&"All are read."), "{screen}");
+    assert!(!screen.contains("file28") && !screen.contains("Run  "), "{screen}");
 
-    click(&terminal, "29 calls");
+    click(&terminal, "30 calls");
     terminal.wait_for("file28").unwrap();
     terminal.press(Key::Ctrl('o')).unwrap();
     go_up_to(&terminal, "go");
@@ -204,7 +208,7 @@ async fn one_chooses_how_much_one_sees() {
 
     drop(terminal);
     let terminal = open(&stage, &[args, &["--continue"][..]].concat(), &[]);
-    let screen = terminal.wait_for("Worked   29 calls").unwrap();
+    let screen = terminal.wait_for("Worked   30 calls").unwrap();
     assert!(!screen.contains("file28"), "{screen}");
 }
 
@@ -282,8 +286,8 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     skill("commit", "Writes a commit.");
     skill("deploy", "Brings it out.");
     let servers = json!({"mcpServers": {"tickets": {"command": "/no/such/program"}}});
-    std::fs::write(stage.home.path().join(".claude.json"), servers.to_string()).unwrap();
-    let terminal = open(&stage, ASKS, &[]);
+    stage.write(".mcp.json", &servers.to_string());
+    let terminal = open(&stage, &[ASKS, &["--trust"]].concat(), &[]);
     terminal.wait_for("Asks first").unwrap();
     // The list has them as soon as they were read.
     terminal.type_text("/dep").unwrap();
@@ -297,8 +301,10 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     terminal.wait_for("› /effort high").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
-    terminal.type_text("/mcp tick").unwrap();
-    terminal.wait_for("› tickets").unwrap();
+    terminal.type_text("/mcp ").unwrap();
+    terminal.wait_for("tickets").unwrap();
+    terminal.type_text("tick").unwrap();
+    terminal.wait_for("› /mcp tick").unwrap();
     terminal.press(Key::Tab).unwrap();
     terminal.wait_for("› /mcp tickets").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();

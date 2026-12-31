@@ -663,6 +663,9 @@ impl Window<'_> {
             self.is_dirty = true;
             match report {
                 Report::Input(input) => {
+                    if let Input::Focus(is_front) = input {
+                        self.host.in_front(is_front);
+                    }
                     if input == Input::Focus(true) {
                         // While we were in the back the theme may have changed, or another
                         // terminal been attached.

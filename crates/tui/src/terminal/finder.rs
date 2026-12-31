@@ -55,6 +55,9 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// The terminal came to the front, or went behind another window. Not every terminal says so.
+    fn in_front(&self, _is_front: bool) {}
+
     /// What changed in the folder, as Git writes it. Never asked about a turn.
     fn changes(&self, _since: &Since) -> Result<String, String> {
         Err("There is no repository here".into())

@@ -69,7 +69,12 @@ impl Case {
     fn new() -> Self {
         let place = Place::new();
         let home = |name: &str| Some(place.dir.path().join(name));
-        let homes = Homes { claude_code: home("claude"), codex: home("codex"), opencode: home("opencode") };
+        let homes = Homes {
+            claude_code: home("claude"),
+            codex: home("codex"),
+            opencode: home("opencode"),
+            scratch: None,
+        };
         for home in [&homes.claude_code, &homes.codex, &homes.opencode].into_iter().flatten() {
             fs::create_dir(home).unwrap();
         }
@@ -99,7 +104,8 @@ impl Case {
                 })
                 .as_path(),
         );
-        let (ours, report) = self.place.store.import(session, new_in(&self.place.project)).unwrap();
+        let (ours, report) =
+            self.place.store.import(session, new_in(&self.place.project), &|text| text.to_owned()).unwrap();
         let folder = session.path.ancestors().find(|p| p.parent() == Some(self.place.dir.path())).unwrap();
         assert!(picture(folder) == before, "the original was touched");
         let reader = ours.reader().unwrap();
@@ -239,7 +245,7 @@ fn a_claude_code_session_goes_on_here() {
     assert!((30..200).contains(&summary.tokens), "{}", summary.tokens);
     let offer = summary.takeover(&session, "deepseek".into(), "core.blink.new".into(), None);
     assert_eq!((offer.agent.as_str(), offer.steps, offer.files_changed), ("Claude Code", Some((1, 3)), 1));
-    assert_eq!(offer.stopped_because.as_deref(), Some("usage limit"));
+    assert_eq!(offer.stopped_because.as_deref(), Some("at its usage limit"));
 
     let (messages, report) = case.import(&session);
     assert_eq!(
@@ -262,7 +268,8 @@ fn a_claude_code_session_goes_on_here() {
     // The same again is the same session; one that has grown is a new one.
     case.place.store.refresh_index().unwrap();
     let count = || case.place.store.list(&ListQuery::default()).unwrap().sessions.len();
-    let (again, report) = case.place.store.import(&session, new_in(&case.place.project)).unwrap();
+    let (again, report) =
+        case.place.store.import(&session, new_in(&case.place.project), &|text| text.to_owned()).unwrap();
     assert!(report.known_already);
     drop(again);
     assert_eq!(count(), 1);
@@ -287,7 +294,8 @@ fn a_claude_code_session_goes_on_here() {
     write(&path, &lines);
     let session = case.only();
     assert_eq!(case.homes.summary(&session).unwrap().stopped, Stopped::Interrupted);
-    let (ours, _) = case.place.store.import(&session, new_in(&case.place.project)).unwrap();
+    let (ours, _) =
+        case.place.store.import(&session, new_in(&case.place.project), &|text| text.to_owned()).unwrap();
     let reader = ours.reader().unwrap();
     let end = reader.records(0..reader.len()).unwrap().into_iter().rev().find_map(|r| match r.known() {
         Some(EventBody::TurnFinished { outcome, .. }) => Some(*outcome),
@@ -624,11 +632,17 @@ fn an_opencode_database_is_read_and_never_touched() {
         )
         .unwrap();
     }
-    let homes = Homes { opencode: Some(killed.clone()), ..Homes::default() };
+    // The copy that this takes is made where we say, and is gone afterwards.
+    let scratch = case.place.dir.path().join("scratch");
+    let homes = Homes { opencode: Some(killed.clone()), scratch: Some(scratch.clone()), ..Homes::default() };
     let before = picture(&killed);
     let found = homes.sessions(None, 5);
     assert_eq!(homes.summary(&found[0]).unwrap().prompts.len(), 1);
     assert!(picture(&killed) == before);
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+    fs::remove_dir(&scratch).unwrap();
+    fs::write(&scratch, "in the way").unwrap();
+    assert!(homes.summary(&found[0]).is_err(), "it was copied somewhere else");
 
     // Undone messages are not part of it, and closed it is one file.
     db.execute(
@@ -739,7 +753,7 @@ fn damaged_files_of_other_agents_hide_nothing_and_break_nothing() {
         assert!(all.iter().any(|s| s.path == path), "round {round}");
         for session in all.iter().filter(|s| s.path == other) {
             let _ = case.homes.summary(session);
-            let _ = case.place.store.import(session, new_in(&case.place.project));
+            let _ = case.place.store.import(session, new_in(&case.place.project), &|text| text.to_owned());
         }
     }
     for home in [&case.homes.claude_code, &case.homes.opencode].into_iter().flatten() {

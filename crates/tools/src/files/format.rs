@@ -14,6 +14,7 @@ use blinkcode_protocol::ToolContent;
 use tokio::{sync::mpsc, time::timeout};
 
 use super::{diff::Diff, edit::with_anchors, errors::Changed, open};
+use crate::place::Place;
 use crate::{
     EditForm, Helper,
     tool::{Shared, lock},
@@ -265,7 +266,9 @@ async fn write(context: &ToolContext, path: &Path, text: &str) -> Option<()> {
         (context.files.clone(), context.call_id.clone(), path.to_owned(), text.to_owned());
     crate::tool::blocking(move || {
         let failed = |error: std::io::Error| blinkcode_api::ToolError::Failed(error.to_string());
-        let open::Kind::Text(encoding) = open::open(&path).map_err(failed)?.kind else { return Ok(false) };
+        let open::Kind::Text(encoding) = open::open(&Place::of(path.clone())).map_err(failed)?.kind else {
+            return Ok(false);
+        };
         let content = Some(open::encode(&text, encoding));
         files.apply(&call, vec![FileChange { path, content }]).map(|()| true)
     })
