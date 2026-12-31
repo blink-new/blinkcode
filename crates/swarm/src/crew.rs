@@ -55,6 +55,10 @@ pub trait Crew: Send + Sync + 'static {
     /// How often a provider has refused a call of the swarm because there were too many.
     fn refusals(&self) -> u64;
 
+    /// Whether a call didn't fit into the purse. When an agent ends for want of money and this is
+    /// false, another limit stopped it, such as the session's or the one for a day.
+    fn is_at_limit(&self) -> bool;
+
     /// What the person's rules say about these files in their folder. A worker's command can change
     /// more than its own tools may, so nothing goes there that this hasn't let through.
     async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept>;

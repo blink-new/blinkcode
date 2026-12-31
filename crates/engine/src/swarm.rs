@@ -353,6 +353,10 @@ impl Crew for Team {
         lock(&self.purse).as_ref().map_or(0, |purse| purse.refusals())
     }
 
+    fn is_at_limit(&self) -> bool {
+        lock(&self.purse).as_ref().is_some_and(|purse| purse.is_at_limit())
+    }
+
     async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept> {
         self.host.may_deliver(files).await
     }

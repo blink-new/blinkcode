@@ -874,7 +874,9 @@ impl AgentHost {
             calls => format!("It made {calls} tool calls."),
         };
         let mut text = format!("Agent {id} {state}. {used}");
-        if let Some(error) = agent.last_error.as_ref().filter(|_| outcome == TurnOutcome::Failed) {
+        // Of several limits it says which one, and what helps.
+        let has_error = matches!(outcome, TurnOutcome::Failed | TurnOutcome::BudgetLimit);
+        if let Some(error) = agent.last_error.as_ref().filter(|_| has_error) {
             text.push_str(&format!(" The reason: {error}"));
         }
         let words = agent.history.last_answer();
@@ -888,7 +890,7 @@ impl AgentHost {
         }
         let why = if outcome == TurnOutcome::Done { "ask it more" } else { "go on with it" };
         text.push_str(&format!("\n\nTo {why}, call Task with `resume` set to {id}. It remembers its work."));
-        let error = agent.last_error.clone().filter(|_| outcome == TurnOutcome::Failed);
+        let error = agent.last_error.clone().filter(|_| has_error);
         Report { text, outcome, words, error, by_person }
     }
 

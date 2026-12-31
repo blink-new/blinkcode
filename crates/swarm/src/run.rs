@@ -370,7 +370,7 @@ impl Run {
                 "It was stopped before there was a plan.".into()
             }
             None if done.outcome == TurnOutcome::BudgetLimit => {
-                "The limit was reached before there was a plan.".into()
+                format!("{} There is no plan yet.", no_money(done.error))
             }
             None => match done.error {
                 Some(error) => format!("The lead failed: {error}"),
@@ -650,8 +650,7 @@ impl Run {
             TurnOutcome::BudgetLimit => {
                 self.rest(task);
                 if self.phase() == Some(SwarmPhase::Running) {
-                    let limit = self.state.as_ref().map_or(0.0, |state| state.plan.budget_usd);
-                    let detail = format!("The limit of ${limit:.2} is reached. Everything is kept.");
+                    let detail = format!("{} Everything is kept.", no_money(done.error));
                     self.pause(PauseReason::Budget, detail);
                 }
             }
@@ -870,7 +869,8 @@ impl Run {
         }
         let found = slot.take();
         if found.is_none() && done.outcome == TurnOutcome::BudgetLimit {
-            return self.pause(PauseReason::Budget, "The limit was reached during the review.".into());
+            let detail = format!("{} The review isn't done.", no_money(done.error));
+            return self.pause(PauseReason::Budget, detail);
         }
         // One that looked for so long and has nothing to show found nothing.
         let is_over = done.outcome == TurnOutcome::TurnLimit;
@@ -1040,7 +1040,9 @@ impl Run {
         }
         let limit = budget_usd.unwrap_or(state.plan.budget_usd);
         let spent = self.crew.spent().max(state.usd);
-        let needs_more = matches!(state.paused, Some((PauseReason::Budget, _)));
+        // Another limit, of the session or the day, may have room again without more for this one.
+        let is_full = self.crew.is_at_limit() || spent >= LAST_START * state.plan.budget_usd;
+        let needs_more = is_full && matches!(state.paused, Some((PauseReason::Budget, _)));
         if !limit.is_finite() || limit <= spent || needs_more && limit <= state.plan.budget_usd {
             return self.crew.say(format!(
                 "${spent:.2} of ${:.2} is spent. Name a higher limit to go on: /swarm go on {:.0}",
@@ -1285,4 +1287,9 @@ pub fn summary(state: &Swarm) -> String {
     }
     text.push_str(&format!(" · ${:.2}", state.usd));
     text
+}
+
+/// Which limit an agent met. More than one can hold: the swarm's, the session's, one for the day.
+fn no_money(said: Option<String>) -> String {
+    said.unwrap_or_else(|| "A limit on spending is reached.".into())
 }

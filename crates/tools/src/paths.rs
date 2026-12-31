@@ -38,7 +38,7 @@ impl Shared {
         if asked.len() > 1000 {
             asked.clear();
         }
-        asked.insert(context.call_id.clone(), paths.iter().map(|path| real(path)).collect());
+        asked.insert(name_of(context), paths.iter().map(|path| real(path)).collect());
         Ok(paths)
     }
 
@@ -51,7 +51,7 @@ impl Shared {
     pub(crate) fn claim_all(&self, given: &[&str], context: &ToolContext) -> Result<Vec<PathBuf>, ToolError> {
         let paths: Vec<PathBuf> =
             given.iter().map(|given| self.path(given, context)).collect::<Result<_, _>>()?;
-        let asked = lock(&self.asked).remove(&context.call_id);
+        let asked = lock(&self.asked).remove(&name_of(context));
         for (index, path) in paths.iter().enumerate() {
             if asked.as_ref().is_some_and(|asked| asked.get(index) != Some(&real(path))) {
                 let path = path.display();
@@ -79,6 +79,11 @@ impl Shared {
     pub(crate) fn shown(&self, path: &Path, context: &ToolContext) -> String {
         short(path, &self.folder(context))
     }
+}
+
+/// What a call goes by among those of all agents.
+fn name_of(context: &ToolContext) -> (Option<String>, String) {
+    (context.agent_id.clone(), context.call_id.clone())
 }
 
 pub fn absolute(given: &str, folder: &Path) -> Result<PathBuf, ToolError> {

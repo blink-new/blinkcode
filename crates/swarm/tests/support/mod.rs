@@ -310,6 +310,10 @@ impl Crew for Fake {
         self.0.refusals.load(Ordering::SeqCst)
     }
 
+    fn is_at_limit(&self) -> bool {
+        self.spent() >= *self.0.limit.lock().unwrap()
+    }
+
     async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept> {
         let meanwhile = self.0.while_asked.lock().unwrap().take();
         meanwhile.iter().for_each(|(path, text)| fs::write(path, text).unwrap());

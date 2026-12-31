@@ -19,8 +19,9 @@ pub struct Shared {
     pub(crate) options: ToolOptions,
     /// Where the shell of each agent is. Absent while it is in the project folder.
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
-    /// Where the paths of each call led when it asked for permission.
-    pub(crate) asked: Mutex<HashMap<String, Vec<PathBuf>>>,
+    /// Where the paths of each call led when it asked for permission. By agent too: services that
+    /// number their calls give those of several agents the same names.
+    pub(crate) asked: Mutex<HashMap<(Option<String>, String), Vec<PathBuf>>>,
     pub(crate) shells: Arc<Shells>,
 }
 
