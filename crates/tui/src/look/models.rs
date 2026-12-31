@@ -119,7 +119,8 @@ impl Page<'_> {
         let below = self.rows.len().saturating_sub(first + room);
         let mut foot = Vec::new();
         foot.extend(
-            self.rows.is_empty().then(|| "Nothing known fits. Enter takes it as it is typed".to_owned()),
+            (self.rows.is_empty() && !self.more_come)
+                .then(|| "Nothing known fits. Enter takes it as it is typed".to_owned()),
         );
         foot.extend((first > 0).then(|| format!("{first} more ↑")));
         foot.extend((below > 0).then(|| format!("{below} more ↓")));
@@ -218,7 +219,7 @@ impl Page<'_> {
                 line.push(&cost, TEXT.bold());
             }
         }
-        line.slice(0, width)
+        line.slice(0, text::byte_at(&line.text, width))
     }
 
     fn levels(&self, model: Option<&Model>, width: usize) -> Line {
@@ -234,7 +235,7 @@ impl Page<'_> {
             let style = if is_chosen { TEXT.bold().on(Paper::Chosen) } else { SOFT };
             line.push(&format!(" {} ", effort_name(*level)), style);
         }
-        line.slice(0, width)
+        line.slice(0, text::byte_at(&line.text, width))
     }
 
     fn keys(&self, width: usize) -> Line {

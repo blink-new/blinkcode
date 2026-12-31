@@ -6,7 +6,7 @@ mod support;
 use std::{path::Path, time::Duration};
 
 use blinkcode_api::{FileChange, FileJournal, Tool, ToolError, ToolOutput};
-use blinkcode_protocol::{Event, PermissionMode, Role, RuleScope};
+use blinkcode_protocol::{Event, EventBody, PermissionMode, Role, RuleScope};
 use support::{FakeTool, Rules, Script, Stage, call, results, say, text_of};
 use tokio::sync::Notify;
 

@@ -830,7 +830,12 @@ impl Run {
 
     /// One that was stopped has no exit code of its own, and never counts as passed.
     fn check_of(command: &str, ran: &Ran) -> Check {
-        Check { command: command.to_owned(), exit_code: ran.exit_code.unwrap_or(-1), summary: None }
+        Check {
+            command: command.to_owned(),
+            exit_code: ran.exit_code.unwrap_or(-1),
+            summary: None,
+            duration_ms: None,
+        }
     }
 
     async fn ended(&mut self, job: Job) {
@@ -1007,7 +1012,8 @@ impl Run {
             }
             self.to_land.retain(|(waiting, _)| *waiting != task);
             let command = state.plan.tasks[at].check.clone();
-            let check = command.map(|command| Check { command, exit_code: 0, summary: None });
+            let check =
+                command.map(|command| Check { command, exit_code: 0, summary: None, duration_ms: None });
             let report = String::new();
             self.record(SwarmStep::TaskLanded { task, commit: Some(commit), files, check, report });
         }

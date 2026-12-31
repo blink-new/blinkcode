@@ -15,12 +15,15 @@ use super::inbox::{Inbox, Message};
 use crate::{
     app::RESULTS,
     changes::Since,
-    commands::Choice,
+    commands::{Choice, SessionReply, SessionWish},
     fuzzy,
+    hooks::HookRow,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
     servers::ServerOrder,
+    settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
+    usage::News,
 };
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
@@ -40,6 +43,11 @@ pub trait Host: Send + Sync {
     /// Earlier sessions with these words in them, the last used first. Its value names a session.
     fn sessions(&self, _query: &str) -> Vec<Choice> {
         Vec::new()
+    }
+
+    /// Something about the session on the screen as a whole. The error is for the person.
+    fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
+        Err("There are no sessions here".into())
     }
 
     /// Show these parts in the line under the prompt, from now on.
@@ -63,11 +71,25 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Tell who pays and what the account says, and with `days` what was spent in the last ones. Each part as
+    /// soon as it is known. It may wait for the network.
+    fn usage(&self, _days: bool, _tell: &(dyn Fn(News) + Sync)) {}
+
+    /// The settings of the page, as the files have them now.
+    fn settings(&self) -> Kept {
+        Kept::default()
+    }
+
+    /// Write `key=value` to the person's own file, or say why not.
+    fn configure(&self, _change: &str) -> Result<Configured, String> {
+        Err("There are no settings here".into())
+    }
+
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}
 
-    /// The hooks that count: the moment, and what runs then.
-    fn hooks(&self) -> Vec<(String, String)> {
+    /// The hooks as they are now, for `/hooks`.
+    fn hooks(&self) -> Vec<HookRow> {
         Vec::new()
     }
 

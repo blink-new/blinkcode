@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     path::{Path, PathBuf},
+    pin::pin,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -344,6 +345,8 @@ pub(crate) struct AgentHost {
     pub purses: Purses,
     pub inbox: Mutex<VecDeque<Input>>,
     pub woken: Notify,
+    /// Told when the person says something, for everybody who waits in the place of this agent.
+    pub spoken: Notify,
     pub todos: Mutex<Vec<Todo>>,
     /// Taken over at the next model call, never in the middle of one.
     pub wanted: Mutex<Wanted>,
@@ -397,6 +400,7 @@ impl AgentHost {
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
+                spoken: Notify::new(),
                 todos: Mutex::default(),
                 wanted: Mutex::new(Wanted { model: String::new(), effort: None }),
                 background: Mutex::default(),
@@ -448,8 +452,25 @@ impl AgentHost {
     }
 
     pub fn deliver(&self, input: Input) {
+        let is_spoken = matches!(input, Input::Prompt(_));
         lock(&self.inbox).push_back(input);
         self.woken.notify_one();
+        if is_spoken {
+            self.spoken.notify_waiters();
+        }
+    }
+
+    /// Returns when there are words of the person that this agent hasn't read yet.
+    pub async fn is_spoken_to(&self) {
+        loop {
+            let mut spoken = pin!(self.spoken.notified());
+            // From here on none is missed.
+            spoken.as_mut().enable();
+            if lock(&self.inbox).iter().any(|input| matches!(input, Input::Prompt(_))) {
+                return;
+            }
+            spoken.await;
+        }
     }
 
     /// Tells what a background command did, as `kind`: with a note that wakes the model, or not.

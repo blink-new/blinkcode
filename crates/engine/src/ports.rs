@@ -90,9 +90,14 @@ impl Parts {
 }
 
 /// What is known about each model.
+#[async_trait::async_trait]
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
+    /// is in the next [`info`](Self::info).
+    async fn look_for_prices(&self) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
@@ -229,8 +234,9 @@ pub trait Surroundings: Send + Sync {
     }
 
     /// Takes a note about the person's own set-up, such as a hook that did not work, to show it
-    /// when they ask. False when nobody keeps it, and then it is told at once.
-    fn keeps_note(&self, _text: &str) -> bool {
+    /// when they ask. False when nobody keeps it, and then it is told at once. `is_named` when a line
+    /// in the conversation speaks of it already.
+    fn keeps_note(&self, _text: &str, _is_named: bool) -> bool {
         false
     }
 

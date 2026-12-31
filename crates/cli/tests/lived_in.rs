@@ -50,6 +50,10 @@ fn live_in(home: &Path) {
     let hook = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
     let settings = json!({
         "$schema": "https://example.com/settings.json",
+        "plansDirectory": "plans",
+        "spinnerTipsEnabled": false,
+        "companyAnnouncements": ["Hello"],
+        "worktree": {"symlinkDirectories": ["node_modules"]},
         "hooks": {
             "SessionStart": hook("echo '<shared-memory> Read this first. </shared-memory>'"),
             "UserPromptSubmit": hook("echo 'It is a quiet day.'"),
@@ -111,8 +115,8 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
         terminal.wait_for("Ask first").unwrap();
-        // Who is paid for the model comes a moment later.
-        terminal.wait_for("model   Blink").unwrap();
+        // The plan comes a moment later.
+        terminal.wait_for("model   Blink Pro").unwrap();
         terminal
     });
     let [first, terminal] = &terminals;
@@ -134,26 +138,32 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
         "the model hears it"
     );
 
-    // The details key opens what the model was told with the prompt.
+    // What the model was told with the prompt is there for whoever wants all details.
+    say(terminal, "/view verbose");
     terminal.press(Key::Ctrl('o')).unwrap();
     go_up_to(terminal, "hello");
     terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("Told the model:").unwrap();
     assert!(screen.contains("shared-memory"), "{screen}");
     terminal.press(Key::Escape).unwrap();
+    say(terminal, "/view normal");
+    terminal.wait_until("it to be gone", |screen| !screen.contains("Told the model:")).unwrap();
 
     say(terminal, "/hooks");
     let screen = terminal.wait_for("What the model was told beside your words").unwrap();
     let text = in_one_line(&screen);
-    assert!(text.contains("SessionStart") && text.contains("from ~/.claude/settings.json"), "{screen}");
+    assert!(text.contains("Yours, ~/.claude/settings.json SessionStart echo '<shared-memory>"), "{screen}");
+    close_the_page(terminal);
     say(terminal, "/context");
     let screen = terminal.wait_for("Your own set-up adds about").unwrap();
     let text = in_one_line(&screen);
-    assert!(text.contains("~/.claude/CLAUDE.md") && text.contains("the list of skills"), "{screen}");
+    assert!(text.contains("~/.claude/CLAUDE.md") && text.contains("names of your skills"), "{screen}");
+    close_the_page(terminal);
     say(terminal, "/doctor");
     let screen = terminal.wait_for("no such notifier").unwrap();
     let text = in_one_line(&screen);
-    for words in ["modle isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
+    for words in
+        ["`modle` isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
     {
         assert!(text.contains(words), "{words}: {screen}");
     }
@@ -175,6 +185,8 @@ async fn files_made_for_other_programs_add_no_line() {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
         terminal.wait_for("Ask first").unwrap();
+        // The name of the plan comes from the account, a moment after the rest.
+        terminal.wait_for("Blink Pro").unwrap();
         // The answer comes after all files were read.
         ask(&terminal)
     });
@@ -237,8 +249,78 @@ async fn a_guard_that_does_not_work_speaks_up() {
     assert!(!text.contains("Bell"), "{screen}");
 
     let screen = ask(&terminal);
-    assert_eq!(screen.matches("for PreToolUse did not work").count(), 1, "once, not at each call: {screen}");
-    assert!(!screen.contains("bell fell"), "{screen}");
+    let line = "The hook `echo 'guard fell' >&2; exit 3` doesn't work, so it stops nothing · /doctor";
+    assert_eq!(in_one_line(&screen).matches(line).count(), 1, "once, not at each call: {screen}");
+    assert!(!screen.contains("bell fell") && !screen.contains("exit code"), "{screen}");
     say(&terminal, "/doctor");
-    terminal.wait_for("bell fell").unwrap();
+    let doctor = in_one_line(&terminal.wait_for("bell fell").unwrap());
+    assert!(
+        doctor.contains("for PreToolUse did not work: it ended with exit code 3. guard fell"),
+        "{doctor}"
+    );
+}
+
+/// The same hook isn't named again when some other setting changes, and the model, which can't mend it,
+/// never hears of it, also when it runs in the background.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_that_does_not_work_is_named_once_in_a_session() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let fails = |word: &str| json!({"type": "command", "command": format!("echo '{word} fell' >&2; exit 3")});
+    let mut behind = fails("bell");
+    behind["async"] = json!(true);
+    let mut settings =
+        json!({"hooks": {"PreToolUse": [{"hooks": [fails("guard")]}], "PostToolUse": [{"hooks": [behind]}]}});
+    let terminal = {
+        put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
+        open(&stage, ASKS, &[])
+    };
+    for (word, effort) in [("first", "low"), ("second", "high")] {
+        let calls = ["c1", "c2"]
+            .map(|id| Reply::tool_calls(&[(&format!("{id}{word}"), "Read", json!({"file_path": "a.txt"}))]));
+        calls.into_iter().for_each(|call| stage.model.push(call));
+        stage.model.push(Reply::text(&format!("That was the {word}.")));
+        say(&terminal, word);
+        terminal.wait_for(&format!("That was the {word}.")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        settings["effort"] = json!(effort);
+        put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
+    }
+    let screen = terminal.screen();
+    assert_eq!(in_one_line(&screen).matches("so it stops nothing").count(), 1, "{screen}");
+    let asked = stage.asked();
+    assert_eq!(asked.len(), 6);
+    assert!(!asked.iter().any(|request| request.to_string().contains("fell")), "{}", asked[5]);
+}
+
+/// `/hooks` names every hook by its moment, with its script and whose it is. One whose script is gone says so,
+/// and so does one of the project that waits for a yes. After the yes it doesn't wait any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_of_the_hooks() {
+    let stage = Stage::new([]).await;
+    let hook = |command: &str| json!({"hooks": [{"type": "command", "command": command}]});
+    let for_bash = json!({"matcher": "Bash", "hooks": hook("$HOME/.claude/hooks/gone.sh")["hooks"]});
+    let settings = json!({"hooks": {"Stop": [hook("say done")], "PreToolUse": [for_bash]}});
+    put(stage.home.path(), ".claude/settings.json", &settings.to_string());
+    let of_project = json!({"hooks": {"PostToolUse": [hook("sh ./tidy.sh")]}});
+    stage.write(".claude/settings.json", &of_project.to_string());
+    stage.write("tidy.sh", "exit 0\n");
+    let terminal = open(&stage, ASKS, &[]);
+    say(&terminal, "/hooks");
+    let text = in_one_line(&terminal.wait_for("waits for your yes").unwrap());
+    let mine =
+        "Yours, ~/.claude/settings.json PreToolUse Bash $HOME/.claude/hooks/gone.sh not there Stop say done";
+    assert!(text.contains(mine), "{text}");
+    let theirs = "This project's, .claude/settings.json PostToolUse sh ./tidy.sh waits for your yes · /trust";
+    assert!(
+        text.contains(&theirs.replace('/', std::path::MAIN_SEPARATOR_STR)) || text.contains(theirs),
+        "{text}"
+    );
+    drop(terminal);
+
+    let terminal = open(&stage, &[ASKS, &["--trust"]].concat(), &[]);
+    put(stage.home.path(), ".claude/hooks/gone.sh", "exit 0\n");
+    say(&terminal, "/hooks");
+    let text = in_one_line(&terminal.wait_for("tidy.sh").unwrap());
+    assert!(!text.contains("waits for") && !text.contains("not there"), "{text}");
 }

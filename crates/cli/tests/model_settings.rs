@@ -95,6 +95,7 @@ async fn short_names_reach_the_newest_tested_model() {
         wait_for_model(&terminal, shown);
         say(&terminal, "/status");
         terminal.wait_for(full).unwrap();
+        close_the_page(&terminal);
     }
     say(&terminal, "go");
     terminal.wait_for("Hi.").unwrap();
@@ -201,7 +202,7 @@ async fn a_model_without_a_price_is_not_free() {
     let screen = terminal.screen();
     assert!(!screen.contains('$') && !screen.contains("no price"), "it says so when somebody asks: {screen}");
     say(&terminal, "/usage");
-    terminal.wait_for("no price in this session").unwrap();
+    terminal.wait_for("no price   1 prompt").unwrap();
     assert!(!terminal.screen().contains("$0"), "{}", terminal.screen());
     terminal.press(blinkcode_testkit::Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);

@@ -1,5 +1,7 @@
 //! Moments between a person, the main agent and others that work beside it.
 
+#![allow(clippy::unwrap_used, reason = "a test that can't find its rows should fail")]
+
 mod support;
 
 use blinkcode_protocol::Command;
@@ -265,7 +267,7 @@ fn a_notice_says_who_still_works() {
             .collect()
     };
     assert_eq!(notices(&mut person), ["Done after 9.0s. 3 agents still work"]);
-    assert!(person.app.title().starts_with("working: "), "{}", person.app.title());
+    assert!(person.app.title().unwrap().starts_with("working: "), "{:?}", person.app.title());
     for n in 1..=3 {
         person
             .sees(None, json!({"type": "agent_finished", "id": format!("a{n}"), "ok": true, "summary": "x"}));
@@ -273,7 +275,7 @@ fn a_notice_says_who_still_works() {
     person.sees(None, json!({"type": "turn_started", "turn": 2}));
     person.turn_ends();
     assert_eq!(notices(&mut person), ["Done after 9.0s"]);
-    assert!(!person.app.title().contains("working"), "{}", person.app.title());
+    assert!(!person.app.title().unwrap().contains("working"), "{:?}", person.app.title());
 }
 
 /// On a slow line a word, Enter and the words after it arrive at once. They belong to the agent that Enter
@@ -293,4 +295,97 @@ fn words_behind_an_enter_reach_the_agent_they_were_typed_for() {
     assert!(screen.contains("Filter  agent 4") && !screen.contains("agent 3 "), "{screen}");
     assert!(person.press(Code::Enter).contains("Tell agent 4 something"));
     assert!(person.press(Code::Escape).marks("my draft"));
+}
+
+/// The question of an agent stands on the screen at once with its name, whatever else is open there, and
+/// nothing beside it says that the model is silent.
+#[test]
+fn a_question_of_an_agent_stands_above_everything() {
+    type Open = fn(&mut Person);
+    let views: [(&str, Open); 8] = [
+        ("the conversation", |_| {}),
+        ("a draft", |person| drop(person.types("and then"))),
+        ("a list at the prompt", |person| drop(person.types("/theme "))),
+        ("the models", |person| drop(person.types("/model "))),
+        ("the page of the keys", |person| drop(person.types("?"))),
+        ("the list of agents", |person| drop(person.ctrl('t'))),
+        ("reading", |person| drop(person.ctrl('o'))),
+        ("another agent", |person| {
+            person.ctrl('t');
+            person.press(Code::Down);
+            person.press(Code::Enter);
+        }),
+    ];
+    for (view, open) in views {
+        let mut person = Person::with_agents(2);
+        open(&mut person);
+        person.asks(Some("a1"), "r1", "make deploy");
+        for _ in 0..2 {
+            let screen = person.screen();
+            assert!(screen.contains("agent 1: Run this command?"), "{view}: {screen}");
+            assert!(screen.contains("make deploy"), "{view}: {screen}");
+            assert!(!screen.contains("Nothing from the model"), "{view}: {screen}");
+            person.waits(60_000);
+        }
+    }
+}
+
+/// Under "Needs you" the time is how long it has waited, and not how long it has worked.
+#[test]
+fn an_agent_that_waits_says_how_long() {
+    let mut person = Person::with_agents(1);
+    person.size = (110, 40);
+    person.waits(50_000);
+    person.ctrl('t');
+    person.asks(Some("a1"), "r1", "make deploy");
+    person.waits(3_000);
+    let row = |screen: &str| {
+        let row = screen.lines().find(|line| line.contains("agent 1 ")).map(str::to_owned);
+        row.unwrap_or_else(|| panic!("{screen}"))
+    };
+    let waits = row(&person.screen());
+    assert!(waits.trim_end().ends_with(" 3s"), "{waits}");
+    // A second question of the same agent doesn't begin the time again.
+    person.asks(Some("a1"), "r2", "make again");
+    person.waits(2_000);
+    let waits = row(&person.screen());
+    assert!(waits.trim_end().ends_with(" 5s"), "{waits}");
+    for id in ["r1", "r2"] {
+        person.sees(
+            None,
+            json!({"type": "permission_resolved", "request_id": id, "allowed": true, "by": "person"}),
+        );
+    }
+    // It works again, for as long as it has in all.
+    assert!(person.screen().contains(" 55s"), "{}", person.screen());
+}
+
+/// Agents that were asked for together start in any order. Side by side they stand as in the conversation, each
+/// with what it thinks and not with its task once more, and the last line names the key that opens them.
+#[test]
+fn agents_stand_side_by_side_as_they_were_asked_for() {
+    let mut person = Person::with_agents(0);
+    person.size = (120, 40);
+    for (id, name) in [("c1", "the parser"), ("c2", "the tests"), ("c3", "the docs")] {
+        let arguments = json!({"description": name, "prompt": "Look at it."}).to_string();
+        let call = json!({"id": id, "name": "Task", "arguments": arguments});
+        person.sees(
+            None,
+            json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": name}),
+        );
+    }
+    for name in ["the docs", "the parser", "the tests"] {
+        person.starts(name, name, "Look at it.");
+    }
+    person.sees(
+        Some("the parser"),
+        json!({"type": "reasoning_delta", "text": "First this.\n\nThe lexer is odd."}),
+    );
+    assert!(person.screen().contains("3 agents (ctrl+t)"), "{}", person.screen());
+    let screen = person.ctrl('t');
+    let names = screen.lines().find(|row| row.contains("the parser") && row.contains("the docs")).unwrap();
+    let at = |name: &str| names.find(name).unwrap();
+    assert!(at("the parser") < at("the tests") && at("the tests") < at("the docs"), "{screen}");
+    let says = screen.lines().find(|row| row.contains("Look at it.")).unwrap();
+    assert!(says.contains("The lexer is odd.") && !says.contains("First this."), "{screen}");
 }

@@ -196,7 +196,9 @@ impl Hall {
                 }
                 self.is_dirty = self.kind != Kind::Bare;
             }
-            Message::Resized => self.is_dirty = self.is_shown && self.kind != Kind::Bare,
+            // A page that waits for its first picture goes on waiting for it. Windows tells the size
+            // whenever a window like this one opens.
+            Message::Resized => self.is_dirty |= self.is_shown && self.kind != Kind::Bare,
             Message::Continued => self.begin_again()?,
             Message::Suspend => self.suspend()?,
             // Nothing has begun yet, so there is nothing to save.
@@ -271,7 +273,7 @@ impl Hall {
     fn suspend(&mut self) -> io::Result<()> {
         system::write_all(&self.erased())?;
         self.printed = 0;
-        self.system.suspend()?;
+        self.system.suspend(&self.inbox)?;
         self.begin_again()
     }
 
@@ -279,7 +281,7 @@ impl Hall {
     fn begin_again(&mut self) -> io::Result<()> {
         self.parser.forget();
         self.screen.forget();
-        self.is_dirty = self.is_shown && self.kind != Kind::Bare;
+        self.is_dirty |= self.is_shown && self.kind != Kind::Bare;
         system::write_all(&self.kind.refresh())
     }
 

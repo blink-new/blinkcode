@@ -5,21 +5,25 @@
 
 use std::{
     io::{self, BufRead, Write},
-    sync::mpsc,
+    sync::{Mutex, PoisonError, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use blinkcode_protocol::{
     Command, Decision, Event, EventBody, Message, OwnCommand, OwnEnd, Part, PermissionMode, PlanAnswer, Role,
-    Takeover,
+    Schedule, Takeover,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
 
 use crate::{
     commands::{self, Asked, BUILTINS},
-    format::{self, Spent},
+    format,
+    goals::{self, Goals},
+    look::usage::read_out,
+    meter::Meter,
+    own_folder::without_cd,
     pages, plan,
     question::{Asker, Permission},
     takeover,
@@ -27,6 +31,7 @@ use crate::{
     text,
     transcript::{describe, one_line},
     trust,
+    usage::Usage,
 };
 
 /// An answer that was begun before the question could be read isn't one.
@@ -54,11 +59,18 @@ enum Waiting {
 #[derive(Debug, Default)]
 pub struct Plain {
     waiting: Vec<Waiting>,
+    goals: Goals,
     asked_at: u64,
     titles: Vec<(String, String)>,
+    /// Where the session works.
+    folder: String,
+    /// Which call each open permission question is about.
+    asked_about: Vec<(String, String)>,
+    /// Calls the person said no to.
+    declined: Vec<String>,
     out: Vec<String>,
     commands: Vec<Command>,
-    spent: Spent,
+    meter: Meter,
     last_answer: String,
     is_done: bool,
     /// A list that only the program around it has.
@@ -66,6 +78,17 @@ pub struct Plain {
     /// How many commands the person ran.
     own_count: u64,
     forbidden_modes: Vec<PermissionMode>,
+}
+
+/// With the sign at its end that a voice pauses at.
+fn sentence(text: &str) -> String {
+    if text.ends_with(['.', '!', '?', '…']) { text.to_owned() } else { format!("{text}.") }
+}
+
+/// The time that events carry.
+fn time_of_day() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(0)
 }
 
 impl Plain {
@@ -76,19 +99,36 @@ impl Plain {
     pub fn event(&mut self, event: &Event, now: u64) {
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
+        if let Some(said) = self.goals.hear(event) {
+            self.say(sentence(&said.text));
+        } else if let (EventBody::Goal { .. }, Some(progress)) = (&event.body, self.goals.progress(event.at))
+        {
+            // There is no row that shows it, so each round has a line.
+            self.say(sentence(&progress));
+        }
         match &event.body {
+            EventBody::GoalEnded { .. } => self.say("Your turn."),
             EventBody::MessageAdded { message } if message.role == Role::Assistant => {
                 self.answer(&who, message);
             }
+            EventBody::SessionStarted { cwd, .. } => self.folder.clone_from(cwd),
             EventBody::ToolStarted { call, title, .. } => {
-                let (verb, object) = describe(call, title);
+                let (verb, object) = describe(call, title, &self.folder);
                 self.say(format!("{who}{verb}: {object}"));
                 self.titles.push((call.id.clone(), format!("{verb} {object}")));
             }
             EventBody::ToolFinished { call_id, result, duration_ms, .. } => {
                 let at = self.titles.iter().position(|(id, _)| id == call_id);
                 let title = at.map(|at| self.titles.remove(at).1).unwrap_or_default();
-                if result.is_error {
+                if self.declined.contains(call_id) {
+                    self.declined.retain(|id| id != call_id);
+                    // It never started, so it can be without a title.
+                    self.say(if title.is_empty() {
+                        format!("{who}Declined.")
+                    } else {
+                        format!("{who}Declined: {title}")
+                    });
+                } else if result.is_error {
                     self.say(format!("{who}Failed: {title}"));
                 } else if *duration_ms > 5_000 {
                     self.say(format!("{who}Done after {}: {title}", format::elapsed(*duration_ms)));
@@ -127,7 +167,9 @@ impl Plain {
                     destructive: *destructive,
                     may_free_edits: false,
                     preview: None,
+                    is_new: false,
                 };
+                self.asked_about.push((request_id.clone(), call.id.clone()));
                 self.waiting.push(Waiting::Permission(Box::new(permission)));
                 self.ask_first(now, 1);
             }
@@ -145,6 +187,13 @@ impl Plain {
             EventBody::PlanAnswered { request_id, .. }
             | EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => {
+                if let EventBody::PermissionResolved { allowed: false, by, .. } = &event.body
+                    && by.starts_with("person")
+                    && let Some((_, call)) = self.asked_about.iter().find(|(id, _)| id == request_id)
+                {
+                    self.declined.push(call.clone());
+                }
+                self.asked_about.retain(|(id, _)| id != request_id);
                 let before = self.waiting.len();
                 self.waiting.retain(|waiting| waiting.id() != request_id);
                 if self.waiting.len() < before {
@@ -152,9 +201,16 @@ impl Plain {
                     self.ask_first(now, self.waiting.len());
                 }
             }
-            EventBody::UsageUpdated { cost, .. } => self.spent.add(*cost),
+            EventBody::UsageUpdated { model, usage, cost, context_window } => {
+                self.meter.add(event.agent_id.as_deref(), model, *usage, *cost);
+                if event.agent_id.is_none() {
+                    (self.meter.context, self.meter.window) = (usage.context(), *context_window);
+                }
+            }
             EventBody::Retrying { attempt, max_attempts, reason, .. } => {
-                self.say(format!("Trying again, {attempt} of {max_attempts}: {}", text::exact(reason)));
+                let count =
+                    if *max_attempts > 0 { format!(", {attempt} of {max_attempts}") } else { String::new() };
+                self.say(format!("Trying again{count}: {}", text::exact(reason)));
             }
             EventBody::AgentStarted { name, task, .. } => {
                 self.say(format!("Agent {} starts: {}", text::exact(name), text::prose(task)));
@@ -201,13 +257,16 @@ impl Plain {
             EventBody::TurnReceipt { receipt, .. } => {
                 for check in &receipt.checks {
                     let word = if check.exit_code == 0 { "Proved" } else { "Failed" };
-                    self.say(format!("{word}: {}, exit {}", one_line(&check.command), check.exit_code));
+                    let command = one_line(without_cd(&check.command, &self.folder));
+                    self.say(format!("{word}: {command}, exit {}", check.exit_code));
                 }
                 for claim in &receipt.unproved {
                     self.say(format!("Not proved: {}", text::prose(claim)));
                 }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.meter.prompts += 1;
+                self.meter.worked_ms += duration_ms;
                 let how = match outcome {
                     TurnOutcome::Done => "Finished",
                     TurnOutcome::Interrupted => "Stopped",
@@ -215,7 +274,8 @@ impl Plain {
                     TurnOutcome::TurnLimit => "Stopped at the turn limit",
                     TurnOutcome::BudgetLimit => "Stopped at the budget",
                 };
-                self.say(format!("{how} after {}. Your turn.", format::took(*duration_ms)));
+                let whose = if self.goals.is_round() { "" } else { " Your turn." };
+                self.say(format!("{how} after {}.{whose}", format::took(*duration_ms)));
             }
             _ => {}
         }
@@ -227,6 +287,17 @@ impl Plain {
             self.say(format!("{who}{}", text::prose(words.trim())));
             self.last_answer = words;
         }
+    }
+
+    fn say_plans(&mut self, only_loops: bool) {
+        let now = time_of_day();
+        let line = |schedule: &&Schedule| sentence(&goals::plan_in_words(schedule, now));
+        let lines: Vec<_> = self.goals.plans(only_loops).iter().map(line).collect();
+        if lines.is_empty() {
+            return self.say(sentence(if only_loops { goals::NO_LOOP } else { goals::NOTHING_PLANNED }));
+        }
+        self.out.extend(lines);
+        self.say("/schedule stop and the number in front takes one away.");
     }
 
     /// Say the first question, when the one that was first is gone or there was none.
@@ -394,11 +465,12 @@ impl Plain {
                     }
                     return;
                 }
-                asked @ (Asked::Status | Asked::Hooks) => {
+                Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
+                Asked::Planned { only_loops } => return self.say_plans(only_loops),
+                asked @ (Asked::Status | Asked::Hooks | Asked::Usage) => {
                     self.wants = Some(asked);
                     return;
                 }
-                Asked::Usage => return self.say(format!("{} so far.", self.spent.text())),
                 Asked::Wrong(why) => return self.say(why),
                 Asked::Login | Asked::Logout => {
                     return self.say("Leave with /exit and run blinkcode login or blinkcode logout. blinkcode --continue comes back here.");
@@ -412,16 +484,20 @@ impl Plain {
                 | Asked::Steps
                 | Asked::View(_)
                 | Asked::Trust
-                | Asked::Switch(_)
+                | Asked::New
+                | Asked::Session(_)
+                | Asked::Config(_)
                 | Asked::Theme(_)
                 | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
                 | Asked::Line(_)
+                | Asked::Skills
                 | Asked::Server(_) => {
                     return self.say("This needs the full screen.");
                 }
-                Asked::Unknown => {}
+                // A skill of the person's own may have the name. Only the engine knows them here.
+                Asked::Unknown | Asked::Elsewhere(_) => {}
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });
@@ -459,7 +535,7 @@ impl Permission {
         let mut lines = vec![format!("Permission needed: {}", self.title("", 400, 0).text.trim())];
         let mut subject = Vec::new();
         self.places(100_000, &mut subject);
-        self.subject(100_000, &mut subject);
+        self.subject(None, 100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
         self.facts(None, 100_000, &mut facts);
@@ -523,7 +599,17 @@ pub fn run_plain(
     loop {
         let rows = match plain.wants.take() {
             Some(Asked::Status) => host.status(),
-            Some(Asked::Hooks) => host.hooks(),
+            Some(Asked::Hooks) => {
+                host.hooks().iter().for_each(|row| plain.say(text::prose(&row.in_words())));
+                Vec::new()
+            }
+            Some(Asked::Usage) => {
+                let usage = Mutex::new(Usage::default());
+                let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);
+                host.usage(true, &|news| lock().learn(news));
+                read_out(&lock(), &plain.meter).into_iter().for_each(|line| plain.say(line));
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         rows.into_iter().for_each(|(name, value)| plain.say(text::prose(&format!("{name}: {value}"))));

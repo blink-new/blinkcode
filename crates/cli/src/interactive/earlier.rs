@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use blinkcode_config::Paths;
-use blinkcode_protocol::{Event, EventBody, OwnEnd, event::TurnOutcome};
+use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, event::TurnOutcome};
 use blinkcode_store::{Record, RecordBody, SessionId, Store};
 
 /// Read this many records at a time.
@@ -47,19 +47,26 @@ fn leave_open_requests_out(events: &mut Vec<Event>) {
     });
 }
 
-/// A program that is killed writes no end. Without one, its last turn, its agents and the person's
-/// own commands would seem to work for ever.
+/// A program that is killed writes no end. Without one, its last turn, its agents, its loops and the
+/// person's own commands would seem to work for ever. A goal rests after any end of the program.
 fn end_what_was_cut_off(events: &mut Vec<Event>) {
     let Some((seq, at)) = events.last().map(|last| (last.seq, last.at)) else { return };
     let mut agents = Vec::new();
     let mut own = Vec::new();
-    let mut turn = None;
+    let mut loops = Vec::new();
+    let (mut turn, mut goal) = (None, None);
     for event in events.iter() {
         match &event.body {
             EventBody::AgentStarted { id, .. } => agents.push(id.clone()),
             EventBody::AgentFinished { id, .. } => agents.retain(|open| open != id),
             EventBody::OwnStarted { id, .. } => own.push((id.clone(), event.at)),
             EventBody::OwnFinished { id, .. } => own.retain(|(open, _)| open != id),
+            EventBody::Goal { goal: open } => goal = Some(open.clone()),
+            EventBody::GoalEnded { .. } => goal = None,
+            EventBody::Scheduled { schedule } if schedule.when.is_loop() && !loops.contains(&schedule.id) => {
+                loops.push(schedule.id.clone());
+            }
+            EventBody::Unscheduled { id, .. } => loops.retain(|open| open != id),
             EventBody::TurnStarted { turn: number } if event.agent_id.is_none() => {
                 turn = Some((*number, event.at));
             }
@@ -82,8 +89,21 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
         output: String::new(),
         duration_ms: at.saturating_sub(since),
     });
-    let ends: Vec<_> =
-        ends.chain(own).chain(end).map(|body| Event { seq, at, agent_id: None, body }).collect();
+    let closed = || "the program was closed".to_owned();
+    let goal = goal.map(|goal| EventBody::GoalEnded {
+        goal,
+        end: GoalEnd::Stopped,
+        reason: closed(),
+        proved: false,
+    });
+    let loops = loops.into_iter().map(|id| EventBody::Unscheduled { id, reason: closed(), by_person: false });
+    let ends: Vec<_> = ends
+        .chain(own)
+        .chain(end)
+        .chain(goal)
+        .chain(loops)
+        .map(|body| Event { seq, at, agent_id: None, body })
+        .collect();
     events.extend(ends);
 }
 

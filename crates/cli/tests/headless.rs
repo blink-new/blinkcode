@@ -477,8 +477,7 @@ async fn the_result_has_a_receipt() {
     let receipt = &result["receipt"];
     let files = json!({"changed": 1, "created": 1, "deleted": 0, "lines_added": 3, "lines_removed": 1});
     assert_eq!(receipt["files"], files, "{result}");
-    let unproved = json!(["Nothing was run to check the changes"]);
-    assert_eq!((&receipt["checks"], &receipt["unproved"]), (&json!([]), &unproved));
+    assert_eq!((&receipt["checks"], &receipt["unproved"]), (&json!([]), &json!([])));
     assert_eq!(result["result"], "Changed. I did not run the tests.");
 }
 

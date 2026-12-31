@@ -164,6 +164,12 @@ impl App {
             _ => self.transcript.tail(place.width, wanted),
         };
         side::Side { totals, columns, marked, began, below, can_stop }.draw(screen, place, first, height);
+        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+            // It covers the keys, and one of them may be what it speaks of.
+            let line = Line::new(&text::shorten(&text::prose(said).replace('\n', " "), place.width), SOFT);
+            screen.paint(place.mark, bottom - 1, place.right, TEXT);
+            screen.put_line(place.left, bottom - 1, place.right, &line);
+        }
         self.places.has_columns = true;
         true
     }
@@ -203,13 +209,18 @@ fn column(agent: &Agent, transcript: &Transcript, waiting: &[String], now: u64) 
     };
     let said = match &agent.ended {
         Some((_, _, said)) if !said.trim().is_empty() => Some(said.clone()),
-        _ => transcript.last_answer().map(|(said, _)| said),
+        // The end of a long thought is what it thinks now. Its task stands above its rows already.
+        _ => transcript.last_answer().map(|(said, _)| said).or_else(|| {
+            transcript
+                .last_thought()
+                .map(|thought| thought.rsplit("\n\n").next().unwrap_or(thought).to_owned())
+        }),
     };
     side::Column {
         id: agent.id.clone(),
         name: text::exact(&agent.name).replace('\n', " "),
         state,
-        took: format::elapsed(agent.took(now)),
+        took: format::elapsed(agent.time(waiting, now)),
         says: said.unwrap_or_else(|| agent.task.clone()),
         files: transcript.files_in_hand(2),
     }

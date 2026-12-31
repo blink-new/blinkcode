@@ -31,6 +31,7 @@ use crate::{
     host::{AgentHost, Input, Wanted},
     lock,
     place::Place,
+    receipt::short,
     review::{self, REVIEW},
     toolbox::Toolbox,
 };
@@ -40,6 +41,7 @@ mod many;
 mod orders;
 mod touched;
 
+pub(crate) use again::{ended_with_the_program, nobody_watches};
 pub(crate) use touched::Touched;
 
 pub(crate) use orders::Working;
@@ -52,6 +54,8 @@ pub(crate) const TASK: &str = "Task";
 pub(crate) const PLAN: &str = "ExitPlanMode";
 /// A task longer than this belongs in a file.
 const LONGEST_TASK: usize = 400_000;
+/// Agents that a record names, the newest ones.
+const MOST_NAMED: usize = 20;
 /// What a report may add to the conversation of the one who asked, in characters.
 const LONGEST_REPORT: usize = 30_000;
 /// What the screen gets of a report, in characters.
@@ -223,10 +227,28 @@ impl Member {
     }
 }
 
+/// The answer to a call that started an agent nobody waits for.
+fn goes_on(text: String) -> ToolOutput {
+    let display = json!({"words": "It works in the background.", "summary": "in the background"});
+    ToolOutput { display: Some(display), ..ToolOutput::text(text) }
+}
+
+/// The result of a call whose agent is done, or was stopped.
+fn finished(report: Report) -> ToolOutput {
+    let mut display = json!({"words": report.shown});
+    if report.outcome == TurnOutcome::Interrupted {
+        display["summary"] = "stopped".into();
+    }
+    let is_error = !report.ok();
+    ToolOutput { is_error, display: Some(display), ..ToolOutput::text(report.text) }
+}
+
 /// What came of an agent's work.
 struct Report {
     /// For the model that asked.
     text: String,
+    /// The same for the person: what came of it, and nothing on how to go on with the agent.
+    shown: String,
     outcome: TurnOutcome,
     /// The last answer of the agent, as it is.
     words: String,
@@ -241,7 +263,8 @@ impl Report {
 
     fn failed(text: String) -> Self {
         let error = Some(text.clone());
-        Self { text, outcome: TurnOutcome::Failed, words: String::new(), error, by_person: false }
+        let shown = text.clone();
+        Self { text, shown, outcome: TurnOutcome::Failed, words: String::new(), error, by_person: false }
     }
 }
 
@@ -432,10 +455,11 @@ impl AgentHost {
         if background {
             let (host, name) = (Arc::clone(self), id.clone());
             self.leave_behind(&id, &request.description, async move { host.run_member(&name, None).await });
-            return Ok(ToolOutput::text(format!(
+            let text = format!(
                 "Agent {id} works in the background. You are told when it is done. Don't wait for it by asking; go \
                  on with other work, or end your answer."
-            )));
+            );
+            return Ok(goes_on(text));
         }
         let turn = lock(&self.turn).clone();
         // It ends with the turn, or with its call, for as long as somebody waits for it.
@@ -445,21 +469,33 @@ impl AgentHost {
             async move { host.run_member(&name, Some(tie)).await }
         });
         let (switches, call) = (&self.shared.switches, request.call_id.as_str());
-        let report = tokio::select! {
+        let why = tokio::select! {
             biased;
-            report = &mut work => report,
-            () = turn.cancelled() => { tie.cancel(); work.await }
-            () = switches.stopped(self.id.as_deref(), call) => { tie.cancel(); work.await }
+            report = &mut work => {
+                self.tell_finished(&id, &report);
+                return Ok(finished(report));
+            }
+            () = turn.cancelled() => None,
+            () = switches.stopped(self.id.as_deref(), call) => None,
             () = self.shared.crew.sent_behind(&id, switches.sent_behind(self.id.as_deref(), call)) => {
-                self.leave_behind(&id, &request.description, work);
-                return Ok(ToolOutput::text(format!(
-                    "Agent {id} is not done. The person sent it to the background, where it goes on. You are told \
-                     when it is done. Don't wait for it by asking; go on with other work, or end your answer."
-                )));
+                Some("The person sent it to the background, where it goes on.")
+            }
+            // Nobody has to wait for an agent before they are heard.
+            () = self.is_spoken_to() => {
+                Some("The person has written to you, so it goes on in the background. Read what they say first.")
             }
         };
+        if let Some(why) = why {
+            self.leave_behind(&id, &request.description, work);
+            return Ok(goes_on(format!(
+                "Agent {id} is not done. {why} You are told when it is done. Don't wait for it by asking; go on with \
+                 other work, or end your answer."
+            )));
+        }
+        tie.cancel();
+        let report = work.await;
         self.tell_finished(&id, &report);
-        if report.ok() { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
+        Ok(finished(report))
     }
 
     /// Nobody waits for this agent any more. Its report wakes the one who started it.
@@ -854,9 +890,18 @@ impl AgentHost {
     }
 
     fn tell_finished(&self, id: &str, report: &Report) {
-        let summary: String = report.text.chars().take(SUMMARY).collect();
-        let cut_off = !report.ok() && self.shared.crew.is_ending.load(Ordering::Relaxed);
-        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok: report.ok(), summary, cut_off });
+        self.tell_end(id, report.ok(), &report.shown);
+    }
+
+    fn tell_end(&self, id: &str, ok: bool, words: &str) {
+        let crew = &self.shared.crew;
+        let summary: String = words.chars().take(SUMMARY).collect();
+        let cut_off = !ok && crew.is_ending.load(Ordering::Relaxed);
+        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok, summary, cut_off });
+        if let Some(member) = lock(&crew.members).get_mut(id) {
+            member.owes_report = false;
+        }
+        crew.rested.notify_waiters();
     }
 
     /// The report of an agent nobody waited for. It is delivered before anybody hears that the
@@ -865,11 +910,6 @@ impl AgentHost {
         lock(&self.background).remove(id);
         self.deliver(Input::Note(report.text.clone()));
         self.tell_finished(id, &report);
-        let crew = &self.shared.crew;
-        if let Some(member) = lock(&crew.members).get_mut(id) {
-            member.owes_report = false;
-        }
-        crew.rested.notify_waiters();
     }
 
     async fn until_done(
@@ -911,6 +951,32 @@ impl AgentHost {
         }
     }
 
+    /// Agents that this one started and that can be asked more, for a record that takes the place of the
+    /// conversation. Without it the model would start new ones for what these know already.
+    pub(crate) fn who_can_be_asked(&self) -> Vec<String> {
+        if !self.tools.has(TASK) {
+            return Vec::new();
+        }
+        let line = |id: &str, kind: &str, about: &str| format!("{id} ({kind}): {}", short(about));
+        let members = lock(&self.shared.crew.members);
+        let is_ours = |host: &Self| host.parent.as_ref().is_some_and(|parent| parent.id == self.id);
+        // Those of an earlier program belong to the main agent, as far as anybody knows.
+        let earlier =
+            self.shared.crew.left.iter().filter(|agent| self.id.is_none() && agent.folder.is_none());
+        let earlier = earlier.filter(|agent| !members.contains_key(&agent.id));
+        let earlier = earlier.filter_map(|agent| Some(line(&agent.id, agent.kind.as_deref()?, &agent.name)));
+        let at_rest = members.iter().filter(|(_, member)| !member.busy && member.resting.is_some());
+        let at_rest = at_rest.filter(|(_, member)| is_ours(&member.host)).filter_map(|(id, member)| {
+            // See `Order::task`.
+            let mut lines = member.task.lines();
+            let kind = lines.next().filter(|kind| *kind != REVIEW)?;
+            Some(line(id, kind, lines.next().unwrap_or_default()))
+        });
+        let mut all: Vec<String> = earlier.chain(at_rest).collect();
+        all.drain(..all.len().saturating_sub(MOST_NAMED));
+        all
+    }
+
     /// What the one who asked gets to read. The facts come from us and not from the agent.
     fn report(&self, id: &str, agent: &Agent, outcome: TurnOutcome, used: &str, by_person: bool) -> Report {
         let state = match outcome {
@@ -922,22 +988,25 @@ impl AgentHost {
             TurnOutcome::Failed => "failed",
         };
         let mut text = format!("Agent {id} {state}. {used}");
+        let mut shown = if outcome == TurnOutcome::Done { String::new() } else { format!("It {state}.") };
         if let Some(error) = agent.last_error.as_ref().filter(|_| outcome == TurnOutcome::Failed) {
             text.push_str(&format!(" The reason: {error}"));
+            shown.push_str(&format!(" {error}"));
         }
         let words = agent.history.last_answer();
         if words.trim().is_empty() {
             text.push_str(" It gave no report.");
+            shown.push_str(" It gave no report.");
         } else {
-            text.push_str(&format!(
-                "\n\n<agent-report id=\"{id}\">\n{}\n</agent-report>",
-                self.fit_report(id, &words)
-            ));
+            let report = self.fit_report(id, &words);
+            text.push_str(&format!("\n\n<agent-report id=\"{id}\">\n{report}\n</agent-report>"));
+            shown.push_str(&format!("\n\n{report}"));
         }
+        let shown = shown.trim().to_owned();
         let why = if outcome == TurnOutcome::Done { "ask it more" } else { "go on with it" };
         text.push_str(&format!("\n\nTo {why}, call Task with `resume` set to {id}. It remembers its work."));
         let error = agent.last_error.clone().filter(|_| outcome == TurnOutcome::Failed);
-        Report { text, outcome, words, error, by_person }
+        Report { text, shown, outcome, words, error, by_person }
     }
 
     /// Cuts a very long report in the middle, and takes the meaning out of our own marks in it.

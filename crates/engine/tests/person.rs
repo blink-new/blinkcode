@@ -402,7 +402,7 @@ async fn work_goes_on_when_the_network_is_back() {
     assert_eq!(messages(&events).last().unwrap().plain_text(), "Back again.");
     let told = count(
         &events,
-        |body| matches!(body, EventBody::Retrying { reason, .. } if reason == "This computer has no network."),
+        |body| matches!(body, EventBody::Retrying { reason, max_attempts: 0, .. } if reason == "This computer has no network."),
     );
     assert_eq!(told, 12, "four times as often as a call is tried here");
 }
@@ -503,7 +503,7 @@ async fn an_answer_is_done_soon_after_its_reason_even_if_the_line_stays_open() {
 async fn a_price_that_comes_twice_counts_once() {
     let usage = |usd| ModelEvent::Usage {
         usage: blinkcode_protocol::Usage { input: 10, output: 5, ..Default::default() },
-        cost: Some(blinkcode_protocol::Cost { usd, reported: true }),
+        cost: Some(blinkcode_protocol::Cost::reported(usd)),
     };
     let twice = Script::raw([
         words("ok"),
@@ -631,7 +631,10 @@ async fn a_loop_ends_at_its_budget_and_asks_nobody() {
     })
     .await;
     let EventBody::Unscheduled { reason, .. } = gone.body else { unreachable!() };
-    assert_eq!(reason, "it reached its limit of $0.03");
+    assert!(
+        reason.starts_with("its limit of $0.03 doesn't allow the next call. The limit of $0.03 is reached"),
+        "{reason}"
+    );
     assert_eq!((stage.requests().len(), stage.tools[0].count()), (2, 0));
     let refused = text_of(&results(&stage.requests()[1])[0]);
     assert!(refused.contains("nobody is here to give it"), "{refused}");

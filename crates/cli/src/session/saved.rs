@@ -2,9 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_engine::{EarlierAgent, Opening, Resume, Spent};
+use blinkcode_config::Paths;
+use blinkcode_engine::{EarlierAgent, EarlierCommand, Opening, Resume, Spent};
 use blinkcode_store::{
-    AgentLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
+    AgentLeft, ChangeLimits, CommandLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store,
+    StoreError,
 };
 use tempfile::TempDir;
 
@@ -56,6 +58,19 @@ fn earlier(agent: AgentLeft) -> EarlierAgent {
     EarlierAgent { id, name, kind, folder, model, is_done }
 }
 
+fn earlier_command(CommandLeft { id, title, goes_on }: CommandLeft) -> EarlierCommand {
+    EarlierCommand { id, title, goes_on }
+}
+
+/// What undo looks at. Our own folders can lie in the project, and what we write there is nobody's change.
+pub fn undo_limits(paths: &Paths) -> ChangeLimits {
+    ChangeLimits {
+        own: vec![paths.data.clone(), blinkcode_sandbox::cache_folder()],
+        stands_in: blinkcode_sandbox::is_placeholder,
+        ..Default::default()
+    }
+}
+
 pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
     let replay: Replay = writer.reader()?.replay(None)?;
     let mut messages = replay.messages;
@@ -78,6 +93,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent,
         agents: replay.agents,
         crew: replay.crew.into_iter().map(earlier).collect(),
+        commands: replay.commands.into_iter().map(earlier_command).collect(),
         schedules: replay.schedules,
         goal: replay.goal,
         swarm: replay.swarm,

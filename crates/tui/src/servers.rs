@@ -62,6 +62,12 @@ pub enum ServerState {
     Held(Box<Held>),
 }
 
+impl Server {
+    pub fn works(&self) -> bool {
+        matches!(self.state, ServerState::Works { .. } | ServerState::Ready)
+    }
+}
+
 /// What the person wants with a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerOrder {

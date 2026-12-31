@@ -22,6 +22,7 @@ use crate::{
         signs::VERBS,
     },
     markdown::Document,
+    own_folder::without_cd,
     receipt, search,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
     terminal::keep_end,
@@ -152,7 +153,8 @@ pub enum Body {
         /// Where it came from elsewhere, in bytes.
         brought: Vec<Range<usize>>,
         images: usize,
-        /// What the program told the model with it and after it. Shown when the person opens it.
+        /// What the program told the model with it and after it. Shown when the person opens it in the view
+        /// with all details: between the program and the model there is nothing for anybody else.
         told: Vec<String>,
         open: bool,
     },
@@ -194,6 +196,8 @@ pub struct Tool {
     pub detail: Detail,
     /// Why it wasn't allowed to run.
     pub refused: Option<String>,
+    /// The person said no to it. Nothing went wrong then.
+    pub is_declined: bool,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
     /// A large change of a turn that is over is one row.
@@ -248,7 +252,7 @@ pub struct Row<'a> {
     /// The item it belongs to, which row of it this is, blank ones before it included.
     pub item: usize,
     pub row: usize,
-    /// Where `u undo` stands, while that is what the key does.
+    /// Where `/undo` stands, while a click on it takes something back.
     pub undo: Option<std::ops::Range<usize>>,
     pub moment: Option<Moment>,
 }
@@ -366,7 +370,10 @@ impl Transcript {
         self.add(Body::Note { text: text.to_owned(), style });
     }
 
-    pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
+    pub fn receipt(&mut self, mut receipt: Receipt, ms: u64, now: u64) {
+        for check in &mut receipt.checks {
+            check.command = without_cd(&check.command, &self.folder).to_owned();
+        }
         self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: None, is_told: false });
     }
 
@@ -392,7 +399,7 @@ impl Transcript {
     }
 
     fn new_tool(&self, call: &ToolCall, title: &str) -> Tool {
-        let mut tool = Tool::new(call, title);
+        let mut tool = Tool::new(call, title, &self.folder);
         let inside = tool.object.strip_prefix(self.folder.as_str()).filter(|_| !self.folder.is_empty());
         if let Some(path) =
             inside.and_then(|rest| rest.strip_prefix(['/', '\\'])).filter(|path| !path.is_empty())
@@ -473,6 +480,14 @@ impl Transcript {
             *rows = None;
         }
         self.live_from = self.items.len();
+    }
+
+    /// The person said no to this call.
+    pub fn declined(&mut self, call_id: &str) {
+        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(call_id) {
+            tool.is_declined = true;
+            *rows = None;
+        }
     }
 
     pub fn reasoning_delta(&mut self, text: &str, now: u64) {
@@ -620,7 +635,7 @@ impl Transcript {
         self.end_thinking(now);
         let mut tool = self.new_tool(call, title);
         if let Access::Execute { command, .. } = access {
-            tool.object = one_line(command);
+            tool.object = one_line(without_cd(command, &self.folder));
         }
         tool.state = State::Running { since: now };
         let body = Body::Tool(Box::new(tool));
@@ -657,6 +672,7 @@ impl Transcript {
             result: Line::default(),
             detail: Detail::None,
             refused: None,
+            is_declined: false,
             open: None,
             is_folded: false,
             is_own: true,
@@ -704,6 +720,16 @@ impl Transcript {
     }
 
     pub fn tool_finished(&mut self, call_id: &str, result: &ToolResult, ms: u64, display: Option<&Value>) {
+        let told = display.and_then(|display| display.get("told")?.as_u64()).unwrap_or(0) as usize;
+        let (content, told) = result.content.split_at(result.content.len().saturating_sub(told));
+        let result = &ToolResult { content: content.to_vec(), ..result.clone() };
+        if !told.is_empty() {
+            let words = told.iter().filter_map(|content| match content {
+                ToolContent::Text { text } => Some(without_marks(text)),
+                ToolContent::Image { .. } => None,
+            });
+            self.tell(words.collect());
+        }
         if let Some(item) = self.tool(call_id)
             && let Body::Tool(tool) = &mut item.body
         {
@@ -1093,7 +1119,7 @@ impl Transcript {
                 (Body::Tool(tool), Some(turn)) if !tool.call_id.is_empty() => {
                     if let Detail::Diff(diff) = &tool.detail {
                         let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
-                        turn.push(Changed { verb, diff: diff.clone(), is_binary: false });
+                        turn.push(Changed::new(verb, diff.clone(), false));
                     }
                 }
                 _ => {}
@@ -1170,7 +1196,6 @@ impl Transcript {
         match body {
             Body::Prompt { open, .. } if calls.is_some() => {
                 *is_unfolded = !*is_unfolded;
-                // All that the turn hides, so also what the model was told with it.
                 (*open, *rows) = (*is_unfolded, None);
                 self.fold();
                 return true;
@@ -1184,7 +1209,7 @@ impl Transcript {
                     _ => !tool.is_open(all),
                 });
             }
-            Body::Prompt { told, open, .. } if !told.is_empty() => *open = !*open,
+            Body::Prompt { told, open, .. } if all && !told.is_empty() => *open = !*open,
             Body::Thinking { open, .. } => *open = Some(!open.unwrap_or(all)),
             Body::Receipt { receipt, open, .. } if receipt::hides(receipt) => {
                 *open = Some(!open.unwrap_or(all));
@@ -1265,7 +1290,9 @@ impl Transcript {
         let count = |text: &str| search::count(text, wanted);
         self.items.get(item).map_or(0, |item| match &item.body {
             Body::Prompt { text, told, .. } => {
-                count(text) + told.iter().map(|told| count(told)).sum::<usize>()
+                // Words between the program and the model are shown only in this view.
+                let is_shown = self.view == View::Verbose;
+                count(text) + told.iter().filter(|_| is_shown).map(|told| count(told)).sum::<usize>()
             }
             Body::Thinking { text, .. } | Body::Note { text, .. } => count(text),
             Body::Answer(document) => count(document.source()),
@@ -1361,6 +1388,22 @@ impl Transcript {
             out.push_str("\n\n");
         }
         out
+    }
+
+    /// What it thinks right now, or thought last.
+    pub fn last_thought(&self) -> Option<&str> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Thinking { text, .. } => Some(text.trim()).filter(|text| !text.is_empty()),
+            _ => None,
+        })
+    }
+
+    /// When the main agent asked for a helper with this name, as the number of the event.
+    pub fn asked_for_agent(&self, name: &str) -> Option<u64> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Tool(tool) if tool.verb == "Agent" && tool.object == name => Some(item.seq),
+            _ => None,
+        })
     }
 
     /// The last answer with text, and whether it is complete.
@@ -1594,11 +1637,16 @@ fn is_note(part: &Part) -> bool {
 /// What the program told the model by itself.
 fn told(parts: &[Part]) -> Vec<String> {
     let notes = parts.iter().filter(|part| is_note(part)).filter_map(|part| match part {
-        Part::Text { text } => Some(text.trim_start_matches(PROGRAM_NOTE)),
+        Part::Text { text } => Some(without_marks(text)),
         _ => None,
     });
-    let words = notes.map(|text| text.trim().trim_end_matches("</program-note>").trim());
-    words.map(|text| text.lines().filter(|line| !is_mark(line)).collect::<Vec<_>>().join("\n")).collect()
+    notes.collect()
+}
+
+fn without_marks(text: &str) -> String {
+    let text = text.trim_start_matches(PROGRAM_NOTE).trim();
+    let text = text.trim_end_matches("</program-note>").trim();
+    text.lines().filter(|line| !is_mark(line)).collect::<Vec<_>>().join("\n")
 }
 
 const REPORT: (&str, &str) = ("<agent-report", "</agent-report>");
@@ -1621,8 +1669,8 @@ pub fn report_of(text: &str) -> &str {
 }
 
 impl Tool {
-    fn new(call: &ToolCall, title: &str) -> Self {
-        let (verb, object) = describe(call, title);
+    fn new(call: &ToolCall, title: &str, folder: &str) -> Self {
+        let (verb, object) = describe(call, title, folder);
         Self {
             call_id: call.id.clone(),
             verb,
@@ -1631,6 +1679,7 @@ impl Tool {
             result: Line::default(),
             detail: Detail::None,
             refused: None,
+            is_declined: false,
             open: None,
             is_folded: false,
             is_own: false,
@@ -1686,6 +1735,8 @@ impl Tool {
             .join("\n");
         let output = if self.verb == "Agent" { report_of(&output).to_owned() } else { output };
         let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
+        // What the model reads there also says how it goes on, and that is nothing for a person.
+        let output = shown("words").map_or(output, str::to_owned);
         self.result = match shown("summary") {
             Some(summary) => {
                 let is_new = summary.starts_with('+') && !summary.contains(' ');
@@ -1700,7 +1751,13 @@ impl Tool {
         } else if !output.trim().is_empty() {
             self.detail = Detail::output(&output);
         }
-        if let Some(reason) = &self.refused {
+        if self.is_declined && result.is_error {
+            // What the model is told isn't for the person. Their own words are.
+            let words = output.split_once("They said: ").map(|(_, words)| words);
+            (self.state, self.result) = (State::Done, Line::new("declined", SOFT));
+            self.detail = words.map_or(Detail::None, Detail::output);
+            self.open = words.map(|_| true);
+        } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
             self.detail = Detail::output(reason);
         } else if result.is_error {
@@ -1757,14 +1814,19 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
     let count = format::plural(files.len(), "file", "files");
     // A few lines are read at once. Many are a list to choose from.
     let is_open = added + removed <= MOST_OPEN;
-    let row = |Changed { verb, diff, is_binary }: Changed| Tool {
+    let row = |Changed { verb, diff, is_binary, is_private }: Changed| Tool {
         call_id: String::new(),
         verb: verb.to_owned(),
         object: diff.path.clone(),
         state: State::Done,
-        result: if is_binary { Line::new("not text", SOFT) } else { diff.summary() },
+        result: match (is_private, is_binary) {
+            (true, _) => Line::new("may hold secrets, not shown", SOFT),
+            (_, true) => Line::new("not text", SOFT),
+            _ => diff.summary(),
+        },
         detail: if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff) },
         refused: None,
+        is_declined: false,
         open: Some(is_open),
         is_folded: false,
         is_own: false,
@@ -1778,7 +1840,8 @@ fn heading(plan: &str) -> String {
     one_line(line.unwrap_or_default())
 }
 
-pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
+/// In a session that works in `folder`.
+pub fn describe(call: &ToolCall, title: &str, folder: &str) -> (String, String) {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let argument = |names: &[&str]| {
         names.iter().find_map(|name| arguments.get(name).and_then(Value::as_str)).map(one_line)
@@ -1789,7 +1852,10 @@ pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
         "Edit" => ("Edit", argument(&["file_path", "path"])),
         "Glob" => ("Find", argument(&["pattern"])),
         "Grep" => ("Search", argument(&["pattern"])),
-        "Bash" => ("Run", argument(&["command"])),
+        "Bash" => {
+            let command = arguments.get("command").and_then(Value::as_str);
+            ("Run", command.map(|command| one_line(without_cd(command, folder))))
+        }
         "BashOutput" => ("Check", argument(&["shell_id"])),
         "KillShell" => ("Stop", argument(&["shell_id"])),
         "WebFetch" => ("Fetch", argument(&["url"])),
@@ -1811,6 +1877,8 @@ pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    use blinkcode_protocol::report::Check;
+
     use super::*;
 
     fn text(transcript: &mut Transcript) -> String {
@@ -1834,6 +1902,25 @@ mod tests {
         assert_eq!(shown.matches("I read").count(), 1, "{shown}");
         assert!(shown.find("only a part") < shown.find("and be brief"), "{shown}");
         assert!(shown.find("and be brief") < shown.find("I read it."), "{shown}");
+    }
+
+    #[test]
+    fn a_row_and_a_receipt_leave_out_the_way_into_the_folder_of_the_session() {
+        let mut transcript = Transcript::default();
+        transcript.set_folder("/work/shop");
+        let command = "cd /work/shop && make test";
+        let arguments = serde_json::json!({"command": command}).to_string();
+        let call = ToolCall { id: "c".into(), name: "Bash".into(), arguments };
+        let access =
+            Access::Execute { command: command.into(), cwd: "/work/shop".into(), unconfined_reason: None };
+        transcript.tool_started(&call, &access, command, 1);
+        let check =
+            |command: &str| Check { command: command.into(), exit_code: 0, summary: None, duration_ms: None };
+        let checks = vec![check(command), check("cd /work/other && make")];
+        transcript.receipt(Receipt { checks, ..Receipt::default() }, 5, 6);
+        let shown = text(&mut transcript);
+        assert_eq!(shown.matches("make test").count(), 2, "{shown}");
+        assert!(!shown.contains("/work/shop") && shown.contains("cd /work/other && make"), "{shown}");
     }
 
     #[test]
@@ -1927,6 +2014,8 @@ mod tests {
         assert!(!shown.contains("Told the model") && !shown.contains("The hook said no"), "{shown}");
         assert_eq!(transcript.told().collect::<Vec<_>>(), ["The hook said no\nand more"; 2]);
         let last = transcript.items.len() - 1;
+        assert!(!transcript.holds(last, "hook said") && !transcript.toggle(last), "nothing to open");
+        transcript.set_view(View::Verbose);
         assert!(transcript.holds(last, "hook said") && transcript.toggle(last));
         let opened = text(&mut transcript);
         assert_eq!(
@@ -1935,7 +2024,7 @@ mod tests {
             "{opened}"
         );
         assert!(shown.contains("\ngo on\n") && !shown.contains("program-note"), "{shown}");
-        // A view that leaves out the calls opens both with one key.
+        // A view that leaves out the calls opens them with the same key.
         let call =
             ToolCall { id: "c".into(), name: "Read".into(), arguments: r#"{"file_path":"c.rs"}"#.into() };
         transcript.tool_started(&call, &Access::None, "", 0);
@@ -1945,11 +2034,8 @@ mod tests {
         for is_open in [true, false] {
             assert!(transcript.toggle(last));
             let shown = text(&mut transcript);
-            assert_eq!(
-                (shown.contains("Told the model"), shown.contains("c.rs")),
-                (is_open, is_open),
-                "{shown}"
-            );
+            assert_eq!(shown.contains("c.rs"), is_open, "{shown}");
+            assert!(!shown.contains("Told the model"), "{shown}");
         }
         transcript.set_view(View::Normal);
         assert!(!shown.contains("Be careful"), "{shown}");

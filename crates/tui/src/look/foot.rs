@@ -112,14 +112,15 @@ impl Foot<'_> {
             ),
             (4, wide, words("No sandbox", SOFT).filter(|_| self.has_no_walls), None),
             (5, wide, self.agents(), Some(Hit::Agents)),
+            (7, 1, words("(ctrl+t)", SOFT).filter(|_| self.agents > 0), Some(Hit::Agents)),
             (6, wide, self.pull_request.map(in_short), address),
         ];
-        let mut fits = [false; 7];
+        let mut fits = [false; 8];
         for matters in 0..parts.len() {
             for (at, (_, gap, part, _)) in parts.iter().enumerate().filter(|(_, part)| part.0 == matters) {
                 let needs = part.as_ref().map_or(usize::MAX, |(words, _)| text::width(words) + gap);
-                // How long it thinks says nothing without who does, and how to change the mode nothing without it.
-                if needs <= room && (at != 1 || fits[0]) && (at != 3 || fits[2]) {
+                // How long it thinks says nothing without who does, and a key nothing without what it is for.
+                if needs <= room && (at != 1 || fits[0]) && (at != 3 || fits[2]) && (at != 6 || fits[5]) {
                     (fits[at], room) = (true, room - needs);
                 }
             }

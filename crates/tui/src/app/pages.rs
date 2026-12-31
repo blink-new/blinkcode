@@ -1,16 +1,26 @@
 //! Pages over the conversation: opening them, their keys, and what stands on each.
 
+use blinkcode_protocol::report::ContextReport;
+
 use super::{draw::HIGH, *};
 use crate::{
     areas::Hit,
     choices,
+    commands::Asked,
     look::{
+        context,
         frame::{choose, put_row},
         signs::GAP,
+        usage as usage_look,
     },
     page::{About, Did, Page, Sheet},
+    settings::{Configured, Kept, Settings},
     transcript::Direction,
+    usage::{News, Status},
 };
+
+/// The title of the page behind `?`.
+pub(super) const KEYS: &str = "Keys";
 
 impl App {
     // ---- For whoever brings a page ----
@@ -29,6 +39,84 @@ impl App {
     /// A page of words, in Markdown.
     pub fn open_words(&mut self, title: &str, markdown: &str) {
         self.open_page(Page::words(title, markdown));
+    }
+
+    /// `/usage`. What this session knows is there at once, and the rest is asked for.
+    pub(super) fn show_usage(&mut self) {
+        self.open_page(Page::new("Usage", About::Usage(Box::default())));
+        self.effects.push(Effect::Usage { days: true });
+    }
+
+    /// Something new for that page, when it is still open.
+    pub fn learn_usage(&mut self, mut news: News) {
+        if let News::Week(Some(week)) = &mut news {
+            week.models.iter_mut().for_each(|(model, _)| *model = self.model_title(model));
+        }
+        match self.page.as_mut().map(|page| &mut page.about) {
+            Some(About::Usage(usage)) => usage.learn(news),
+            Some(About::Status(status)) => {
+                if let News::Account(Some(account)) = news {
+                    status.workspace = account.workspace;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn open_status(&mut self) {
+        self.open_page(Page::new("This session", About::Status(Status::default())));
+        self.effects.extend([Effect::Status, Effect::Usage { days: false }]);
+    }
+
+    /// What only the outside knows about the session.
+    pub fn show_status(&mut self, more: Vec<(String, String)>) {
+        if let Some(About::Status(status)) = self.page.as_mut().map(|page| &mut page.about) {
+            status.more = Some(more);
+        }
+    }
+
+    fn status_rows(&self, status: &Status, width: usize) -> Vec<Line> {
+        let mut model = self.model_title(&self.model);
+        if let Some(effort) = self.effort {
+            model.push_str(&format!(", {}", foot::effort_name(effort)));
+        }
+        // What requests call it, too: that is the name to write into a file.
+        model.push_str(&format!(" · {}", self.model));
+        let folder = &self.options.folder;
+        let folder = match &self.options.branch {
+            Some(branch) => format!("{folder} on {branch}"),
+            None => folder.clone(),
+        };
+        let sandbox = match self.sandbox {
+            Some(true) => "On: commands reach only this folder, unless you let one out",
+            Some(false) => "Off: commands reach whatever you can",
+            None => "",
+        };
+        let own = [
+            ("Model", &*model),
+            ("Folder", &folder),
+            ("Mode", foot::mode_name(self.mode)),
+            ("Sandbox", sandbox),
+        ];
+        let servers = match (self.servers.iter().filter(|server| server.works()).count(), self.servers.len())
+        {
+            (_, 0) => String::new(),
+            (works, all) => format!("{works} of {all} connected"),
+        };
+        usage_look::status(status, &own, &servers, &self.meter, width)
+    }
+
+    /// The agent has to look what fills the conversation, and until then the bar is there.
+    pub(super) fn open_context(&mut self) {
+        self.open_page(Page::new("Context", About::Context(Box::default())));
+        self.commands.push(Command::Context);
+    }
+
+    /// It has looked. Whoever has gone on meanwhile isn't interrupted.
+    pub(super) fn knows_context(&mut self, report: ContextReport) {
+        if let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) {
+            context.report = Some(report);
+        }
     }
 
     /// What stands on it now, in a window with room for so many columns.
@@ -52,8 +140,82 @@ impl App {
                 }
                 sheet
             }
+            About::Goal => self.goals.page(self.now, width),
+            About::Planned { only_loops, open } => {
+                let mut sheet = Sheet::default();
+                for schedule in self.goals.plans(*only_loops) {
+                    sheet.choices.push(sheet.rows.len());
+                    let is_open = open.as_ref() == Some(&schedule.id);
+                    if goals::plan_rows(schedule, self.now, width, is_open, &mut sheet.rows) {
+                        sheet.enter = "show all";
+                    }
+                    sheet.rows.push(Line::default());
+                }
+                if sheet.choices.is_empty() {
+                    sheet.rows.push(Line::new("Nothing is planned any more.", SOFT));
+                } else {
+                    sheet.keys.push(('x', "remove"));
+                }
+                sheet
+            }
+            About::Usage(usage) => {
+                let has_page = usage.known_account().is_some_and(|account| account.page.is_some());
+                let details = if usage.has_details { "overview" } else { "details" };
+                let mut keys = vec![('d', details)];
+                keys.extend(has_page.then_some(('a', "add money")));
+                Sheet {
+                    rows: usage_look::rows(usage, &self.meter, width),
+                    aside: usage_look::payer(usage),
+                    keys,
+                    ..Sheet::default()
+                }
+            }
+            About::Settings(settings) => self.settings_sheet(settings, width),
+            About::Status(status) => Sheet {
+                rows: self.status_rows(status, width),
+                aside: format!("Blink Code {}", env!("CARGO_PKG_VERSION")),
+                keys: vec![('d', if status.has_details { "overview" } else { "details" })],
+                ..Sheet::default()
+            },
+            About::Context(context) => Sheet {
+                rows: {
+                    // Names from the person's home begin with `~`, and the session knows the whole path.
+                    let folders = [&*self.options.folder, &*self.folder];
+                    context::rows(context, &self.meter, folders, self.turn.is_some(), width)
+                },
+                aside: self.model_name(),
+                keys: match &context.report {
+                    Some(_) if context.has_details => vec![('d', "overview")],
+                    Some(_) => vec![('d', "every part")],
+                    None => Vec::new(),
+                },
+                ..Sheet::default()
+            },
             About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
             About::Call(call) => self.call_sheet(call, width),
+        }
+    }
+
+    /// The names of what an open page lists, in its order. Empty when none is open.
+    pub(super) fn listed_plans(&self) -> Vec<String> {
+        match self.page.as_ref().map(|page| &page.about) {
+            Some(About::Planned { only_loops, .. }) => {
+                self.goals.plans(*only_loops).iter().map(|schedule| schedule.id.clone()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// One comes or goes by itself while somebody reads the list. The mark stays with its plan, and what stands
+    /// under it now has to be read again before a key takes it away.
+    pub(super) fn follow_plans(&mut self, before: &[String]) {
+        let now = self.listed_plans();
+        if let Some(page) = self.page.as_mut().filter(|_| now != before) {
+            page.quiet.begin_again(self.now);
+            let marked = before.get(page.selected);
+            if let Some(at) = marked.and_then(|marked| now.iter().position(|id| id == marked)) {
+                page.selected = at;
+            }
         }
     }
 
@@ -69,7 +231,146 @@ impl App {
                     file.open = Some(file.open != Some(true));
                 }
             }
-            (About::Words(_) | About::Changes(_) | About::Keys | About::Call(_), _) => {}
+            (About::Planned { only_loops, open }, Did::Choice(at)) => {
+                let marked = self.goals.plans(*only_loops).get(at).map(|schedule| schedule.id.clone());
+                *open = marked.filter(|marked| open.as_ref() != Some(marked));
+            }
+            (About::Planned { .. }, Did::Key('x', at)) => {
+                let marked = self.listed_plans().into_iter().nth(at);
+                self.commands.extend(marked.map(|id| Command::Schedule { words: format!("stop {id}") }));
+            }
+            (About::Usage(usage), Did::Key('d', _)) => {
+                usage.has_details = !usage.has_details;
+                page.scroll = 0;
+            }
+            (About::Usage(usage), Did::Key('a', _)) => {
+                let page = usage.known_account().and_then(|account| account.page.clone());
+                self.effects.extend(page.map(Effect::Open));
+            }
+            (About::Settings(settings), Did::Choice(at)) => {
+                let settings = settings.clone();
+                self.change_setting(at, &settings);
+            }
+            (About::Status(status), Did::Key('d', _)) => {
+                status.has_details = !status.has_details;
+                page.scroll = 0;
+            }
+            (About::Context(context), Did::Key('d', _)) => {
+                context.has_details = !context.has_details;
+                page.scroll = 0;
+            }
+            (About::Goal, Did::Key(key, _)) => {
+                let words = if key == 's' { "stop" } else { "go on" };
+                self.commands.push(Command::Goal { words: words.to_owned() });
+            }
+            (
+                About::Words(_)
+                | About::Changes(_)
+                | About::Goal
+                | About::Planned { .. }
+                | About::Usage(_)
+                | About::Status(_)
+                | About::Settings(_)
+                | About::Keys
+                | About::Context(_)
+                | About::Call(_),
+                _,
+            ) => {}
+        }
+    }
+
+    /// `/config`
+    pub(super) fn open_settings(&mut self) {
+        self.open_page(Page::new("Settings", About::Settings(Settings::default())));
+        self.effects.push(Effect::Settings);
+    }
+
+    /// They were read from the files.
+    pub fn show_settings(&mut self, kept: Kept) {
+        if let Some(About::Settings(settings)) = self.page.as_mut().map(|page| &mut page.about) {
+            settings.kept = Some(kept);
+        }
+    }
+
+    /// A setting was written, or not. The page shows what holds now.
+    pub fn configured(&mut self, result: Result<Configured, String>) {
+        match result {
+            Ok(Configured { said, look, engine }) => {
+                look.into_iter().for_each(|look| self.set_look(look));
+                self.commands.extend(engine);
+                self.say(&said);
+            }
+            Err(why) => self.say(&why),
+        }
+        if self.page.as_ref().is_some_and(|page| matches!(page.about, About::Settings(_))) {
+            self.effects.push(Effect::Settings);
+        }
+    }
+
+    /// Those with a list of their own: the name, the value now, and the command that opens the list.
+    fn with_lists(&self) -> [(&'static str, String, &'static str); 5] {
+        let view = View::ALL.iter().find(|(_, view)| *view == self.look.view).map_or("", |(name, _)| name);
+        let theme = if self.look.theme.is_empty() { "auto" } else { &self.look.theme };
+        let effort = self.effort.map_or("as the model wants", foot::effort_name);
+        [
+            ("Model", self.model_title(&self.model), "/model "),
+            ("Thinking", effort.to_owned(), "/effort "),
+            ("Mode", foot::mode_name(self.mode).to_owned(), "/mode "),
+            ("Theme", theme.to_owned(), "/theme "),
+            ("View", view.to_owned(), "/view "),
+        ]
+    }
+
+    fn settings_sheet(&self, settings: &Settings, width: usize) -> Sheet {
+        let lists = self.with_lists();
+        let kept = settings.kept.clone().unwrap_or_default();
+        let lists = lists.iter().map(|(name, value, _)| (*name, value));
+        let all = lists.chain(kept.switches.iter().map(|switch| (switch.name, &switch.value)));
+        let mut rows: Vec<Line> = all
+            .map(|(name, value)| {
+                let mut line = Line::new(&format!("{name:<16}"), SOFT);
+                line.push(&text::shorten(&text::exact(value), width.saturating_sub(16)), TEXT);
+                line
+            })
+            .collect();
+        let choices = (0..rows.len()).collect();
+        if !kept.file.is_empty() {
+            rows.push(Line::default());
+            let rest = format!("Everything else is in {}. Or type /config key=value", kept.file);
+            text::wrap(&Line::new(&rest, SOFT), width, &Line::default(), &Line::default(), &mut rows);
+        }
+        Sheet { rows, choices, enter: "changes it", ..Sheet::default() }
+    }
+
+    /// The marked setting: its list opens, or its next value is written.
+    fn change_setting(&mut self, at: usize, settings: &Settings) {
+        let lists = self.with_lists();
+        if let Some((.., command)) = lists.get(at) {
+            self.page = None;
+            self.type_command(command);
+            self.keeps_choice = true;
+            return;
+        }
+        let switches = settings.kept.iter().flat_map(|kept| &kept.switches);
+        if let Some(switch) = switches.clone().nth(at - lists.len()) {
+            self.effects.push(Effect::Configure(format!("{}={}", switch.key, switch.next)));
+        }
+    }
+
+    /// The theme and the view are kept anyway. These three are for one session elsewhere.
+    pub(super) fn keep_choice(&mut self, asked: &Asked) {
+        let (key, value) = match asked {
+            Asked::Engine(Command::SetModel { model }) => ("model", serde_json::to_value(model)),
+            Asked::Engine(Command::SetEffort { effort }) => ("effort", serde_json::to_value(effort)),
+            Asked::Engine(Command::SetPermissionMode { mode })
+                if !self.options.forbidden_modes.contains(mode) =>
+            {
+                ("permissions.defaultMode", serde_json::to_value(mode))
+            }
+            _ => return,
+        };
+        if let Some(value) = value.ok().and_then(|value| value.as_str().map(str::to_owned)) {
+            self.effects.push(Effect::Save { key, value });
         }
     }
 
@@ -80,7 +381,8 @@ impl App {
         self.page.is_some() && self.questions.is_empty()
     }
 
-    /// Every key while a page is open. Whoever begins to type goes on in the prompt.
+    /// Every key while a page is open. One that means nothing here does nothing: the page covers the prompt, so
+    /// nobody would see where it goes.
     pub(super) fn page_key(&mut self, key: Key) {
         if self.call_key(key) {
             return;
@@ -111,13 +413,19 @@ impl App {
             }
             Code::Char(letter) if is_letter && page.letters.contains(&letter) => {
                 let did = Did::Key(letter, page.selected);
-                self.page_does(did);
+                // Only what can't be taken back has to be read first. More or less detail comes at once.
+                let is_harmless = !matches!(page.about, About::Goal | About::Planned { .. });
+                if is_harmless || page.quiet.is_armed() && !key.repeat && !key.burst {
+                    page.quiet.begin_again(self.now);
+                    self.page_does(did);
+                }
             }
-            Code::Enter => {}
-            _ => {
-                self.page = None;
-                self.known_key(key);
-            }
+            // As in a pager. The key that opened the list of keys closes it too.
+            Code::Char('q') if is_letter => self.page = None,
+            Code::Char('?') if is_letter && page.title == KEYS => self.page = None,
+            Code::Char('j') if is_letter => page.step(1),
+            Code::Char('k') if is_letter => page.step(-1),
+            _ => {}
         }
     }
 
@@ -205,8 +513,8 @@ impl App {
                 choose(screen, place, first + row, signs::CHOSEN);
             }
         }
-        if page.choices > 0 {
-            // It has to be read before Enter does something to it.
+        if page.choices > 0 || !page.letters.is_empty() {
+            // It has to be read before a key does something to it.
             page.quiet.shown(self.now);
         }
         if let About::Call(call) = &mut page.about {
@@ -225,7 +533,8 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
         sheet.keys.iter().map(|(letter, does)| (letter.to_string(), *does)).collect();
     let mut keys = Vec::new();
     if page.choices > 0 {
-        keys.extend([("↑↓", "choose"), ("enter", sheet.enter)]);
+        keys.push(("↑↓", "choose"));
+        keys.extend((!sheet.enter.is_empty()).then_some(("enter", sheet.enter)));
     } else if page.height > page.room {
         keys.push(("↑↓", "scroll"));
     }

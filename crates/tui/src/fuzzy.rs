@@ -16,6 +16,63 @@ pub fn score(query: &str, text: &str) -> Option<i32> {
     score_letters(&query, &text, lower, |letter| letter.is_uppercase())
 }
 
+/// How sure it is that somebody who typed this means that name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Nearness {
+    /// Its letters stand there in order, with others between them. That can be anything.
+    Scattered,
+    /// It stands there in one piece.
+    Within,
+    /// One of the words of the name begins like it.
+    Word,
+    Start,
+    Whole,
+}
+
+pub fn nearness(query: &str, name: &str) -> Option<Nearness> {
+    let [query, name] = [query, name].map(|text| plain(text).into_iter().map(base).collect::<Vec<_>>());
+    if !fits(&query, &name, &|letter| *letter) {
+        return None;
+    }
+    let is_word = |at: usize| at == 0 || !name[at - 1].is_alphanumeric();
+    let places = || (0..=name.len() - query.len()).filter(|at| name[*at..].starts_with(&query));
+    Some(match places().next() {
+        None if runs_over_signs(&query, &name) => Nearness::Word,
+        None => Nearness::Scattered,
+        Some(0) if name.len() == query.len() => Nearness::Whole,
+        Some(0) => Nearness::Start,
+        Some(_) if places().any(is_word) => Nearness::Word,
+        Some(_) => Nearness::Within,
+    })
+}
+
+/// Is it the beginning of a word and what follows, without the signs between them: `adddir` for `add-dir`?
+fn runs_over_signs(query: &[char], name: &[char]) -> bool {
+    let is_letter = |letter: &&char| letter.is_alphanumeric();
+    let begins = |at: &usize| name[*at].is_alphanumeric() && (*at == 0 || !name[at - 1].is_alphanumeric());
+    let mut words = (0..name.len()).filter(begins);
+    words.any(|at| name[at..].iter().filter(is_letter).take(query.len()).eq(query))
+}
+
+/// How many letters have to be put in, taken out or replaced, or change places with the next one.
+pub fn distance(one: &str, other: &str) -> usize {
+    let [one, other] = [one, other].map(|text| plain(text).into_iter().map(base).collect::<Vec<_>>());
+    let mut rows = vec![(0..=other.len()).collect::<Vec<usize>>()];
+    for at in 1..=one.len() {
+        let mut row = vec![at];
+        for to in 1..=other.len() {
+            let same = usize::from(one[at - 1] != other[to - 1]);
+            let mut least = (rows[at - 1][to] + 1).min(row[to - 1] + 1).min(rows[at - 1][to - 1] + same);
+            if at > 1 && to > 1 && one[at - 1] == other[to - 2] && one[at - 2] == other[to - 1] {
+                least = least.min(rows[at - 2][to - 2] + 1);
+            }
+            row.push(least);
+        }
+        rows.push(row);
+    }
+    rows[one.len()][other.len()]
+}
+
 /// Letters without their accents, so that `cafe` finds `Café` however it was typed.
 fn plain(text: &str) -> Vec<char> {
     text.chars()
@@ -49,6 +106,8 @@ fn score_letters<T: PartialEq + Copy + Into<char>>(
     }
     let is_gap = |letter: T| matches!(letter.into(), '/' | '\\' | '_' | '-' | '.' | ' ' | ':');
     let name = text.iter().rposition(|letter| matches!((*letter).into(), '/' | '\\')).map_or(0, |at| at + 1);
+    // Of two files with the same name the one nearer to the top of the project is meant more often.
+    let folders = text[..name].iter().filter(|letter| matches!((**letter).into(), '/' | '\\')).count();
     // The name says more than the folders: when the whole query fits there, look only there.
     let in_name = fits(query, &text[name..], &lower);
     let from = if in_name { name } else { 0 };
@@ -81,7 +140,7 @@ fn score_letters<T: PartialEq + Copy + Into<char>>(
     let score = best[text.len()];
     // It fits only behind what was scored.
     let score = if score <= NONE / 2 { 0 } else { score };
-    Some(score + if in_name { 40 } else { 0 } - (text.len() / 4) as i32)
+    Some(score + if in_name { 40 } else { 0 } - (text.len() / 4) as i32 - 2 * folders.min(10) as i32)
 }
 
 const MAX_SCORED: usize = 400;
@@ -168,5 +227,39 @@ mod tests {
         // Only against a hang.
         assert!(begun.elapsed().as_secs() < 30, "{:?} in a debug build", begun.elapsed());
         assert!(best("m", files.iter().map(String::as_str), 8, || true).is_none());
+    }
+
+    #[test]
+    fn a_file_near_the_top_goes_before_the_same_name_further_down() {
+        let files = ["examples/typescript/package.json", "examples/package.json", "package.json"];
+        assert_eq!(first("pack", &files), "package.json");
+        assert_eq!(first("pack", &files[..2]), "examples/package.json");
+        assert_eq!(first("typack", &files), "examples/typescript/package.json");
+        assert_eq!(
+            first("orders", &["ocr/readers.rs", "src/deep/down/orders.rs"]),
+            "src/deep/down/orders.rs"
+        );
+    }
+
+    #[test]
+    fn letters_that_happen_to_be_there_are_told_from_what_was_meant() {
+        for (query, name, near) in [
+            ("doctor", "doctor", Some(Nearness::Whole)),
+            ("Doc", "doctor", Some(Nearness::Start)),
+            ("skill-cr", "kstack-skill-creator", Some(Nearness::Word)),
+            ("adddir", "add-dir", Some(Nearness::Word)),
+            ("ctor", "doctor", Some(Nearness::Within)),
+            ("ctor", "a-doc-tor", Some(Nearness::Scattered)),
+            ("doctor", "blender-commercial-director", Some(Nearness::Scattered)),
+            ("doctor", "docto", None),
+            ("", "", Some(Nearness::Whole)),
+        ] {
+            assert_eq!(nearness(query, name), near, "{query} in {name}");
+        }
+        for (one, other, far) in
+            [("doctr", "doctor", 1), ("stauts", "status", 1), ("", "ab", 2), ("a", "a", 0)]
+        {
+            assert_eq!(distance(one, other), far, "{one} {other}");
+        }
     }
 }

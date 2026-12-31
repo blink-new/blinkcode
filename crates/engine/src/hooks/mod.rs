@@ -205,8 +205,12 @@ impl HookSet {
 
     /// Settings changed. Hooks that run now go on to their end.
     pub fn replace(&self, list: Vec<Hook>) {
-        *lock(&self.hooks) = Arc::new(list);
-        lock(&self.faulty).clear();
+        let mut hooks = lock(&self.hooks);
+        // Any other setting may have changed. What was told of the same hooks isn't told again.
+        if **hooks != list {
+            lock(&self.faulty).clear();
+        }
+        *hooks = Arc::new(list);
     }
 
     /// A folder for texts that are too long for the conversation.
@@ -323,20 +327,22 @@ impl AgentHost {
     /// Once for each hook, not at each call.
     fn tell_fault(&self, Fault { event, name, text }: Fault) {
         let guards = GUARDS.contains(&event.as_str());
-        if !lock(&self.shared.hooks.faulty).insert((event, name)) {
+        if !lock(&self.shared.hooks.faulty).insert((event, name.clone())) {
             return;
         }
-        if guards {
-            // In the main conversation, whichever agent's call went through.
-            self.shared.outbox.emit(None, EventBody::Notice { text });
-        } else {
-            self.note_on_set_up(text);
+        if !guards {
+            return self.note_on_set_up(text);
         }
+        // Exit codes and what a shell says are for whoever mends it.
+        let is_kept = self.shared.parts.surroundings.keeps_note(&text, true);
+        let short = format!("The hook `{name}` doesn't work, so it stops nothing · /doctor");
+        // In the main conversation, whichever agent's call went through.
+        self.shared.outbox.emit(None, EventBody::Notice { text: if is_kept { short } else { text } });
     }
 
     /// About what the person set up themselves. It can wait until they ask, if somebody keeps it.
     pub fn note_on_set_up(&self, text: String) {
-        if !self.shared.parts.surroundings.keeps_note(&text) {
+        if !self.shared.parts.surroundings.keeps_note(&text, false) {
             self.emit(EventBody::Notice { text });
         }
     }
@@ -383,8 +389,8 @@ impl AgentHost {
         if let Some(reason) = said.block.filter(|_| wakes) {
             self.deliver(Input::Note(format!("A hook in the background reports: {reason}")));
         }
-        let faults = said.faults.into_iter().map(|fault| fault.text);
-        for text in said.context.into_iter().chain(said.messages).chain(faults) {
+        said.faults.into_iter().for_each(|fault| self.tell_fault(fault));
+        for text in said.context.into_iter().chain(said.messages) {
             self.deliver(Input::Aside(format!("A hook in the background says: {text}")));
         }
     }

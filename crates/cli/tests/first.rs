@@ -6,7 +6,7 @@
 mod support;
 
 use blinkcode_testkit::look::is_idle;
-use blinkcode_testkit::{FakeModel, Key, Reply, Terminal};
+use blinkcode_testkit::{Answers, FakeModel, Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -138,6 +138,8 @@ async fn without_a_sign_in_a_pasted_key_answers() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")]);
     terminal.wait_for("How do you want to connect?").unwrap();
     terminal.paste("sk-or-v1-pasted").unwrap();
+    terminal.wait_for("•••  15 characters").unwrap();
+    terminal.press(Key::Enter).unwrap();
     first_answer(&terminal, &other);
     assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-pasted");
     let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
@@ -161,13 +163,13 @@ async fn enter_after_a_key_sends_it_to_nobody() {
         if has_marks {
             terminal.paste(key).unwrap();
         } else {
-            // A terminal that puts no marks around a paste: its line break takes the key.
+            // A terminal that puts no marks around a paste.
             terminal.type_text(key).unwrap();
-            terminal.wait_for("characters, not shown").unwrap();
-            terminal.press(Key::Enter).unwrap();
         }
+        terminal.wait_for("35 characters, not shown").unwrap();
+        terminal.press(Key::Enter).unwrap();
         let screen = terminal.wait_for("Whose key is this?").unwrap();
-        assert!(screen.contains("↑↓ choose") && !screen.contains("enter"), "nothing is marked: {screen}");
+        assert!(screen.contains("1 to 4 choose") && !screen.contains("enter"), "nothing is marked: {screen}");
         terminal.press(Key::Enter).unwrap();
         terminal.press(Key::Enter).unwrap();
         // The next key is read after those two, and the page is still there.
@@ -182,6 +184,96 @@ async fn enter_after_a_key_sends_it_to_nobody() {
         assert_eq!(got, format!("Bearer {key}"));
         assert_eq!(leave(terminal), 0);
     }
+}
+
+/// N11: a refused key is said in one line, nothing of it stands there, and the next one goes right where the
+/// first one went.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_refused_key_one_stays_where_the_key_goes() {
+    let (stage, other) = (Stage::new([]).await, gateway(&["deepseek/deepseek-v4.1-flash", "tiny"]).await);
+    settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
+    let list = Reply::json(json!({"data": [{"id": "deepseek/deepseek-v4.1-flash"}]}));
+    let says = json!({"error": {"message": "Incorrect API key provided: sk-or-v1-*****fused"}});
+    other.route("/v1/models", Reply::error(401, says));
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")]);
+    terminal.wait_for("How do you want to connect?").unwrap();
+    terminal.paste("sk-or-v1-refused").unwrap();
+    terminal.wait_for("16 characters").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("OpenRouter refused this key").unwrap();
+    let screen = terminal.wait_for("Paste your API key").unwrap();
+    assert!(!screen.contains("Incorrect") && !screen.contains("sk-or"), "{screen}");
+    other.route("/v1/models", list);
+    terminal.paste("sk-or-v1-good").unwrap();
+    terminal.wait_for("13 characters").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    first_answer(&terminal, &other);
+    assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-good");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// N10: beside the browser the page stays, and says which key can be pasted. `BROWSER` is a program that
+/// opens nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_stays_on_the_page() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BROWSER", "true")]);
+    terminal.wait_for("Sign in with Blink").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let screen = terminal.wait_for("Finish signing in in your browser").unwrap();
+    assert!(
+        screen.contains("or paste a Blink key (blnk_ak_") && screen.contains("/auth/cli?port="),
+        "{screen}"
+    );
+    // One can go back and begin again.
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("How do you want to connect?").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Finish signing in in your browser").unwrap();
+    terminal.paste("not a key").unwrap();
+    terminal.wait_for("9 characters").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal
+        .wait_until("what is wrong with it", |screen| {
+            screen.contains("Finish signing in") && !screen.contains("characters") && screen.contains(" ! ")
+        })
+        .unwrap();
+    terminal.paste(NEW).unwrap();
+    terminal.wait_for(&format!("{} characters", NEW.len())).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    first_answer(&terminal, &stage.model);
+    assert!(saved(&stage).contains(NEW));
+    assert_eq!(leave(terminal), 0);
+}
+
+/// N10: nobody is sent to a browser that can't load the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_network_the_sign_in_says_so_at_once() {
+    let stage = Stage::new([]).await;
+    let gone = ("BLINK_APP_URL", "http://127.0.0.1:9");
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, gone, ("BROWSER", "true")]);
+    terminal.wait_for("Sign in with Blink").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let screen = terminal.wait_for("127.0.0.1").unwrap();
+    assert!(screen.contains("How do you want to connect?") && !screen.contains("Paste here"), "{screen}");
+}
+
+/// N15: most servers have no keychain, and what the system says about that helps nobody.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_computer_without_a_keychain_is_told_in_words() {
+    let stage = Stage::new([]).await;
+    let ended = stage.run_with_stdin(&["login", "openai", "--with-key"], "sk-mine").await;
+    assert_eq!(ended.code, Some(1), "{}", ended.stderr);
+    assert!(
+        ended.stderr.contains("this computer has none") && ended.stderr.contains("--in-file"),
+        "{}",
+        ended.stderr
+    );
+    assert!(!ended.stderr.contains("bus"), "{}", ended.stderr);
 }
 
 /// Typed by hand, on every system: how much there is stands on the screen, and nothing of it.
@@ -220,7 +312,9 @@ async fn the_first_page_in_words() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("It is dropped.").unwrap();
     let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
-    assert!(!raw.contains('\u{1b}') && !raw.contains("abc"), "{raw:?}");
+    // The console of Windows writes codes of its own.
+    let has_codes = raw.contains('\u{1b}') && !cfg!(windows);
+    assert!(!has_codes && !raw.contains("abc"), "{raw:?}");
     assert_eq!(raw.matches("How do you want to connect?").count(), 1, "{raw}");
     terminal.type_text("2").unwrap();
     other.push(Reply::text("Hello."));
@@ -275,6 +369,22 @@ async fn a_session_gets_its_terminal_back_from_the_page() {
     terminal.wait_for_marked("still here").unwrap();
 }
 
+/// The window gets another size after the page has opened its screen and before anything is on it. That is a
+/// moment of 30 ms in a terminal that says nothing about itself, and Windows does it each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_size_before_the_first_picture_loses_no_page() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    for cols in [90, 95, 110] {
+        // The console of Windows itself waits for this one answer.
+        let terminal = open_in(Answers::cursor(), &stage, &[], &[NOBODY, NO_LOCAL]);
+        let has_opened = |_: &str| terminal.raw_output().windows(8).any(|code| code == b"\x1b[?1049h");
+        terminal.wait_until("the screen to open", has_opened).unwrap();
+        terminal.resize(35, cols).unwrap();
+        terminal.wait_for("How do you want to connect?").unwrap();
+    }
+}
+
 /// Nothing runs yet. The page says what to start, and goes on by itself when it runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_sign_in_a_model_on_this_computer_answers() {
@@ -309,6 +419,28 @@ async fn whoever_signs_in_on_the_free_plan_is_told_at_once() {
     take_all(&stage);
     first_answer(&terminal, &stage.model);
     assert_eq!(leave(terminal), 0);
+}
+
+/// It can be a command that somebody expects, and a model costs money.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_word_waits_for_enter_and_a_sentence_does_not() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let terminal = open(&stage, &["setup"], &[]);
+    let is_in_prompt = |screen: &str| {
+        screen.lines().any(|line| line.trim().strip_prefix('›').is_some_and(|text| text.trim() == "setup"))
+    };
+    terminal.wait_until("the word in the prompt", is_in_prompt).unwrap();
+    until_looked(&stage, &terminal);
+    assert!(stage.asked().is_empty(), "nothing goes out by itself");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Hello.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    for args in [&["fix the tests"][..], &["--", "setup"]] {
+        stage.model.push(Reply::text("Good morning."));
+        let terminal = open(&stage, args, &[]);
+        terminal.wait_for("Good morning.").unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
 }
 
 // ---- A key that is dead ----

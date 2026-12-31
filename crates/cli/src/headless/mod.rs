@@ -206,7 +206,7 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
         printer.line(run.start.to_string()).await;
     }
     let forced = drive(&session, input, &run, &mut report, &mut printer, (signals, began)).await;
-    leave(&run, &mut report, forced.is_none()).await;
+    leave(&session, &run, &mut report, forced.is_none()).await;
     session.send(Command::Shutdown).await;
     while let Some(event) = session.next_event().await {
         show(&event, &run, &mut report, &mut printer).await;
@@ -220,11 +220,12 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
 }
 
 /// What a shell would leave running, we leave running, and say so. The rest ends with this run.
-async fn leave(run: &Run, report: &mut Report, is_done: bool) {
+async fn leave(session: &Session, run: &Run, report: &mut Report, is_done: bool) {
     // A session that is not kept takes its files with it.
     report.left = run.background.leave(is_done, run._scratch.is_some()).await;
     for left in &report.left {
         report.late.remove(&left.id);
+        session.tell(EventBody::BackgroundLeft { id: left.id.clone() });
         let command = left.command.lines().next().unwrap_or_default();
         let end = end_of(left).map(|end| format!(" End it with `{end}`.")).unwrap_or_default();
         let file = left.file.as_ref().map_or_else(
@@ -572,8 +573,7 @@ impl Report {
         let (sum, paid) = self.models.entry(model.to_owned()).or_default();
         *sum += usage;
         if let Some(cost) = cost {
-            let before = paid.unwrap_or(Cost { usd: 0.0, reported: true });
-            *paid = Some(Cost { usd: before.usd + cost.usd, reported: before.reported && cost.reported });
+            *paid = Some(paid.map_or(cost, |before| before + cost));
         }
     }
 
@@ -631,7 +631,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         }
         EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
             let seconds = (*delay_ms as f64 / 1e3).ceil();
-            note(&format!("{reason} Trying again in {seconds} s ({attempt} of {max_attempts})."));
+            let count =
+                if *max_attempts > 0 { format!(" ({attempt} of {max_attempts})") } else { String::new() };
+            note(&format!("{reason} Trying again in {seconds} s{count}."));
         }
         EventBody::PermissionDenied { call, reason, .. } => {
             note(&format!("{} was refused. {reason}", call.name))

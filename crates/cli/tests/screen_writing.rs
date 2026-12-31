@@ -170,6 +170,36 @@ async fn the_draft_is_written_in_an_editor() {
     );
 }
 
+/// The editor that is set isn't on this computer, but another one is. With none at all the words that say so stay
+/// until somebody presses a key.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn an_editor_that_is_there_is_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([]).await;
+    let programs = stage.home.path().join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let path = programs.to_str().unwrap();
+    let vim = programs.join("vim");
+    std::fs::write(&vim, "#!/bin/sh\nprintf ' in vim' >> \"$1\"\n/bin/sleep 0.5\n").unwrap();
+    std::fs::set_permissions(&vim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let terminal = open(&stage, &[], &[("EDITOR", "an-editor-of-another-computer"), ("PATH", path)]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.type_text("written").unwrap();
+    terminal.press(Key::Ctrl('g')).unwrap();
+    terminal.wait_for_marked("written in vim").unwrap();
+
+    std::fs::remove_file(&vim).unwrap();
+    terminal.press(Key::Ctrl('g')).unwrap();
+    let said = "No editor was found. Set EDITOR to the one you use";
+    terminal.wait_for(said).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert!(terminal.screen().contains(said), "{}", terminal.screen());
+    terminal.type_text("!").unwrap();
+    terminal.wait_for_marked("written in vim!").unwrap();
+    assert!(!terminal.screen().contains(said), "{}", terminal.screen());
+}
+
 /// F-0597, F-0598: cut and put back, by word in every script, and a paste that was deleted.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_cut_or_deleted_comes_back() {
@@ -214,6 +244,8 @@ async fn a_question_mark_shows_the_keys() {
     // They are more than one screen of 40 rows.
     terminal.press(Key::PageDown).unwrap();
     terminal.wait_for("Draw the screen again").unwrap();
+    terminal.type_text("?").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("a").unwrap();
     terminal.wait_for_marked("a").unwrap();
     terminal.type_text("?").unwrap();
@@ -249,6 +281,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.wait_for_marked("half a tho").unwrap();
     terminal.press(Key::Ctrl('p')).unwrap();
     terminal.wait_for_marked("/help").unwrap();
+    terminal.wait_for("Your draft waits, esc brings it back").unwrap();
     terminal.type_text("effort").unwrap();
     terminal.wait_for_marked("/effort").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -315,6 +348,22 @@ async fn shift_tab_changes_the_mode() {
     drop(stage);
 }
 
+/// F-0416: whoever started with full access gets back to it, with the key and in the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_started_with_full_access_finds_the_way_back() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    for mode in ["Ask first", "Accept edits", "Plan mode", "Auto mode", "Full access", "Ask first"] {
+        terminal.press(Key::ShiftTab).unwrap();
+        terminal.wait_for(&format!("▸▸ {mode} on")).unwrap();
+    }
+    terminal.type_text("/mode full").unwrap();
+    terminal.wait_for("Doesn't ask").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("▸▸ Full access on").unwrap();
+}
+
 /// F-0601: what was emptied is in the history, and with nothing written the prompts of the
 /// session are listed.
 #[tokio::test(flavor = "multi_thread")]
@@ -379,7 +428,7 @@ async fn shortcuts_of_ones_own() {
     terminal.type_text("a draft").unwrap();
     terminal.wait_for_marked("a draft").unwrap();
     terminal.send(b"\x1b[15~").unwrap();
-    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("This session").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for_marked("a draft").unwrap();
     terminal.press(Key::Ctrl('k')).unwrap();
@@ -436,7 +485,8 @@ async fn the_key_files_of_other_agents() {
     terminal.press(Key::Ctrl('x')).unwrap();
     terminal.wait_for("Next: u /usage").unwrap();
     terminal.type_text("u").unwrap();
-    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("This session").unwrap();
+    close_the_page(&terminal);
     terminal.type_text("/keys agents").unwrap();
     terminal.wait_for_marked("agents").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -466,8 +516,7 @@ async fn a_picture_from_the_clipboard() {
     let tools = stage.home.path().join("tools");
     std::fs::create_dir_all(&tools).unwrap();
     // A stand-in for the clipboard of Wayland, which a machine without a screen doesn't have.
-    let clipboard =
-        "#!/bin/sh\ncase \"$*\" in *image/png*) cat \"$HOME/picture\" ;; *) printf 'copied text' ;; esac\n";
+    let clipboard = "#!/bin/sh\ncase \"$*\" in *image/png*) cat \"$HOME/picture\" ;; *) [ -e \"$HOME/picture\" ] || printf 'copied text' ;; esac\n";
     std::fs::write(tools.join("wl-paste"), clipboard).unwrap();
     std::fs::set_permissions(tools.join("wl-paste"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let png = POINT;
@@ -503,6 +552,27 @@ async fn a_picture_from_the_clipboard() {
     paste("copied text");
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Three.", "copied text");
+}
+
+/// TUI-202: a clipboard that `xclip` holds answers every question with the text in it, also the one for a
+/// picture. The text is put in, all of its lines.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+async fn text_from_a_clipboard_that_answers_everything_with_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([Reply::text("One.")]).await;
+    let tools = stage.home.path().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::write(tools.join("xclip"), "#!/bin/sh\nprintf 'first line\\nsecond line\\n'\n").unwrap();
+    std::fs::set_permissions(tools.join("xclip"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let terminal = open(&stage, &[], &[("DISPLAY", ":0"), ("PATH", &path)]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.press(Key::Ctrl('v')).unwrap();
+    terminal.wait_for("second line").unwrap();
+    assert!(!terminal.screen().contains("picture"), "{}", terminal.screen());
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "One.", &person::pasted("first line\nsecond line"));
 }
 
 /// F-0589: the list after `/` has our commands and the person's own, a word that is nearly right
@@ -543,6 +613,22 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     say(&terminal, "/nosuchthing");
     terminal.wait_for("There is no command /nosuchthing").unwrap();
+    // The next slash begins a new line. A name from another agent says what to use.
+    say(&terminal, "/vim");
+    let answer = "There are no vim keys yet. ctrl+g opens";
+    // It stands in the list, beside the name, before there is an answer.
+    let has_answered = |screen: &str| screen.lines().any(|row| row.contains(answer) && !row.contains("/vim"));
+    terminal.wait_until("the answer", has_answered).unwrap();
+    assert!(!terminal.screen().contains("/nosuchthing/"), "{}", terminal.screen());
+    // The list is as high as what is in it, and stands right above the prompt.
+    terminal.type_text("/undo").unwrap();
+    let is_near = |screen: &str| {
+        let row =
+            |words: &str| screen.lines().collect::<Vec<_>>().iter().rposition(|line| line.contains(words));
+        let (list, prompt) = (row("Take back the last turn"), row("/undo"));
+        list.zip(prompt).is_some_and(|(list, prompt)| prompt > list && prompt - list <= 3)
+    };
+    terminal.wait_until("the list right above the prompt", is_near).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert_eq!(stage.asked().len(), 1, "it cost nothing");
@@ -632,7 +718,7 @@ async fn enter_in_the_list_completes_and_the_next_one_sends() {
     terminal.type_text("/usa").unwrap();
     terminal.wait_for_marked("/usage").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("This session").unwrap();
 }
 
 /// A picture is named in the prompt and can be taken away. In the very first session, a
@@ -720,11 +806,13 @@ async fn a_pdf_is_dragged_in_and_its_pages_reach_the_model() {
     let terminal = open(&stage, &[], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.paste(&format!("'{}'", path.display())).unwrap();
-    terminal.wait_for("Q3 report.pdf\"").unwrap();
-    terminal.type_text("sum it up").unwrap();
     // A folder with a long name breaks the line anywhere.
-    let is_written = |screen: &str| screen.split_whitespace().collect::<String>().contains("sumitup");
-    terminal.wait_until("the words", is_written).unwrap();
+    let has = |words: &'static str| {
+        move |screen: &str| screen.split_whitespace().collect::<String>().contains(words)
+    };
+    terminal.wait_until("the name of the file", has("Q3report.pdf\"")).unwrap();
+    terminal.type_text("sum it up").unwrap();
+    terminal.wait_until("the words", has("sumitup")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Sales went up.").unwrap();
     let request = stage.asked()[0].to_string();

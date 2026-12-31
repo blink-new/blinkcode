@@ -48,7 +48,7 @@ impl Prices {
             + cache_read as f64 * rates.cache_read.unwrap_or(rates.input)
             + cache_write as f64 * rates.cache_write.unwrap_or(rates.input)
             + usage.output as f64 * rates.output;
-        Cost { usd: millionths / 1e6, reported: false }
+        Cost::estimated(millionths / 1e6)
     }
 
     /// The least a request can cost before a word is answered, for checking a budget. It counts

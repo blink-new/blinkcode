@@ -9,14 +9,19 @@ use std::{
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
-use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
+use blinkcode_store::{
+    ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary, Store, StoreError,
+};
 use blinkcode_tui::{
-    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted,
+    Choice, HeldBack, Help, HookRow, Host, Model, Price, ServerOrder, SessionReply, SessionWish, SignedIn,
+    Since, ThemeFile, Trusted,
+    settings::{Configured, Kept},
+    usage::News,
 };
 use ignore::WalkBuilder;
 
-use super::{changes, ideas, look, news, paying::Paying, trust::Waiting};
-use crate::{models, presence};
+use super::{changes, ideas, look, news, paying::Paying, settings, trust::Waiting};
+use crate::{models, presence, usage::spent};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -28,6 +33,14 @@ pub struct Folder {
 }
 
 impl Folder {
+    /// The name that somebody gave this session, or how it began.
+    fn title_of(&self, id: &str) -> Option<String> {
+        let store = Store::open(&Paths::from_env().ok()?.data).ok()?;
+        let project = Some(store.project(&self.path).ok()?.id);
+        let page = store.list(&ListQuery { project, ..ListQuery::default() }).ok()?;
+        page.sessions.into_iter().find(|session| session.id.to_string() == id).map(|session| session.title)
+    }
+
     pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
         Self { path, waiting, paying }
     }
@@ -61,12 +74,19 @@ impl Host for Folder {
         presence::TERMINAL.set(is_front);
     }
 
-    /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
+    /// What the ignore files hide stays hidden unless the settings say otherwise, and `.git` always. Other dotfiles are shown.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut piece = Vec::new();
+        let settings = look::load(&self.path).ok();
+        let hides = settings.is_none_or(|all| all.settings().screen.respect_gitignore != Some(false));
         let walk = WalkBuilder::new(&self.path)
             .hidden(false)
             .require_git(false)
+            .ignore(hides)
+            .git_ignore(hides)
+            .git_exclude(hides)
+            .git_global(hides)
+            .parents(hides)
             .filter_entry(|entry| entry.file_name() != ".git")
             .build();
         // A folder that can't be read has no files to offer.
@@ -107,6 +127,30 @@ impl Host for Folder {
         find().unwrap_or_default()
     }
 
+    fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
+        let store = || Store::open(Paths::from_env().map_err(|error| error.to_string())?.data).map_err(said);
+        let current = |store: &Store| {
+            let id = self.waiting.session_id().and_then(|id| id.parse::<SessionId>().ok());
+            id.filter(|id| store.read(id).is_ok()).ok_or("Nothing was saved yet. Say something first")
+        };
+        match wish {
+            SessionWish::Open(text) => session_named(text, &self.path)
+                .map(SessionReply::Go)
+                .map_err(|why| format!("{why}. /resume and a space lists them")),
+            SessionWish::Fork => {
+                let store = store()?;
+                let new = NewSession { cwd: self.path.clone(), ..NewSession::default() };
+                let copy = store.fork(&current(&store)?, ForkPoint::End, new).map_err(said)?;
+                Ok(SessionReply::Go(copy.id().to_string()))
+            }
+            SessionWish::Rename(name) => {
+                let store = store()?;
+                store.rename(&current(&store)?, name).map_err(said)?;
+                Ok(SessionReply::Said(format!("It is called “{name}” now")))
+            }
+        }
+    }
+
     fn changes(&self, since: &Since) -> Result<String, String> {
         changes::of(&self.path, since)
     }
@@ -125,11 +169,40 @@ impl Host for Folder {
     }
 
     fn status(&self) -> Vec<(String, String)> {
-        self.waiting.status()
+        let mut rows = self.waiting.status();
+        let title = rows.iter().find(|(name, _)| name == "Session").and_then(|(_, id)| self.title_of(id));
+        // The id is what one types to come back, so it stands in the command that does it.
+        for (name, value) in rows.iter_mut().filter(|(name, _)| name == "Session") {
+            (*name, *value) = ("Come back".to_owned(), format!("blinkcode --resume {value}"));
+        }
+        rows.splice(0..0, title.map(|title| ("Session".to_owned(), title)));
+        rows
     }
 
-    fn hooks(&self) -> Vec<(String, String)> {
+    /// The files are on this computer, so nobody waits for the network to see them.
+    fn usage(&self, days: bool, tell: &(dyn Fn(News) + Sync)) {
+        let sign_in = || {
+            let known = self.waiting.status().into_iter().find(|(name, _)| name == "Sign-in");
+            known.map(|(_, value)| value).unwrap_or_default()
+        };
+        std::thread::scope(|scope| {
+            days.then(|| scope.spawn(|| tell(News::Week(spent::week()))));
+            self.paying.usage(sign_in, tell);
+        });
+    }
+
+    fn hooks(&self) -> Vec<HookRow> {
         self.waiting.hooks()
+    }
+
+    fn settings(&self) -> Kept {
+        look::load(&self.path).map(|config| settings::kept(&config)).unwrap_or_default()
+    }
+
+    fn configure(&self, change: &str) -> Result<Configured, String> {
+        let done = settings::configure(&look::load(&self.path)?, change)?;
+        self.waiting.saved();
+        Ok(done)
     }
 
     fn kinds(&self) -> [Vec<(String, String)>; 2] {
@@ -243,13 +316,41 @@ const FIRST_MODELS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
+fn said(error: StoreError) -> String {
+    format!("It didn't work: {error}")
+}
+
+/// The id of the session that a person means.
+pub fn session_named(text: &str, here: &Path) -> Result<String, String> {
+    let data = Paths::from_env().map_err(|error| error.to_string())?.data;
+    let found = Store::open(data).and_then(|store| {
+        let project = store.project(here)?.id;
+        store.find(text, Some(&project))
+    });
+    found.map(|id| id.to_string()).map_err(|error| match error {
+        StoreError::NoSuchSession(_) | StoreError::BadSessionId(_) => {
+            format!("No session is called “{text}”")
+        }
+        StoreError::AmbiguousName(_) => format!("More than one session is called “{text}”"),
+        error => format!("It can't be opened: {error}"),
+    })
+}
+
+/// Whether there is a session to go on with in this folder.
+pub fn has_sessions(here: &Path) -> bool {
+    let latest = || {
+        let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+        store.latest(&store.project(here).ok()?.id).ok()
+    };
+    // What can't be read is told by whoever opens it.
+    latest().is_none_or(|latest| latest.is_some())
+}
+
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
     let mut detail = ago(now.saturating_sub(session.used_at));
-    match said.filter(|said| !said.trim().is_empty()) {
-        Some(said) => detail.push_str(&format!("   {said}")),
-        None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
-        None => {}
+    if let Some(said) = said.filter(|said| !said.trim().is_empty()) {
+        detail.push_str(&format!("   {said}"));
     }
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, ..Choice::default() }
 }

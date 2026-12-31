@@ -78,9 +78,9 @@ impl Answers {
         Self::default()
     }
 
-    /// Says only where the cursor is.
+    /// Says only where the cursor is, and that it is well.
     pub fn cursor() -> Self {
-        Self { cursor: true, ..Self::default() }
+        Self { cursor: true, ..Self::default() }.also("\x1b[5n", "\x1b[0n")
     }
 
     /// A modern terminal with these colors, written as `rgb:ffff/ffff/ffff`. It speaks the
@@ -473,10 +473,24 @@ impl Terminal {
                 return Ok(screen);
             }
             if Instant::now() > deadline {
-                bail!("waited {} s for {what}. The screen was:\n{screen}", HANGS.as_secs());
+                bail!(
+                    "waited {} s for {what}. The screen was:\n{screen}{}",
+                    HANGS.as_secs(),
+                    self.when_blank()
+                );
             }
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Of a screen without a word: the last codes that came, which say how far the program got.
+    fn when_blank(&self) -> String {
+        if !self.screen().trim().is_empty() {
+            return String::new();
+        }
+        let raw = self.raw_output();
+        let end = String::from_utf8_lossy(&raw[raw.len().saturating_sub(1_500)..]).escape_debug().to_string();
+        format!("It is blank after {} bytes, and these came last:\n{end}\n", raw.len())
     }
 
     pub fn wait_for_exit(&mut self) -> Result<u32> {

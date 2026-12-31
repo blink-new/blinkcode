@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use blinkcode_api::ModelError;
-use blinkcode_protocol::{Cost, FinishReason, ModelEvent, Usage};
+use blinkcode_protocol::{Cost, FinishReason, ModelEvent, PaidInCredits, Usage};
 use serde_json::{Value, json};
 
 use crate::{Prices, history::Origin, json::Halves, names::Names};
@@ -36,6 +36,7 @@ pub(crate) struct Emitter {
     reasoning_halves: Halves,
     usage: Option<Usage>,
     reported: Option<f64>,
+    paid: Option<PaidInCredits>,
     notices: Vec<String>,
     finish: Option<FinishReason>,
     /// The form's own last event came. What follows it doesn't count.
@@ -68,6 +69,7 @@ impl Emitter {
             reasoning_halves: Halves::default(),
             usage: None,
             reported: None,
+            paid: None,
             notices: Vec::new(),
             finish: None,
             done: false,
@@ -195,6 +197,11 @@ impl Emitter {
         }
     }
 
+    /// The credits of a plan that the provider took for it.
+    pub fn paid(&mut self, paid: PaidInCredits) {
+        self.paid = Some(paid);
+    }
+
     pub fn notice(&mut self, text: &str) {
         if !self.notices.iter().any(|known| known == text) {
             self.notices.push(text.to_owned());
@@ -283,14 +290,14 @@ impl Emitter {
         }
         if let Some(usage) = self.usage.take() {
             let cost = match self.reported.take().filter(|_| !self.own_prices) {
-                Some(usd) => Some(Cost { usd, reported: true }),
+                Some(usd) => Some(Cost { paid: self.paid, ..Cost::reported(usd) }),
                 // Nobody was asked for nothing: this server doesn't count, and the engine guesses.
                 None if usage.input == 0 => None,
                 None => self.prices.as_ref().map(|prices| prices.cost(&usage)),
             };
             self.events.push(ModelEvent::Usage { usage, cost });
         } else if let Some(usd) = self.reported.take() {
-            let cost = Some(Cost { usd, reported: true });
+            let cost = Some(Cost { paid: self.paid, ..Cost::reported(usd) });
             self.events.push(ModelEvent::Usage { usage: Usage::default(), cost });
         }
         self.events.extend(self.notices.drain(..).map(|text| ModelEvent::Notice { text }));

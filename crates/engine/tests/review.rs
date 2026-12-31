@@ -150,12 +150,17 @@ async fn a_new_prompt_ends_the_review() {
     wait_for(&session, "the answer", is_answer).await;
     wait_for(&session, "the reviewer", |body| matches!(body, EventBody::AgentStarted { .. })).await;
     session.send(prompt_of("and now?")).await;
-    let first = until_turn_ends(&session).await;
+    let mut first = until_turn_ends(&session).await;
     let made = receipt(&first);
     assert_eq!((made.review, made.not_reviewed.as_deref()), (None, Some("you went on before it was done")));
     let second = until_turn_ends(&session).await;
     assert_eq!(outcome(&second), TurnOutcome::Done);
     session.idle().await;
+    first.extend(second);
+    let is_end = |body: &EventBody| matches!(body, EventBody::AgentFinished { ok: false, .. });
+    if count(&first, is_end) == 0 {
+        wait_for(&session, "the end of the reviewer", is_end).await;
+    }
     let last = stage.requests().last().unwrap().messages.last().unwrap().plain_text();
     assert!(last.contains("and now?"), "{last}");
     assert_eq!(stage.model.open_streams.load(std::sync::atomic::Ordering::SeqCst), 0, "nobody pays for it");

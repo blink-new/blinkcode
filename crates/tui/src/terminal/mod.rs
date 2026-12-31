@@ -399,6 +399,10 @@ impl Window<'_> {
                         let (draft, _) = app.left_behind();
                         return Ok(Ended::Switched { session, draft });
                     }
+                    Effect::Session(wish) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
+                    }
                     Effect::FindSessions { asked, query } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -506,6 +510,10 @@ impl Window<'_> {
                             inbox.system(Message::Said(said));
                         });
                     }
+                    Effect::Usage { days } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
+                    }
                     Effect::Changelog => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -519,6 +527,15 @@ impl Window<'_> {
                     Effect::Held => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::HeldNow(host.held())));
+                    }
+                    Effect::Settings => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        // After whatever is being written.
+                        self.saver.add(move || inbox.system(Message::Settings(host.settings())));
+                    }
+                    Effect::Configure(change) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || inbox.system(Message::Configured(host.configure(&change))));
                     }
                     Effect::Kinds => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -574,7 +591,7 @@ impl Window<'_> {
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
                         let variable = |name: &str| std::env::var(name).unwrap_or_default();
-                        self.codes.extend(notify::notice(&text, &variable));
+                        self.codes.extend(notify::notice(&text, app.attention(), &variable));
                         self.is_dirty = true;
                     }
                 }
@@ -695,12 +712,15 @@ impl Window<'_> {
                     app.set_pull_request(pull);
                     self.is_dirty = true;
                 }
+                Message::InFolder(files) => {
+                    self.is_dirty |= app.set_in_folder(files);
+                }
                 Message::Sandbox(holds) => {
                     app.set_sandbox(holds);
                     self.is_dirty = true;
                 }
-                Message::Preview { request_id, path, change } => {
-                    app.preview(request_id, &path, &change);
+                Message::Preview { request_id, path, change, is_new } => {
+                    app.preview(request_id, &path, &change, is_new);
                     self.is_dirty = true;
                 }
                 Message::Changes { since, found } => {
@@ -733,7 +753,19 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Status(more) => {
-                    app.show_status(&more);
+                    app.show_status(more);
+                    self.is_dirty = true;
+                }
+                Message::Usage(news) => {
+                    app.learn_usage(news);
+                    self.is_dirty = true;
+                }
+                Message::Settings(kept) => {
+                    app.show_settings(kept);
+                    self.is_dirty = true;
+                }
+                Message::Configured(result) => {
+                    app.configured(result);
                     self.is_dirty = true;
                 }
                 Message::Kinds([own, ours]) => {
@@ -750,6 +782,10 @@ impl Window<'_> {
                 }
                 Message::HeldNow(held) => {
                     app.ask_for_trust(held);
+                    self.is_dirty = true;
+                }
+                Message::Session(reply) => {
+                    app.session_replied(reply);
                     self.is_dirty = true;
                 }
                 Message::Trusted(result) => {
@@ -1013,8 +1049,7 @@ impl Window<'_> {
     /// As with the editor: the terminal belongs to somebody else meanwhile, and the draft stays.
     fn with_the_terminal<T>(&mut self, app: &mut App, step: impl FnOnce(&dyn Host) -> T) -> io::Result<T> {
         self.give_away()?;
-        self.system.pause();
-        system::restore();
+        self.system.lend(self.inbox);
         let result = step(&*self.host);
         self.system.resume()?;
         self.take_back(app);
@@ -1025,8 +1060,7 @@ impl Window<'_> {
     /// arrives is shown afterwards.
     fn edit(&mut self, app: &mut App, text: &str) -> io::Result<()> {
         self.give_away()?;
-        self.system.pause();
-        system::restore();
+        self.system.lend(self.inbox);
         let result = editor::edit(text);
         self.system.resume()?;
         self.take_back(app);
@@ -1036,7 +1070,7 @@ impl Window<'_> {
 
     /// The window's title, when it changed.
     fn show_title(&mut self, app: &App) {
-        let title = app.title();
+        let Some(title) = app.title() else { return };
         if title != self.title && self.kind.is_modern() {
             self.codes.extend(notify::title(&title));
             self.title = title;
@@ -1065,7 +1099,7 @@ impl Window<'_> {
 
     fn suspend(&mut self, app: &mut App) -> io::Result<()> {
         self.give_away()?;
-        if !self.system.suspend()? {
+        if !self.system.suspend(self.inbox)? {
             app.say("Nothing could wake it up again from here, so it goes on");
         }
         self.take_back(app);
