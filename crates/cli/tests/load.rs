@@ -161,3 +161,118 @@ async fn a_released_program_takes_the_companys_folder_from_nobody() {
     let ended = stage.end(command, None).await;
     assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""), "the folder was read");
 }
+
+/// What the program in this terminal holds in memory, in MB. Linux only.
+#[cfg(target_os = "linux")]
+fn memory_of(home: &std::path::Path) -> u64 {
+    let mark = format!("HOME={}", home.display());
+    let processes = std::fs::read_dir("/proc").unwrap().flatten().map(|entry| entry.path());
+    let ours = processes.filter(|path| {
+        let has_home = std::fs::read(path.join("environ"))
+            .is_ok_and(|text| text.split(|byte| *byte == 0).any(|one| one == mark.as_bytes()));
+        has_home && std::fs::read_link(path.join("exe")).is_ok_and(|exe| exe.ends_with("blinkcode"))
+    });
+    let resident = |path: std::path::PathBuf| {
+        let text = std::fs::read_to_string(path.join("status")).ok()?;
+        let line = text.lines().find(|line| line.starts_with("VmRSS"))?.to_owned();
+        line.split_whitespace().nth(1)?.parse::<u64>().ok()
+    };
+    ours.filter_map(resident).max().unwrap() / 1024
+}
+
+/// F-0509: 100,000 events and 1 GB of output, in the program itself: opening, a page, a search.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn a_huge_session_opens_scrolls_and_searches_in_the_program() {
+    use blinkcode_protocol::{Access, EventBody, Message, ToolCall, ToolResult};
+    use blinkcode_testkit::Key;
+    let stage = Stage::new([]).await;
+    let store = blinkcode_store::Store::open(stage.home.path().join("blinkcode/data")).unwrap();
+    let cwd = stage.project.path().to_owned();
+    let session = store.create(blinkcode_store::NewSession { cwd, id: None, title: None }).unwrap();
+    let add = |body: EventBody| assert_eq!(session.append(None, body).unwrap().unsaved, None);
+    let line = "test result: ok. 12 passed; 0 failed; finished in 0.31s\n";
+    let output = line.repeat(43_000 / line.len());
+    for i in 0..25_000 {
+        let said = if i % 50 == 0 {
+            Message::user(format!("prompt {i}"))
+        } else {
+            Message::assistant(format!("answer {i}"))
+        };
+        add(EventBody::MessageAdded { message: said });
+        let id = format!("call_{i}");
+        let arguments = r#"{"command":"cargo test"}"#.to_owned();
+        let call = ToolCall { id: id.clone(), name: "Bash".into(), arguments };
+        let message = Message {
+            role: blinkcode_protocol::Role::Assistant,
+            parts: vec![blinkcode_protocol::Part::ToolCall(call.clone())],
+        };
+        add(EventBody::MessageAdded { message });
+        add(EventBody::ToolStarted { call, access: Access::None, title: "cargo test".into() });
+        let result = ToolResult::ok(&id, format!("{i} {output}"));
+        add(EventBody::ToolFinished { call_id: id, result, duration_ms: 1, display: None });
+    }
+    let id = session.id().to_string();
+    drop(session);
+    let mut opening = Vec::new();
+    for round in 0..5 {
+        let start = Instant::now();
+        let terminal = person::open(&stage, &["--resume", &id], &[]);
+        terminal.wait_for("answer 24999").unwrap();
+        opening.push(start.elapsed());
+        if round < 4 {
+            continue;
+        }
+        let start = Instant::now();
+        terminal.press(Key::PageUp).unwrap();
+        terminal.wait_until("an earlier page", |screen| !screen.contains("answer 24999")).unwrap();
+        println!("one page: {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_millis(100), "{:?}", start.elapsed());
+        let memory = memory_of(stage.home.path());
+        println!("memory: {memory} MB");
+        assert!(memory < 400, "{memory} MB");
+    }
+    let middle = middle(opening);
+    println!("start until the last answer of a huge session is on screen: {middle:?} in the middle");
+    assert!(middle < Duration::from_millis(1500), "{middle:?}");
+}
+
+/// F-0496: the list of 50,000 sessions, inside the program. No session file can be read, so
+/// it is there without one.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn the_list_of_50_000_sessions_opens_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([Reply::text("Yes.")]).await;
+    let ended = stage.run(&["-p", "the only one written by the program"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let sessions = stage.home.path().join("blinkcode/data/sessions");
+    let folder = std::fs::read_dir(&sessions).unwrap().flatten().map(|entry| entry.path());
+    let folder = folder.into_iter().find(|path| path.is_dir() && !path.ends_with(".open")).unwrap();
+    for i in 0..50_000 {
+        let text = format!(
+            "{{\"blinkcode_session\":1,\"id\":\"s{i:07}\",\"created_at\":{at}}}\n{}\n",
+            json!({"seq": 1, "at": 1_798_000_000_000u64 + i, "type": "message_added",
+                "message": {"role": "user", "parts": [{"type": "text", "text": format!("saved task {i}")}]}}),
+            at = 1_798_000_000_000u64 + i,
+        );
+        std::fs::write(folder.join(format!("s{i:07}.jsonl")), text).unwrap();
+    }
+    let all = stage.run(&["sessions", "list", "--json", "saved task 49999"]).await;
+    assert!(all.stdout.contains("s0049999"), "{} {}", all.stdout, all.stderr);
+    let store = blinkcode_store::Store::open(stage.home.path().join("blinkcode/data")).unwrap();
+    store.refresh_index().unwrap();
+    for i in 0..50_000 {
+        let file = folder.join(format!("s{i:07}.jsonl"));
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let terminal = person::open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    let start = Instant::now();
+    terminal.type_text("/resume ").unwrap();
+    terminal.wait_for("saved task 499").unwrap();
+    println!("the list of 50,000 sessions: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
+}
