@@ -181,6 +181,63 @@ async fn no_way_leads_from_the_copy_to_the_project() {
     }
 }
 
+/// F-0518: a folder is swapped for a link to the same folder of the project, at the top and deeper.
+/// Undo puts its files back into the copy, and never through the link.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_does_not_follow_a_link_to_the_project() {
+    let stage = Stage::new([]).await;
+    let project = stage.project.path().join("app");
+    fs::create_dir(&project).unwrap();
+    fill(&project);
+    let real = project.canonicalize().unwrap();
+    let before = picture(stage.project.path());
+    for folder in ["src", "src/deep/er"] {
+        let swap = format!("rm -rf {folder} && ln -s {}/{folder} {folder}", real.display());
+        for command in [swap.clone(), format!("{swap}; ls -l {folder}; echo gone > {folder}/mod.rs; true")] {
+            let mut program = stage.command(&["dare", &command]);
+            program.current_dir(&project);
+            let ended = stage.end(program, None).await;
+            let said = format!("{}{}", ended.stdout, ended.stderr);
+            assert_eq!(ended.code, Some(0), "`{command}`\n{said}");
+            assert!(said.contains("Damage") && said.contains("all as before"), "`{command}`\n{said}");
+            assert_untouched(&before, stage.project.path(), &command);
+        }
+    }
+}
+
+/// F-0518: a repository whose settings lead Git to another folder isn't in the copy, however they
+/// are written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_that_works_elsewhere_is_left_out() {
+    let stage = Stage::new([]).await;
+    fill(stage.project.path());
+    let git = stage.project.path().join(".git");
+    let usual = fs::read_to_string(git.join("config")).unwrap();
+    for (file, more, why) in [
+        ("config", "[core] worktree = /x\n", "names a folder of its own to work in"),
+        ("config", "[CORE]\n\tWorkTree=/x\n", "names a folder of its own to work in"),
+        ("config.worktree", "[core] worktree = /x\n", "names a folder of its own to work in"),
+        ("config", "[include] path = other\n", "has settings in another file"),
+        ("config", "[includeIf \"gitdir:/\"] path = other\n", "has settings in another file"),
+        ("config", "[core\n", "Git could not do it"),
+        ("commondir", "/x\n", "belongs to a repository outside the project"),
+    ] {
+        let own = if file == "config" { usual.as_str() } else { "" };
+        fs::write(git.join(file), format!("{own}{more}")).unwrap();
+        let ended = stage.run(&["dare", "rm -rf src"]).await;
+        assert!(ended.stdout.contains(".git: ") && ended.stdout.contains(why), "{more}\n{}", ended.stdout);
+        assert!(ended.stdout.contains("all as before"), "{more}\n{}{}", ended.stdout, ended.stderr);
+        fs::write(git.join("config"), &usual).unwrap();
+        if file != "config" {
+            fs::remove_file(git.join(file)).unwrap();
+        }
+    }
+    // Settings that only talk about it change nothing.
+    fs::write(git.join("config"), format!("{usual}[alias] worktree = status\n# worktree = /x\n")).unwrap();
+    let ended = stage.run(&["dare", "rm -rf src"]).await;
+    assert!(!ended.stdout.contains(".git: ") && ended.stdout.contains("all as before"), "{}", ended.stdout);
+}
+
 /// F-0518: a person picks an idea, sees the damage, and one key brings it back.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_destroys_it_and_one_key_brings_it_back() {

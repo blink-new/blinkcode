@@ -219,11 +219,7 @@ fn copy_repository(from: &Path, to: &Path) -> std::result::Result<(), String> {
     if !from.is_dir() {
         return Err("belongs to a repository outside the project".into());
     }
-    let settings = fs::read_to_string(from.join("config")).unwrap_or_default().to_lowercase();
-    if settings.lines().any(|line| line.trim_start().starts_with("worktree")) {
-        // Git in the copy would work on the project.
-        return Err("names a folder of its own to work in".into());
-    }
+    stays_inside(from)?;
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut open = vec![(from.to_owned(), to.to_owned())];
     let mut bytes = 0;
@@ -254,6 +250,32 @@ fn copy_repository(from: &Path, to: &Path) -> std::result::Result<(), String> {
         }
     });
     copied.map_err(|error| format!("can't be copied: {error}"))
+}
+
+/// Whether Git in a copy of this folder would work in the copy. Git itself reads its settings,
+/// which can be written in many ways.
+fn stays_inside(repository: &Path) -> std::result::Result<(), String> {
+    if fs::symlink_metadata(repository.join("commondir")).is_ok() {
+        return Err("belongs to a repository outside the project".into());
+    }
+    for name in ["config", "config.worktree"] {
+        let file = repository.join(name);
+        if fs::symlink_metadata(&file).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            continue;
+        }
+        let ask = ["config", "--file", name, "--no-includes", "--name-only", "--null", "--list"];
+        let names = blinkcode_config::git::run(repository, &ask, &[], None)?;
+        for name in String::from_utf8_lossy(&names).to_lowercase().split('\0') {
+            if name == "core.worktree" {
+                return Err("names a folder of its own to work in".into());
+            }
+            // What stands in the other file can name one as well, also only under a condition.
+            if name.starts_with("include.") || name.starts_with("includeif.") {
+                return Err("has settings in another file".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn can_share(from: &Path, to: &Path) -> bool {
