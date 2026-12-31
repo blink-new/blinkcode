@@ -53,8 +53,9 @@ async fn a_goal_on_the_screen_rests_after_esc_and_goes_on() {
     terminal.resize(24, 60).unwrap();
     let is_small = |screen: &str| {
         let row = screen.lines().find(|row| row.trim_start().starts_with("Goal "));
-        row.is_some_and(|row| row.contains("every light in the h") && row.contains("round 2"))
-            && screen.contains("esc")
+        row.is_some_and(|row| {
+            row.contains("every light in") && row.contains("round 2") && row.contains("s of 2h")
+        }) && screen.contains("esc")
     };
     terminal.wait_until("the row in a small window", is_small).unwrap();
     terminal.resize(40, 100).unwrap();
