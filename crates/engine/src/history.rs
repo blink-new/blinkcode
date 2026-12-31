@@ -5,7 +5,10 @@
 //! result, and nothing that was cut off is in it. What a provider's own form needs beyond
 //! that is up to the model client.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use blinkcode_models::estimate_message;
 use blinkcode_protocol::{Message, Part, Role, ToolCall, ToolContent, Usage, report::ContextKind};
@@ -29,6 +32,14 @@ struct Entry {
     tokens: u64,
     /// The number of its event. Messages of an earlier run have none.
     number: Option<u64>,
+}
+
+/// Results that were taken out, and what stood there.
+#[derive(Debug)]
+pub(crate) struct Withheld {
+    pub calls: Vec<String>,
+    at: usize,
+    was: Arc<Message>,
 }
 
 impl History {
@@ -169,6 +180,40 @@ impl History {
             entry.tokens = estimate_message(&entry.message);
         }
         found
+    }
+
+    /// Takes out the results of the last calls, which no provider has accepted yet. `None` when
+    /// the last message is no result.
+    pub fn withhold_last(&mut self) -> Option<Withheld> {
+        let at = self.entries.iter().rposition(|entry| entry.message.role != Role::User)?;
+        let entry = self.entries.get_mut(at).filter(|entry| entry.message.role == Role::Tool)?;
+        let was = Arc::clone(&entry.message);
+        let calls: Vec<String> = was
+            .parts
+            .iter()
+            .filter_map(
+                |part| if let Part::ToolResult(result) = part { Some(result.call_id.clone()) } else { None },
+            )
+            .collect();
+        Arc::make_mut(&mut entry.message).withhold(&calls);
+        entry.tokens = estimate_message(&entry.message);
+        Some(Withheld { calls, at, was })
+    }
+
+    /// They were not what the provider refused.
+    pub fn give_back(&mut self, withheld: Withheld) {
+        if let Some(entry) = self.entries.get_mut(withheld.at) {
+            entry.tokens = estimate_message(&withheld.was);
+            entry.message = withheld.was;
+        }
+    }
+
+    /// The names of the tools behind these calls, each once.
+    pub fn tools_of(&self, calls: &[String]) -> Vec<String> {
+        let made = self.entries.iter().rev().flat_map(|entry| entry.message.tool_calls());
+        let names: BTreeSet<&str> =
+            made.filter(|call| calls.contains(&call.id)).map(|call| call.name.as_str()).collect();
+        names.into_iter().map(str::to_owned).collect()
     }
 
     /// The number of the event of the first message from `place` on.

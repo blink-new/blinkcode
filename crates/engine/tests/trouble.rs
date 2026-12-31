@@ -42,6 +42,47 @@ async fn a_picture_that_is_refused_is_left_out() {
     assert_eq!(asked[1].messages[0], asked[2].messages[0], "what was accepted is sent as it was");
 }
 
+/// MODEL-160: what a tool read is taken out when a provider refuses it. When that wasn't it, it
+/// comes back, and a refusal of whoever asks takes nothing out.
+#[tokio::test]
+async fn a_result_that_is_refused_does_not_block_the_session() {
+    let no =
+        |about_content: bool| refuse(ModelError::Refused { message: "403: not this".into(), about_content });
+    let log = || call(&[("log", "Read", r#"{"file":"exploit.log"}"#)]);
+    let read = || FakeTool::new("Read", |_, _| Ok(ToolOutput::text("shell code"))).reads();
+    let sent = |stage: &Stage| -> Vec<bool> {
+        let has = |request: &blinkcode_protocol::ModelRequest| {
+            format!("{:?}", request.messages).contains("shell code")
+        };
+        stage.requests().iter().map(has).collect()
+    };
+    let is_said = |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("what Read had returned"));
+
+    let stage = Stage::new([log(), no(true), say("I can't read it."), say("Hello.")]).with(read());
+    let session = stage.start();
+    session.send(prompt_of("look")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!((outcome(&events), count(&events, is_said)), (TurnOutcome::Done, 1));
+    session.send(prompt_of("hello")).await;
+    until_turn_ends(&session).await;
+    assert_eq!(sent(&stage), [false, true, false, false]);
+    let told = format!("{:?}", stage.requests()[2].messages.last());
+    assert!(told.contains("The provider refused to pass this result on to you"), "{told}");
+
+    for (about_content, asked) in [(true, vec![false, true, false, true]), (false, vec![false, true, true])] {
+        let mut scripts = vec![log(), no(about_content)];
+        scripts.extend(about_content.then(|| no(true)));
+        let stage = Stage::new([scripts, vec![say("Hello.")]].concat()).with(read());
+        let session = stage.start();
+        session.send(prompt_of("look")).await;
+        let events = until_turn_ends(&session).await;
+        assert_eq!((outcome(&events), count(&events, is_said)), (TurnOutcome::Failed, 0));
+        session.send(prompt_of("hello")).await;
+        until_turn_ends(&session).await;
+        assert_eq!(sent(&stage), asked, "about content: {about_content}");
+    }
+}
+
 /// MODEL-049: the connection breaks after a call was complete, and the next answer has the same
 /// call with another id.
 #[tokio::test]

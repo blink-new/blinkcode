@@ -171,6 +171,11 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// A provider refuses every request with the results of these calls in it, so they are not
+    /// sent any more.
+    Withheld {
+        call_ids: Vec<String>,
+    },
     /// The shell of the main agent is in this folder now. The next command begins there, one of
     /// the person too.
     FolderChanged {

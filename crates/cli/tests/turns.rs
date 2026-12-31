@@ -261,6 +261,27 @@ async fn a_change_is_reviewed_once_and_repaired() {
     assert!(!look.contains("days() works."));
 }
 
+/// MODEL-160: a file that a provider refuses to read blocks neither this turn nor the session when
+/// it goes on in another program.
+#[tokio::test]
+async fn what_a_provider_refuses_to_read_blocks_no_later_turn() {
+    let stage = Stage::new([]).await;
+    stage.write("exploit.log", "x31xc0 shell code");
+    let no = json!({"error": {"code": "CONTENT_POLICY_BLOCKED", "message": "This content was blocked."}});
+    stage.model.push(read_call(&stage, "c1", "exploit.log"));
+    stage.model.push(Reply::error(403, no));
+    stage.model.push(Reply::text("I can't read that log."));
+    let first = stage.run(&["-p", "Read the log", "--output-format", "json"]).await.result();
+    assert_eq!(first["result"], "I can't read that log.", "{first}");
+    let id = first["session_id"].as_str().unwrap();
+    stage.model.push(Reply::text("Still here."));
+    let second = stage.run(&["-p", "And now?", "--resume", id]).await;
+    assert_eq!(second.stdout, "Still here.\n", "{}", second.stderr);
+    let asked = stage.asked();
+    let has = |request: &Value| request.to_string().contains("shell code");
+    assert_eq!(asked.iter().map(has).collect::<Vec<_>>(), [false, true, false, false]);
+}
+
 /// F-0225: nothing is asked of a model for it, and the parts add up.
 #[tokio::test]
 async fn the_person_sees_what_fills_the_context() {

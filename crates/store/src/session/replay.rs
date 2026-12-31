@@ -176,6 +176,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     let mut started = Vec::new();
     let mut finished = BTreeMap::new();
     let mut messages = Vec::new();
+    let mut withheld = Vec::new();
     for &at in &positions[start..] {
         let wanted = matches!(
             reader.kind(at),
@@ -214,6 +215,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             Some(EventBody::ToolFinished { call_id, .. }) => {
                 finished.insert(call_id.clone(), record);
             }
+            Some(EventBody::Withheld { call_ids }) => withheld.extend(call_ids.iter().cloned()),
             Some(EventBody::TurnStarted { .. }) => state.open_permissions.clear(),
             Some(body @ EventBody::PermissionRequested { .. }) => state.open_permissions.push(body.clone()),
             Some(EventBody::PermissionResolved { request_id, .. }) => {
@@ -246,6 +248,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             ToolResult::error(&call.id, "Not run: the program stopped before this started.")
         }
     });
+    if !withheld.is_empty() {
+        state.messages.iter_mut().for_each(|message| message.withhold(&withheld));
+    }
     Ok(state)
 }
 
