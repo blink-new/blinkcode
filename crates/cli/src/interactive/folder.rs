@@ -13,7 +13,7 @@ use blinkcode_tui::{Choice, Host, ServerOrder, Since, ThemeFile, Trusted};
 use ignore::WalkBuilder;
 
 use super::{changes, look, trust::Waiting};
-use crate::models;
+use crate::{models, presence};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -57,6 +57,10 @@ pub fn branch(path: &Path) -> Option<String> {
 }
 
 impl Host for Folder {
+    fn in_front(&self, is_front: bool) {
+        presence::TERMINAL.set(is_front);
+    }
+
     /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut piece = Vec::new();

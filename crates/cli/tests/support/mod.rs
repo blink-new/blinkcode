@@ -213,6 +213,20 @@ impl Talk {
         while self.lines.next_line().await.unwrap().is_some() {}
     }
 
+    /// Reads until one of these events comes, whatever else is said.
+    pub async fn either(&mut self, kinds: &[&str]) -> Value {
+        let read = async {
+            while let Some(line) = self.lines.next_line().await.unwrap() {
+                let event: Value = serde_json::from_str(&line).unwrap();
+                if kinds.iter().any(|kind| event["type"] == *kind) {
+                    return event;
+                }
+            }
+            panic!("the program ended before {kinds:?}");
+        };
+        tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("none of {kinds:?} came"))
+    }
+
     /// Reads until the main agent has an event of this kind.
     pub async fn until(&mut self, kind: &str) -> Value {
         let read = async {

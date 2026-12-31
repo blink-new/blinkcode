@@ -51,8 +51,9 @@ impl App {
         let is_free = self.questions.is_empty();
         if let Some(panel) = &mut self.panel {
             // The offer stands where the conversation is, and the others where the prompt is.
-            panel.in_frame =
-                is_free && (!matches!(panel.what, What::Takeover(_)) || self.agent_list.is_none());
+            panel.in_frame = is_free
+                && (!matches!(panel.what, What::Takeover(..)) || self.agent_list.is_none())
+                && !matches!(panel.what, What::Takeover(_, Some(_)));
         }
         let mut bottom = self.draw_own_lines(screen, &place);
         bottom = self.draw_meter(screen, &place, bottom);
@@ -461,8 +462,14 @@ impl App {
         if self.agent_list.is_some() {
             return self.draw_agents(screen, place, height);
         }
-        if let Some(Panel { what: What::Takeover(offer), selected, .. }) = &self.panel {
-            let armed = self.panel_is_armed() && self.draft.is_empty();
+        let armed = self.panel_is_armed() && self.draft.is_empty();
+        if let Some(Panel { what: What::Takeover(_, Some(shown)), .. }) = &mut self.panel {
+            for (at, line) in shown.rows(place.width, height).iter().enumerate() {
+                screen.put_line(place.left, at, place.right, line);
+            }
+            return;
+        }
+        if let Some(Panel { what: What::Takeover(offer, None), selected, .. }) = &self.panel {
             let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
             let top = height.saturating_sub(rows.len());
             screen.put(place.mark, top, place.left, takeover::MARK.0, takeover::MARK.1);

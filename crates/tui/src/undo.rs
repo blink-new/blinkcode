@@ -133,11 +133,15 @@ fn title(plan: &RewindPlan) -> String {
     }
 }
 
+/// Not said for sure, because nobody can tell who wrote a file.
+const MAYBE_YOURS: &str = "changed while a command ran, maybe by you";
+
 fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
     const MOST: usize = 4;
     let mut out = Vec::new();
     for path in plan.conflicts.iter().take(MOST) {
-        let why = Line::new("you changed it since", SOFT);
+        let is_unsure = plan.maybe_yours.contains(path);
+        let why = Line::new(if is_unsure { MAYBE_YOURS } else { "you changed it since" }, SOFT);
         out.push(ledger("Keep", TEXT, &text::exact(path), TEXT, &why, width));
     }
     for lost in plan.uncovered.iter().take(MOST) {
@@ -178,7 +182,8 @@ pub fn answers(plan: &RewindPlan) -> Vec<(Choice, Act)> {
     }
     if !plan.conflicts.is_empty() {
         let what = if plan.conflicts.len() == 1 { "the one" } else { "those" };
-        let label = format!("Undo all, also {what} you changed (a copy is kept)");
+        let whose = if plan.maybe_yours.is_empty() { "you changed" } else { "that may be yours" };
+        let label = format!("Undo all, also {what} {whose} (a copy is kept)");
         out.push((Choice::new(label, ""), go(true, true, true)));
     }
     out.push((Choice::new("Go back further", ""), Act::Further));

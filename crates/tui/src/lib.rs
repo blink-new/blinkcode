@@ -20,7 +20,7 @@ mod diff;
 #[allow(dead_code, reason = "the views for providers and secrets are its first users")]
 mod field;
 mod foreign_keys;
-mod format;
+pub mod format;
 mod fuzzy;
 mod history;
 mod input;
