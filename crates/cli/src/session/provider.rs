@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use blinkcode_account::{
-    ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeySource, ProviderKeys,
+    ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeyError, ProviderKeySource,
     choose_key,
 };
 use blinkcode_config::Config;
@@ -13,7 +13,7 @@ use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
 use super::{Failure, Notes, own_models, usage};
-use crate::{exit::Exit, headless::args::RunArgs};
+use crate::{exit::Exit, headless::args::RunArgs, provider_key};
 
 pub struct Provider {
     pub name: String,
@@ -37,12 +37,16 @@ pub async fn connect(
 ) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
+    // Before any command runs, also when this session needs none of these keys.
+    if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
+        notes.add(trouble);
+    }
     let options = own_models::options(cli, config);
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
-        let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
+        let (key, key_source) = key_of(config, &environment, &endpoint, notes).await?;
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
@@ -80,13 +84,19 @@ pub async fn connect(
 }
 
 /// The key of another provider and where it came from: a variable, else what was saved.
-async fn provider_key(
+async fn key_of(
     config: &Config,
     environment: &Environment,
     endpoint: &Endpoint,
     notes: &Notes,
 ) -> Result<(Option<Secret>, String), Failure> {
-    let Key::Env(variables) = &endpoint.key else { return Ok((None, "none needed".into())) };
+    let none_needed = || Ok((None, "none needed".to_owned()));
+    let variables = match &endpoint.key {
+        Key::Env(variables) => variables.as_slice(),
+        // An address of the person's own: it may want a key, and then they have saved one.
+        Key::None if Endpoint::preset(&endpoint.id).is_none() => &[],
+        _ => return none_needed(),
+    };
     for name in variables {
         if let Some(key) = environment.get(name) {
             return Ok((Some(Secret::new(key)), name.clone()));
@@ -96,11 +106,14 @@ async fn provider_key(
         .base_url
         .parse()
         .map_err(|error| usage(format!("The address of {} can't be used: {error}", endpoint.title())))?;
-    let saved = ProviderKeys::new(environment.clone(), config.paths().config.join("provider-keys.json"));
-    let key = saved
-        .get(&endpoint.id, &ProviderKeySource::Auto, &home)
-        .await
-        .map_err(|error| Failure { exit: Exit::SignIn, message: error.to_string() })?;
+    let (saved, _) = provider_key::saved(environment, config.paths());
+    let key = match saved.get(&endpoint.id, &ProviderKeySource::Auto, &home).await {
+        Ok(key) => key,
+        Err(error) if variables.is_empty() && !matches!(error, ProviderKeyError::BlinkKey(_)) => {
+            return none_needed();
+        }
+        Err(error) => return Err(Failure { exit: Exit::SignIn, message: error.to_string() }),
+    };
     if let Some(text) = &key.note {
         notes.add(text.clone());
     }
