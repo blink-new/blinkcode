@@ -69,7 +69,12 @@ mod tests {
 
     #[test]
     fn a_receipt_says_what_is_proved_and_what_is_not() {
-        let check = |command: &str, exit_code| Check { command: command.into(), exit_code, summary: None };
+        let check = |command: &str, exit_code| Check {
+            command: command.into(),
+            exit_code,
+            summary: None,
+            duration_ms: None,
+        };
         let receipt = Receipt {
             checks: vec![check("cargo test\n  --all", 0), check("cargo clippy\u{1b}[2J", 101)],
             unproved: vec!["The build is clean".into()],

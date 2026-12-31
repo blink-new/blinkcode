@@ -257,7 +257,9 @@ fn the_state_line_says_what_it_waits_for() {
         json!({"type": "retrying", "attempt": 3, "max_attempts": 10, "delay_ms": 8_000, "reason": "The service is overloaded (529). The fault is at the provider, not here"}),
     );
     let screen = person.screen();
-    assert!(screen.contains("Trying again in 8s, 3 of 10: The serv"), "{screen}");
+    assert!(screen.contains("Trying again in 8s, 3 of 10    esc"), "{screen}");
+    let words = |screen: &str| screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words(&screen).contains("(529). The fault is at the provider, not here"), "{screen}");
     assert!(screen.contains("esc to stop    enter to try now"), "{screen}");
     person.sent();
     let screen = person.press(Code::Enter);
@@ -277,6 +279,44 @@ fn the_state_line_says_what_it_waits_for() {
     person.waits(300_000);
     let screen = person.screen();
     assert!(screen.contains("Working") && screen.contains("make all") && screen.contains("5m"), "{screen}");
+}
+
+/// MODEL-057, TUI-278: without a network two quick tries are nothing to speak of. Then the whole reason stands in
+/// the conversation, once, and there it stays when somebody stops.
+#[test]
+fn the_reason_to_wait_is_whole_and_stays() {
+    let reason = "This computer has no network, so api.example.com can't be reached. It goes on by itself once there is one.";
+    let words = |screen: &str| screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fails = |person: &mut Person, delay: u64| {
+        person.sees(
+            None,
+            json!({"type": "retrying", "attempt": 1, "max_attempts": 0, "delay_ms": delay, "reason": reason}),
+        );
+        let screen = person.screen();
+        person.waits(delay);
+        screen
+    };
+    let mut person = working();
+    for delay in [500, 1_000] {
+        let screen = fails(&mut person, delay);
+        assert!(screen.contains("Trying again in 1s    esc") && !screen.contains("no network"), "{screen}");
+    }
+    for delay in [2_000, 4_000, 8_000] {
+        let screen = fails(&mut person, delay);
+        assert_eq!(words(&screen).matches(reason).count(), 1, "{screen}");
+    }
+    let mut quick = working();
+    fails(&mut quick, 500);
+    for person in [&mut person, &mut quick] {
+        person.press(Code::Escape);
+        person.sees(
+            None,
+            json!({"type": "turn_finished", "turn": 1, "outcome": "interrupted", "duration_ms": 26_000}),
+        );
+        let screen = person.screen();
+        assert_eq!(words(&screen).matches(reason).count(), 1, "{screen}");
+        assert!(screen.contains("Stopped after 26s"), "{screen}");
+    }
 }
 
 /// TUI-325, TUI-326: titles of any kind take one row each.

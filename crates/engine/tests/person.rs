@@ -402,7 +402,7 @@ async fn work_goes_on_when_the_network_is_back() {
     assert_eq!(messages(&events).last().unwrap().plain_text(), "Back again.");
     let told = count(
         &events,
-        |body| matches!(body, EventBody::Retrying { reason, .. } if reason == "This computer has no network."),
+        |body| matches!(body, EventBody::Retrying { reason, max_attempts: 0, .. } if reason == "This computer has no network."),
     );
     assert_eq!(told, 12, "four times as often as a call is tried here");
 }

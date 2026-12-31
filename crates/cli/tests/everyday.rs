@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_testkit::{
@@ -13,6 +13,7 @@ use blinkcode_testkit::{
 };
 use serde_json::{Value, json};
 use support::{person::*, *};
+use tokio::sync::Barrier;
 
 /// F-0613: a sentence over three rows is one line in the clipboard, and code keeps its margin and has
 /// no signs of ours.
@@ -128,6 +129,57 @@ async fn all_agents_are_stopped_with_one_key_pressed_twice() {
     stage.model.push(Reply::text("I am still here."));
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("I am still here.").unwrap();
+}
+
+/// F-0634, F-0235: an agent whose model says nothing at all, not even that it heard the request.
+/// The keys end it at once, one alone and all of them, and it goes when the person goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_without_an_answer_ends_with_the_keys_and_when_it_is_not_needed() {
+    // Nobody comes to its gate.
+    let silent = || Reply::text("Never said.").waits_at(&Arc::new(Barrier::new(2)));
+    let job = || Reply::tool_calls(&[("t", "Task", json!({"description": "the parser", "prompt": "Look."}))]);
+    let write = json!({"file_path": "price.txt", "content": "12\n"});
+    let stage = Stage::new([job(), silent(), Reply::text("One was stopped.")]).await;
+    let review = r#"{"review": {"when": "always"}}"#;
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits", "--settings", review], &[]);
+    terminal.wait_for("Accept edits").unwrap();
+    let is_alone = |screen: &str| !screen.contains("1 agent") && !screen.contains("esc to stop");
+    say(&terminal, "go");
+    terminal.wait_for("1 agent").unwrap();
+    stage.until_asked(2).await;
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("ctrl+x").unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_for("ctrl+x again stops").unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("One was stopped.").unwrap();
+    let screen = terminal.wait_until("it to be gone", is_alone).unwrap();
+    assert!(screen.contains("stopped by the person") && !screen.contains("resume"), "{screen}");
+
+    for reply in [job(), silent(), Reply::text("All were stopped.")] {
+        stage.model.push(reply);
+    }
+    say(&terminal, "again");
+    terminal.wait_for("1 agent").unwrap();
+    stage.until_asked(5).await;
+    alt(&terminal, 'x');
+    terminal.wait_for("alt+x again stops 1 agent").unwrap();
+    alt(&terminal, 'x');
+    terminal.wait_for("All were stopped.").unwrap();
+    terminal.wait_until("nobody to be at work", is_alone).unwrap();
+
+    let made = [Reply::tool_calls(&[("w", "Write", write)]), Reply::text("It is made.")];
+    for reply in made.into_iter().chain([silent(), Reply::text("I go on.")]) {
+        stage.model.push(reply);
+    }
+    say(&terminal, "make it");
+    terminal.wait_for("It is made.").unwrap();
+    terminal.wait_for("1 agent").unwrap();
+    stage.until_asked(9).await;
+    say(&terminal, "and now?");
+    terminal.wait_for("I go on.").unwrap();
+    terminal.wait_until("the reviewer to be gone", is_alone).unwrap();
 }
 
 /// F-0629: the steps stand above the prompt with their state, fold to one row in a small window, and go

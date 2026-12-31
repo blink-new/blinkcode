@@ -238,6 +238,7 @@ impl App {
             turn.is_stopping = true;
             self.commands.push(Command::Interrupt);
         }
+        self.tell_why_it_waits();
     }
 
     fn leave(&mut self, key: &str) {
