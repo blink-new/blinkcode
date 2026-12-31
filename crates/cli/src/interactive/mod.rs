@@ -27,6 +27,7 @@ use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_models::Client;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
+use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
 use blinkcode_tui::{App, CustomCommand, Ended, Inbox, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
@@ -159,7 +160,6 @@ fn make_folder_of(file: &std::path::Path) -> bool {
 /// A session, and what the screen shows before its first event.
 struct Started {
     session: Arc<Session>,
-    session_id: String,
     live: Arc<Live>,
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
@@ -181,6 +181,7 @@ struct Started {
     model: String,
     /// The commands of the session.
     background: Background,
+    writer: SessionWriter,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -209,7 +210,6 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
     }
     Ok(Started {
         session: Arc::new(session),
-        session_id,
         live,
         id,
         before,
@@ -224,6 +224,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         client: handles.client,
         model,
         background: handles.background,
+        writer: handles.writer,
         _scratch: scratch,
     })
 }
@@ -392,7 +393,7 @@ async fn relay(
                             let old = std::mem::replace(&mut now, next).started;
                             background.is_now(&now.started);
                             // Nothing was said in it, so it leaves no trace.
-                            tokio::spawn(takeover::end(old, takeover.store.clone()));
+                            tokio::spawn(takeover::end(old, true));
                             now.was_used = true;
                             now.started.session.send(prompt).await;
                         }
