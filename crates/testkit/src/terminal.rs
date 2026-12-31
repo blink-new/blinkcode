@@ -100,6 +100,13 @@ impl Answers {
         self
     }
 
+    /// Says that the window is in front as often as a program asks for focus reports, as Ghostty does,
+    /// and tmux.
+    #[must_use]
+    pub fn telling_focus(self) -> Self {
+        self.also("\x1b[?1004h", "\x1b[I")
+    }
+
     /// Every answer comes this much later.
     #[must_use]
     pub fn after(self, delay: Duration) -> Self {
@@ -403,6 +410,14 @@ impl Terminal {
     /// What is on the screen now, one line per row, without trailing spaces. Never half a frame.
     pub fn screen(&self) -> String {
         lock(&self.screen).look().contents()
+    }
+
+    /// The text of the row that the cursor stands in, up to the cursor. `None` when it is hidden.
+    pub fn before_cursor(&self) -> Option<String> {
+        let mut sight = lock(&self.screen);
+        let screen = sight.look();
+        let (row, col) = screen.cursor_position();
+        (!screen.hide_cursor()).then(|| screen.rows(0, col).nth(usize::from(row)).unwrap_or_default())
     }
 
     /// The screen with its colors, as escape codes, for turning into a picture.

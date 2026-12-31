@@ -144,8 +144,9 @@ impl ChangeJournal {
         self.core.set_roots(roots)
     }
 
-    /// The person allowed this one call to write these files outside the folders. Pass real
-    /// paths: a symlink that leads elsewhere when the write happens is refused.
+    /// Somebody allowed this one call of this agent to write these files outside the folders. Pass real
+    /// paths: a symlink that leads elsewhere when the write happens is refused. It holds until it is taken
+    /// back with an empty list, because one call can write a file twice, as when a formatter follows.
     pub fn allow(&self, call_id: &str, paths: Vec<PathBuf>) {
         self.core.allow(self.agent.as_deref(), call_id, paths);
     }
