@@ -336,9 +336,11 @@ impl Questions {
         }
         if let Some(plan) = self.planned() {
             let was_read = plan.is_read();
-            let panel = plan.rows(width, height, armed);
+            let mut panel = plan.rows(width, height, armed);
             if !was_read && plan.is_read() {
-                // Its end is only now in view, so a key that was meant to read on is no yes.
+                // Its end is only now in view, so a key that was meant to read on is no yes, and this
+                // frame doesn't say that one would count.
+                panel = plan.rows(width, height, false);
                 self.quiet_since = None;
             }
             return panel;
@@ -656,6 +658,27 @@ mod tests {
             assert!(!questions.is_armed(1_000 + key * 100 + 99));
         }
         assert!(questions.is_armed(3_900 + QUIET_MS));
+    }
+
+    /// The end of a plan that comes into view long after the last key: that frame must not show a
+    /// choice as ready, because a key counts only after the usual pause.
+    #[test]
+    fn the_end_of_a_plan_is_shown_as_ready_only_when_it_is() {
+        let long: String = (1..=60).map(|n| format!("{n}. Step.\n")).collect();
+        let mut questions = Questions::default();
+        questions.add(Pending::Plan(Plan::new("p".into(), &long, &[])));
+        questions.rows(60, 20, 0);
+        questions.draw();
+        questions.drawn(0);
+        questions.key_pressed(1_000);
+        questions.planned().unwrap().scroll(1_000);
+        // A slow computer draws the key only now.
+        let is_ready = |panel: &Panel| text(panel).lines().any(|row| row.contains("enter"));
+        assert!(!is_ready(&questions.rows(60, 20, 2_000)) && !questions.is_armed(2_000));
+        questions.draw();
+        questions.drawn(2_000);
+        assert!(!is_ready(&questions.rows(60, 20, 2_100)));
+        assert!(is_ready(&questions.rows(60, 20, 2_000 + QUIET_MS)) && questions.is_armed(2_000 + QUIET_MS));
     }
 
     /// TUI-260, TUI-261
