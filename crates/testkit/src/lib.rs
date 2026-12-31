@@ -5,7 +5,9 @@
 //! screen a person would see.
 
 mod fake_model;
+mod pdf;
 mod terminal;
 
 pub use fake_model::{FakeModel, RecordedRequest, Reply};
+pub use pdf::pdf;
 pub use terminal::{Answers, Key, Terminal, TerminalOptions};

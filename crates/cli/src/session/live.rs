@@ -33,6 +33,9 @@ impl Live {
             Ok(Some(new)) => {
                 state.broken = None;
                 let old = std::mem::replace(&mut state.config, Arc::new(new));
+                if old.settings().sandbox != state.config.settings().sandbox {
+                    state.news.push("The new settings of `sandbox` count from the next session.".into());
+                }
                 let known = |text: &String| said(&old).any(|old| old == *text);
                 let new: Vec<String> = said(&state.config).filter(|text| !known(text)).collect();
                 state.news.extend(new);

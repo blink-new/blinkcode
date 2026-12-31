@@ -19,13 +19,12 @@ use crate::{
     code::{self, Language, Open},
     diff::{Change, Diff, Hunk},
     plan::Plan,
+    quiet::Quiet,
     style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
     transcript::VERBS,
 };
 
-/// How long the keyboard must be quiet before a key counts as an answer.
-pub const QUIET_MS: u64 = 500;
 /// The end of a long command is always shown: that's where a second command hides.
 const TAIL: usize = 3;
 
@@ -102,8 +101,7 @@ pub struct Questions {
     in_frame: Option<String>,
     /// Changes of questions that haven't come yet.
     previews: Vec<(String, Diff)>,
-    /// When the question was first drawn in full, or the last key was pressed.
-    quiet_since: Option<u64>,
+    quiet: Quiet,
 }
 
 impl Questions {
@@ -168,8 +166,9 @@ impl Questions {
             None => self.previews.push((request_id, diff)),
         }
         if is_first {
-            // It looks different now, so it has to be read again.
-            self.quiet_since = None;
+            // It looks different now, so it has to be read again, and a frame that is still on its
+            // way to the terminal shows the old one.
+            (self.quiet, self.in_frame) = (Quiet::default(), None);
         }
     }
 
@@ -187,6 +186,16 @@ impl Questions {
         }
     }
 
+    /// Look at the next question first. This one waits behind the others. False when it is alone.
+    pub fn put_off(&mut self) -> bool {
+        let can = self.waiting.len() > 1;
+        if can {
+            self.waiting.rotate_left(1);
+            self.reset();
+        }
+        can
+    }
+
     /// Answered somewhere else, or no longer needed.
     pub fn withdraw(&mut self, request_id: &str) {
         let was_current = self.waiting.front().is_some_and(|current| current.request_id() == request_id);
@@ -200,7 +209,8 @@ impl Questions {
     fn reset(&mut self) {
         let is_risky = self.permission().is_some_and(Permission::is_risky);
         let selected = if is_risky { self.choices().len().saturating_sub(1) } else { 0 };
-        (self.selected, self.confirming, self.scroll, self.quiet_since) = (selected, false, 0, None);
+        (self.selected, self.confirming, self.scroll) = (selected, false, 0);
+        (self.quiet, self.in_frame) = (Quiet::default(), None);
     }
 
     /// `y` says yes to a risky question, where Enter alone says no.
@@ -213,18 +223,35 @@ impl Questions {
         self.in_frame = self.waiting.front().map(|question| question.request_id().to_owned());
     }
 
-    /// The last frame is on the terminal. A question that came after it wasn't in it.
+    /// The last frame is on the terminal. A question that came after it wasn't in it. What decides
+    /// whether a key counts changes here, and never while a frame is drawn.
     pub fn drawn(&mut self, now: u64) {
         let was_shown =
             self.waiting.front().is_some_and(|now| Some(now.request_id()) == self.in_frame.as_deref());
-        if was_shown && self.quiet_since.is_none() {
-            self.quiet_since = Some(now);
+        if !was_shown {
+            return;
         }
+        self.quiet.shown(now);
+        // The end of a plan is in view for the first time, so a key that was meant to read on is no
+        // yes.
+        if self.planned().is_some_and(Plan::shown) {
+            self.quiet.begin_again(now);
+        }
+    }
+
+    /// No key is on its way to us.
+    pub fn settle(&mut self, now: u64) {
+        self.quiet.settle(now);
     }
 
     /// When a key will count, if none is pressed before.
     pub fn arms_at(&self) -> Option<u64> {
-        self.quiet_since.map(|since| since + QUIET_MS)
+        self.quiet.arms_at()
+    }
+
+    /// Whoever looks at the terminal has seen it, for however short a time.
+    pub fn was_shown(&self) -> bool {
+        self.quiet.was_shown()
     }
 
     /// Mark choice `index`, if there is one.
@@ -238,14 +265,12 @@ impl Questions {
 
     /// Any key: the person may still be typing.
     pub fn key_pressed(&mut self, now: u64) {
-        if let Some(since) = &mut self.quiet_since {
-            *since = now;
-        }
+        self.quiet.begin_again(now);
     }
 
     /// Will a key count as an answer?
-    pub fn is_armed(&self, now: u64) -> bool {
-        self.quiet_since.is_some_and(|since| now.saturating_sub(since) >= QUIET_MS)
+    pub fn is_armed(&self) -> bool {
+        self.quiet.is_armed()
     }
 
     pub fn choices(&self) -> Vec<Choice> {
@@ -322,21 +347,13 @@ impl Questions {
     }
 
     /// The question, at most `height` rows. Marks in the margin are returned with their row.
-    pub fn rows(&mut self, width: usize, height: usize, now: u64) -> Panel {
-        let armed = self.is_armed(now);
+    pub fn rows(&mut self, width: usize, height: usize) -> Panel {
+        let armed = self.is_armed();
         if let Some(ask) = self.asked() {
             return ask.rows(width, height, armed);
         }
         if let Some(plan) = self.planned() {
-            let was_read = plan.is_read();
-            let mut panel = plan.rows(width, height, armed);
-            if !was_read && plan.is_read() {
-                // Its end is only now in view, so a key that was meant to read on is no yes, and this
-                // frame doesn't say that one would count.
-                panel = plan.rows(width, height, false);
-                self.quiet_since = None;
-            }
-            return panel;
+            return plan.rows(width, height, armed);
         }
         let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(width, self.len() - 1)];
@@ -539,7 +556,7 @@ impl Permission {
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
         if more > 0 {
-            let waiting = format!("{more} more waiting");
+            let waiting = format!("{more} more waiting   tab");
             let spare = width.saturating_sub(line.width() + waiting.len());
             line.push(&" ".repeat(spare.max(1)), TEXT);
             line.push(&waiting, SOFT);
@@ -666,6 +683,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::quiet::QUIET_MS;
 
     fn run(id: &str, command: &str) -> Permission {
         Permission {
@@ -742,19 +760,29 @@ mod tests {
         panel.rows.iter().map(|row| format!("{}\n", row.text.trim_end())).collect()
     }
 
+    /// It is on the terminal, and nothing is pressed until `now`.
+    fn shown_until(questions: &mut Questions, now: u64) {
+        questions.draw();
+        questions.drawn(0);
+        questions.settle(now);
+    }
+
     /// TUI-259
     #[test]
     fn typing_never_answers() {
         let mut questions = Questions::default();
         questions.ask(run("1", "make"));
-        assert!(!questions.is_armed(10_000), "not before it was drawn");
+        questions.settle(10_000);
+        assert!(!questions.is_armed(), "not before it was drawn");
         questions.draw();
         questions.drawn(1_000);
         for key in 0..30 {
             questions.key_pressed(1_000 + key * 100);
-            assert!(!questions.is_armed(1_000 + key * 100 + 99));
+            questions.settle(1_000 + key * 100 + 99);
+            assert!(!questions.is_armed());
         }
-        assert!(questions.is_armed(3_900 + QUIET_MS));
+        questions.settle(3_900 + QUIET_MS);
+        assert!(questions.is_armed());
     }
 
     /// The end of a plan that comes into view long after the last key: that frame must not show a
@@ -764,18 +792,19 @@ mod tests {
         let long: String = (1..=60).map(|n| format!("{n}. Step.\n")).collect();
         let mut questions = Questions::default();
         questions.add(Pending::Plan(Plan::new("p".into(), &long, &[])));
-        questions.rows(60, 20, 0);
-        questions.draw();
-        questions.drawn(0);
-        questions.key_pressed(1_000);
+        questions.rows(60, 20);
+        shown_until(&mut questions, 1_000);
         questions.planned().unwrap().scroll(1_000);
-        // A slow computer draws the key only now.
+        // A slow computer draws the key only now. Before that frame is on the terminal the end was not
+        // seen, and after it the time begins again.
         let is_ready = |panel: &Panel| text(panel).lines().any(|row| row.contains("enter"));
-        assert!(!is_ready(&questions.rows(60, 20, 2_000)) && !questions.is_armed(2_000));
+        assert!(!is_ready(&questions.rows(60, 20)) && !questions.planned().unwrap().is_read());
         questions.draw();
         questions.drawn(2_000);
-        assert!(!is_ready(&questions.rows(60, 20, 2_100)));
-        assert!(is_ready(&questions.rows(60, 20, 2_000 + QUIET_MS)) && questions.is_armed(2_000 + QUIET_MS));
+        questions.settle(2_100);
+        assert!(!is_ready(&questions.rows(60, 20)) && !questions.is_armed());
+        questions.settle(2_000 + QUIET_MS);
+        assert!(is_ready(&questions.rows(60, 20)) && questions.is_armed());
     }
 
     /// TUI-260, TUI-261
@@ -783,14 +812,14 @@ mod tests {
     fn the_next_question_waits_and_starts_afresh() {
         let mut questions = Questions::default();
         questions.ask(run("1", "make"));
-        questions.draw();
-        questions.drawn(0);
+        shown_until(&mut questions, 600);
         questions.ask(run("2", "rm -rf build"));
         assert_eq!(questions.permission().unwrap().request_id, "1");
-        assert!(text(&questions.rows(60, 30, 600)).contains("1 more waiting"));
+        assert!(text(&questions.rows(60, 30)).contains("1 more waiting"));
         assert_eq!(questions.choose(), answered("1", Decision::Allow));
         assert_eq!(questions.permission().unwrap().request_id, "2");
-        assert!(!questions.is_armed(100_000), "the second one hasn't been drawn yet");
+        questions.settle(100_000);
+        assert!(!questions.is_armed(), "the second one hasn't been drawn yet");
     }
 
     /// TUI-106, TUI-105
@@ -802,9 +831,8 @@ mod tests {
             for (width, height) in [(76, 20), (18, 9)] {
                 let mut questions = Questions::default();
                 questions.ask(run("1", command));
-                questions.draw();
-                questions.drawn(0);
-                let panel = questions.rows(width, height, 1_000);
+                shown_until(&mut questions, 1_000);
+                let panel = questions.rows(width, height);
                 let shown = text(&panel);
                 assert!(panel.rows.len() <= height, "{}\n{shown}", panel.rows.len());
                 assert!(shown.contains("rm -rf ~") && shown.contains("hidden"), "{shown}");
@@ -823,7 +851,7 @@ mod tests {
         question.access = Access::Write { paths: vec!["/work/src/a.rs".into()] };
         let mut questions = Questions::default();
         questions.ask(question);
-        let shown = text(&questions.rows(60, 30, 0));
+        let shown = text(&questions.rows(60, 30));
         assert!(shown.contains("Change a.rs?"), "{shown}");
         assert!(shown.contains("    − let a = 1;\n    + let a = 2;\n"), "{shown}");
     }
@@ -862,13 +890,16 @@ mod tests {
             let access = Access::Write { paths: vec!["/work/a.rs".into()] };
             questions.ask(Permission { access, ..run(id, "") });
         }
+        shown_until(&mut questions, 1_000);
+        assert!(questions.is_armed());
+        // A frame with the old text is still on its way to the terminal.
         questions.draw();
-        questions.drawn(0);
-        assert!(questions.is_armed(1_000));
         questions.preview("1".into(), diff);
-        assert!(!questions.is_armed(1_000));
+        questions.drawn(1_000);
+        questions.settle(9_000);
+        assert!(!questions.is_armed());
         for _ in 0..2 {
-            let shown = text(&questions.rows(60, 30, 1_000));
+            let shown = text(&questions.rows(60, 30));
             assert!(shown.contains("8 + new") && shown.contains("7   before"), "{shown}");
             questions.answer(Decision::Allow);
         }
@@ -881,7 +912,7 @@ mod tests {
         questions.ask(run("1", "make test"));
         questions.select(1);
         assert_eq!(questions.choose(), None);
-        assert!(text(&questions.rows(80, 30, 0)).contains("always allow Bash(make:*) in this project"));
+        assert!(text(&questions.rows(80, 30)).contains("always allow Bash(make:*) in this project"));
         assert_eq!(questions.choose(), None, "back is marked first");
         assert_eq!(questions.choose(), None);
         questions.select(-1);
@@ -904,10 +935,9 @@ mod tests {
         for risky in [outside, destructive] {
             let mut questions = Questions::default();
             questions.ask(risky.clone());
-            questions.draw();
-            questions.drawn(0);
+            shown_until(&mut questions, 1_000);
             assert!(questions.takes_y());
-            let shown = text(&questions.rows(60, 30, 1_000));
+            let shown = text(&questions.rows(60, 30));
             assert!(!shown.contains("don't ask again"), "{shown}");
             assert!(shown.lines().any(|line| line.contains("1  Yes") && line.ends_with(" y")), "{shown}");
             let denied = Decision::Deny { feedback: None };
@@ -966,6 +996,6 @@ mod tests {
     fn hidden_characters_show_in_the_command() {
         let mut questions = Questions::default();
         questions.ask(run("1", "git push\u{200b} origin \u{202e}main"));
-        assert!(text(&questions.rows(80, 30, 0)).contains("git push<U+200B> origin <U+202E>main"));
+        assert!(text(&questions.rows(80, 30)).contains("git push<U+200B> origin <U+202E>main"));
     }
 }
