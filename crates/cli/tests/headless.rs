@@ -471,14 +471,14 @@ async fn the_result_has_a_receipt() {
     let write = json!({"file_path": new, "content": "hello\n"});
     stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit), ("c3", "Write", write)]));
     stage.model.push(Reply::text("Changed. All tests pass."));
-    stage.model.push(Reply::text("Changed. I did not run the tests."));
+    stage.model.push(Reply::text("I did not run the tests."));
     let args = ["-p", "go", "--permission-mode", "bypass", "--output-format", "json"];
     let result = stage.run(&args).await.result();
     let receipt = &result["receipt"];
     let files = json!({"changed": 1, "created": 1, "deleted": 0, "lines_added": 3, "lines_removed": 1});
     assert_eq!(receipt["files"], files, "{result}");
     assert_eq!((&receipt["checks"], &receipt["unproved"]), (&json!([]), &json!([])));
-    assert_eq!(result["result"], "Changed. I did not run the tests.");
+    assert_eq!(result["result"], "Changed. All tests pass.\n\nI did not run the tests.");
 }
 
 /// A model that says it again after it was asked is not believed either.

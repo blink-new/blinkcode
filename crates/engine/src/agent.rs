@@ -12,8 +12,8 @@ use std::{
 use blinkcode_api::ModelError;
 use blinkcode_models::{estimate_message, estimate_tokens};
 use blinkcode_protocol::{
-    ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
-    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, cut,
+    ErrorKind, EventBody, FinishReason, GoalMark, Message, ModelRequest, Part, PermissionMode, Role, Todo,
+    TodoStatus, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, cut,
     report::{ContextKind, Review},
 };
 use serde_json::json;
@@ -137,6 +137,8 @@ pub(crate) struct Agent {
     review: Option<(Review, u64)>,
     /// Or why a reviewer who was asked came to no end.
     not_reviewed: Option<String>,
+    /// The answer of this turn that was asked for proof. What comes after it is only added to it.
+    answered: Option<String>,
 }
 
 /// Why a turn ends before the model is done.
@@ -151,6 +153,9 @@ pub(crate) enum Stop {
     /// A hook ended it, with these words for the person.
     Hook(String),
 }
+
+/// Two answers that begin with the same letters, so many of them, are the same one.
+const OF_AN_ANSWER: usize = 40;
 
 /// What has already been tried in this turn.
 #[derive(Default)]
@@ -210,6 +215,7 @@ impl Agent {
             began: None,
             review: None,
             not_reviewed: None,
+            answered: None,
         }
     }
 
@@ -279,7 +285,7 @@ impl Agent {
         let shared = Arc::clone(&self.host.shared);
         let asked = shared.asking.so_far();
         let mark = shared.evidence.mark(event, shared.meter.read());
-        (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
+        (self.began, self.review, self.not_reviewed, self.answered) = (Some(mark), None, None, None);
         if self.host.id.is_none() && !shared.is_prepared.swap(true, Ordering::Relaxed) {
             let files = Arc::clone(&shared.parts.files);
             tokio::task::spawn_blocking(move || files.prepare());
@@ -331,6 +337,28 @@ impl Agent {
         }
     }
 
+    /// The answer that these words were added to. A model that gives all of it again, although it was asked not to,
+    /// has added nothing: then the new one counts alone.
+    fn added_to(&self, last: &str) -> Option<&str> {
+        let begins = |text: &str| text.trim_start().chars().take(OF_AN_ANSWER).collect::<String>();
+        self.answered.as_deref().filter(|first| {
+            let first = begins(first);
+            first.chars().count() < OF_AN_ANSWER || first != begins(last)
+        })
+    }
+
+    /// What the agent answered in this turn: its last message, and before it the answer that was only added to. A mark
+    /// for the goal stays in the last line.
+    pub fn answer(&self) -> String {
+        let last = self.history.last_answer();
+        let Some(first) = self.added_to(&last) else { return last };
+        let (mark, words) = GoalMark::split(first);
+        let line =
+            first.trim_end().lines().last().filter(|_| mark.is_some() && GoalMark::split(&last).0.is_none());
+        let parts = [words, last.trim(), line.unwrap_or_default()];
+        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+    }
+
     /// Says what this turn proved, changed and cost. A turn that asked no model has none.
     async fn give_receipt(&self, from: Mark) {
         let shared = &self.host.shared;
@@ -340,7 +368,11 @@ impl Agent {
         }
         let files = Arc::clone(&shared.parts.files);
         let count = tokio::task::spawn_blocking(move || files.changed_since(from.event)).await;
-        let answer = self.history.last_answer();
+        let last = self.history.last_answer();
+        let answer = match self.added_to(&last) {
+            Some(first) => (first, Some(last.as_str())),
+            None => (last.as_str(), None),
+        };
         let review = self.review.clone().map(|(mut review, at)| {
             // Whether the repair was right, nobody but the checks can tell.
             if !review.passed && shared.evidence.changed_after(at) {
@@ -348,9 +380,10 @@ impl Agent {
             }
             review
         });
-        let mut receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
+        let mut receipt = shared.evidence.receipt(from, answer, count.unwrap_or_default(), review, reading);
         receipt.not_reviewed.clone_from(&self.not_reviewed);
-        self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
+        let answer = self.added_to(&last).map(|_| shared.masker.mask(&self.answer()).into_owned());
+        self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt, answer });
     }
 
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
@@ -390,11 +423,13 @@ impl Agent {
                 Step::Again => {}
                 // Words that arrived during the last answer are read now, not lost.
                 Step::Done if self.host.has_work() => {}
-                Step::Done if self.review_the_change(&mut tries, cancel).await? => {}
+                // What comes after this is an answer of its own again.
+                Step::Done if self.review_the_change(&mut tries, cancel).await? => self.answered = None,
                 Step::Done => {
                     if !self.hooks_hold_the_turn(&mut tries, cancel).await? {
                         return Ok(TurnOutcome::Done);
                     }
+                    self.answered = None;
                 }
                 Step::Stop(stop) => return Err(stop),
             }
@@ -725,7 +760,7 @@ impl Agent {
         }
         let fields = json!({
             "stop_hook_active": tries.held > 0,
-            "last_assistant_message": self.history.last_answer(),
+            "last_assistant_message": self.answer(),
             "background_tasks": lock(&self.host.background).keys().collect::<Vec<_>>(),
         });
         let said = self.host.hooks(Moment::new(event, "", fields), cancel).await;
@@ -903,7 +938,7 @@ impl Agent {
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
-                reserved = self.host.purses.reserve(wish) => reserved.map_err(Stop::Budget)?,
+                reserved = self.host.set_aside(wish) => reserved.map_err(Stop::Budget)?,
             };
             let mut request = self.request(&info, input);
             // Nobody may write more than what is left pays for.
@@ -1273,14 +1308,23 @@ impl Agent {
         // With no call left it could not answer.
         if !tries.doubted && self.limits.turns.is_none_or(|most| tries.calls < most) {
             let can_run = self.host.tools.has("Bash");
-            if let Some(note) = self.host.shared.evidence.doubt(text, can_run) {
+            // Such as the answer to `--output-schema`: more words behind it would break it.
+            let is_form = is_json(text);
+            if let Some(note) = self.host.shared.evidence.doubt(text, can_run, is_form) {
                 tries.doubted = true;
+                self.answered = (!is_form).then(|| text.to_owned());
                 self.notes.push(format!("{note} {WITHIN}"));
                 return Step::Again;
             }
         }
         Step::Done
     }
+}
+
+fn is_json(text: &str) -> bool {
+    let text = text.trim();
+    let inner = text.strip_prefix("```json").and_then(|rest| rest.strip_suffix("```")).unwrap_or(text);
+    serde_json::from_str::<serde_json::Value>(inner).is_ok_and(|value| value.is_object() || value.is_array())
 }
 
 fn failed(error: ModelError, more: Option<String>) -> Stop {

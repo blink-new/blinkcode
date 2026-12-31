@@ -30,6 +30,7 @@ pub fn context_in(
         confinement: Confinement::None,
         files: Arc::new(Nothing),
         session,
+        notes_steps: false,
     }
 }
 

@@ -81,7 +81,7 @@ async fn a_goal_on_the_screen_rests_after_esc_and_goes_on() {
     // As it is called elsewhere.
     type_command(&terminal, "/goal resume");
     wait_for_words(&terminal, "The work on the goal goes on, for ");
-    wait_for_words(&terminal, "The goal is not reached: One of them has no switch.");
+    wait_for_words(&terminal, "The goal is not reached: the agent says that nobody can reach it");
     terminal.wait_until("no row any more", |screen| goal_row(screen).is_none()).unwrap();
     let last = stage.asked().pop().unwrap();
     assert!(last_text(&last).contains("Round 3 of the goal."), "{}", last_text(&last));
@@ -103,7 +103,7 @@ async fn undo_goes_back_to_before_a_goal() {
     .await;
     let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
     type_command(&terminal, "/goal every light is off");
-    wait_for_words(&terminal, "The goal is not reached: The other has no switch.");
+    wait_for_words(&terminal, "The goal is not reached: the agent says that nobody can reach it");
     assert_eq!(stage.read("lights.txt"), "two\n");
 
     type_command(&terminal, "/undo");
@@ -175,11 +175,13 @@ async fn a_goal_typed_before_the_price_is_known_waits_for_it() {
     stage.model.route("/api/v1/ai/models", late);
     let terminal = open(&stage, &MODE, &[]);
     type_command(&terminal, "/goal square the circle");
-    let screen = wait_for_words(&terminal, "The goal is not reached: Nobody can.");
+    let screen =
+        wait_for_words(&terminal, "The goal is not reached: the agent says that nobody can reach it");
     assert!(!screen.contains("used up") && !screen.contains("no known price"), "{screen}");
 }
 
-/// F-0269: the last line says whether a command showed it.
+/// F-0269: the last line says whether a command showed it, and one before says why another round comes. What the agent
+/// writes for the program stands nowhere.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_end_of_a_goal_says_what_proves_it() {
@@ -196,7 +198,10 @@ async fn the_end_of_a_goal_says_what_proves_it() {
     let terminal = open(&stage, &MODE, &[]);
     type_command(&terminal, "/goal the text is friendly");
     wait_for_words(&terminal, "The goal is reached: the agent says so, and no command proves it");
-    terminal.wait_until("no row any more", |screen| goal_row(screen).is_none()).unwrap();
+    let screen = terminal.wait_until("no row any more", |screen| goal_row(screen).is_none()).unwrap();
+    wait_for_words(&terminal, "No command has shown that the goal is reached, so the agent looks for one");
+    assert!(screen.contains("It reads well.") && screen.contains("Read it yourself."), "{screen}");
+    assert!(!screen.contains("GOAL:"), "{screen}");
 }
 
 /// With `--help` they say how they are used, and nothing begins.
@@ -223,17 +228,23 @@ async fn a_loop_on_the_screen_ends_with_esc() {
     let stage = Stage::new((0..40).map(|n| Reply::text(&format!("hi {n}")))).await;
     let terminal = open(&stage, &MODE, &[]);
     type_command(&terminal, "/loop 1s say hi");
-    wait_for_words(&terminal, "“say hi” comes every 1s, for 24h at most. /loop stop ends it");
+    wait_for_words(
+        &terminal,
+        "“say hi” comes every 1s, for 24h at most, or until you leave. /loop stop ends it",
+    );
     wait_for_words(&terminal, "“say hi” comes now, round 2");
     terminal.press(Key::Escape).unwrap();
     wait_for_words(&terminal, "“say hi” comes no more: you stopped it");
 
     type_command(&terminal, "/loop 1h look at the build");
     wait_for_words(&terminal, "“look at the build” comes every 1h");
+    let row = |screen: &str| screen.lines().any(|row| row.contains("Loop") && row.contains("/loop stop"));
+    terminal.wait_until("a row that says that it runs", row).unwrap();
     let count = stage.asked().len();
     terminal.wait_until("the end of its round", is_idle).unwrap();
     terminal.press(Key::Escape).unwrap();
     wait_for_words(&terminal, "“look at the build” comes no more: you stopped it");
+    terminal.wait_until("no row any more", |screen| !row(screen)).unwrap();
     assert!(stage.asked().len() <= count + 1, "no round after that");
 }
 
@@ -308,7 +319,10 @@ async fn goals_and_plans_in_plain_lines() {
     terminal.type_text("/goal square the circle\r").unwrap();
     wait_for_words(&terminal, "The goal gets 8h: square the circle. /goal stop stops it.");
     wait_for_words(&terminal, "Goal: round 2, ");
-    let screen = wait_for_words(&terminal, "The goal is not reached: Nobody can. Your turn.");
+    let screen = wait_for_words(
+        &terminal,
+        "The goal is not reached: the agent says that nobody can reach it. Your turn.",
+    );
     assert_eq!(screen.matches("Your turn.").count(), 1, "only at the end: {screen}");
     terminal.type_text("/goal\r").unwrap();
     wait_for_words(&terminal, "There is no goal.");

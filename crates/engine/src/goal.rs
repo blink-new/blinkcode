@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use blinkcode_protocol::{Goal, GoalEnd, TurnOutcome};
+use blinkcode_protocol::{Goal, GoalEnd, GoalMark, TurnOutcome};
 use tokio::task::spawn_blocking;
 
 use crate::{
@@ -39,8 +39,12 @@ pub(crate) struct Pursuit {
 /// What comes after a round.
 #[derive(Debug, PartialEq)]
 pub(crate) enum After {
-    /// Another round, with these words for the agent.
-    Round(String),
+    /// Another round, with these words for the agent. `why` is for the person, when the agent had said that it is
+    /// reached.
+    Round {
+        words: String,
+        why: Option<String>,
+    },
     End {
         end: GoalEnd,
         reason: String,
@@ -124,12 +128,14 @@ impl Pursuit {
             // Such as that the provider is closed for five hours, so that the person knows when to go on.
             TurnOutcome::Failed => return end(GoalEnd::Failed, &format!("its last round failed: {why}")),
         }
-        let (said, words) = split(answer);
+        let (said, words) = GoalMark::split(answer);
         self.still = if now_known.got_on { 0 } else { self.still + 1 };
+        let mut why = None;
         let more = match said {
-            Some(Said::Impossible) => return end(GoalEnd::Impossible, &words),
-            Some(Said::Reached) => match (now_known.failed.first(), now_known.passed.is_empty()) {
+            Some(GoalMark::Impossible) => return end(GoalEnd::Impossible, words),
+            Some(GoalMark::Reached) => match (now_known.failed.first(), now_known.passed.is_empty()) {
                 (Some(failed), _) => {
+                    why = Some(format!("`{failed}` failed when it ran last, so the goal is still open"));
                     format!(
                         "You say it is reached, but `{failed}` failed when it ran last. It is still open."
                     )
@@ -144,12 +150,15 @@ impl Pursuit {
                 }
                 (None, true) => {
                     self.was_doubted = true;
+                    why = Some(
+                        "No command has shown that the goal is reached, so the agent looks for one".into(),
+                    );
                     "You say it is reached, but no command has shown it since the work on the goal began and since the last change. Run the check that \
                      shows it. If no command can, say how the person can see it, and end with the same line again."
                         .to_owned()
                 }
             },
-            Some(Said::Open) | None => String::new(),
+            Some(GoalMark::Open) | None => String::new(),
         };
         if self.still >= STILL {
             let reason = format!(
@@ -161,7 +170,7 @@ impl Pursuit {
         if now() >= self.goal.until {
             return end(GoalEnd::Limit, "its time is over");
         }
-        After::Round(self.round(&more))
+        After::Round { words: self.round(&more), why }
     }
 }
 
@@ -191,27 +200,6 @@ pub(crate) async fn look(shared: &Shared) {
     shared.evidence.look(now);
 }
 
-#[derive(Debug, PartialEq)]
-enum Said {
-    Open,
-    Reached,
-    Impossible,
-}
-
-/// What the last line says about the goal, and the words above it.
-fn split(answer: &str) -> (Option<Said>, String) {
-    let answer = answer.trim_end();
-    let (above, last) = answer.rsplit_once('\n').unwrap_or(("", answer));
-    let word = last.trim().trim_matches(['*', '`', '.']).to_lowercase();
-    let said = match word.strip_prefix("goal:").map(str::trim) {
-        Some("open") => Said::Open,
-        Some("reached") => Said::Reached,
-        Some("impossible") => Said::Impossible,
-        _ => return (None, answer.to_owned()),
-    };
-    (Some(said), above.trim().to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,13 +212,13 @@ mod tests {
     fn end(after: After) -> (GoalEnd, String, bool) {
         match after {
             After::End { end, reason, proved } => (end, reason, proved),
-            After::Round(words) => panic!("another round: {words}"),
+            After::Round { words, .. } => panic!("another round: {words}"),
         }
     }
 
     fn words(after: After) -> String {
         match after {
-            After::Round(words) => words,
+            After::Round { words, .. } => words,
             other => panic!("{other:?}"),
         }
     }

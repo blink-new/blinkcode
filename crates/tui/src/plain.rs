@@ -11,8 +11,8 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Event, EventBody, Message, OwnCommand, OwnEnd, Part, PermissionMode, PlanAnswer, Role,
-    Schedule, Takeover,
+    Command, Decision, Event, EventBody, GoalMark, Message, OwnCommand, OwnEnd, Part, PermissionMode,
+    PlanAnswer, Role, Schedule, Takeover,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
@@ -243,7 +243,9 @@ impl Plain {
                 };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
-            EventBody::Notice { text } => self.say(text::spoken(text)),
+            EventBody::Notice { text } | EventBody::WaitsForMoney { reason: Some(text) } => {
+                self.say(text::spoken(text))
+            }
             // The words of a hook, letter for letter.
             EventBody::PromptsReturned { reason: Some(text), .. } => self.say(text::prose(text)),
             EventBody::Context { report } => self.out.extend(pages::context_lines(report)),
@@ -290,6 +292,9 @@ impl Plain {
                 for claim in &receipt.unproved {
                     self.say(format!("Not proved: {}", text::spoken(claim)));
                 }
+                for what in &receipt.unknown {
+                    self.say(format!("Not known: {}", text::prose(what)));
+                }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
                 self.meter.prompts += 1;
@@ -309,7 +314,12 @@ impl Plain {
     }
 
     fn answer(&mut self, who: &str, message: &Message) {
-        let words = message.plain_text();
+        let mut words = message.plain_text();
+        if self.goals.is_set()
+            && let (Some(_), above) = GoalMark::split(&words)
+        {
+            words = above.to_owned();
+        }
         if !words.trim().is_empty() {
             self.say(format!("{who}{}", text::prose(words.trim())));
             self.last_answer = words;

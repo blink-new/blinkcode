@@ -348,6 +348,46 @@ fn the_state_line_names_what_isnt_the_model() {
     }
 }
 
+/// Who is stopped while a call waits for money never hears that it goes on. The row goes with the turn or the agent all
+/// the same, and the next one begins without it.
+#[test]
+fn a_wait_for_money_ends_with_whoever_waited() {
+    const WAITS: &str = "Waiting for another call";
+    let begins = || json!({"type": "waits_for_money", "reason": "Only $0.05 of today's $1.00 is left"});
+    let mut person = Person::with_agents(1);
+    let row = |person: &mut Person| {
+        person.waits(3_000);
+        person.screen().contains(WAITS)
+    };
+    // The agent beside waits, and the main one doesn't.
+    person.sees(Some("a1"), begins());
+    assert!(!row(&mut person));
+    let look = |person: &mut Person| {
+        person.ctrl('t');
+        assert!(person.press(Code::Enter).contains("Message agent 1"), "{}", person.screen());
+        let waits = row(person);
+        person.press(Code::Escape);
+        waits
+    };
+    assert!(look(&mut person), "{}", person.screen());
+    let ended = json!({"type": "agent_finished", "id": "a1", "ok": false, "summary": "x", "stopped": true});
+    person.sees(None, ended);
+    // Somebody writes to it, and it goes on.
+    person.starts("a1", "agent 1", "part 1 of the work");
+    assert!(!look(&mut person), "{}", person.screen());
+
+    person.sees(None, message("assistant", "I go on."));
+    person.sees(None, begins());
+    assert!(row(&mut person), "{}", person.screen());
+    person.sees(
+        None,
+        json!({"type": "turn_finished", "turn": 1, "outcome": "interrupted", "duration_ms": 9_000}),
+    );
+    assert!(!row(&mut person), "{}", person.screen());
+    person.sees(None, json!({"type": "turn_started", "turn": 2}));
+    assert!(!row(&mut person), "{}", person.screen());
+}
+
 /// What the model has gone on beside is no reason to wait: an agent or a hook in the background.
 #[test]
 fn nobody_waits_for_what_runs_in_the_background() {

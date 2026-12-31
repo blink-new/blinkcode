@@ -749,7 +749,7 @@ impl Desk {
         if self.host.has_look() {
             agent.show_filling();
         }
-        let (answer, why) = (agent.history.last_answer(), agent.last_error.clone().unwrap_or_default());
+        let (answer, why) = (agent.answer(), agent.last_error.clone().unwrap_or_default());
         let changes = self.schedules.turn_ended(outcome, &answer, &why);
         self.host.purses.limit_round(None);
         self.host.shared.is_alone.store(false, Ordering::Relaxed);
@@ -893,8 +893,11 @@ impl Desk {
         let now_known = self.host.shared.evidence.standing_since(goal.since);
         let after = goal.after(outcome, answer, &now_known, why);
         match after {
-            After::Round(words) => {
+            After::Round { words, why } => {
                 let goal = goal.goal.clone();
+                if let Some(why) = why {
+                    self.say(&why);
+                }
                 self.host.emit(EventBody::Goal { goal, begins: false });
                 Some(words)
             }

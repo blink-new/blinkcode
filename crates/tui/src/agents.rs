@@ -126,6 +126,10 @@ impl Agents {
                 known.called = agent.called;
                 // Whoever goes on with it doesn't say it again.
                 known.kind = agent.kind.or(known.kind.take());
+                // Or it had ended, and somebody goes on with it.
+                if known.ended.take().is_some() {
+                    (known.started, known.heard, known.was_stopped) = (agent.started, agent.heard, false);
+                }
             }
             // Agents that are asked for together start in any order. Here they stand as in the conversation.
             None => {

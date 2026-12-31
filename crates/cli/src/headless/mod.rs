@@ -557,7 +557,12 @@ impl Report {
             EventBody::Error { kind, message, url } => {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
-            EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
+            EventBody::TurnReceipt { receipt, answer, .. } => {
+                self.receipt = Some(receipt.clone());
+                if let Some(answer) = answer {
+                    self.answer.clone_from(answer);
+                }
+            }
             EventBody::Context { report } => self.answer = out::short(&context::table(report)),
             EventBody::Usage { report } => self.answer = context::costs(report),
             EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
@@ -634,6 +639,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         EventBody::Notice { text } => note(&out::short(text)),
         // The words of a hook, letter for letter.
         EventBody::PromptsReturned { reason: Some(text), .. } => out::literal_note(&out::short(text)),
+        EventBody::WaitsForMoney { reason: Some(why) } => note(&format!("{why}.")),
         body @ EventBody::UsageUpdated { .. } => {
             plan_credits::first_time(body, "blinkcode usage").iter().for_each(|text| note(text));
         }

@@ -999,7 +999,7 @@ impl AgentHost {
             text.push_str(&format!(" The reason: {error}"));
             shown.push_str(&format!(" {error}"));
         }
-        let words = agent.history.last_answer();
+        let words = agent.answer();
         if words.trim().is_empty() {
             text.push_str(" It gave no report.");
             if outcome != TurnOutcome::Interrupted {

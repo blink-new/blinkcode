@@ -228,6 +228,12 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<u16>,
     },
+    /// The next call waits: a running one holds the rest of what may be spent in a day or a month. The reason is for
+    /// the person, and absent once the waiting is over.
+    WaitsForMoney {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     CompactionStarted,
     /// The conversation was made smaller, for the model only: every event stays in the file.
     Compacted {
@@ -361,6 +367,10 @@ pub enum EventBody {
     TurnReceipt {
         turn: u64,
         receipt: Receipt,
+        /// The whole answer, when it is more than the last message: a check was asked for after it, and what that
+        /// showed was only added.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
     },
     TurnFinished {
         turn: u64,
@@ -540,7 +550,7 @@ mod tests {
             unproved: vec!["the Windows build".into()],
             ..Receipt::default()
         };
-        let json = round_trip(EventBody::TurnReceipt { turn: 1, receipt });
+        let json = round_trip(EventBody::TurnReceipt { turn: 1, receipt, answer: None });
         assert_eq!(json["receipt"]["checks"][0]["exit_code"], 0);
         assert!(json["receipt"].get("review").is_none());
     }

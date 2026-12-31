@@ -63,6 +63,8 @@ async fn a_goal_goes_on_until_the_tests_pass() {
     assert_eq!((ended.code, stage.asked().len()), (Some(0), 5), "{result} {}", ended.stderr);
     let second = last_text(&stage.asked()[2]);
     assert!(second.contains("Round 2 of the goal.") && second.contains("run_tests.sh"), "{second}");
+    let why = "`sh ./run_tests.sh` failed when it ran last, so the goal is still open";
+    assert!(ended.stderr.contains(why), "the person reads why it goes on: {}", ended.stderr);
     assert_eq!(result["receipt"]["checks"][0]["exit_code"], 0, "{result}");
 }
 
@@ -155,6 +157,11 @@ async fn a_goal_is_proved_only_by_checks_of_its_own() {
     let first = talk.until("goal_ended").await;
     assert_eq!((&first["end"], &first["proved"]), (&json!("reached"), &json!(true)), "{first}");
     talk.say(&goal_words("the text is friendly")).await;
+    let why = talk.until("notice").await;
+    assert!(
+        why["text"].as_str().unwrap().starts_with("No command has shown that the goal is reached"),
+        "{why}"
+    );
     let second = talk.until("goal_ended").await;
     assert_eq!((&second["end"], &second["proved"]), (&json!("reached"), &json!(false)), "{second}");
     talk.finish().await;
@@ -182,6 +189,11 @@ async fn what_was_checked_while_a_goal_rested_proves_nothing_about_it() {
     talk.say(&said("Run the tests")).await;
     talk.until("result").await;
     talk.say(&goal_words("go on")).await;
+    let why = talk.until("notice").await;
+    assert!(
+        why["text"].as_str().unwrap().starts_with("No command has shown that the goal is reached"),
+        "{why}"
+    );
     let over = talk.until("goal_ended").await;
     assert_eq!((&over["end"], &over["proved"]), (&json!("reached"), &json!(false)), "{over}");
     talk.finish().await;

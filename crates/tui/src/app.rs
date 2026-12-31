@@ -794,6 +794,7 @@ impl App {
         let listed = self.listed_plans();
         let said = self.goals.hear(&event);
         self.follow_plans(&listed);
+        self.transcript_of(None).hides_mark = self.goals.is_set();
         if let Some(said) = said {
             self.transcript_of(None).note(&said.text, said.style);
             if matches!(event.body, EventBody::GoalEnded { .. }) {
@@ -991,7 +992,9 @@ impl App {
             EventBody::PermissionDenied { call, reason, .. } => transcript.refused(&call, &reason),
             EventBody::Retrying { .. } => transcript.void_live(),
             EventBody::TodosChanged { todos } => transcript.todos(&todos),
-            EventBody::Notice { text } => transcript.note(&text, SOFT),
+            EventBody::Notice { text } | EventBody::WaitsForMoney { reason: Some(text) } => {
+                transcript.note(&text, SOFT);
+            }
             EventBody::Error { message, .. } => transcript.note(&message, BAD),
             _ => {}
         }
@@ -1133,6 +1136,7 @@ impl App {
                     self.transcript_of(None).note(&text, SOFT);
                 }
             }
+            EventBody::WaitsForMoney { reason: Some(why) } => self.transcript_of(None).note(&why, SOFT),
             EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)

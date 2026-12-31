@@ -20,6 +20,12 @@ const FAIR_ANSWER: u64 = 32_000;
 /// How soon the till is asked again when running calls stand in the way.
 const ASK_AGAIN: Duration = Duration::from_millis(200);
 
+/// After so many times the person hears why nothing goes on. Most calls that stand in the way end sooner.
+const TELL_AFTER: u32 = 5;
+
+/// Tells the person why a call waits, and with `None` that it goes on.
+pub(crate) type Tell<'a> = &'a (dyn Fn(Option<String>) + Sync);
+
 /// Where a run stops by itself. `None` means no limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Limits {
@@ -171,7 +177,7 @@ impl Purses {
 
     /// Like [`Meter::reserve`], in all of them. All agents ask in the same order, from their
     /// own to the session's, so no two ever wait for each other.
-    pub async fn reserve(&self, mut wish: Wish) -> Result<SetAside, String> {
+    pub async fn reserve(&self, mut wish: Wish, tell: Tell<'_>) -> Result<SetAside, String> {
         let wished = wish.output;
         let mut meters = self.list.clone();
         meters.splice(meters.len() - 1..meters.len() - 1, lock(&self.round).clone());
@@ -183,7 +189,7 @@ impl Purses {
         }
         // What the last purse can't pay for, the first ones need not hold ready.
         aside.iter_mut().for_each(|part| part.hold_only(&wish));
-        let from_till = self.ask_till(wish).await?;
+        let from_till = self.ask_till(wish, tell).await?;
         if let Some(usd) = from_till.as_ref().and_then(|money| money.usd()) {
             let paid = wish.tokens_for(nano(usd).saturating_sub(wish.nano(0)));
             wish.output = wish.output.min(paid.max(wish.least_answer()));
@@ -193,8 +199,9 @@ impl Purses {
         Ok(SetAside { most_output, parts: aside, from_till })
     }
 
-    async fn ask_till(&self, wish: Wish) -> Result<Option<Box<dyn FromTill>>, String> {
+    async fn ask_till(&self, wish: Wish, tell: Tell<'_>) -> Result<Option<Box<dyn FromTill>>, String> {
         let Some(till) = &self.till else { return Ok(None) };
+        let mut asked_before = 0;
         loop {
             let asked = Arc::clone(till);
             let room = tokio::task::spawn_blocking(move || {
@@ -204,9 +211,19 @@ impl Purses {
                 asked.set_aside(wish.price.map(|_| usd(least)), &takes)
             });
             let room = room.await;
-            match room.map_err(|error| error.to_string())? {
+            let room = room.map_err(|error| error.to_string())?;
+            if asked_before >= TELL_AFTER && !matches!(room, Room::Wait(_)) {
+                tell(None);
+            }
+            match room {
                 Room::Yes(money) => return Ok(Some(money)),
-                Room::Wait => tokio::time::sleep(ASK_AGAIN).await,
+                Room::Wait(why) => {
+                    asked_before += 1;
+                    if asked_before == TELL_AFTER {
+                        tell(Some(why));
+                    }
+                    tokio::time::sleep(ASK_AGAIN).await;
+                }
                 Room::No(why) => return Err(why),
             }
         }
@@ -524,8 +541,8 @@ mod tests {
         let small = Meter::new(dollars_limit(0.5), Spent::default());
         let agent = Purses::of_session(&session, None).within(Some(Arc::clone(&small)));
         let call = wish(3.0, 15.0, 90_000, 0);
-        let first = agent.reserve(call).await.unwrap();
-        let second = agent.reserve(call);
+        let first = agent.reserve(call, &|_| {}).await.unwrap();
+        let second = agent.reserve(call, &|_| {});
         tokio::pin!(second);
         let waits = tokio::time::timeout(Duration::from_millis(20), &mut second).await;
         assert!(waits.is_err(), "the first call may leave enough");
@@ -536,7 +553,7 @@ mod tests {
         assert_eq!((agent.spent().calls, small.spent().calls, session.spent().calls), (2, 2, 2));
         assert_eq!(small.spent().usd, session.spent().usd);
         small.set_usd(Some(0.1));
-        let refused = agent.reserve(call).await.err().unwrap();
+        let refused = agent.reserve(call, &|_| {}).await.err().unwrap();
         assert!(refused.starts_with("The limit of $0.10 is reached"), "{refused}");
     }
 
@@ -550,7 +567,7 @@ mod tests {
             fn set_aside(&self, least_usd: Option<f64>, takes: &dyn Fn(f64) -> f64) -> Room {
                 assert_eq!((least_usd, takes(f64::INFINITY)), (Some(0.6), 0.69));
                 match lock(&self.0.0).0.pop() {
-                    Some("wait") => Room::Wait,
+                    Some("wait") => Room::Wait("Only $0.40 is left".into()),
                     Some("no") => Room::No("closed until tomorrow".into()),
                     _ => Room::Yes(Box::new(Note(Arc::clone(&self.0)))),
                 }
@@ -566,18 +583,27 @@ mod tests {
             }
         }
         let drawer = Arc::new(Drawer(Mutex::new((vec!["no", "yes", "wait"], Vec::new()))));
+        let told = Mutex::new(Vec::new());
+        let tell = |why| lock(&told).push(why);
         let session = Meter::new(Limits::default(), Spent::default());
         let agent = Purses::of_session(&session, Some(Arc::new(Shop(Arc::clone(&drawer))))).within(None);
-        let aside = agent.reserve(wish(3.0, 15.0, 190_000, 0)).await.unwrap();
+        let aside = agent.reserve(wish(3.0, 15.0, 190_000, 0), &tell).await.unwrap();
         assert_eq!(aside.most_output, Some(5_000), "what the till gave pays for that");
         assert_eq!(lock(&session.state).reserved_nano, 645_000_000);
         assert_eq!(
             aside.settle(Usage::default(), reported(0.3), None),
             (reported(0.3), vec!["nearly".into()])
         );
-        assert_eq!(agent.reserve(wish(3.0, 15.0, 190_000, 0)).await.err().unwrap(), "closed until tomorrow");
+        assert_eq!(
+            agent.reserve(wish(3.0, 15.0, 190_000, 0), &tell).await.err().unwrap(),
+            "closed until tomorrow"
+        );
         assert_eq!(lock(&drawer.0).1, [Some(0.3)]);
         assert_eq!(lock(&session.state).reserved_nano, 0, "what was set aside here is given back");
+        assert!(lock(&told).is_empty(), "a moment is nothing to speak of");
+        lock(&drawer.0).0.extend(["yes"].into_iter().chain(["wait"; 7]));
+        assert!(agent.reserve(wish(3.0, 15.0, 190_000, 0), &tell).await.is_ok());
+        assert_eq!(*lock(&told), [Some("Only $0.40 is left".to_owned()), None], "once, and that it goes on");
     }
 
     /// MODEL-269
