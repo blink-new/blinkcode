@@ -248,7 +248,7 @@ async fn nothing_asks_for_a_key_before_it_is_hidden() {
     let computer = Computer::new("pro").await;
     let ssh = [("SSH_CONNECTION", "1 2 3 4")];
     for (arguments, words) in [
-        (["login", "--no-browser"].as_slice(), "You can also paste a key"),
+        (["login", "--no-browser"].as_slice(), "You can also paste a Blink key (blnk_ak_"),
         (&["login", "openrouter"], "Paste your openrouter key"),
     ] {
         let mut terminal = computer.terminal(arguments, &ssh);
@@ -403,12 +403,8 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     first.wait_for("How do you want to connect?").unwrap();
     first.wait_for("paste a key").unwrap();
     first.paste(KEY).unwrap();
-    // An older console of Windows puts no marks around what is pasted, so somebody has to say where it ends.
-    let counted = format!("{} characters, not shown", KEY.len());
-    let is_there = |screen: &str| screen.contains(&counted) || is_idle(screen);
-    if first.wait_until("the key to be taken", is_there).unwrap().contains(&counted) {
-        first.press(Key::Enter).unwrap();
-    }
+    first.wait_for(&format!("{} characters, not shown", KEY.len())).unwrap();
+    first.press(Key::Enter).unwrap();
     let screen = first.wait_until("an empty prompt", is_idle).unwrap();
     let raw = String::from_utf8_lossy(&first.raw_output()).into_owned();
     assert!(!raw.contains(KEY), "pasted at the first word that asks for it, and not shown even so");

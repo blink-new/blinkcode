@@ -106,20 +106,19 @@ impl Head {
         let width = self.beside.width;
         match self.size {
             Size::Name => {
-                let mut first =
-                    if start.is_before { start.folder(width, TEXT) } else { start.runs_on(width) };
                 let version = version();
+                let mut first = if start.is_before {
+                    what_it_is(width.saturating_sub(version.len() + 2))
+                } else {
+                    start.runs_on(width)
+                };
                 let gap = width.saturating_sub(first.line.width() + version.len());
                 first.line.push(&" ".repeat(gap), TEXT);
                 first.line.push(&version, SOFT);
-                let mut out = vec![(wordmark::HEIGHT + 1, first)];
-                if !start.is_before {
-                    out.push((wordmark::HEIGHT + 2, start.folder(width, TEXT)));
-                }
-                out
+                vec![(wordmark::HEIGHT + 1, first), (wordmark::HEIGHT + 2, start.folder(width, TEXT))]
             }
             Size::Letter => {
-                let runs_on = if start.is_before { Drawn::default() } else { start.runs_on(width) };
+                let runs_on = if start.is_before { what_it_is(width) } else { start.runs_on(width) };
                 vec![(1, start.name()), (3, start.folder(width, TEXT)), (5, runs_on)]
             }
             Size::Sign => vec![(0, start.name()), (1, start.folder(width, TEXT.bold()))],
@@ -144,6 +143,13 @@ impl Head {
             screen.put_line(place.mark, top + at, place.right, line);
         }
     }
+}
+
+/// For somebody who has never seen it.
+pub const WHAT_IT_IS: &str = "An AI agent that writes, runs and fixes code in this folder";
+
+fn what_it_is(width: usize) -> Drawn {
+    Drawn::new(Line::new(&text::shorten(WHAT_IT_IS, width), TEXT))
 }
 
 fn version() -> String {

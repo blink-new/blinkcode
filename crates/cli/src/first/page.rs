@@ -121,7 +121,14 @@ pub fn ways(found: &Found) -> Page {
     if found.free.is_none() {
         page.shown.aside = "/model changes it at any time".into();
     }
-    page.takes_a_key(Some(1), "You can paste a key right here. It is never shown.")
+    page.takes_a_key(Some(1), "or paste a key right here. It shows as dots.")
+}
+
+/// The browser is open, and here one can paste instead.
+pub fn sign_in(address: &str) -> Page {
+    let mut page = Page::new("Finish signing in in your browser", []);
+    page = page.takes_a_key(None, "or paste a Blink key (blnk_ak_…)");
+    page.after_another(["No page in your browser? Open this address:".into(), address.into()])
 }
 
 /// Some keys are there already, or none is.
@@ -129,9 +136,9 @@ pub fn own_key(found: &Found) -> Page {
     let ready = found.variables.iter();
     let ways = ready.map(|one| way(&one.title, &one.name, Answer::Variable(one.clone())));
     let (question, hint) = if found.variables.is_empty() {
-        ("Paste your API key", "It is never shown, and goes only to whom it belongs")
+        ("Paste your API key", "It shows as dots, and goes only to the provider it belongs to")
     } else {
-        ("Which key?", "You can also paste another one. It is never shown.")
+        ("Which key?", "or paste another one. It shows as dots.")
     };
     let whose = "Anthropic, OpenAI, OpenRouter, DeepSeek, Google, Moonshot, Z.ai and others";
     Page::new(question, ways).takes_a_key(None, hint).after_another([whose.into()])
@@ -143,13 +150,13 @@ pub fn whose_key(likely: &[&str], length: usize) -> Page {
     let provider = |id: &str| Some(way(&title(id)?, "", Answer::Provider(id.into())));
     let (question, ways) = if likely.is_empty() {
         let ways = whose::all().filter_map(|one| provider(&one.id)).collect();
-        (format!("Whose key is this? It has {length} characters and is not shown."), ways)
+        (format!("Whose key is this? It has {length} characters."), ways)
     } else {
         let mut ways: Vec<_> = likely.iter().filter_map(|id| provider(id)).collect();
         ways.push(way("Another one", "", Answer::OtherProvider));
         (format!("Whose key is this? Several begin like it. It has {length} characters."), ways)
     };
-    let sent = "It is sent only to the one you choose, once, to see whether it works.";
+    let sent = "Press its number. The key goes only to the provider you choose.";
     Page::new(question, ways).that_starts_unmarked().after_another([sent.into()])
 }
 
