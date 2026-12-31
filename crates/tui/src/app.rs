@@ -935,8 +935,8 @@ impl App {
             EventBody::FolderChanged { folder } => {
                 self.command_folder = (folder != self.folder).then(|| folder.into());
             }
-            EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
-                self.own_finished(&id, how, exit_code, &output, duration_ms);
+            EventBody::OwnFinished { id, how, exit_code, output, duration_ms, display } => {
+                self.own_finished(&id, (how, exit_code), (&output, display.as_ref()), duration_ms);
             }
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
