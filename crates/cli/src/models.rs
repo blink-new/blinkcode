@@ -1,7 +1,7 @@
 //! `blinkcode models`: what `--model` takes here, with what fits and what it costs.
 
 use blinkcode_account::NoKey;
-use blinkcode_models::ModelInfo;
+use blinkcode_models::{ModelInfo, Rates};
 use serde_json::json;
 
 use crate::{account, exit::Exit, headless::args::RunArgs, out, session::offered::offered};
@@ -24,7 +24,8 @@ pub fn run(arguments: &Arguments, usual: &RunArgs) -> Exit {
                     json!({
                         "model": id, "provider": one.provider, "name": model.name,
                         "context_window": model.context_window, "max_output_tokens": model.max_output,
-                        "price": model.prices.as_ref().map(|prices| json!({
+                        "local": one.is_local,
+                        "price": model.prices.as_ref().filter(|_| !(one.is_local && is_free(model))).map(|prices| json!({
                             "input": prices.base.input, "cached_input": prices.base.cache_read,
                             "output": prices.base.output,
                         })),
@@ -34,9 +35,13 @@ pub fn run(arguments: &Arguments, usual: &RunArgs) -> Exit {
             out::line(&json!({"models": list, "problems": problems}).to_string());
         } else {
             let width = models().map(|(_, (id, _))| id.chars().count()).max().unwrap_or_default();
-            for (_, (id, model)) in models() {
+            for (one, (id, model)) in models() {
                 let window = window(model).unwrap_or_else(|| "?".into());
-                let price = price(model).unwrap_or_else(|| "price not known".into());
+                let price = match price(model) {
+                    _ if one.is_local && is_free(model) => "local".into(),
+                    Some(price) => price,
+                    None => "no price".into(),
+                };
                 out::line(&format!("{id:<width$}  {window:>5}  {price}"));
             }
             for problem in &problems {
@@ -52,6 +57,10 @@ pub fn run(arguments: &Arguments, usual: &RunArgs) -> Exit {
         }
         Ok(if some { Exit::Done } else { Exit::Unavailable })
     })
+}
+
+fn is_free(model: &ModelInfo) -> bool {
+    model.prices.as_ref().is_none_or(|prices| prices.base == Rates::default())
 }
 
 /// `200k` or `1M`

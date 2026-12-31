@@ -7,12 +7,12 @@ use blinkcode_account::{
     choose_key,
 };
 use blinkcode_config::Config;
-use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
+use blinkcode_models::{Client, Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
-use super::{Failure, Notes, usage};
+use super::{Failure, Notes, own_models, usage};
 use crate::{exit::Exit, headless::args::RunArgs, provider_key};
 
 pub struct Provider {
@@ -41,9 +41,7 @@ pub async fn connect(
     if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
         notes.add(trouble);
     }
-    // A session that leaves nothing behind keeps no list of models either.
-    let cache_folder = (!cli.no_session_persistence).then(|| config.paths().data.join("cache"));
-    let options = ClientOptions { cache_folder, ..ClientOptions::default() };
+    let options = own_models::options(cli, config);
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
@@ -73,10 +71,11 @@ pub async fn connect(
     endpoint.account = chosen.workspace_id;
     let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
     let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
+    let client = Client::new(endpoint, net.clone(), options);
     Ok(Provider {
         name: "blink".into(),
-        model: named.into(),
-        client: Client::new(endpoint, net.clone(), options),
+        model: client.full_name(named),
+        client,
         key: Some(chosen.key),
         key_source: chosen.source.to_string(),
         net,
@@ -121,6 +120,12 @@ async fn key_of(
     Ok((Some(key.secret().clone()), key.source))
 }
 
+/// A line of a person's settings, as their shell runs it.
+fn shell(line: &str) -> Vec<String> {
+    let start = if cfg!(windows) { ["cmd", "/C"] } else { ["sh", "-c"] };
+    start.into_iter().chain([line]).map(str::to_owned).collect()
+}
+
 pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     use blinkcode_config::Protocol;
     use blinkcode_models::Format;
@@ -146,6 +151,11 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
             endpoint.key = Key::Env(vec![variable.clone()]);
         }
         endpoint.headers.extend(own.headers.clone());
+        if let Some(line) = &own.headers_helper {
+            endpoint.headers_command = shell(line);
+        }
+        endpoint.idle_seconds = own.idle_timeout_ms.map_or(endpoint.idle_seconds, |ms| ms.div_ceil(1_000));
+        endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
     }
     Some(endpoint)
 }

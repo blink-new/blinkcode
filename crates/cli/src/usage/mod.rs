@@ -79,7 +79,7 @@ async fn usage(here: Here, json: bool) -> Result<Exit, Failure> {
 fn last_session(here: &Here) -> Option<SessionSummary> {
     let store = Store::open(&here.config.paths().data).ok()?;
     let project = store.project(&std::env::current_dir().ok()?).ok()?;
-    store.latest(&project.id).ok()?
+    store.latest_file(&project.id)
 }
 
 fn as_text(now: &Standing) -> Vec<String> {

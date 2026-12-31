@@ -218,7 +218,7 @@ fn similar(path: &Path, folder: &Path, project: &Path, confinement: &Confinement
     if found.is_empty() {
         let until = Instant::now() + TIME_TO_LOOK;
         let wanted = squeeze(name);
-        let mut elsewhere: Vec<PathBuf> = crate::walk::files(project, confinement)
+        let mut elsewhere: Vec<PathBuf> = crate::walk::files(project, confinement, Box::new(|_| false))
             .build()
             .take_while(|_| Instant::now() < until)
             .flatten()

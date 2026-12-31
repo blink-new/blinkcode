@@ -302,6 +302,7 @@ dependencies = [
  "jiff",
  "jsonschema",
  "rcgen",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -479,6 +480,9 @@ name = "blinkcode-net"
 version = "0.1.0"
 dependencies = [
  "blinkcode-testkit",
+ "bytes",
+ "h2",
+ "http",
  "openssl-probe",
  "rcgen",
  "reqwest",
@@ -497,9 +501,13 @@ version = "0.1.0"
 dependencies = [
  "blinkcode-config",
  "blinkcode-protocol",
+ "ignore",
  "memchr",
  "proptest",
+ "rustix",
+ "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.27",
  "unicode-normalization",
@@ -524,6 +532,7 @@ dependencies = [
  "libc",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

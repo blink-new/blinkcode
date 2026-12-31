@@ -22,8 +22,8 @@ use super::{
     Failure, Notes, extensions, failed,
     files::ProjectFiles,
     ground::roots,
-    live::{Live, not_applied},
-    rules::permissions,
+    live::Live,
+    rules,
     saved::open_session,
     settings::{Loaded, load, load_config},
     tools::choose_tools,
@@ -69,11 +69,21 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     // `--continue` must not find an empty session later, so nothing is written to the sessions.
     let unsaved = RunArgs { no_session_persistence: true, ..args.clone() };
     let saved = open_session(&unsaved, &config.paths().data, cwd.clone())?;
-    let mut roots = roots(&config, &cwd);
     let journal =
-        saved.store.journal(&saved.writer, roots.clone(), ChangeLimits::default()).map_err(failed)?;
+        saved.store.journal(&saved.writer, roots(&config, &cwd), ChangeLimits::default()).map_err(failed)?;
     let outputs = saved.writer.output_folder();
-    let all = blinkcode_tools::builtin(ToolOptions::new(&outputs));
+    let build = |cautious| Walls::new(&config, &trial, &cwd, &outputs, cautious);
+    if let Some(why) = build(false).needs_questions().filter(|_| mode == PermissionMode::Bypass) {
+        return Err(usage(why));
+    }
+    let live = Live::new(config.clone());
+    let net = Net::new(blinkcode_net::Settings::from_env());
+    let own = extensions::variables(&config, &notes).own;
+    let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &own, &notes);
+    let (permissions, passes_over) = rules::for_others(&live, found, &outputs, build);
+    let mut options = ToolOptions::new(&outputs);
+    options.passes_over = passes_over;
+    let all = blinkcode_tools::builtin(options);
     let (now, later) = choose_tools(args, &config, all, false, false, false, &notes);
     let mut tools: Vec<_> = now.into_iter().chain(later).collect();
     tools.retain(|tool| OFFERED.contains(&tool.spec().name.as_str()));
@@ -81,32 +91,18 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
         .iter()
         .map(|tool| Offered { spec: tool.spec().clone(), read_only: tool.runs_in_parallel(&json!({})) });
     let offered = offered.collect();
-    let ignored = not_applied(&config);
-    if !ignored.is_empty() {
-        notes.add(format!(
-            "This version can't apply these rules yet, so nothing runs: {}",
-            ignored.join(", ")
-        ));
-    }
-    let net = Net::new(blinkcode_net::Settings::from_env());
-    let own = extensions::variables(&config, &notes).own;
-    let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &own, &notes);
     hooks.list.retain(|hook| OF_A_CALL.contains(&hook.event.as_str()));
     for hook in &mut hooks.list {
         // There is no model to wake.
         hook.in_background |= std::mem::take(&mut hook.wakes);
     }
     hooks.scratch.clone_from(&outputs);
-    let build = |cautious| Walls::new(&config, &trial, &cwd, &outputs, cautious);
-    roots.push(outputs.clone());
-    let live = Live::new(config.clone());
-    let permissions = permissions(&live, &roots, false, build);
     let mut parts = Parts::new(
         Arc::new(NoModel),
         Arc::new(NoModel),
         Arc::new(NoCommands),
         Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
-        Arc::new(permissions),
+        permissions,
         Arc::new(Unrecorded::default()),
     );
     parts.tools = tools;
