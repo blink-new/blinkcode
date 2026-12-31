@@ -68,6 +68,10 @@ pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
 
+    /// The window of a model is smaller than was known. It holds until the program ends, for
+    /// every agent.
+    fn learn_window(&self, _model: &str, _window: u64) {}
+
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
     /// the company doesn't allow it.
     fn find(&self, name: &str) -> Result<String, String> {
@@ -184,7 +188,7 @@ pub trait Surroundings: Send + Sync {
 
     /// What a conversation begins with, as the files are now: facts, instructions, notes, skills.
     /// `None` leaves it as it was at the start of the session.
-    fn opening(&self) -> Option<String> {
+    fn opening(&self, _window: u64) -> Option<String> {
         None
     }
 
@@ -394,6 +398,12 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
 pub trait SessionLog: Send + Sync {
     /// Gives the event its number and its time, and saves it.
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event;
+
+    /// Keeps a text that is too long for the conversation, in a file the model can read. `None`
+    /// when it can't be kept.
+    fn keep(&self, _text: &str) -> Option<PathBuf> {
+        None
+    }
 
     /// Why some events are only in memory at the moment, after trying once more to save them.
     /// No paid call is made while there is a reason.

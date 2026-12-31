@@ -80,6 +80,23 @@ fn traces_below(folder: &Path) -> Vec<String> {
     found
 }
 
+/// A text that is larger than the window is kept whole in a file of ours, so it is searched before that.
+#[tokio::test]
+async fn a_very_long_prompt_is_searched_before_it_is_kept() {
+    let stage = stage().await;
+    stage.model.push(Reply::text("Done."));
+    let filler = "The heron stands in the reeds and waits.\n".repeat(40_000);
+    let prompt = format!("{filler}The key is {VALUE}, use it.\n{filler}");
+    let mut command = stage.command(&["-p", "--secret-env", "STRIPE_KEY"]);
+    command.env("STRIPE_KEY", VALUE);
+    let ended = stage.end(command, Some(&prompt)).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stderr.contains("larger than"), "nothing was cut: {}", ended.stderr);
+    assert_eq!(traces_below(stage.home.path()), Vec::<String>::new());
+    let sent = serde_json::to_vec(&stage.asked()).unwrap();
+    assert_eq!(traces("a request", &sent), Vec::<String>::new());
+}
+
 /// The search below has to find what is there.
 #[test]
 fn a_trace_is_found_in_what_is_packed() {
