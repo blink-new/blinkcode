@@ -280,8 +280,11 @@ impl PermissionEngine {
     /// Rules and the wishes about the sandbox from the settings. `can_confine`: whether this
     /// computer can enforce one.
     pub fn from_config(config: &Config, places: Places, can_confine: bool) -> Self {
-        Self::new(RuleSet::from_config(config), places)
-            .with_sandbox(Sandbox::from_config(config, can_confine))
+        let engine = Self::new(RuleSet::from_config(config), places);
+        let sandbox = Sandbox::from_config(config, can_confine);
+        // A refusal that can't be read may be one that relies on it, so nothing switches it off then.
+        let works = sandbox.works || can_confine && engine.careful;
+        engine.with_sandbox(Sandbox { works, ..sandbox })
     }
 
     #[must_use]
@@ -682,11 +685,16 @@ impl<'e> View<'e> {
         if let Some(finding) = self.never(file).or_else(|| self.private(mode, file)) {
             return finding;
         }
+        let kept = self.kept(mode, file, false);
+        if let Some(finding) = kept.as_ref().filter(|finding| finding.level == Answer::Deny) {
+            return finding.clone();
+        }
         let question = if self.engine.careful {
             Some(Finding::careful())
         } else {
             self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false))
                 .map(|rule| asked(rule).about(file))
+                .or(kept)
         };
         stricter(question, self.file_by_mode(mode, file, allowed_by))
     }
@@ -762,11 +770,51 @@ impl<'e> View<'e> {
             let inside = spot.both().any(|path| self.engine.places.is_private(path));
             (inside && self.file_rule(Behavior::Allow, spot, file.writes, true).is_none()).then_some(())
         })?;
-        let why = format!(
-            "it uses {}, where keys and logins are kept, and no rule of yours names that file",
-            file.shown
-        );
+        let is_shut = |spot: &Spot| spot.both().any(|path| self.engine.places.is_shut(path)).then_some(());
+        let why = if self.any_spot(file, is_shut).is_some() {
+            format!("it uses {}, which your settings keep from being read (`sandbox.unreadable`)", file.shown)
+        } else {
+            format!(
+                "it uses {}, where keys and logins are kept, and no rule of yours names that file",
+                file.shown
+            )
+        };
         Some(Finding::new(Answer::Deny, why))
+    }
+
+    /// Places that the settings keep as they are. The sandbox holds commands to that, so one that
+    /// says it would change them can't work there. For everything else it takes a yes, in `bypass`
+    /// too where there are no walls.
+    fn kept(self, mode: PermissionMode, file: &FileUse, in_sandbox: bool) -> Option<Finding> {
+        let is_kept = |spot: &Spot| spot.both().any(|path| self.engine.places.is_kept(path)).then_some(());
+        let is_shut = |spot: &Spot| spot.both().any(|path| self.engine.places.is_shut(path)).then_some(());
+        // `private` refuses it everywhere else.
+        let is_open = mode == PermissionMode::Bypass && !in_sandbox && !file.names;
+        if is_open && self.any_spot(file, is_shut).is_some() {
+            let why = format!(
+                "it uses {}, which your settings keep from being read (`sandbox.unreadable`)",
+                file.shown
+            );
+            return Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person));
+        }
+        if !file.writes || self.any_spot(file, is_kept).is_none() {
+            return None;
+        }
+        let why =
+            format!("it changes {}, which your settings keep as it is (`sandbox.readOnly`)", file.shown);
+        if in_sandbox || mode == PermissionMode::Plan {
+            return Some(Finding::new(Answer::Deny, why));
+        }
+        if mode != PermissionMode::Bypass {
+            return Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook));
+        }
+        // A tool of ours is no way round the walls.
+        let holds = self.engine.sandbox.works && !self.leaves;
+        Some(if holds {
+            Finding::new(Answer::Deny, why)
+        } else {
+            Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person)
+        })
     }
 
     /// Places where a question is asked whatever the rules allow.
@@ -1193,6 +1241,11 @@ impl<'e> View<'e> {
         {
             return finding;
         }
+        let in_sandbox = self.engine.sandbox.works && !self.leaves && !self.leaves(part);
+        let kept = part.files.iter().find_map(|file| self.kept(mode, file, in_sandbox));
+        if let Some(finding) = kept.as_ref().filter(|finding| finding.level == Answer::Deny) {
+            return finding.clone();
+        }
         let ask_about = |file: &FileUse| {
             self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false))
                 .filter(|_| !file.names)
@@ -1209,6 +1262,9 @@ impl<'e> View<'e> {
             Some(Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook))
         } else if self.engine.careful {
             Some(Finding::careful())
+        } else if part.effect != Effect::Harmless && self.nothing_keeps_closed_places(all) {
+            let why = "it runs outside the sandbox, where nothing keeps the places that your settings close";
+            Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person))
         } else if let Some(file) = part.files.iter().find(|file| file.veiled)
             && self.rules(Behavior::Deny).any(|ready| ready.path.is_some())
         {
@@ -1221,6 +1277,7 @@ impl<'e> View<'e> {
             applying(Behavior::Ask, Applies::Perhaps)
                 .or_else(|| part.files.iter().find_map(ask_about))
                 .map(asked)
+                .or(kept)
                 .or_else(|| {
                     part.files
                         .iter()
@@ -1239,6 +1296,13 @@ impl<'e> View<'e> {
             destructive: finding.level != Answer::Fine && (finding.destructive || destructive),
             ..finding
         }
+    }
+
+    /// The settings close a place, and this line runs without the walls that keep it so.
+    fn nothing_keeps_closed_places(self, all: &[Judged]) -> bool {
+        let (kept, shut) = self.engine.places.closed();
+        let has_closed = !kept.is_empty() || !shut.is_empty();
+        has_closed && (!self.engine.sandbox.works || self.leaves || all.iter().any(|part| self.leaves(part)))
     }
 
     /// `bypass` takes away the questions. The settings about leaving the sandbox still hold.
