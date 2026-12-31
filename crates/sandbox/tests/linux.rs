@@ -217,6 +217,7 @@ async fn a_killed_run_leaves_nothing_for_long() {
             readable: vec![],
             unix_sockets: vec![],
             network: false,
+            only_hosts: None,
         };
         // It goes on until the test has seen what is left. All sessions clean up for each other, and
         // one that runs beside this test would do it as soon as the sandbox has ended.

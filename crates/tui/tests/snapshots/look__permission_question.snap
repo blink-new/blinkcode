@@ -32,7 +32,7 @@ expression: "screen(\"permission\", 110, 44)"
 
    ━━────────────────────────────────────────────────────────────────────────────────────────────────────
 
-     Run this outside the sandbox?                                                         1 more waiting
+     Run this outside the sandbox?                                                   1 more waiting   tab
 
        curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 &&
          playwright install chromium --with-deps

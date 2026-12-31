@@ -1,0 +1,358 @@
+//! Keys of the person's own choice, from a file such as
+//! `{"ctrl+e": "editor", "ctrl+k ctrl+t": "/theme dark", "ctrl+s": null}`.
+
+use serde::de::{Deserializer as _, MapAccess, Visitor};
+
+use crate::input::{Code, Key};
+
+/// How long the next key of a shortcut of several keys may take.
+const NEXT_MS: u64 = 3_000;
+
+/// Something a key does, with the key it has at first.
+pub const ACTIONS: &[(&str, &str, &str)] = &[
+    ("commands", "ctrl+p", "Everything that can be done"),
+    ("mode", "shift+tab", "The next permission mode"),
+    ("model", "alt+p", "Another model"),
+    ("effort", "alt+t", "How long the model thinks"),
+    ("agents", "ctrl+t", "The agents"),
+    ("read", "ctrl+o", "Move through the conversation, open, search and copy"),
+    ("editor", "ctrl+g", "Write the prompt in your own editor"),
+    ("history", "ctrl+r", "Search earlier prompts"),
+    ("aside", "ctrl+s", "Put the prompt aside, and bring it back"),
+    ("new-line", "ctrl+j", "New line"),
+    ("take-back", "ctrl+_", "Take back what was typed"),
+    ("redraw", "ctrl+l", "Draw the screen again"),
+    ("pause", "ctrl+z", "Pause the program and go to the shell"),
+];
+
+/// They stop, leave, send and close, everywhere. Without them there would be no way out. The
+/// last three are other names of Enter, Tab and Backspace.
+const RESERVED: [&str; 7] = ["ctrl+c", "ctrl+d", "enter", "esc", "ctrl+m", "ctrl+i", "ctrl+h"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// The key that does this from the beginning.
+    Press(Key),
+    Command(String),
+    Nothing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Own {
+    keys: Vec<Key>,
+    target: Target,
+    /// As it is written in the file.
+    does: String,
+}
+
+/// What became of a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taken {
+    /// Go on with this one.
+    Key(Key),
+    Command(String),
+    /// More keys belong to it: which ones, and what they do.
+    Wait(Vec<(String, String)>),
+    Nothing,
+}
+
+#[derive(Debug, Default)]
+pub struct Shortcuts {
+    own: Vec<Own>,
+    waiting: Vec<Key>,
+    until: u64,
+}
+
+impl Shortcuts {
+    /// Every line that can't hold is left out and named.
+    pub fn read(text: &str) -> (Self, Vec<String>) {
+        let mut problems = Vec::new();
+        let entries = match entries(text) {
+            Ok(entries) => entries,
+            Err(error) => return (Self::default(), vec![format!("Your keys can't be read: {error}")]),
+        };
+        let mut own: Vec<Own> = Vec::new();
+        for (name, does) in entries {
+            match line(&name, does.as_deref()) {
+                Ok(new) => match own.iter().find(|other| collide(&other.keys, &new.keys)) {
+                    Some(other) => problems.push(format!(
+                        "{name} and {} can't both hold, so {name} is left out",
+                        shown(&other.keys)
+                    )),
+                    None => own.push(new),
+                },
+                Err(why) => problems.push(format!("{name}: {why}")),
+            }
+        }
+        (Self { own, ..Self::default() }, problems)
+    }
+
+    pub fn press(&mut self, key: Key, now: u64) -> Taken {
+        if now > self.until {
+            self.waiting.clear();
+        }
+        let pressed: Vec<Key> = self.waiting.iter().copied().chain([bare(key)]).collect();
+        let fits: Vec<&Own> = self.own.iter().filter(|own| own.keys.starts_with(&pressed)).collect();
+        if let Some(own) = fits.iter().find(|own| own.keys.len() == pressed.len()) {
+            self.waiting.clear();
+            return match &own.target {
+                Target::Press(target) => Taken::Key(Key { repeat: key.repeat, burst: key.burst, ..*target }),
+                Target::Command(command) => Taken::Command(command.clone()),
+                Target::Nothing => Taken::Nothing,
+            };
+        }
+        if !fits.is_empty() {
+            let next = fits.iter().map(|own| (shown(&own.keys[pressed.len()..]), own.does.clone())).collect();
+            (self.waiting, self.until) = (pressed, now + NEXT_MS);
+            return Taken::Wait(next);
+        }
+        // Nothing begins like this, so the key is what it always was.
+        if std::mem::take(&mut self.waiting).is_empty() { Taken::Key(key) } else { Taken::Nothing }
+    }
+
+    /// Something else came in between.
+    pub fn forget_waiting(&mut self) {
+        self.waiting.clear();
+    }
+
+    /// The keys that do this now, the person's own ones first.
+    pub fn keys_of(&self, action: &str) -> String {
+        let default = ACTIONS.iter().find(|(name, ..)| *name == action).map(|(_, key, _)| *key);
+        let own = self.own.iter().filter(|own| own.does == action).map(|own| shown(&own.keys));
+        let is_free =
+            |key: &&str| key_named(key).is_ok_and(|key| !self.own.iter().any(|own| own.keys[0] == key));
+        own.chain(default.filter(is_free).map(str::to_owned)).collect::<Vec<_>>().join(", ")
+    }
+
+    /// What the person set up, for the help.
+    pub fn own(&self) -> impl Iterator<Item = (String, &str)> {
+        self.own.iter().map(|own| (shown(&own.keys), own.does.as_str()))
+    }
+}
+
+/// The name of a key that may get a new meaning, or why it can't.
+pub fn may_change(key: Key) -> Result<String, String> {
+    let name = shown(&[bare(key)]);
+    if RESERVED.contains(&name.as_str()) {
+        return Err(format!("{name} always does the same, so that there is a way out"));
+    }
+    if matches!(key.code, Code::Char(_)) && !key.ctrl && !key.alt {
+        return Err("A letter alone is for writing. Hold ctrl or alt with it".to_owned());
+    }
+    Ok(name)
+}
+
+/// The file with one more line. Another own key of the same action goes away.
+pub fn with(text: &str, key: &str, action: &str) -> Result<String, String> {
+    let mut entries = if text.trim().is_empty() { Vec::new() } else { entries(text)? };
+    entries.retain(|(name, does)| name != key && does.as_deref() != Some(action));
+    entries.push((key.to_owned(), Some(action.to_owned())));
+    let json = |text: &str| serde_json::Value::from(text).to_string();
+    let lines: Vec<_> = entries
+        .iter()
+        .map(|(name, does)| format!("  {}: {}", json(name), does.as_deref().map_or("null".to_owned(), json)))
+        .collect();
+    Ok(format!("{{\n{}\n}}\n", lines.join(",\n")))
+}
+
+fn line(name: &str, does: Option<&str>) -> Result<Own, String> {
+    let keys = name.split_whitespace().map(key_named).collect::<Result<Vec<_>, _>>()?;
+    let first = *keys.first().ok_or("no key is named")?;
+    may_change(first)?;
+    let target = match does {
+        None => Target::Nothing,
+        Some(command) if command.starts_with('/') => Target::Command(command.to_owned()),
+        Some(action) => {
+            let known = ACTIONS.iter().find(|(name, ..)| *name == action);
+            let (_, key, _) = known.ok_or_else(|| {
+                let names: Vec<_> = ACTIONS.iter().map(|(name, ..)| *name).collect();
+                format!("there is no action {action}. There are {}, and any /command", names.join(", "))
+            })?;
+            Target::Press(key_named(key)?)
+        }
+    };
+    Ok(Own { keys, target, does: does.unwrap_or("nothing").to_owned() })
+}
+
+/// One of them is the beginning of the other, or both are the same.
+fn collide(a: &[Key], b: &[Key]) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// Keys in the order of the file, a key that stands there twice included.
+fn entries(text: &str) -> Result<Vec<(String, Option<String>)>, String> {
+    struct Entries;
+    impl<'de> Visitor<'de> for Entries {
+        type Value = Vec<(String, Option<String>)>;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("an object such as {\"ctrl+e\": \"editor\"}")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(entry) = map.next_entry()? {
+                out.push(entry);
+            }
+            Ok(out)
+        }
+    }
+    serde_json::Deserializer::from_str(text).deserialize_map(Entries).map_err(|error| error.to_string())
+}
+
+/// The key alone, however it was pressed. A capital letter is the letter with Shift.
+fn bare(key: Key) -> Key {
+    let (code, shift) = match key.code {
+        Code::Char(letter) if letter.is_ascii_uppercase() => (Code::Char(letter.to_ascii_lowercase()), true),
+        // Which sign Shift makes is the keyboard's business.
+        Code::Char(letter) if !letter.is_ascii_lowercase() => (Code::Char(letter), false),
+        code => (code, key.shift),
+    };
+    Key { code, shift, repeat: false, burst: false, ..key }
+}
+
+const NAMES: [(&str, Code); 14] = [
+    ("enter", Code::Enter),
+    ("esc", Code::Escape),
+    ("tab", Code::Tab),
+    ("backspace", Code::Backspace),
+    ("delete", Code::Delete),
+    ("up", Code::Up),
+    ("down", Code::Down),
+    ("left", Code::Left),
+    ("right", Code::Right),
+    ("home", Code::Home),
+    ("end", Code::End),
+    ("pageup", Code::PageUp),
+    ("pagedown", Code::PageDown),
+    ("space", Code::Char(' ')),
+];
+
+/// `ctrl+shift+k`
+fn key_named(name: &str) -> Result<Key, String> {
+    let lower = name.to_lowercase();
+    let (before, last) = match lower.strip_suffix('+') {
+        // `ctrl++`
+        Some(before) if !before.is_empty() => (before.trim_end_matches('+'), "+"),
+        _ => lower.rsplit_once('+').unwrap_or(("", &lower)),
+    };
+    let mut letters = last.chars();
+    let code = match (letters.next(), letters.next()) {
+        (Some(only), None) => Code::Char(only),
+        _ => match NAMES.iter().find(|(name, _)| *name == last) {
+            Some((_, code)) => *code,
+            None => last
+                .strip_prefix('f')
+                .and_then(|number| number.parse().ok())
+                .filter(|number| (1..=24).contains(number))
+                .map(Code::Function)
+                .ok_or_else(|| format!("there is no key {last}"))?,
+        },
+    };
+    let mut key = Key::new(code);
+    for part in before.split('+').filter(|part| !part.is_empty()) {
+        match part {
+            "ctrl" | "control" => key.ctrl = true,
+            "alt" | "option" | "meta" => key.alt = true,
+            "shift" => key.shift = true,
+            other => return Err(format!("there is no {other} to hold")),
+        }
+    }
+    Ok(bare(key))
+}
+
+fn shown(keys: &[Key]) -> String {
+    let one = |key: &Key| {
+        let mut out = String::new();
+        for (is_held, name) in [(key.ctrl, "ctrl+"), (key.alt, "alt+"), (key.shift, "shift+")] {
+            out.push_str(if is_held { name } else { "" });
+        }
+        match key.code {
+            Code::Function(number) => out.push_str(&format!("f{number}")),
+            code => match (NAMES.iter().find(|(_, named)| *named == code), code) {
+                (Some((name, _)), _) => out.push_str(name),
+                (None, Code::Char(letter)) => out.push(letter),
+                (None, _) => {}
+            },
+        }
+        out
+    };
+    keys.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(name: &str) -> Key {
+        key_named(name).unwrap()
+    }
+
+    #[test]
+    fn every_action_has_a_key_and_its_name_is_read_back() {
+        for (name, default, _) in ACTIONS {
+            assert_eq!(shown(&[key(default)]), *default);
+            assert_eq!(Shortcuts::default().keys_of(name), *default);
+        }
+        for name in ["ctrl++", "alt+space", "f12", "ctrl+shift+k", "alt+/"] {
+            assert_eq!(shown(&[key(name)]), name);
+        }
+        assert_eq!(bare(Key { alt: true, ..Key::new(Code::Char('K')) }), key("alt+shift+k"));
+    }
+
+    #[test]
+    fn a_key_does_what_the_file_says() {
+        let (mut own, problems) = Shortcuts::read(r#"{"ctrl+e": "editor", "f5": "/usage", "ctrl+s": null}"#);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(own.press(key("ctrl+e"), 0), Taken::Key(key("ctrl+g")));
+        assert_eq!(own.press(key("f5"), 0), Taken::Command("/usage".into()));
+        assert_eq!(own.press(key("ctrl+s"), 0), Taken::Nothing);
+        assert_eq!(own.press(key("ctrl+g"), 0), Taken::Key(key("ctrl+g")), "the first key still works");
+        assert_eq!((own.keys_of("editor").as_str(), own.keys_of("aside").as_str()), ("ctrl+e, ctrl+g", ""));
+    }
+
+    /// CC-872, F-0647: at one second and not at four, and the possible next keys are named.
+    #[test]
+    fn several_keys_in_a_row() {
+        let text = r#"{"ctrl+k ctrl+t": "/theme dark", "ctrl+k m": "model"}"#;
+        let (mut own, _) = Shortcuts::read(text);
+        let next =
+            vec![("ctrl+t".to_owned(), "/theme dark".to_owned()), ("m".to_owned(), "model".to_owned())];
+        assert_eq!(own.press(key("ctrl+k"), 0), Taken::Wait(next));
+        assert_eq!(own.press(key("ctrl+t"), 1_000), Taken::Command("/theme dark".into()));
+        own.press(key("ctrl+k"), 2_000);
+        assert_eq!(own.press(key("m"), 6_000), Taken::Key(key("m")), "too late, so it is a letter");
+        own.press(key("ctrl+k"), 7_000);
+        assert_eq!(own.press(key("x"), 7_100), Taken::Nothing, "it was meant for the shortcut");
+    }
+
+    #[test]
+    fn what_cannot_hold_is_refused_and_named() {
+        let text = r#"{"ctrl+c": "editor", "e": "editor", "ctrl+e": "fly", "hyper+e": "editor", "ctrl+k": "model",
+                       "ctrl+k ctrl+t": "agents", "ctrl+k": "read", "ctrl+b": "read"}"#;
+        let (own, problems) = Shortcuts::read(text);
+        let wanted = [
+            "way out",
+            "for writing",
+            "no action fly",
+            "no hyper",
+            "ctrl+k ctrl+t and ctrl+k",
+            "ctrl+k and ctrl+k",
+        ];
+        assert_eq!(problems.len(), wanted.len(), "{problems:#?}");
+        for (problem, wanted) in problems.iter().zip(wanted) {
+            assert!(problem.contains(wanted), "{problem}");
+        }
+        assert_eq!(own.own().map(|(keys, _)| keys).collect::<Vec<_>>(), ["ctrl+k", "ctrl+b"]);
+        assert!(Shortcuts::read("{oops").1[0].contains("line 1"));
+    }
+
+    #[test]
+    fn a_new_key_takes_the_place_of_the_one_before() {
+        let text = with("", "ctrl+e", "editor").unwrap();
+        assert_eq!(text, "{\n  \"ctrl+e\": \"editor\"\n}\n");
+        let text = with(&text, "f5", "/usage").unwrap();
+        let text = with(&text, "alt+e", "editor").unwrap();
+        assert_eq!(text, "{\n  \"f5\": \"/usage\",\n  \"alt+e\": \"editor\"\n}\n");
+    }
+}
