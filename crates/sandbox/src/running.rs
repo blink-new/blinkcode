@@ -193,19 +193,41 @@ impl Running {
         Self { shell, ends, group, gone: first == 0, walls, temporary, ticket }
     }
 
-    fn signal(&self, signal: i32) -> bool {
+    /// The process groups that are ours.
+    fn groups(&self) -> impl Iterator<Item = i32> + use<> {
         let front = match &self.ends.input {
             Input::Terminal(terminal) => terminal.in_front().filter(|front| *front != self.group),
             Input::Pipe(_) => None,
         };
+        std::iter::once(self.group).chain(front)
+    }
+
+    fn signal(&self, signal: i32) -> bool {
         let mut reached = false;
-        for group in std::iter::once(self.group).chain(front) {
+        for group in self.groups() {
             // SAFETY: a signal to groups that are ours. One of them that is owned by another user,
             // such as `sudo`, is there all the same.
             let result = unsafe { libc::kill(-group, signal) };
             reached |= result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
         }
         reached
+    }
+
+    /// Whether something in our groups still runs. A process that has ended can be reached until its
+    /// parent takes note, and for an orphan that is the first process of the system. In a container
+    /// that is often a program that never does.
+    fn has_living(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let has_living = || {
+                let living = living_groups()?;
+                Some(self.groups().any(|group| living.contains(&group)))
+            };
+            // One that starts another and ends could slip through a single look.
+            has_living().unwrap_or(true) || has_living().unwrap_or(true)
+        }
+        #[cfg(not(target_os = "linux"))]
+        true
     }
 
     /// From now on dropping it ends nothing.
@@ -282,7 +304,11 @@ impl RunningCommand for Running {
         // Asking also clears away a shell that has ended, which would count as alive otherwise.
         let shell_runs = matches!(self.shell.try_wait(), Ok(None));
         let alive = shell_runs
-            || self.walls.as_ref().and_then(system::Walls::is_alive).unwrap_or_else(|| self.signal(0));
+            || self
+                .walls
+                .as_ref()
+                .and_then(system::Walls::is_alive)
+                .unwrap_or_else(|| self.signal(0) && self.has_living());
         self.gone = !alive;
         if self.gone {
             self.ticket = None;
@@ -344,6 +370,30 @@ impl Drop for Running {
             }
         }
     }
+}
+
+/// The groups of all processes that haven't ended. `None` where the system doesn't show them all.
+#[cfg(target_os = "linux")]
+fn living_groups() -> Option<std::collections::HashSet<i32>> {
+    let mut groups = std::collections::HashSet::new();
+    // Hidden ones of other people, such as `sudo`, would seem to have ended.
+    std::fs::read_to_string("/proc/1/stat").ok()?;
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        if !entry.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        // It ended while we looked.
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        // The name in brackets can hold anything, brackets and spaces too.
+        let mut fields = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_whitespace();
+        let (state, group, threads) = (fields.next(), fields.nth(1), fields.nth(14));
+        // One whose first thread has ended looks the same, while the others go on.
+        let has_threads = threads.and_then(|threads| threads.parse::<u32>().ok()).is_none_or(|n| n > 1);
+        if !matches!(state, Some("Z" | "X")) || has_threads {
+            groups.extend(group.and_then(|group| group.parse::<i32>().ok()));
+        }
+    }
+    Some(groups)
 }
 
 fn code(status: ExitStatus) -> i32 {

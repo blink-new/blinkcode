@@ -102,9 +102,9 @@ fn start(bash: &Path, request: &CommandRequest) -> io::Result<Running> {
 async fn read(stream: Stream, mut from: impl AsyncRead + Unpin, to: Sender<CommandOutput>) {
     let mut buffer = vec![0; CHUNK];
     while let Ok(count @ 1..) = from.read(&mut buffer).await {
-        if to.send(CommandOutput { stream, bytes: buffer[..count].to_vec() }).await.is_err() {
-            break;
-        }
+        // Also when nobody listens: what was let go would end at a closed pipe. Everything else ends
+        // with its job, and the pipe with it.
+        let _ = to.send(CommandOutput { stream, bytes: buffer[..count].to_vec() }).await;
     }
 }
 

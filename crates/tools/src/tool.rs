@@ -12,7 +12,7 @@ use blinkcode_api::{ToolContext, ToolError};
 use blinkcode_protocol::ToolSpec;
 use serde_json::{Value, json};
 
-use crate::{ToolOptions, shell::Shells};
+use crate::{ToolOptions, place::Place, shell::Shells};
 
 /// What the tools of one session share.
 pub struct Shared {
@@ -20,7 +20,7 @@ pub struct Shared {
     /// Where the shell of each agent is. Absent while it is in the project folder.
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
     /// Where the paths of each call led when it asked for permission.
-    pub(crate) asked: Mutex<HashMap<String, Vec<PathBuf>>>,
+    pub(crate) asked: Mutex<HashMap<String, Vec<Place>>>,
     pub(crate) shells: Arc<Shells>,
 }
 
