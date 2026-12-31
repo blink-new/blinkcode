@@ -387,6 +387,7 @@ impl Permission {
     fn in_words(&self) -> Vec<String> {
         let mut lines = vec![format!("Permission needed: {}", self.title(400, 0).text.trim())];
         let mut subject = Vec::new();
+        self.places(100_000, &mut subject);
         self.subject(100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
