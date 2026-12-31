@@ -16,6 +16,7 @@ use url::Url;
 use crate::{
     Environment, Keychain, SECRET_VARIABLES, SystemKeychain,
     keychain::{ask, keep},
+    long_secret::DAMAGED,
     profiles::{lock, save_private},
 };
 
@@ -240,7 +241,13 @@ impl ProviderKeys {
         let (account, secret) = (provider.to_owned(), secret.clone());
         let kept = ask(&self.keychain, WRITE_PATIENCE, move |keychain| {
             let write = || keychain.write(&account, &secret);
-            keep(&secret, write, || keychain.read(&account), || keychain.delete(&account))
+            keep(
+                &secret,
+                write,
+                || keychain.read(&account),
+                || keychain.delete(&account),
+                |why| why == DAMAGED,
+            )
         });
         if kept.await.map_err(ProviderKeyError::Keychain)? { Ok(()) } else { Err(ProviderKeyError::NotKept) }
     }

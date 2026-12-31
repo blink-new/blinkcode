@@ -16,6 +16,8 @@ pub(crate) trait Entries {
     fn remove(&self, name: &str) -> Result<(), String>;
 }
 
+/// The error for a value of which a part is missing. The keychain of Windows can lose one.
+pub(crate) const DAMAGED: &str = "the entry is damaged";
 /// How often a part that isn't there is looked for.
 const LOOKS: usize = 25;
 const BETWEEN: Duration = Duration::from_millis(20);
@@ -42,7 +44,7 @@ pub(crate) fn read(entries: &impl Entries, account: &str) -> Result<Option<Strin
         }
         std::thread::sleep(BETWEEN);
     }
-    Err("the entry is damaged".into())
+    Err(DAMAGED.into())
 }
 
 /// `most` is counted as Windows does, in units of UTF-16.

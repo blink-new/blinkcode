@@ -17,6 +17,7 @@ use blinkcode_protocol::Secret;
 use crate::{
     Keychain, SystemKeychain,
     keychain::keep,
+    long_secret::DAMAGED,
     profiles::{make_private_folder, save_private},
 };
 
@@ -184,7 +185,8 @@ impl SecretPlace {
                 return Ok(Err(NotKept::File(error.to_string())));
             }
             let write = || vault.write(&entry, &value);
-            let done = match keep(&value, write, || vault.read(&entry), || vault.delete(&entry)) {
+            let is_damaged = |error: &VaultError| matches!(error, VaultError::Refused(why) if why == DAMAGED);
+            let done = match keep(&value, write, || vault.read(&entry), || vault.delete(&entry), is_damaged) {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(VaultError::Refused("it did not keep what was written".into())),
                 Err(error) => Err(error),
@@ -362,6 +364,48 @@ mod tests {
         *vault.shows_before.lock().unwrap() = 0;
         assert_eq!(place.read("a").await.unwrap().unwrap().expose(), "third");
         assert_eq!(place.names(), ["a"], "it may be there, so it is known");
+    }
+
+    /// The keychain asks the person, and they say no to reading.
+    #[tokio::test]
+    async fn a_no_to_reading_is_asked_for_once() {
+        #[derive(Default)]
+        struct Refuses {
+            writes: Mutex<usize>,
+            reads: Mutex<usize>,
+            /// So many looks find a value of which a part is missing.
+            damaged: usize,
+        }
+        impl Vault for Refuses {
+            fn read(&self, _: &str) -> Result<Option<Secret>, VaultError> {
+                let mut reads = self.reads.lock().unwrap();
+                *reads += 1;
+                let why = if *reads > self.damaged { "the person said no" } else { DAMAGED };
+                Err(VaultError::Refused(why.into()))
+            }
+            fn write(&self, _: &str, _: &Secret) -> Result<(), VaultError> {
+                *self.writes.lock().unwrap() += 1;
+                Ok(())
+            }
+            fn delete(&self, _: &str) -> Result<(), VaultError> {
+                panic!("what stands there isn't ours to delete")
+            }
+        }
+        let data = tempfile::tempdir().unwrap();
+        // Only a value that lost a part is written again.
+        for damaged in [0, 2] {
+            let vault = Arc::new(Refuses { damaged, ..Refuses::default() });
+            let place = SecretPlace::new(Some(vault.clone()), data.path());
+            let refused = place.save("a", &Secret::new("hunter2")).await.unwrap_err();
+            assert!(refused.to_string().contains("the person said no"), "{refused}");
+            assert_eq!(
+                (*vault.writes.lock().unwrap(), *vault.reads.lock().unwrap()),
+                (damaged + 1, damaged + 1)
+            );
+        }
+        let place = SecretPlace::new(None, data.path());
+        assert_eq!(place.names(), ["a"], "it may be there, so it is known");
+        assert!(!data.path().join("secrets/private").exists(), "a no is no reason for a file");
     }
 
     #[tokio::test]
