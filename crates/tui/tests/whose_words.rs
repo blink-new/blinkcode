@@ -271,6 +271,28 @@ fn esc_leaves_no_sign_behind() {
     assert!(person.press(Code::Escape).marks("read it, and @map"), "{}", person.screen());
 }
 
+/// 2F16: a command that only opens a page isn't among the earlier prompts, also when the file still has it. One with
+/// words of the person's own is, and so is a skill of theirs with such a name.
+#[test]
+fn pages_are_no_earlier_prompts() {
+    let mut person = Person::new();
+    let words = |text: &str| blinkcode_tui::Words::from(text);
+    let prompts = ["fix the loader", "/diff", "/config", "/goal all tests pass"].map(words).to_vec();
+    person.app.set_history(blinkcode_tui::Earlier { prompts, ..Default::default() });
+    for page in ["/usage", "/hooks", "/diff turn 1", "/context"] {
+        person.types(page);
+        person.press(Code::Enter);
+        person.press(Code::Escape);
+    }
+    let kept = person.app.take_effects().into_iter().filter(|one| matches!(one, Effect::Remember { .. }));
+    assert_eq!(kept.count(), 0);
+    let screen = person.ctrl('r');
+    assert!(screen.contains("fix the loader") && screen.contains("/goal all tests pass"), "{screen}");
+    for page in ["/diff", "/config", "/usage", "/hooks", "/context"] {
+        assert!(!screen.contains(page), "{page}: {screen}");
+    }
+}
+
 /// 2A1: what goes out while the agent works stands over the prompt until the model has read it, and then in the
 /// conversation. It is never lost, and never there twice.
 #[test]

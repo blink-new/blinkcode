@@ -343,6 +343,28 @@ pub fn without_sandbox(mode: &str) -> Option<&'static str> {
     })
 }
 
+/// It only opens a page, so nobody looks for it among the earlier prompts.
+pub fn only_shows(text: &str) -> bool {
+    match read(text) {
+        Asked::Help
+        | Asked::Skills
+        | Asked::Status
+        | Asked::Changelog
+        | Asked::Usage
+        | Asked::Hooks
+        | Asked::Changes(_)
+        | Asked::Server(_)
+        | Asked::Plan
+        | Asked::Agents
+        | Asked::Kinds
+        | Asked::Goal
+        | Asked::Planned { .. }
+        | Asked::Engine(Command::Context) => true,
+        Asked::Config(words) | Asked::Search(words) => words.is_empty(),
+        _ => false,
+    }
+}
+
 /// What a person can want of the session as a whole. The program around the screen does it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionWish {

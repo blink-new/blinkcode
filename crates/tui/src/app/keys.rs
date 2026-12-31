@@ -681,12 +681,21 @@ impl App {
     pub(super) fn remember(&mut self) {
         let (words, is_own) = (self.draft.words(), self.draft.is_own());
         (self.browsing, self.unsent) = (None, None);
+        if !is_own && self.is_command && self.only_shows(words.text()) {
+            return;
+        }
         let history = if is_own { &mut self.own_history } else { &mut self.history };
         history.retain(|earlier| earlier.text() != words.text());
         if !words.text().starts_with(' ') {
             history.push(words.clone());
             self.effects.push(Effect::Remember { words, is_own });
         }
+    }
+
+    /// The person may have a skill with the name of a page. That is a prompt.
+    fn only_shows(&self, text: &str) -> bool {
+        let is_theirs = |custom: &CustomCommand| text.strip_prefix('/') == Some(&custom.name);
+        commands::only_shows(text) && !self.custom.iter().any(is_theirs)
     }
 
     /// Commands remember commands, and prompts remember prompts.
@@ -910,7 +919,9 @@ impl App {
 
     // ---- Earlier prompts ----
 
-    pub fn set_history(&mut self, earlier: Earlier) {
+    pub fn set_history(&mut self, mut earlier: Earlier) {
+        // Those of an earlier version of the program are still in the file.
+        earlier.prompts.retain(|words| !self.only_shows(words.text()));
         let before = earlier.aside.into_iter().map(|(name, draft)| (name, Composer::from_kept(draft)));
         let newer = std::mem::take(&mut self.aside);
         self.aside = before.filter(|(name, _)| !newer.iter().any(|(newer, _)| newer == name)).collect();
