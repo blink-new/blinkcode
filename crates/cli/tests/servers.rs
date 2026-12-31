@@ -221,7 +221,7 @@ async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
     paste.write_all(format!("https://example.com/other\n{back}\n").as_bytes()).await.unwrap();
     let (result, rest) = finished(child, said).await;
     assert_eq!(result, "Signed in to web.\n");
-    assert!(rest.contains("not the page the sign-in ends on"), "a wrong paste is no end: {rest}");
+    assert!(rest.contains("Wrong sign-in URL"), "a wrong paste is no end: {rest}");
     let forgotten = stage.end(keychain.command(&stage, &["mcp", "logout", "web"]), None).await;
     assert_eq!(forgotten.code, Some(0), "{}", forgotten.stderr);
 }

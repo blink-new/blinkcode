@@ -118,7 +118,7 @@ impl Variables {
                     match (self.get(name).filter(|v| !v.is_empty()), default) {
                         (Some(value), _) => out.push_str(&value),
                         (None, Some(default)) => out.push_str(default),
-                        (None, None) => return Err(format!("the environment variable {name} is not set")),
+                        (None, None) => return Err(format!("Set the missing environment variable {name}")),
                     }
                 }
             }
@@ -204,7 +204,7 @@ mod tests {
             "a k d e x $KEY ${a-b} ${"
         );
         assert_eq!(variables.fill("${CLAUDE_PROJECT_DIR}/x").unwrap(), "/work/x");
-        assert_eq!(variables.fill("${NO}").unwrap_err(), "the environment variable NO is not set");
+        assert_eq!(variables.fill("${NO}").unwrap_err(), "Set the missing environment variable NO");
     }
 
     /// CC-1198

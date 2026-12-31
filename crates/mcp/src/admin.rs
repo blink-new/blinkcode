@@ -35,7 +35,7 @@ pub fn add_json(settings: &dyn Settings, scope: Scope, name: &str, entry: &Value
     ServerConfig::parse(name, entry)?;
     if settings.servers().iter().any(|other| other.scope == scope && other.name == name) {
         return Err(Error::Invalid(format!(
-            "there is already an MCP server named {name:?} there. Remove it first with `blinkcode mcp remove {name}`"
+            "An MCP server named {name:?} already exists. Remove it first with `blinkcode mcp remove {name}`."
         )));
     }
     let file = settings.write_server(scope, name, Some(entry))?;
@@ -71,7 +71,7 @@ pub fn remove(settings: &dyn Settings, scope: Option<Scope>, name: &str) -> Resu
         _ => {
             let places: Vec<&str> = found.iter().map(|scope| scope_name(*scope)).collect();
             Err(Error::Invalid(format!(
-                "{name:?} is configured in several places. Say which one with `--scope {}`",
+                "{name:?} is configured in multiple places. Choose one with `--scope {}`.",
                 places.join("` or `--scope ")
             )))
         }
@@ -90,7 +90,7 @@ pub fn reset(settings: &dyn Settings) -> Result<(), Error> {
 fn definition(server: &NewServer) -> Result<Value, Error> {
     let Some((first, rest)) = server.target.split_first() else {
         return Err(Error::Invalid(
-            "give a command or an address, such as `blinkcode mcp add files -- npx server`".into(),
+            "Enter a command or URL, such as `blinkcode mcp add files -- npx server`".into(),
         ));
     };
     let is_address = first.starts_with("https://") || first.starts_with("http://");
@@ -105,7 +105,7 @@ fn definition(server: &NewServer) -> Result<Value, Error> {
                 .iter()
                 .find_map(|(what, given)| given.then_some(*what))
         {
-            return Err(Error::Invalid(format!("{flag} is only for a server with an address")));
+            return Err(Error::Invalid(format!("Only remote servers support {flag}")));
         }
         let mut entry = json!({"type": "stdio", "command": first, "args": rest});
         if !server.env.is_empty() {
@@ -115,16 +115,16 @@ fn definition(server: &NewServer) -> Result<Value, Error> {
     }
     if !is_address {
         return Err(Error::Invalid(format!(
-            "{first:?} is not an address. It must begin with https:// or http://"
+            "Invalid server URL {first:?}. Start it with https:// or http://."
         )));
     }
     if !rest.is_empty() {
         return Err(Error::Invalid(
-            "a server with an address takes no arguments. Use `--header` for a header".into(),
+            "Remote servers don't accept command arguments. Use `--header` to set a header.".into(),
         ));
     }
     if !server.env.is_empty() {
-        return Err(Error::Invalid("an environment value is only for a server that is a command".into()));
+        return Err(Error::Invalid("Only local server commands accept environment variables".into()));
     }
     let mut entry = json!({"type": transport, "url": first});
     if !server.headers.is_empty() {
@@ -151,7 +151,7 @@ fn pairs(given: &[String], separator: char, form: &str) -> Result<Map<String, Va
             Some((name, value)) if !name.trim().is_empty() => {
                 Ok((name.trim().to_owned(), json!(value.trim())))
             }
-            _ => Err(Error::Invalid(format!("a value is not in the form `{form}`"))),
+            _ => Err(Error::Invalid(format!("Use the format `{form}`"))),
         })
         .collect()
 }
@@ -174,7 +174,7 @@ fn check_scope(scope: Scope) -> Result<(), Error> {
             Err(Error::Invalid("this server is set by your company and can't be changed here".into()))
         }
         Scope::Session => {
-            Err(Error::Invalid("this server was given on the command line and is not saved".into()))
+            Err(Error::Invalid("This server was specified on the command line and isn't saved".into()))
         }
         Scope::Plugin => {
             Err(Error::Invalid("this server belongs to a plugin. Switch it off, or remove the plugin".into()))
@@ -278,11 +278,11 @@ mod tests {
             try_add("a__b", NewServer { target: target.clone(), ..Default::default() })
                 .contains("single `_`")
         );
-        assert!(try_add("a", NewServer::default()).contains("give a command or an address"));
+        assert!(try_add("a", NewServer::default()).contains("Enter a command or URL"));
         let secret = NewServer { target: target.clone(), env: vec!["hunter2".into()], ..Default::default() };
-        assert_eq!(try_add("a", secret), "a value is not in the form `KEY=value`");
+        assert_eq!(try_add("a", secret), "Use the format `KEY=value`");
         let http = NewServer { transport: Some("http".into()), target, ..Default::default() };
-        assert!(try_add("a", http).contains("is not an address"));
+        assert!(try_add("a", http).contains("Invalid server URL"));
         assert!(settings.servers().is_empty());
     }
 

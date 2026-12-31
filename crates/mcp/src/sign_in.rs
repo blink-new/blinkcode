@@ -78,14 +78,14 @@ impl SignIn {
         let endpoints = [Some(&metadata.token_endpoint), metadata.registration_endpoint.as_ref()];
         for endpoint in endpoints.into_iter().flatten() {
             if !Url::parse(endpoint).is_ok_and(|endpoint| is_safe(&endpoint)) {
-                return Err(failed(format!("{} is not https", one_line(endpoint, 100))));
+                return Err(failed(format!("{} doesn't use HTTPS", one_line(endpoint, 100))));
             }
         }
         manager.set_metadata(metadata.clone());
 
         let (listeners, port) = listen(start.config.callback_port.unwrap_or(0))
             .await
-            .map_err(|error| failed(format!("no port for the way back from the browser: {error}")))?;
+            .map_err(|error| failed(format!("Couldn't open a local port for browser sign-in: {error}")))?;
         let callback =
             Url::parse(&format!("http://localhost:{port}/callback")).map_err(|e| failed(e.to_string()))?;
 
@@ -104,7 +104,7 @@ impl SignIn {
         // Opening a page is a request too: a server must not point the browser at this machine or
         // at the router.
         if let Err(reason) = http(&start.url, start.config, start.net).check(&page).await {
-            return Err(failed(format!("its sign-in page was not opened: {reason}")));
+            return Err(failed(format!("Couldn't open the sign-in page: {reason}")));
         }
         let state = value(&page, "state").ok_or_else(|| failed("the sign-in has no state".into()))?;
         let (pasted, answers) = mpsc::channel(4);
@@ -143,15 +143,13 @@ impl SignIn {
     pub fn paste(&self, address: &str) -> Result<(), Error> {
         let refused = |reason: &str| Err(self.failed(reason.to_owned()));
         let Ok(address) = Url::parse(address.trim()) else {
-            return refused(
-                "that is not a web address. Copy the whole line from the address bar of the browser",
-            );
+            return refused("Invalid URL. Copy the full URL from your browser's address bar.");
         };
         if (address.origin(), address.path()) != (self.callback.origin(), self.callback.path()) {
-            return refused("that is not the page the sign-in ends on. It begins with http://localhost");
+            return refused("Wrong sign-in URL. Paste the final URL that starts with http://localhost.");
         }
         if value(&address, "state").as_deref() != Some(&self.state) {
-            return refused("that page belongs to another sign-in. Open the address shown here");
+            return refused("That URL belongs to another sign-in. Open the URL shown here.");
         }
         // Full or closed only when an answer came already.
         self.pasted.try_send(address).ok();
@@ -164,13 +162,13 @@ impl SignIn {
         let mut answers = self.answers.lock().await;
         let answer = tokio::time::timeout(WAIT, answers.recv()).await;
         let Ok(Some(answer)) = answer else {
-            return Err(self.failed("nobody finished it within 15 minutes. Please start again".into()));
+            return Err(self.failed("Sign-in timed out after 15 minutes. Start again.".into()));
         };
         if let Some(error) = value(&answer, "error") {
             // Words of a server that isn't the one we asked are not shown.
             let from_there = value(&answer, "iss").is_none_or(|issuer| Some(issuer) == self.metadata.issuer);
             return Err(self.failed(match (from_there, error.as_str()) {
-                (false, _) => "the answer came from another sign-in server".into(),
+                (false, _) => "The response came from another sign-in server".into(),
                 (true, "access_denied") => "it was declined".into(),
                 (true, error) => format!("the sign-in server says {:?}", one_line(error, 100)),
             }));
@@ -305,12 +303,12 @@ pub(crate) fn explain(error: &AuthError) -> String {
     match error {
         AuthError::AuthorizationServerMismatch { .. }
         | AuthError::AuthorizationServerMissingIssuer { .. } => {
-            "the answer doesn't come from the sign-in server we asked. Nothing was sent to it".into()
+            "The response didn't come from the expected sign-in server. Nothing was sent to it.".into()
         }
         AuthError::PkceUnsupported => {
-            "its sign-in server doesn't support PKCE with S256, which MCP requires".into()
+            "The sign-in server doesn't support PKCE with S256, which MCP requires".into()
         }
-        AuthError::NoAuthorizationSupport => "the server doesn't say where to sign in".into(),
+        AuthError::NoAuthorizationSupport => "The server didn't provide a sign-in URL".into(),
         AuthError::RegistrationFailed(_) => format!(
             "its sign-in server doesn't let new programs register ({}). Register Blink Code there by hand and put \
              the id into `oauth.clientId`",
@@ -443,7 +441,7 @@ impl Door {
         if value(&url, "state").as_deref() != Some(&self.state) {
             return (
                 "403 Forbidden",
-                "This is not the sign-in that is waiting. Go back to the terminal.",
+                "This sign-in doesn't match the pending request. Return to the terminal.",
                 None,
             );
         }
