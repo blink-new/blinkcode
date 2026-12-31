@@ -329,6 +329,28 @@ async fn whoever_signs_in_on_the_free_plan_is_told_at_once() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// It can be a command that somebody expects, and a model costs money.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_word_waits_for_enter_and_a_sentence_does_not() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let terminal = open(&stage, &["setup"], &[]);
+    let is_in_prompt = |screen: &str| {
+        screen.lines().any(|line| line.trim().strip_prefix('›').is_some_and(|text| text.trim() == "setup"))
+    };
+    terminal.wait_until("the word in the prompt", is_in_prompt).unwrap();
+    until_looked(&stage, &terminal);
+    assert!(stage.asked().is_empty(), "nothing goes out by itself");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Hello.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    for args in [&["fix the tests"][..], &["--", "setup"]] {
+        stage.model.push(Reply::text("Good morning."));
+        let terminal = open(&stage, args, &[]);
+        terminal.wait_for("Good morning.").unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
+}
+
 // ---- A key that is dead ----
 
 /// The owner's own first start: the shared file has a key that was revoked. It is said before
