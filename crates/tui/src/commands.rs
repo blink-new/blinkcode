@@ -71,6 +71,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("effort", &["thinking"], "level", "How long the model thinks"),
     builtin("mode", &["permissions", "allowed-tools", "approvals"], "mode", "What it may do without asking"),
     builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
+    builtin("secrets", &["secret"], "", "The keys and passwords you gave, and which commands get them"),
     builtin("skills", &["skill-doctor"], "", "Your skills and commands, and what each is for"),
     builtin("trust", &[], "", "What this project would run by itself, and whether it may"),
     builtin(
@@ -378,6 +379,7 @@ pub enum Asked {
     Logout,
     Trust,
     Hooks,
+    Secrets,
     /// The page of settings, or change this one: `key=value`.
     Config(String),
     Theme(String),
@@ -458,6 +460,7 @@ pub fn read(line: &str) -> Asked {
         }
         "trust" => Asked::Trust,
         "hooks" => Asked::Hooks,
+        "secrets" => Asked::Secrets,
         "config" => Asked::Config(rest.to_owned()),
         "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),

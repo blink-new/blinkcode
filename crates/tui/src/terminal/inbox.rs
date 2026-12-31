@@ -18,6 +18,7 @@ use crate::{
     changes::Since,
     commands::{Choice, CustomCommand, SessionReply},
     connect::Page,
+    held_secrets::HeldSecret,
     history::Earlier,
     hooks::HookRow,
     own_theme::ThemeFile,
@@ -94,6 +95,13 @@ pub enum Message {
     /// For the page of `/usage`.
     Usage(News),
     Hooks(Vec<HookRow>),
+    /// For `/secrets`.
+    Secrets(Vec<HeldSecret>),
+    /// The keys of a prompt are kept, or why not.
+    KeysKept {
+        result: Result<(), String>,
+        is_for_later: bool,
+    },
     Settings(Kept),
     Configured(Result<Configured, String>),
     /// The kinds of agents, those of the person and ours.

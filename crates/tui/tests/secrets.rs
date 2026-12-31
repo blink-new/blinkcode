@@ -4,8 +4,8 @@
 
 mod support;
 
-use blinkcode_protocol::Keep;
-use blinkcode_tui::{Code, Effect, Input, Key, Mouse, MouseKind};
+use blinkcode_protocol::{Command, Keep};
+use blinkcode_tui::{Code, Effect, HeldSecret, Input, Key, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
 
@@ -255,4 +255,146 @@ fn a_command_that_wants_one_says_so() {
     let screen = person.screen();
     assert!(screen.contains("$STRIPE_KEY") && screen.contains("can send it anywhere"), "{screen}");
     assert!(!screen.contains("commands that start with"), "{screen}");
+}
+
+/// Somebody whose program knows a key when it sees one.
+fn writer() -> Person {
+    let mut person = Person::new();
+    person.size = (90, 40);
+    person.app.set_finds_keys(|text| {
+        let end = |at: usize| text[at..].find([' ', '\n']).map_or(text.len(), |length| at + length);
+        text.match_indices("sk_live_").map(|(at, _)| at..end(at)).collect()
+    });
+    person
+}
+
+fn asks_about_key(person: &mut Person, prompt: &str) -> String {
+    person.app.input(Input::Paste(prompt.into()));
+    person.screen();
+    person.press(Code::Enter);
+    let screen = person.screen();
+    assert!(person.sent().is_empty(), "{screen}");
+    person.waits(2_000);
+    person.screen()
+}
+
+fn prompts(person: &mut Person) -> String {
+    let is_prompt = |command: &Command| matches!(command, Command::Prompt { .. });
+    format!("{:?}", person.sent().iter().filter(|command| is_prompt(command)).collect::<Vec<_>>())
+}
+
+fn kept_keys(person: &mut Person) -> Vec<(String, String)> {
+    let effects = person.app.take_effects().into_iter();
+    let keys = effects.filter_map(|effect| match effect {
+        Effect::KeepKeys { keys, .. } => Some(keys),
+        _ => None,
+    });
+    keys.flatten().map(|(name, value)| (name, value.0.expose().to_owned())).collect()
+}
+
+/// A key in a prompt would go to the model and its provider. Its name does as well.
+#[test]
+fn a_key_in_a_prompt_goes_out_as_a_name() {
+    let mut person = writer();
+    let screen = asks_about_key(&mut person, &format!("list my payments with {VALUE} please"));
+    assert!(screen.contains("There is a key in your prompt"), "{screen}");
+    assert!(screen.contains("Send only the name, $STRIPE_KEY"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(kept_keys(&mut person), [("STRIPE_KEY".to_owned(), VALUE.to_owned())]);
+    assert!(person.sent().is_empty(), "nothing goes out before the key is kept");
+    person.app.keys_kept(Ok(()), false);
+    let sent = prompts(&mut person);
+    assert!(sent.contains("list my payments with $STRIPE_KEY (a secret) please"), "{sent}");
+    // Neither the file of prompts nor Up has it.
+    assert!(!sent.contains("4eC39") && !format!("{:?}", person.app.take_effects()).contains("4eC39"));
+    let screen = person.press(Code::Up);
+    assert!(screen.contains("$STRIPE_KEY (a secret)") && !screen.contains("4eC39"), "{screen}");
+}
+
+/// It can't be kept, so nothing is sent and the prompt is as it was.
+#[test]
+fn a_key_that_was_not_kept_stays_in_the_prompt() {
+    let mut person = writer();
+    asks_about_key(&mut person, &format!("use {VALUE}"));
+    person.press(Code::Enter);
+    person.app.keys_kept(Err("The keychain is locked".into()), false);
+    let screen = person.screen();
+    assert!(screen.contains("The keychain is locked") && screen.contains(VALUE), "{screen}");
+    assert!(person.sent().is_empty());
+}
+
+/// It is the person's own key: one answer, and the same key is no question again.
+#[test]
+fn a_key_can_be_sent_as_it_is() {
+    let mut person = writer();
+    asks_about_key(&mut person, &format!("is {VALUE} still good?"));
+    person.press(Code::Char('2'));
+    assert!(prompts(&mut person).contains(VALUE));
+    // The file of prompts is there for all sessions, and gets none.
+    let effects = person.app.take_effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, Effect::Remember { .. })));
+    person.app.input(Input::Paste(format!("and {VALUE} now?")));
+    person.press(Code::Enter);
+    assert!(prompts(&mut person).contains(VALUE), "{}", person.screen());
+
+    let mut person = writer();
+    asks_about_key(&mut person, &format!("is {VALUE} still good?"));
+    let screen = person.press(Code::Escape);
+    assert!(person.sent().is_empty() && screen.contains(VALUE), "{screen}");
+}
+
+/// Also in a long paste that stands there as a chip, and for a prompt that waits for the end of the turn.
+#[test]
+fn a_key_in_a_long_paste_is_found_too() {
+    let mut person = writer();
+    person.sees(None, json!({"type": "turn_started", "turn": 1}));
+    let lines: String = (0..40).map(|n| format!("line {n}\n")).collect();
+    person.app.input(Input::Paste(format!("{lines}KEY={VALUE}\n{lines}")));
+    person.press(Code::Tab);
+    person.waits(2_000);
+    let screen = person.screen();
+    assert!(screen.contains("Send only the name, $KEY"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(kept_keys(&mut person).len(), 1);
+    person.app.keys_kept(Ok(()), true);
+    person.turn_ends();
+    person.screen();
+    let sent = prompts(&mut person);
+    assert!(sent.contains("KEY=$KEY (a secret)") && !sent.contains("4eC39"), "{sent}");
+}
+
+/// The page says what there is and never what it holds, and takes one away.
+#[test]
+fn the_page_of_secrets_lists_them_and_removes_one() {
+    let mut person = writer();
+    person.types("/secrets");
+    person.press(Code::Enter);
+    assert!(person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Secrets)));
+    let secret = |name: &str, keep, allowed| HeldSecret { name: name.into(), keep, allowed };
+    let command = ("stripe payments list".to_owned(), "~/code/shop".to_owned());
+    person.app.show_secrets(vec![
+        secret("STRIPE_KEY", Keep::Session, vec![command]),
+        secret("DEPLOY_TOKEN", Keep::Project, Vec::new()),
+    ]);
+    let screen = person.screen();
+    for words in [
+        "$STRIPE_KEY",
+        "until this session ends",
+        "stripe payments list",
+        "$DEPLOY_TOKEN",
+        "in the keychain, for this project",
+        "x remove",
+    ] {
+        assert!(screen.contains(words), "{words} is missing in\n{screen}");
+    }
+    person.waits(2_000);
+    person.screen();
+    person.press(Code::Down);
+    person.press(Code::Char('x'));
+    let removed = person.app.take_effects();
+    assert!(
+        removed.iter().any(|effect| matches!(effect, Effect::ForgetSecret(name) if name == "DEPLOY_TOKEN"))
+    );
+    person.app.show_secrets(Vec::new());
+    assert!(person.screen().contains("There are none"), "{}", person.screen());
 }

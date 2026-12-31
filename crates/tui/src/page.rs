@@ -6,6 +6,7 @@
 
 use crate::{
     app::Call,
+    held_secrets::HeldSecrets,
     look::context::Context,
     markdown::Document,
     quiet::Quiet,
@@ -41,6 +42,8 @@ pub enum About {
     Settings(Settings),
     /// What fills the conversation.
     Context(Box<Context>),
+    /// The keys and passwords the person gave, by their names.
+    Secrets(HeldSecrets),
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.

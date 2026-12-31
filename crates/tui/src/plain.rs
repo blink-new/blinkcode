@@ -21,6 +21,7 @@ use crate::{
     commands::{self, Asked, BUILTINS},
     format,
     goals::{self, Goals},
+    held_secrets::kept_in_words,
     look::{start::notes_in_words, usage::read_out},
     meter::Meter,
     own_folder::without_cd,
@@ -482,7 +483,7 @@ impl Plain {
                 }
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
-                asked @ (Asked::Status | Asked::Hooks | Asked::Usage) => {
+                asked @ (Asked::Status | Asked::Hooks | Asked::Usage | Asked::Secrets) => {
                     self.wants = Some(asked);
                     return;
                 }
@@ -619,6 +620,17 @@ pub fn run_plain(
             Some(Asked::Status) => host.status(),
             Some(Asked::Hooks) => {
                 host.hooks().iter().for_each(|row| plain.say(text::prose(&row.in_words())));
+                Vec::new()
+            }
+            Some(Asked::Secrets) => {
+                match host.secrets() {
+                    Ok(secrets) if secrets.is_empty() => plain.say("There are no secrets."),
+                    Ok(secrets) => secrets.iter().for_each(|secret| {
+                        let kept = kept_in_words(secret.keep);
+                        plain.say(format!("The secret ${}, {kept}.", text::exact(&secret.name)));
+                    }),
+                    Err(why) => plain.say(text::prose(&why)),
+                }
                 Vec::new()
             }
             Some(Asked::Usage) => {

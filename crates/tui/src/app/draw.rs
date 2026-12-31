@@ -122,6 +122,11 @@ impl App {
                 choices::end(&mut rows, choices::keys("choose", "leave it", armed, place.width), height);
                 asks(screen, (rows, mark), *selected)
             }
+            Some(Panel { what: What::Key(question), selected, .. }) => {
+                let (mut rows, mark) = question.rows(*selected, armed, place.width);
+                choices::end(&mut rows, choices::keys("choose", "back", armed, place.width), height);
+                asks(screen, (rows, mark), *selected)
+            }
             Some(Panel { what: What::Server(server, scroll), selected, .. }) => {
                 let rows = server.rows(*selected, *scroll, armed, place.width, height);
                 frame::card(screen, place, bottom, rows, (*selected, count))
@@ -150,7 +155,10 @@ impl App {
         self.draw_transcript(screen, place, first, bottom);
         self.draw_request(screen, place, first);
         self.draw_way_down(screen, place, bottom);
-        if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_), .. })) {
+        if matches!(
+            &self.panel,
+            Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_) | What::Key(_), .. })
+        ) {
             screen.fade(bottom);
         }
         self.draw_menu(screen, place, above, above..above);

@@ -295,6 +295,20 @@ impl Composer {
         self.now = State { cursor: clean.text().len(), words: clean, is_own: self.now.is_own };
     }
 
+    /// Put other words in the place of a key, also in what was pasted. No step back and no cut text brings it back.
+    pub fn hide(&mut self, key: &str, words: &str) {
+        while let Some(at) = self.now.text().find(key).filter(|_| !key.is_empty() && !words.contains(key)) {
+            self.now.words.replace(at..at + key.len(), &words.into());
+        }
+        for chip in &mut self.chips {
+            if let Content::Paste(text) = &mut chip.content {
+                *text = text.replace(key, words);
+            }
+        }
+        self.now.cursor = self.now.text().len();
+        (self.undo, self.redo, self.cut) = (Vec::new(), Vec::new(), Words::default());
+    }
+
     /// Empty the editor. Undo and Ctrl+Y bring the text back.
     pub fn clear(&mut self) {
         if !self.is_empty() {

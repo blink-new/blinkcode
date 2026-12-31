@@ -41,6 +41,7 @@ use crate::{
     goals::{self, Goals},
     hooks::{self, HookRow},
     input::{Code, Input, Key},
+    keep_key::{self, FindsKeys},
     look::{foot, frame::Place, signs, wordmark},
     menu::Menu,
     meter::Meter,
@@ -293,6 +294,9 @@ pub struct App {
     rekeying: Option<&'static str>,
     /// The clipboard was asked for in the field of a secret. What it holds may go nowhere else.
     is_secret_on_its_way: bool,
+    finds_keys: FindsKeys,
+    /// Keys that the person wants to send as they are, without the keys.
+    let_through: Vec<u64>,
     pull_request: Option<PullRequest>,
     /// What isn't committed in the folder. Nothing where Git can't tell.
     in_folder: Option<FileCount>,
@@ -429,6 +433,14 @@ pub enum Effect {
         request_id: String,
         given: Option<(Given, Keep)>,
     },
+    /// Keep these keys, which stood in a prompt, under these names.
+    KeepKeys {
+        keys: Vec<(String, Given)>,
+        is_for_later: bool,
+    },
+    /// List what the person gave, for `/secrets`.
+    Secrets,
+    ForgetSecret(String),
     /// Show what is new.
     Changelog,
     /// Collect what is known about this session; answer with [`App::show_status`].
@@ -518,6 +530,8 @@ enum What {
     Undo(RewindPlan),
     Trust(trust::Question),
     Payer(payer::Question),
+    /// A key stands in the prompt.
+    Key(keep_key::Question),
     /// One server, and how far its tools are scrolled.
     Server(Box<Server>, usize),
 }
@@ -530,6 +544,7 @@ impl What {
             Self::Undo(plan) => undo::choices(plan).len(),
             Self::Trust(question) => question.choices().len(),
             Self::Payer(question) => question.answers().len(),
+            Self::Key(_) => keep_key::COUNT,
             Self::Server(server, _) => server.choices().0.len(),
         }
     }
@@ -609,6 +624,8 @@ impl App {
             shortcuts: Shortcuts::default(),
             rekeying: None,
             is_secret_on_its_way: false,
+            finds_keys: |_| Vec::new(),
+            let_through: Vec::new(),
             pull_request: None,
             in_folder: None,
             is_counting: false,
@@ -1339,6 +1356,11 @@ impl App {
     /// it aren't shown until the first one comes.
     pub fn without_alt(&mut self) {
         self.has_alt = false;
+    }
+
+    /// How a key is known in a prompt. Until somebody says so, none is.
+    pub fn set_finds_keys(&mut self, finds: FindsKeys) {
+        self.finds_keys = finds;
     }
 
     /// Somebody types a secret right now, so nothing that is still on its way may reach a prompt.

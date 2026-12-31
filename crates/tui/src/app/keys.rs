@@ -3,7 +3,7 @@
 use std::{cmp::Reverse, collections::HashSet};
 
 use super::*;
-use blinkcode_protocol::{message::BROUGHT, report::FileCount};
+use blinkcode_protocol::{Secret, message::BROUGHT, report::FileCount};
 
 use crate::{
     ask::Done,
@@ -615,6 +615,9 @@ impl App {
         if self.is_command && text.starts_with('/') && self.run_command(&text) {
             return;
         }
+        if self.asks_about_keys(false) {
+            return;
+        }
         self.remember();
         self.transcript.go_to_end();
         if let Some(agent_id) = self.shown_agent.clone() {
@@ -675,8 +678,57 @@ impl App {
         is_confirmed
     }
 
+    /// A key stands in the prompt, and the person hasn't let it through. Then that is asked, and nothing is sent.
+    fn asks_about_keys(&mut self, is_for_later: bool) -> bool {
+        let found = self.keys_in_draft();
+        if !found.is_empty() {
+            let names = found.into_iter().map(|(name, _)| name).collect();
+            self.open(What::Key(keep_key::Question { names, is_for_later }));
+            return true;
+        }
+        false
+    }
+
+    fn keys_in_draft(&self) -> Vec<(String, String)> {
+        keep_key::find(self.draft.words().text(), self.finds_keys, &self.let_through)
+    }
+
+    pub(super) fn answer_key(&mut self, is_for_later: bool, choice: usize) {
+        let found = self.keys_in_draft();
+        match choice {
+            0 => {
+                let keys = found.into_iter().map(|(name, value)| (name, Given(Secret::new(value)))).collect();
+                self.effects.push(Effect::KeepKeys { keys, is_for_later });
+            }
+            1 => {
+                self.let_through.extend(found.iter().map(|(_, value)| keep_key::mark_of(value)));
+                self.send_or_queue(is_for_later);
+            }
+            _ => {}
+        }
+    }
+
+    /// The keys of the prompt are kept, or not. Then it goes out with their names in their place.
+    pub fn keys_kept(&mut self, result: Result<(), String>, is_for_later: bool) {
+        if let Err(why) = result {
+            return self.say(&why);
+        }
+        for (name, value) in self.keys_in_draft() {
+            self.draft.hide(&value, &keep_key::in_words(&name));
+        }
+        // One that stands half in a paste and half beside it stays, and is asked about again.
+        self.send_or_queue(is_for_later);
+    }
+
+    fn send_or_queue(&mut self, is_for_later: bool) {
+        if is_for_later && self.turn.is_some() { self.queue_draft() } else { self.send() }
+    }
+
     /// For when this turn is done. Until then it is ours, and can be taken back.
     fn queue_draft(&mut self) {
+        if self.asks_about_keys(true) {
+            return;
+        }
         self.remember();
         self.queue.push(std::mem::take(&mut self.draft));
     }
@@ -705,7 +757,10 @@ impl App {
         history.retain(|earlier| earlier.text() != words.text());
         if !words.text().starts_with(' ') {
             history.push(words.clone());
-            self.effects.push(Effect::Remember { words, is_own });
+            // Up finds it in this session. The file of all sessions is no place for a key.
+            if (self.finds_keys)(words.text()).is_empty() {
+                self.effects.push(Effect::Remember { words, is_own });
+            }
         }
     }
 
@@ -858,6 +913,7 @@ impl App {
             Asked::Status => self.open_status(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
+            Asked::Secrets => self.open_secrets(),
             Asked::Kinds => self.effects.push(Effect::Kinds),
             Asked::Config(change) if change.is_empty() => self.open_settings(),
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),
@@ -1702,7 +1758,7 @@ impl App {
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
             let what = self.panel.take().map(|panel| panel.what);
-            if matches!(what, Some(What::Server(..))) {
+            if matches!(what, Some(What::Server(..) | What::Key(_))) {
                 return;
             }
             self.say(match what {
@@ -1743,6 +1799,7 @@ impl App {
         let (leaves, trusts) = match &panel.what {
             What::Takeover(..) | What::Undo(_) => (count - 1, false),
             What::Payer(question) => (question.leaves(), false),
+            What::Key(_) => (keep_key::LEAVES, false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
             What::Server(server, _) => {
@@ -1793,6 +1850,7 @@ impl App {
                 trust::Outcome::LeaveOff => {}
             },
             (What::Payer(question), choice) => self.answer_payer(&question, choice),
+            (What::Key(question), choice) => self.answer_key(question.is_for_later, choice),
             (What::Server(server, _), choice) => {
                 if let Some(order) = server.order(choice) {
                     self.effects.push(Effect::Server { name: server.name, order });
