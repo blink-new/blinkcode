@@ -299,7 +299,7 @@ async fn a_session_goes_on_after_a_restart() {
 async fn without_a_sign_in_nothing_opens() {
     let stage = Stage::new([]).await;
     let mut terminal = open(&stage, &[], &[("BLINK_API_KEY", ""), ("BROWSER", "none")]);
-    terminal.wait_for("Where should the models come from?").unwrap();
+    terminal.wait_for("How do you want to connect?").unwrap();
     terminal.wait_for("paste a key").unwrap();
     terminal.press(Key::Escape).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 3);
