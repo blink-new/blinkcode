@@ -190,7 +190,8 @@ fn picture(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
                 open.push(path);
             } else {
                 let changed = fs::metadata(&path).unwrap().modified().unwrap();
-                all.insert(path.clone(), (fs::read(&path).unwrap(), changed));
+                // On Windows nobody can read the lock of a program that runs.
+                all.insert(path.clone(), (fs::read(&path).unwrap_or_default(), changed));
             }
         }
     }

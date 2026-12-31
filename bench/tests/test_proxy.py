@@ -383,6 +383,32 @@ def test_a_harness_that_hangs_up_still_pays_for_what_it_got(through):
     assert promised == pytest.approx(0)
 
 
+def test_a_harness_that_hangs_up_before_the_first_word_is_not_the_providers_failure(through):
+    async def slow(request, body):
+        arrived.set()
+        await gone.wait()
+        return await real_answer(request, body)
+
+    async def body(proxy, upstream, url, token):
+        call = asyncio.create_task(post(url, token, {**ASK, "stream": True}))
+        await arrived.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        while any(connection.transport for connection in proxy._runner.server.connections):
+            await asyncio.sleep(0.01)
+        gone.set()
+        while not proxy.log.exists():
+            await asyncio.sleep(0.01)
+        return lines(proxy), proxy.purse.promised
+
+    arrived, gone = asyncio.Event(), asyncio.Event()
+    [line], promised = through(body, slow)
+    assert line["harness_left"] and "provider_error" not in line
+    assert line["counted_by"] == "us" and line["input_tokens"] > 0
+    assert promised == pytest.approx(0)
+
+
 @pytest.mark.parametrize(
     ("status", "whose"),
     [(429, "provider_error"), (500, "provider_error"), (529, "provider_error"), (400, "harness_error")],
