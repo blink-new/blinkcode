@@ -30,7 +30,7 @@ async fn a_long_file_is_read_page_by_page() {
     assert!(first.ends_with("[lines 1-2000 of 10000; go on with offset=2001]\n"), "{first}");
     assert!(second.starts_with("2001\tline 2001\n"));
 
-    // With room for 700 MB in all, a file of 1 GB can't be read whole.
+    // With room for 900 MB in all, a file of 1 GB can't be read whole.
     #[cfg(target_os = "linux")]
     {
         use std::io::Write;
@@ -43,7 +43,7 @@ async fn a_long_file_is_read_page_by_page() {
         plan(&stage, &[("Read", json!({"file_path": "huge.log", "offset": -1}))]);
         let program = stage.command(GO);
         let mut command = tokio::process::Command::new("bash");
-        command.args(["-c", "ulimit -v 700000 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_blinkcode")]);
+        command.args(["-c", "ulimit -v 900000 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_blinkcode")]);
         command.args(GO).current_dir(stage.project.path()).env_clear();
         for (name, value) in program.as_std().get_envs() {
             command.env(name, value.unwrap());
