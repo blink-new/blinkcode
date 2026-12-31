@@ -65,7 +65,7 @@ async fn a_dead_or_wrong_address_is_named() {
     let address = "http://127.0.0.1:9/v1";
     let net = Net::new(Settings::default());
     let error = get(&net, address).await.unwrap_err();
-    assert_eq!(error.kind, FailureKind::Unreachable);
+    assert_eq!(error.kind, FailureKind::NotRunning);
     assert!(error.message.contains(address), "{error}");
 
     for wrong in ["", "example.com/v1", "ftp://example.com"] {
