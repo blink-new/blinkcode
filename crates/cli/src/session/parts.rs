@@ -8,11 +8,11 @@ use std::{
 
 use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
-use blinkcode_models::Client;
+use blinkcode_models::{Client, Endpoint};
 use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
-use super::{Live, other_provider};
+use super::{Live, company, other_provider};
 use crate::debug_log;
 
 /// What the provider, the model's profile and the person say about each model.
@@ -50,6 +50,8 @@ impl ModelCatalog for Models {
                 self.provider
             ));
         }
+        let endpoint = other_provider(&config, provider).unwrap_or_else(Endpoint::blink);
+        company::keeps_nothing(&config, &endpoint, there)?;
         Ok(model)
     }
 

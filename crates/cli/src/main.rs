@@ -4,6 +4,7 @@
 mod account;
 mod app_server;
 mod auth;
+mod company_rules;
 mod completion;
 mod debug_log;
 mod doctor;
@@ -123,6 +124,9 @@ fn main() -> Exit {
     if let Err(problem) = debug_log::start_if_asked(&arguments.run) {
         out::error(&format!("--debug: {problem}"));
         return Exit::Usage;
+    }
+    if !matches!(arguments.command, Some(Command::Completion(_) | Command::Uninstall(_))) {
+        company_rules::keep_fresh();
     }
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),

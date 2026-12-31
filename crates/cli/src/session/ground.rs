@@ -105,7 +105,8 @@ async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Pr
     let provider = connect(cli, config, &named, notes).await?;
     config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
     let client = &provider.client;
-    if settings.budget.session_usd.is_some() && client.model(&provider.model).prices.is_none() {
+    let has_limit = settings.budget.session_usd.is_some() || !config.spending_limits().is_empty();
+    if has_limit && client.model(&provider.model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
         client.refresh_models().await.ok();
     } else {
