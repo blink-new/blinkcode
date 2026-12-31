@@ -82,10 +82,13 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         .map(|model| (*client.model(&model.id)).clone())
         .filter(|_| !refused)
         .collect();
-    for id in own.iter().flat_map(|own| &own.models) {
-        if !refused && !known.iter().any(|model| model.id == *id) {
-            known.push((*client.model(id)).clone());
-        }
+    for (name, own) in own.iter().flat_map(|own| &own.models).filter(|_| !refused) {
+        // It is there once, under the name the person gave it.
+        known.retain(|model| model.id != *name && model.id != client.name_there(name));
+        let mut model = (*client.model(name)).clone();
+        model.id.clone_from(name);
+        model.name.clone_from(own.name.as_ref().unwrap_or(name));
+        known.push(model);
     }
     let now = SystemTime::now();
     known.retain(|model| {
@@ -94,10 +97,6 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
             && !model.is_retired(now)
             && config.policy().model(&provider, client.name_there(&model.id)).is_ok()
     });
-    for model in &mut known {
-        let own = config.settings().models.get(&model.id);
-        model.context_window = own.and_then(|own| own.context_window).or(model.context_window);
-    }
     let problem = problem.map(|error| error.to_string());
     let is_local = client.is_ones_own();
     if known.is_empty() && problem.is_none() {
