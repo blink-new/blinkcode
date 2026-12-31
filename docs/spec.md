@@ -44,7 +44,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 - Characters nobody can see are written out, so you can read everything the model gets.
 - A change during a session is added at the end of the conversation, so the cache stays.
 
-**Notes** the agent keeps are Markdown files under `memory/`, never in the repository: one folder for you, one for each project. Worktrees share the notes of their main folder; clones have their own. `MEMORY.md` lists them, newest first, and the model gets the first 200 lines. Nothing that looks like a key is saved.
+**Notes** the agent keeps are Markdown files under `memory/`, never in the repository: one folder for you, one for each project. Worktrees share the notes of their main folder; clones have their own. `MEMORY.md` lists them, newest first, and the model gets the first 200 lines. Nothing that looks like a key is saved. The agent reads, saves and forgets notes by name with its tool `Notes`. Reading one needs no question; saving does, because a note steers every later session and its words may come from a web page.
 
 **Skills, commands, agents and output styles** are found in the folders `skills`, `commands`, `agents` and `output-styles` of the company, of `~/.config/blinkcode`, `~/.agents` and `~/.claude`, of `.blinkcode`, `.agents` and `.claude` in the project, and of plugins.
 - One rule for two with the same name: company, then project (the nearest folder first), then yours; in one folder `.blinkcode` before `.agents` before `.claude`, and a skill before a command. The list shows which one counts and which it hides. What a plugin brings is called `plugin:name`, and a command of the program can't be replaced.
@@ -72,11 +72,12 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `protocol` | Shared types | nothing |
 | `api` | Traits | `protocol` |
 | `net` | The one HTTP client: proxy, certificates, redirects, and what to say when the network fails | nothing |
-| `models` | Chat Completions, Responses and Messages clients; model list; a profile for each model | `api`, `net` |
+| `models` | Chat Completions, Responses and Messages clients; decision models; model list; a profile for each model | `api`, `net` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `update` | New versions: telling about one, installing it when asked, going back | `net` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
 | `permissions` | Rules, reading shell lines, the table of commands, the decision | `protocol`, `config` |
+| `judge` | In `auto`: the case, the questions to a decision model, the second look, and the cases it is measured with | `api`, `models`, `config` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
 | `store` | Session files and their index, the change journal, undo | `api` |
 | `tools` | Built-in tools | `api`, `lsp`, `net` |

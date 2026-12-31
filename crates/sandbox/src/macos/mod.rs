@@ -10,10 +10,11 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::Path,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use crate::{
-    plan::{Plan, Rule, Wanted},
+    plan::{Lookup, Plan, Rule, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS, entrance},
 };
@@ -61,6 +62,10 @@ impl Walls {
         None
     }
 
+    pub fn pause(&self, longest: Duration) {
+        std::thread::sleep(crate::running::PAUSE.min(longest));
+    }
+
     pub fn kill(&self) {}
 }
 
@@ -74,12 +79,14 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
+        read_only: confined.read_only,
         hidden: confined.hidden,
         shown: confined.shown,
         ours: confined.ours,
-        homes: confined.homes,
-        kept: &[crate::folders::cache()],
+        at_home: confined.at_home,
+        kept: confined.kept,
         is_placeholder: &|_| false,
+        lookup: &Lookup::default(),
     })?;
     let mut policy = Policy::default();
     policy.folders(&plan);
@@ -155,6 +162,17 @@ impl Policy {
         self.hide(&hidden);
         for (path, _) in &plan.missing {
             let _ = writeln!(self.rules, "(deny file-write* (regex #\"^{}(/|$)\"))", spelled_any_way(path));
+        }
+        for folder in &plan.around {
+            let name = self.path(folder);
+            let _ = writeln!(
+                self.rules,
+                "(allow file-write-create (require-all (literal {name}) (vnode-type DIRECTORY)))"
+            );
+        }
+        for (path, _) in &plan.opened {
+            let name = self.path(path);
+            let _ = writeln!(self.rules, "(allow file-write* (subpath {name}))");
         }
     }
 

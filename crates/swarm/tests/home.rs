@@ -409,6 +409,34 @@ fn the_result_is_compared_with_what_the_person_has_now() {
     assert_eq!(files, [("a", Some(b"A\n".as_slice())), ("d", None), ("new", Some(b"n\n".as_slice()))]);
 }
 
+/// A rule names a file as the session writes its folder, which on Windows isn't how Git writes it.
+#[test]
+fn files_of_the_result_are_named_as_the_session_names_them() {
+    let project = Project::with_git(&[("sub/a.txt", "old")]);
+    let inside = project.root.join("sub");
+    // The second one has a `\\?\` in front on Windows.
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "links need a right there"))]
+    let mut given = vec![inside.clone(), inside.canonicalize().unwrap()];
+    #[cfg(unix)]
+    {
+        let link = project.all.path().join("link");
+        std::os::unix::fs::symlink(&inside, &link).unwrap();
+        given.push(link);
+    }
+    for (at, given) in given.iter().enumerate() {
+        let made = Home::make(&project.all.path().join(format!("data/{at}")), given).unwrap();
+        let commit = work(&made.home, "t", &made.base, &[("sub/a.txt", "new")]);
+        let landed = made.home.bring(&commit).unwrap().unwrap();
+        made.home.keep(&landed).unwrap();
+        let file = made.home.delivery(&made.base).unwrap().files.remove(0);
+        // Behind a link the folders above are others, so there it is the true name.
+        let expected =
+            if at < 2 { given.join("a.txt") } else { inside.canonicalize().unwrap().join("a.txt") };
+        assert_eq!(file.path, expected);
+        assert_eq!(fs::read_to_string(&file.path).unwrap(), "old");
+    }
+}
+
 #[test]
 fn numbers_and_contents_are_right() {
     let project = Project::with_git(&[("a", "1\n2\n3\n"), ("b", "x\n")]);

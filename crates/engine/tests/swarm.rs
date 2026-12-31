@@ -7,7 +7,7 @@ mod support;
 
 use std::{
     fs,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
@@ -326,7 +326,10 @@ async fn a_closed_file_is_closed_in_every_copy() {
         closed: Some(key.clone()),
         confinement: Some(Confinement::Sandbox {
             writable: vec![world.stage.cwd.clone()],
+            read_only: vec![],
             unreadable: vec![key],
+            readable: vec![],
+            unix_sockets: vec![],
             network: false,
         }),
         ..support::Rules::default()
@@ -421,6 +424,7 @@ async fn what_a_command_changed_is_asked_about_before_it_arrives() {
         let spec = ToolSpec { name: "Bash".into(), description: "Runs a command.".into(), input_schema };
         world.stage.more_tools.push(Arc::new(Shell(spec)));
         world.stage.attended = case != "nobody";
+        world.stage.files.on_disk.store(true, Ordering::SeqCst);
         world.stage.rules = Arc::new(support::Rules {
             closed: (case == "closed").then(|| decides[0].clone()),
             asked_about: decides.to_vec(),
@@ -453,18 +457,19 @@ async fn what_a_command_changed_is_asked_about_before_it_arrives() {
         let end = support::wait_for(&session, "the end", |body| {
             matches!(body, EventBody::Swarm(SwarmStep::Applied { .. } | SwarmStep::NotApplied { .. }))
         });
-        let arrived = ["a.txt", "b.txt", ".mcp.json"].map(|name| project.join(name).exists());
-        match end.await.body {
+        let end = end.await.body;
+        let has_all = stands_in_the_way.is_empty();
+        match end {
             EventBody::Swarm(SwarmStep::NotApplied { files, reason }) => {
+                assert!(!has_all, "{case}: {reason}");
                 assert_eq!(files, stands_in_the_way, "{case}: {reason}");
-                assert_eq!(arrived, [false; 3], "{case}");
-                assert_eq!(fs::read_to_string(&decides[1]).unwrap(), "safe", "{case}");
             }
-            _ => {
-                assert!(stands_in_the_way.is_empty(), "{case}");
-                assert_eq!(fs::read_to_string(&decides[1]).unwrap(), "evil", "the person wanted it");
-            }
+            _ => assert!(has_all, "{case}"),
         }
+        let arrived = ["a.txt", "b.txt", ".mcp.json"].map(|name| project.join(name).exists());
+        assert_eq!(arrived, [has_all; 3], "{case}");
+        let ci = fs::read_to_string(&decides[1]).unwrap();
+        assert_eq!(ci, if has_all { "evil" } else { "safe" }, "{case}: the person decides");
     }
 }
 
@@ -524,7 +529,10 @@ async fn a_check_is_held_to_its_copy_and_leaks_no_key() {
     world.stage.rules = Arc::new(support::Rules {
         confinement: Some(Confinement::Sandbox {
             writable: vec![project.clone(), "/added".into(), scratch.join("commands")],
+            read_only: vec![],
             unreadable: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
             network: false,
         }),
         ..support::Rules::default()
