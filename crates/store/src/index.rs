@@ -114,9 +114,9 @@ pub enum IndexState {
 
 /// Another version uses another file, so two versions can run side by side. The number goes up when a
 /// session is read in another way, so that all of them are read once more.
-const NAME: &str = "index-v2";
+const NAME: &str = "index-v3";
 /// The same of earlier versions. They hold what was said in sessions.
-const EARLIER: [&str; 1] = ["index-v1"];
+const EARLIER: [&str; 2] = ["index-v1", "index-v2"];
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const PAGE: usize = 50;
 /// More of one message than this is not searched.
@@ -311,7 +311,7 @@ impl Index {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The file in use: `index-v2.sqlite`, or the last `index-v2.<n>.sqlite` after damage.
+    /// The file in use: `index-v3.sqlite`, or the last `index-v3.<n>.sqlite` after damage.
     fn file(&self) -> PathBuf {
         let last = (1..).take_while(|n| self.numbered(*n).exists()).last();
         last.map_or_else(|| self.dir.join(format!("{NAME}.sqlite")), |n| self.numbered(n))
@@ -731,6 +731,21 @@ fn modified(path: &Path) -> i64 {
     since.map_or(0, |d| d.as_nanos() as i64)
 }
 
+/// Prompts that a step back has taken away are no longer part of the conversation. The name stays when none is
+/// left, or nobody would find the session again.
+fn leave_out_what_was_taken_back(
+    reader: &SessionReader,
+    summary: &mut SessionSummary,
+    first_prompt: &mut String,
+) {
+    let Ok(mut prompts) = reader.prompts() else { return };
+    prompts.retain(|prompt| prompt.text != "/swarm apply");
+    summary.prompts = prompts.len() as u64;
+    if let Some(first) = prompts.first() {
+        *first_prompt = meta::one_line(first.text.strip_prefix("/goal ").unwrap_or(&first.text));
+    }
+}
+
 /// Read a session, or only what was added to it. `None` when nothing is new or it is gone.
 fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
     let len = fs::metadata(paths.log()).ok()?.len();
@@ -842,6 +857,9 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
             }
             _ => {}
         }
+    }
+    if (0..reader.len()).any(|at| reader.kind(at) == Some(EventKind::Rewound) && !reader.of_agent(at)) {
+        leave_out_what_was_taken_back(&reader, &mut summary, &mut first_prompt);
     }
     summary.events = reader.len() as u64;
     let recovery = reader.recovery();

@@ -33,7 +33,7 @@ fn found(store: &Store, text: &str) -> Vec<String> {
 }
 
 fn index_file(place: &Place) -> std::path::PathBuf {
-    place.store.data().join("sessions/index-v2.sqlite")
+    place.store.data().join("sessions/index-v3.sqlite")
 }
 
 /// CC-732, CX-198, AG-032, STATE-002, STATE-031, STATE-043.
@@ -251,7 +251,7 @@ fn what_a_later_version_made_is_not_read() {
     let entries = bytes.len() / 24 - 1;
     (0..entries).for_each(|entry| bytes[24 + entry * 24 + 20] = 200);
     fs::write(&offsets, &bytes).unwrap();
-    let theirs = index_file(&place).with_file_name("index-v3.sqlite");
+    let theirs = index_file(&place).with_file_name("index-v4.sqlite");
     fs::write(&theirs, "of a later version").unwrap();
     for refreshed in [false, true] {
         if refreshed {
@@ -262,6 +262,39 @@ fn what_a_later_version_made_is_not_read() {
     }
     assert_eq!(place.store.read(&id).unwrap().prompts().unwrap().len(), 2);
     assert_eq!(fs::read(&theirs).unwrap(), b"of a later version");
+}
+
+/// What a step back took away isn't counted, and doesn't name the session. A return brings it back.
+#[test]
+fn prompts_that_were_taken_back_are_not_counted() {
+    let place = Place::new();
+    let session = place.store.create(new_in(&place.project)).unwrap();
+    add(&session, started(&place.project));
+    let listed = |refreshed: bool| {
+        if refreshed {
+            place.store.refresh_index().unwrap();
+        }
+        let one = place.store.list(&ListQuery::default()).unwrap().sessions.remove(0);
+        (one.title, one.prompts)
+    };
+    let rewound = |to_event: u64| EventBody::Rewound { to_event, files: Vec::new(), conversation: true };
+    let first = add(&session, user("a wrong start"));
+    add(&session, assistant("well"));
+    add(&session, user("and more of it"));
+    assert_eq!(listed(true), ("a wrong start".into(), 2));
+    let undo = add(&session, rewound(first));
+    for refreshed in [false, true] {
+        assert_eq!(
+            listed(refreshed).1,
+            if refreshed { 0 } else { 2 },
+            "the list knows it with the next look"
+        );
+    }
+    assert_eq!(listed(true).0, "a wrong start", "it can still be found");
+    add(&session, user("the right start"));
+    assert_eq!(listed(true), ("the right start".into(), 1));
+    add(&session, rewound(undo));
+    assert_eq!(listed(true), ("a wrong start".into(), 2));
 }
 
 /// A copy says that it is one, and each has a name of its own.
