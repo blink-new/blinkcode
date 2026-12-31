@@ -194,6 +194,32 @@ async fn old_sessions_go_only_when_a_time_is_set_and_never_unannounced() {
     assert_eq!(list(&stage, &[]).await.len(), 3);
 }
 
+/// F-0505: what a script is told may be read by nobody. It is told each time, and nothing goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_that_is_told_deletes_nothing() {
+    let stage = Stage::new([]).await;
+    let old = say_once(&stage, "long ago", "Yes.", &[]).await;
+    let file = file_of(&stage, &old);
+    make_old(&file);
+    let set = r#"{"sessions": {"keepDays": 30}}"#;
+    let mut told = 0;
+    // A short run may end before it has anything to say.
+    for _ in 0..20 {
+        stage.model.push(Reply::text("Yes.").with_pause(Duration::from_millis(200)));
+        let log = stage.home.path().join("errors.txt");
+        let mut run = stage.command(&["-p", "hi", "--settings", set]);
+        let run = run.stderr(fs::File::create(&log).unwrap()).spawn().unwrap();
+        assert_eq!(ended(run).await.code, Some(0));
+        told += usize::from(fs::read_to_string(&log).unwrap().contains("One session was not used since"));
+        if told == 2 {
+            break;
+        }
+    }
+    assert_eq!(told, 2);
+    assert_eq!(list(&stage, &["--deleted"]).await, Vec::<Value>::new());
+    assert!(!file.with_extension("meta.json").exists());
+}
+
 /// Two programs that start in the same moment clean up beside each other. Both work, and what the
 /// person deleted long ago is gone for good.
 #[tokio::test(flavor = "multi_thread")]

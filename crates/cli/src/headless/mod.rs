@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Read, Write},
+    io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -226,7 +226,10 @@ async fn work(session: Session, input: Input, mut run: Run, signals: &mut Signal
         && let Ok(Some(announcement)) = cleaning.await
     {
         note(&announcement.words);
-        let _ = announcement.was_said();
+        // In a script nobody may have read it, so nothing goes because of it.
+        if std::io::stderr().is_terminal() {
+            let _ = announcement.was_said();
+        }
     }
     if printer.close().await { exit } else { Exit::ReaderGone }
 }

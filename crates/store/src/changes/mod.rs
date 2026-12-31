@@ -419,7 +419,9 @@ impl std::fmt::Display for UncoveredReason {
             Self::Busy => "it kept changing while it was saved",
             Self::NoSpace => "no space left for undo",
             Self::NotReady => "the project was not saved yet",
-            Self::Forgotten => "older changes were cleaned up",
+            Self::Forgotten => {
+                "older changes were forgotten, for their age or because the undo history was full"
+            }
             Self::OnlyOnline => "its content is only online",
         })
     }
