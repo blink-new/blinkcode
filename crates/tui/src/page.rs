@@ -129,6 +129,11 @@ impl Page {
         Self::new(title, About::Words(Box::new(Document::new(markdown))))
     }
 
+    /// Lists below each other, whose columns stand in one line. What is emphasized there needs attention.
+    pub fn in_columns(title: &str, markdown: &str) -> Self {
+        Self::new(title, About::Words(Box::new(Document::in_columns(markdown))))
+    }
+
     /// The content is made for `room` rows now. Nothing below its end is shown, and of the chosen one always
     /// something.
     pub fn fit(&mut self, sheet: &Sheet, room: usize) {

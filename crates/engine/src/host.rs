@@ -584,7 +584,7 @@ impl AgentHost {
         }
         drop(inbox);
         let prompts = take_prompts(&mut prompts.into());
-        self.emit(EventBody::PromptsReturned { prompts });
+        self.emit(EventBody::PromptsReturned { prompts, reason: None });
     }
 
     pub fn take_back_prompts(&self) -> Vec<Vec<Part>> {

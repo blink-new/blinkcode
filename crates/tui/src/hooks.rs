@@ -2,6 +2,9 @@
 
 use crate::pages::literal;
 
+/// What the words of a hook to the model begin with.
+pub const FROM_A_HOOK: &str = "From a hook";
+
 /// One hook as the settings have it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookRow {
@@ -37,7 +40,7 @@ pub fn page(rows: &[HookRow]) -> String {
         files.push(from);
         page.push_str(&format!("**{}**\n\n| | | |\n|---|---|---|\n", literal(from)));
         for row in rows.iter().filter(|row| row.from == *from) {
-            let off = row.off.as_ref().map(|why| format!("**{}**", literal(why))).unwrap_or_default();
+            let off = row.off.as_ref().map(|why| format!("*{}*", literal(why))).unwrap_or_default();
             page.push_str(&format!("| {} | {} | {off} |\n", literal(&row.when), literal(&row.what)));
         }
         page.push('\n');

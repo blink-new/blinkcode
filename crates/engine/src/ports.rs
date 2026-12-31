@@ -275,6 +275,8 @@ pub struct HooksNow {
     pub list: Vec<Hook>,
     /// What the person should know, such as one that waits for their yes.
     pub notes: Vec<String>,
+    /// Those for the start of a session that got their yes only now. They run with the next prompt.
+    pub late: Vec<Hook>,
 }
 
 /// The tools of other people's servers. All agents of a session share the connections.

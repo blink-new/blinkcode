@@ -17,7 +17,7 @@ use super::{
     servers::Desk,
     status::{self, About},
 };
-use crate::session::refuses;
+use crate::session::{SESSION_START, refuses};
 
 /// Longer than any session takes to start. It only keeps a thread from waiting for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -162,6 +162,11 @@ const LOOKED_UP: [&str; 3] = ["hooks", "permissions", "statusLine"];
 
 fn counts_when(chosen: &[HeldBack]) -> String {
     let at_once = chosen.iter().filter(|held| LOOKED_UP.contains(&held.kind.as_str())).count();
+    // The start is over, so a hook for it comes a little later.
+    if chosen.iter().all(|held| held.kind == "hooks" && held.name == SESSION_START) {
+        let they = if chosen.len() == 1 { "It runs" } else { "They run" };
+        return format!("{they} with your next prompt.");
+    }
     let they = if chosen.len() == 1 { "It takes effect" } else { "They take effect" };
     match at_once {
         0 => format!("{they} when you restart Blink Code."),

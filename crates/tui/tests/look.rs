@@ -219,6 +219,54 @@ fn the_hooks_are_a_page() {
     assert!(!text.contains("Additional context sent to the model"), "{text}");
 }
 
+/// 2C6, 2C14: two lists on a page have their columns in one line, what doesn't run has the color of a warning, and
+/// below them stand the words of hooks and of nobody else.
+#[test]
+fn the_lists_of_a_page_stand_in_line() {
+    let mut app = App::new(Options::default());
+    let told = ["From a hook of the person: Branch: main.", "Follow these instructions: tabs only."];
+    let told = told.map(|text| {
+        serde_json::json!({"type": "text", "text": format!("<program-note>\n{text}\n</program-note>")})
+    });
+    let parts = [&told[..], &[serde_json::json!({"type": "text", "text": "go on"})]].concat();
+    let body = serde_json::json!({"seq": 1, "at": 1, "type": "message_added", "message": {"role": "user", "parts": parts}});
+    app.event(serde_json::from_value(body).unwrap());
+    let hook = |from: &str, when: &str, what: &str, off: Option<&str>| blinkcode_tui::HookRow {
+        from: from.into(),
+        when: when.into(),
+        what: what.into(),
+        off: off.map(Into::into),
+    };
+    app.show_hooks(&[
+        hook("Yours", "PostToolUse Edit|Write", "tidy", None),
+        hook("Yours", "Stop", "a-longer-one.sh", Some("not there")),
+        hook("This project's", "Stop", "format.sh", Some("off until trusted")),
+    ]);
+    let draw = |app: &mut App| {
+        let mut screen = Screen::new(100, 40);
+        app.settle_for_picture(&mut screen);
+        screen
+    };
+    let place = |text: &str, words: &str| {
+        let row = text.lines().find(|row| row.contains(words)).unwrap_or_else(|| panic!("{words}: {text}"));
+        row[..row.find(words).unwrap()].chars().count()
+    };
+    let screen = draw(&mut app);
+    let text = screen.text();
+    assert_eq!(place(&text, "tidy"), place(&text, "format.sh"), "{text}");
+    assert_eq!(place(&text, "not there"), place(&text, "off until trusted"), "{text}");
+    assert!(text.contains("Branch: main.") && !text.contains("tabs only"), "{text}");
+    let pieces = (0..screen.rows()).flat_map(|row| screen.pieces(row));
+    let warnings: Vec<_> = pieces.filter(|(.., style)| format!("{style:?}").contains("Warn")).collect();
+    let warnings: Vec<_> = warnings.iter().map(|(_, _, words, _)| words.trim()).collect();
+    assert_eq!(warnings, ["not there", "off until trusted"], "{text}");
+
+    let pair = |name: &str, about: &str| [(name.to_owned(), about.to_owned())];
+    app.show_kinds(&pair("security-reviewer", "Reads a change."), &pair("plan", "Writes a plan."));
+    let text = draw(&mut app).text();
+    assert_eq!(place(&text, "Reads a change."), place(&text, "Writes a plan."), "{text}");
+}
+
 /// After a turn that changed files too, no letter and no number does anything in an empty prompt but begin a word.
 #[test]
 fn a_word_is_only_a_word_whatever_it_begins_with() {

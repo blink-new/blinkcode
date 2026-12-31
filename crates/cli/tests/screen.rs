@@ -593,6 +593,42 @@ async fn a_project_that_runs_things_is_trusted_once() {
     assert_eq!(leave(third), 0);
 }
 
+/// 2C6: a hook for the start of a session gets its yes when that is over. It runs with the next prompt, once, and
+/// from then on at the start.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_for_the_start_runs_after_a_late_yes() {
+    let stage = Stage::new(["One.", "Two.", "Three."].map(Reply::text)).await;
+    let command = "echo ran >> ran; echo 'Branch: late.'";
+    let hooks = json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}});
+    stage.write(".blinkcode/settings.json", &hooks.to_string());
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("1 item from this project is off until you trust it").unwrap();
+    terminal.type_text("/trust").unwrap();
+    terminal.wait_for_marked("/trust").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
+    terminal.wait_until("the question", is_open).unwrap();
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("Trusted. It runs with your next prompt.").unwrap();
+    for (at, (prompt, answer)) in [("one", "One."), ("two", "Two.")].into_iter().enumerate() {
+        say(&terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+        let sent = stage.asked()[at]["messages"].to_string();
+        assert_eq!(sent.matches("Branch: late.").count(), 1, "{sent}");
+        assert_eq!(stage.read("ran"), "ran\n");
+    }
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "three");
+    terminal.wait_for("Three.").unwrap();
+    assert_eq!(stage.read("ran"), "ran\nran\n");
+    assert_eq!(leave(terminal), 0);
+}
+
 /// F-0301: the script of a hook changes in the middle of a session. It is off at the next call, `/trust` shows
 /// what changed, and after the yes it runs with the call after that, without a new start.
 #[cfg(unix)]

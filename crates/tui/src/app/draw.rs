@@ -215,11 +215,11 @@ impl App {
         let field_end = usual + rows + 2;
         arranged.draw(screen, &place, rows - 1, floor, since);
         self.draw_prompt(screen, &place, field_end, true);
-        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+        if let Some((said, style)) = self.passing() {
             // For as long as it is there, it covers what stands below the field.
             let mut rows = Vec::new();
             let none = Line::default();
-            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
+            wrap(&Line::new(&text::prose(said), style), place.width, &none, &none, &mut rows);
             rows.truncate(floor.saturating_sub(field_end + 1));
             for row in field_end..(field_end + rows.len() + 1).min(floor) {
                 screen.paint(place.mark, row, place.right, TEXT);
@@ -816,10 +816,10 @@ impl App {
         // A blank row stands below it, where there is room.
         let air = usize::from(screen.rows() >= LOW);
         let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
-        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+        if let Some((said, style)) = self.passing() {
             let none = Line::default();
             let mut rows = Vec::new();
-            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
+            wrap(&Line::new(&text::prose(said), style), place.width, &none, &none, &mut rows);
             rows.truncate(4);
             let top = row.saturating_sub(rows.len() - 1);
             for (at, line) in rows.iter().enumerate() {

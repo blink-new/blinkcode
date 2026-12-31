@@ -141,6 +141,39 @@ fn what_comes_back_goes_to_the_agent_it_was_for() {
     assert!(person.press(Code::Escape).marks("not that file"), "{}", person.screen());
 }
 
+/// 2C16: what a hook refused is a warning, it stays while the person mends the prompt, and goes with the next one.
+#[test]
+fn a_refused_prompt_says_why_until_the_next_one() {
+    let mut person = Person::new();
+    let warnings = |person: &mut Person| {
+        let mut screen = blinkcode_tui::Screen::new(90, 24);
+        person.app.draw(&mut screen);
+        let pieces = (0..24).flat_map(|row| screen.pieces(row));
+        let is_warning = |(_, _, words, style): &(usize, usize, String, _)| {
+            words.contains("not today") && format!("{style:?}").contains("Warn")
+        };
+        pieces.filter(is_warning).count()
+    };
+    for has_begun in [false, true] {
+        let part = json!({"type": "text", "text": "drop the table"});
+        let reason = "A hook did not let this through: not today";
+        person.sees(None, json!({"type": "turn_started", "turn": 1}));
+        person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]], "reason": reason}));
+        person.turn_ends();
+        assert_eq!(warnings(&mut person), 1, "{has_begun}: {}", person.screen());
+        person.waits(60_000);
+        person.types(" now");
+        assert!(person.screen().marks("drop the table now"), "{}", person.screen());
+        assert_eq!(warnings(&mut person), 1, "{has_begun}: {}", person.screen());
+        person.ctrl('u');
+        person.sees(None, json!({"type": "turn_started", "turn": 2}));
+        person.sees(None, message("user", "look at the table"));
+        assert!(!person.screen().contains("not today"), "{}", person.screen());
+        person.turn_ends();
+        assert!(!person.screen().contains("not today"), "{}", person.screen());
+    }
+}
+
 /// Ctrl+C closes the search in the earlier prompts, and what was being written is there again.
 #[test]
 fn a_draft_comes_back_from_the_history() {

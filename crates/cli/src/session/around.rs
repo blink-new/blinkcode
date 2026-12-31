@@ -11,7 +11,7 @@ use blinkcode_config::{
     Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Skill, State,
     render_instructions,
 };
-use blinkcode_engine::{HooksNow, SkillText, Surroundings};
+use blinkcode_engine::{Hook, HooksNow, SkillText, Surroundings};
 use blinkcode_net::Net;
 
 use super::{
@@ -23,6 +23,8 @@ use super::{
 };
 
 const REVIEW: &str = "review";
+/// The moment that is over before somebody can say yes to a hook for it.
+pub const SESSION_START: &str = "SessionStart";
 
 /// A wrong name is no reason to fill the context.
 const MOST_NAMES: usize = 100;
@@ -199,6 +201,7 @@ impl Surroundings for Around {
             }
             std::mem::replace(&mut *seen, Arc::clone(&now))
         };
+        let now_held = now.held_back().to_vec();
         let notes = Notes::new(true);
         for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
             let what = format!("{} {}", held.kind, held.name);
@@ -215,13 +218,21 @@ impl Surroundings for Around {
             extensions::hooks(config, &self.found, &self.cwd, net, false, &Vec::new(), (notes, &self.live))
         };
         let said_before = Notes::new(true);
-        hooks(&before, &said_before);
+        let list_before = hooks(&before, &said_before).list;
         let said_before = said_before.into_kept();
         let hooks = hooks(&now, &notes);
         let new = notes.into_kept().into_iter().filter(|note| !said_before.contains(note));
         let (now, later): (Vec<_>, Vec<_>) = new.partition(|note| note.speaks_up);
         later.into_iter().for_each(|note| self.live.take(note));
-        Some(HooksNow { list: hooks.list, notes: now.into_iter().map(|note| note.text).collect() })
+        // Only a yes makes up for a start that was missed, and no change of a file.
+        let got_a_yes = before
+            .held_back()
+            .iter()
+            .any(|held| held.kind == "hooks" && held.name == SESSION_START && !now_held.contains(held));
+        let is_late = |hook: &&Hook| got_a_yes && hook.event == SESSION_START && !list_before.contains(hook);
+        let late = hooks.list.iter().filter(is_late).cloned().collect();
+        let notes = now.into_iter().map(|note| note.text).collect();
+        Some(HooksNow { list: hooks.list, notes, late })
     }
 
     fn opening(&self, window: u64) -> Option<String> {

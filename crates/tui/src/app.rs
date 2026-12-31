@@ -269,6 +269,8 @@ pub struct App {
     effects: Vec<Effect>,
     /// A line above the prompt that goes away by itself, and until when.
     said: Option<(String, u64)>,
+    /// Why the last prompt came back. It goes with the next one.
+    refused: Option<String>,
     /// A command was run and no key pressed since, so what is said now is its answer.
     is_answering: bool,
     /// A key was pressed that does something only the second time.
@@ -642,6 +644,7 @@ impl App {
             commands: Vec::new(),
             effects: Vec::new(),
             said: None,
+            refused: None,
             is_answering: false,
             pressed_once: None,
             second: None,
@@ -1017,6 +1020,7 @@ impl App {
                 self.models_again();
             }
             EventBody::TurnStarted { .. } => {
+                self.refused = None;
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
                     self.panel = None;
                 }
@@ -1034,7 +1038,12 @@ impl App {
                 self.was_read(&message);
                 self.transcript_of(None).message(&message, now);
             }
-            EventBody::PromptsReturned { prompts } => {
+            EventBody::PromptsReturned { prompts, reason } => {
+                if let Some(reason) = reason {
+                    // While other work goes on, its clock comes back after a moment.
+                    self.say(&reason);
+                    self.refused = Some(reason);
+                }
                 self.was_returned(&prompts);
                 let mut back = Composer::default();
                 for prompt in prompts {
@@ -1615,7 +1624,7 @@ impl App {
                 "\nAdd a file to `.claude/agents` or `.blinkcode/agents` to define a custom agent\n",
             );
         }
-        self.open_words("Agents", &page);
+        self.open_page(Page::in_columns("Agents", &page));
     }
 
     pub fn show_rules(&mut self, rows: &[RuleRow]) {
@@ -1624,16 +1633,17 @@ impl App {
         self.open_words("Permissions", &rules_page::page(foot::mode_name(self.mode), does, rows));
     }
 
-    /// The hooks that count, and all that the model was told beside the words of the person.
+    /// The hooks that count, and what they have told the model. Its instruction files are listed in `/context`.
     pub fn show_hooks(&mut self, rows: &[HookRow]) {
         let mut page = hooks::page(rows);
-        for (at, told) in self.transcript.told().enumerate() {
+        let of_hooks = self.transcript.told().filter(|told| told.starts_with(hooks::FROM_A_HOOK));
+        for (at, told) in of_hooks.enumerate() {
             if at == 0 {
                 page.push_str("\n**Additional context sent to the model**\n");
             }
             page.push_str(&format!("\n{}\n", crate::pages::block(told)));
         }
-        self.open_words("Hooks", &page);
+        self.open_page(Page::in_columns("Hooks", &page));
     }
 
     /// Asks about what waits right now. `None` when nobody looked, and then it is what was known.
@@ -1681,6 +1691,14 @@ impl App {
         self.pressed_once = None;
         self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
         self.notices += 1;
+    }
+
+    /// What is said in passing, or else why the last prompt came back.
+    fn passing(&self) -> Option<(&str, Style)> {
+        let refused = self.refused.as_deref();
+        let said = self.said.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str());
+        let words = said.or(refused.filter(|_| self.turn.is_none()))?;
+        Some((words, if Some(words) == refused { WARN } else { SOFT }))
     }
 
     /// How much has been said until now, for [`Self::say_unless_newer`].

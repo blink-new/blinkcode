@@ -113,6 +113,8 @@ pub(crate) struct Agent {
     pub rules: Vec<String>,
     /// The hooks at the start of the session. The first turn waits for what they say.
     pub start_hooks: Option<JoinHandle<Said>>,
+    /// How the session began, as hooks are told it.
+    pub began_by: &'static str,
     guard: LoopGuard,
     answered_by: Option<String>,
     /// What the provider read from its cache for the last answer, and when that was.
@@ -188,6 +190,7 @@ impl Agent {
             words: Vec::new(),
             rules: Vec::new(),
             start_hooks: None,
+            began_by: "startup",
             limits,
             using,
             turn: 0,
@@ -354,6 +357,7 @@ impl Agent {
         let mut tries = Tries::default();
         self.get_ready(cancel).await?;
         self.host.hear_of_hooks().await;
+        self.run_late_hooks(cancel).await?;
         self.notes.extend(self.host.tools.update());
         loop {
             if self.host.has_look() {
@@ -405,6 +409,23 @@ impl Agent {
             let moment = Moment::new("SessionStart", source, json!({"source": source}));
             host.hooks(moment, &CancellationToken::new()).await
         })
+    }
+
+    /// The person said yes to hooks of the start when that was over. An agent leaves them to the conversation
+    /// with the person.
+    async fn run_late_hooks(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
+        if self.host.id.is_some() {
+            return Ok(());
+        }
+        let late = self.host.shared.hooks.take_late();
+        if late.is_empty() {
+            return Ok(());
+        }
+        let (host, source) = (Arc::clone(&self.host), self.began_by);
+        self.start_hooks = Some(self.host.shared.hooks.beside(async move {
+            host.late_hooks(&late, Moment::new("SessionStart", source, json!({"source": source}))).await
+        }));
+        self.hear_start_hooks(cancel).await
     }
 
     /// Waits for what the first message needs: facts about the folder, and hooks.
@@ -511,9 +532,8 @@ impl Agent {
                 return Err(Stop::Interrupted);
             }
             if let Some(reason) = said.block.or(said.stop) {
-                self.host.emit(EventBody::PromptsReturned { prompts: vec![parts] });
-                self.host
-                    .emit(EventBody::Notice { text: format!("A hook did not let this through: {reason}") });
+                let reason = Some(format!("A hook did not let this through: {reason}"));
+                self.host.emit(EventBody::PromptsReturned { prompts: vec![parts], reason });
                 continue;
             }
             allowed.push(Input::Prompt(parts));
