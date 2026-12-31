@@ -7,7 +7,7 @@ mod support;
 
 use std::path::Path;
 
-use blinkcode_api::CommandRunner;
+use blinkcode_api::{CommandRunner, Confinement};
 use support::{Ground, has, write};
 
 fn has_compiler() -> bool {
@@ -201,7 +201,7 @@ async fn nobody_gets_at_the_locks() {
 /// command runs there again.
 #[tokio::test]
 async fn a_killed_run_leaves_nothing_for_long() {
-    use blinkcode_api::{CommandRequest, Confinement};
+    use blinkcode_api::CommandRequest;
     let step = std::env::var("BLINKCODE_TEST_STEP").unwrap_or_default();
     let runner = blinkcode_sandbox::SandboxRunner::new;
     if step == "start again" {
@@ -256,4 +256,86 @@ async fn the_first_process_of_the_sandbox_tells_nothing() {
     write(&ground.home.join(".ssh/id_test"), "");
     let all = ground.inside("cat /proc/1/environ /proc/1/cmdline | tr '\\0' '\\n'").await.ok();
     assert!(all.contains("bwrap") && !all.contains("bind") && !all.contains(".ssh"), "{all}");
+}
+
+/// Two windows in one project: what one session puts there is no work of the other.
+#[tokio::test]
+async fn what_another_session_puts_into_the_project_is_known() {
+    let ground = Ground::new();
+    let is_placeholder = |name: &str| blinkcode_sandbox::is_placeholder(&ground.project.join(name));
+    write(&ground.project.join("empty"), "");
+    std::fs::create_dir(ground.project.join("folder")).unwrap();
+    let all = ground.runner.empty_folders(&ground.project);
+    assert!(!all.is_empty() && !all.iter().any(|name| is_placeholder(name)));
+
+    let mut other = ground.start("echo up; read end", ground.sandbox()).await;
+    support::until(&mut other, "up").await;
+    for name in &all {
+        assert!(ground.project.join(name).exists() && is_placeholder(name), "{name}");
+    }
+    assert_eq!(ground.runner.empty_folders(&ground.project), all, "the model is told of them all the same");
+    assert!(!is_placeholder("empty") && !is_placeholder("folder") && !is_placeholder("nothing"));
+    other.write(b"\n").await.unwrap();
+    support::finish(other).await.ok();
+
+    // One that somebody uses is theirs.
+    write(&ground.project.join(".claude/settings.json"), "{}");
+    assert!(!is_placeholder(".claude"));
+}
+
+/// Many at once in one program: what stood in the project is gone as soon as a command is, or it
+/// counts as something the command has made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn nothing_of_ours_is_left_once_a_command_has_ended() {
+    // Only one, since it moves the home folder of the whole process.
+    let ground = Ground::new();
+    let one = |number: usize| {
+        let project = ground.outside.join(format!("project-{number}"));
+        std::fs::create_dir(&project).unwrap();
+        let mut request = ground.request("true", ground.sandbox());
+        request.cwd.clone_from(&project);
+        let Confinement::Sandbox { writable, .. } = &mut request.confinement else { unreachable!() };
+        *writable = vec![project.clone()];
+        tokio::spawn(async move {
+            let runner = blinkcode_sandbox::SandboxRunner::new();
+            let mut left = Vec::new();
+            for round in 0..25 {
+                support::finish(runner.start(request.clone()).await.unwrap()).await.ok();
+                let names = std::fs::read_dir(&project).unwrap().flatten();
+                let names: Vec<_> = names.map(|entry| entry.file_name()).collect();
+                if !names.is_empty() {
+                    left.push((number, round, names));
+                }
+            }
+            left
+        })
+    };
+    // On a busy computer a program takes a while to start, and has copies of all our files until then.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let mut left = Vec::new();
+    let tasks: Vec<_> = (0..16).map(one).collect();
+    let slow_starts = || {
+        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut slow = std::process::Command::new("/bin/sh");
+            let sleep = || {
+                // SAFETY: sleeping is allowed between fork and exec.
+                unsafe { libc::usleep(10_000) };
+                Ok(())
+            };
+            // SAFETY: the same.
+            unsafe { std::os::unix::process::CommandExt::pre_exec(&mut slow, sleep) };
+            slow.args(["-c", ":"]).status().unwrap();
+        }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(slow_starts);
+        let all = async {
+            for task in tasks {
+                left.extend(task.await.unwrap());
+            }
+        };
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(all));
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    assert!(left.is_empty(), "{} times: {left:?}", left.len());
 }
