@@ -18,7 +18,7 @@ use blinkcode_protocol::{
     Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
-    sync::{Notify, mpsc, oneshot, watch},
+    sync::{Notify, mpsc, oneshot},
     task::{JoinHandle, JoinSet, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
@@ -192,8 +192,6 @@ pub struct Session {
     orders: mpsc::Sender<Order>,
     pub(crate) shared: Arc<Shared>,
     task: JoinHandle<()>,
-    /// Closed when the task is over, with all it had.
-    over: watch::Receiver<()>,
 }
 
 impl Session {
@@ -323,12 +321,7 @@ impl Session {
             own: JoinSet::new(),
         };
         desk.tell(Ok(changes));
-        let (gone, over) = watch::channel(());
-        let task = tokio::spawn(async move {
-            desk.run().await;
-            drop(gone);
-        });
-        Self { orders, shared, task, over }
+        Self { orders, shared, task: tokio::spawn(desk.run()) }
     }
 
     /// False when the session has ended.
@@ -357,12 +350,6 @@ impl Session {
     /// without losing one.
     pub async fn next_event(&self) -> Option<Event> {
         self.shared.outbox.next().await
-    }
-
-    /// Returns a moment after the last event, when nothing of the session is at work any more. Whoever
-    /// drops it then has its file for themselves.
-    pub async fn over(&self) {
-        self.over.clone().changed().await.ok();
     }
 
     /// The settings changed: these hooks count from now on.

@@ -195,10 +195,7 @@ impl Takeover {
 pub async fn end(started: Started, erase_from: Option<Store>) {
     let Started { session, session_id, background, .. } = started;
     session.send(Command::Shutdown).await;
-    let ended = async {
-        while session.next_event().await.is_some() {}
-        session.over().await;
-    };
+    let ended = async { while session.next_event().await.is_some() {} };
     tokio::time::timeout(END, ended).await.ok();
     background.over().await;
     drop(session);
