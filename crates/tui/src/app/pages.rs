@@ -16,6 +16,9 @@ use crate::{
     usage::{News, Status},
 };
 
+/// The title of the page behind `?`.
+pub(super) const KEYS: &str = "Keys";
+
 impl App {
     // ---- For whoever brings a page ----
 
@@ -331,7 +334,8 @@ impl App {
         self.page.is_some() && self.questions.is_empty()
     }
 
-    /// Every key while a page is open. Whoever begins to type goes on in the prompt.
+    /// Every key while a page is open. One that means nothing here does nothing: the page covers the prompt, so
+    /// nobody would see where it goes.
     pub(super) fn page_key(&mut self, key: Key) {
         if self.call_key(key) {
             return;
@@ -364,11 +368,12 @@ impl App {
                 let did = Did::Key(letter, page.selected);
                 self.page_does(did);
             }
-            Code::Enter => {}
-            _ => {
-                self.page = None;
-                self.known_key(key);
-            }
+            // As in a pager. The key that opened the list of keys closes it too.
+            Code::Char('q') if is_letter => self.page = None,
+            Code::Char('?') if is_letter && page.title == KEYS => self.page = None,
+            Code::Char('j') if is_letter => page.step(1),
+            Code::Char('k') if is_letter => page.step(-1),
+            _ => {}
         }
     }
 

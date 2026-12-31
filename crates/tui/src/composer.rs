@@ -90,6 +90,7 @@ enum Last {
     #[default]
     Other,
     Typing,
+    Cutting,
 }
 
 /// A draft as it stands in a file.
@@ -468,8 +469,9 @@ impl Composer {
                 self.change(Last::Other);
                 self.insert(&self.cut.clone());
             }
-            (Code::Char('_' | '-'), true, false) if !shift => self.undo(),
-            (Code::Char('z'), true, true) | (Code::Char('_' | '-'), true, _) => self.redo(),
+            // A modern terminal names the key that is held, and on most keyboards `_` is `-` with Shift.
+            (Code::Char('_' | '-'), true, _) => self.undo(),
+            (Code::Char('z'), true, true) => self.redo(),
             (Code::Left, false, false) | (Code::Char('b'), true, false) => self.go(self.left()),
             (Code::Right, false, false) | (Code::Char('f'), true, false) => self.go(self.right()),
             (Code::Left, _, _) | (Code::Char('b'), false, true) => self.go(self.word_left()),
@@ -498,12 +500,18 @@ impl Composer {
         }
     }
 
-    /// Delete, and keep it for Ctrl+Y.
+    /// Delete, and keep it for Ctrl+Y. Cuts in a row are one, in the order in which they stood there.
     fn kill(&mut self, to: usize) {
         let (from, to) = (self.now.cursor.min(to), self.now.cursor.max(to));
         if from != to {
-            self.cut = self.now.words.slice(from..to);
+            let cut = self.now.words.slice(from..to);
+            let before =
+                if self.last == Last::Cutting { std::mem::take(&mut self.cut) } else { Words::default() };
+            let (mut first, second) = if self.now.cursor == from { (before, cut) } else { (cut, before) };
+            first.push(&second);
+            self.cut = first;
             self.delete(if self.now.cursor == from { to } else { from });
+            self.last = Last::Cutting;
         }
     }
 
@@ -831,6 +839,35 @@ mod tests {
         }
         composer.redo();
         assert_eq!(composer.text(), "");
+    }
+
+    /// As in a shell: cuts in a row come back together, and anything else in between begins a new one.
+    #[test]
+    fn cuts_in_a_row_are_one() {
+        let mut composer = with("one two three");
+        ctrl(&mut composer, 'w');
+        ctrl(&mut composer, 'w');
+        assert_eq!(composer.text(), "one ");
+        ctrl(&mut composer, 'y');
+        assert_eq!(composer.text(), "one two three");
+        // Before the cursor and behind it, each at its own side.
+        composer.go(4);
+        ctrl(&mut composer, 'w');
+        ctrl(&mut composer, 'k');
+        assert_eq!(composer.text(), "");
+        ctrl(&mut composer, 'y');
+        assert_eq!(composer.text(), "one two three");
+        ctrl(&mut composer, 'w');
+        press(&mut composer, Code::Left);
+        ctrl(&mut composer, 'w');
+        ctrl(&mut composer, 'y');
+        assert_eq!(composer.text(), "one two ", "only the last one");
+        // Each of them is still a step to take back.
+        ctrl(&mut composer, 'w');
+        assert_eq!(composer.text(), "one  ");
+        ctrl(&mut composer, 'w');
+        composer.undo();
+        assert_eq!(composer.text(), "one  ");
     }
 
     /// TUI-231

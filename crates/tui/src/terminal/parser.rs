@@ -762,6 +762,19 @@ mod tests {
         }
     }
 
+    /// Ctrl+_ as an old terminal writes it, and as one does that can tell keys apart.
+    #[test]
+    fn undo_in_the_prompt_is_heard_however_it_is_written() {
+        for bytes in [&b"\x1f"[..], b"\x1b[45:95;6u", b"\x1b[45;6u", b"\x1b[95;5u", b"\x1b[27;6;95~"] {
+            let mut composer = crate::composer::Composer::default();
+            composer.type_text("typed");
+            composer.key(one(bytes));
+            assert_eq!(composer.text(), "", "{:?}", String::from_utf8_lossy(bytes));
+            composer.key(one(b"\x1b[122;7u"));
+            assert_eq!(composer.text(), "typed", "ctrl+alt+z");
+        }
+    }
+
     const ANSWERS: [&[u8]; 10] = [
         b"\x1b[4;17R",
         b"\x1b[?62;4c",

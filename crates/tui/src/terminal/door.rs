@@ -273,7 +273,7 @@ impl Hall {
     fn suspend(&mut self) -> io::Result<()> {
         system::write_all(&self.erased())?;
         self.printed = 0;
-        self.system.suspend()?;
+        self.system.suspend(&self.inbox)?;
         self.begin_again()
     }
 
