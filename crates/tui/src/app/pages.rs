@@ -6,13 +6,14 @@ use super::{draw::HIGH, *};
 use crate::{
     areas::Hit,
     choices,
-    commands::Asked,
+    commands::{self, Asked},
     look::{
         context,
         frame::{choose, put_row},
         signs::GAP,
         usage as usage_look,
     },
+    menu::Item,
     page::{About, Did, Page, Sheet},
     server_page::{Enter, Row, ServerPage},
     servers::MoreServers,
@@ -23,6 +24,13 @@ use crate::{
 
 /// The title of the page behind `?`.
 pub(super) const KEYS: &str = "Keys";
+
+/// A choice on the page of the settings that waits until the engine has taken it over.
+pub(super) struct ToKeep {
+    key: &'static str,
+    value: String,
+    command: Command,
+}
 
 impl App {
     // ---- For whoever brings a page ----
@@ -448,21 +456,56 @@ impl App {
         }
     }
 
-    /// The theme and the view are kept anyway. These three are for one session elsewhere.
-    pub(super) fn keep_choice(&mut self, asked: &Asked) {
-        let (key, value) = match asked {
-            Asked::Engine(Command::SetModel { model }) => ("model", serde_json::to_value(model)),
-            Asked::Engine(Command::SetEffort { effort }) => ("effort", serde_json::to_value(effort)),
-            Asked::Engine(Command::SetPermissionMode { mode })
-                if !self.options.forbidden_modes.contains(mode) =>
-            {
-                ("permissions.defaultMode", serde_json::to_value(mode))
+    /// The theme and the view are kept anyway. These three are for one session elsewhere. They are written once
+    /// they count, so that nothing the engine refuses is there at the next start. False when the list doesn't
+    /// have it.
+    pub(super) fn keep_choice(&mut self, asked: &Asked) -> bool {
+        let Asked::Engine(command) = asked else { return true };
+        let (key, value, command) = match command {
+            Command::SetModel { model } => {
+                // It is told by its whole name, whatever it was chosen by.
+                let id = self.model_known_as(model).map(|known| known.id.clone());
+                if id.is_none() && !self.models.is_empty() {
+                    return false;
+                }
+                let value = serde_json::to_value(model);
+                ("model", value, Command::SetModel { model: id.unwrap_or_else(|| model.clone()) })
             }
-            _ => return,
+            Command::SetEffort { effort } => ("effort", serde_json::to_value(effort), command.clone()),
+            Command::SetPermissionMode { mode } => {
+                ("permissions.defaultMode", serde_json::to_value(mode), command.clone())
+            }
+            _ => return true,
         };
-        if let Some(value) = value.ok().and_then(|value| value.as_str().map(str::to_owned)) {
+        let is_offered = |item: &Item| {
+            let value = item.value.as_ref().unwrap_or(&item.label);
+            commands::read(&format!("/{} {value}", self.command_name())) == *asked
+        };
+        if key != "model" && !self.arguments().iter().any(is_offered) {
+            return false;
+        }
+        let value = value.ok().and_then(|value| value.as_str().map(str::to_owned));
+        self.to_keep = value.map(|value| ToKeep { key, value, command });
+        self.keep_what_counts();
+        true
+    }
+
+    /// The engine has taken something over. What was chosen on the page of the settings is written now.
+    pub(super) fn keep_what_counts(&mut self) {
+        let counts = |kept: &mut ToKeep| match &kept.command {
+            Command::SetModel { model } => *model == self.model,
+            Command::SetEffort { effort } => Some(*effort) == self.effort,
+            Command::SetPermissionMode { mode } => *mode == self.mode,
+            _ => false,
+        };
+        if let Some(ToKeep { key, value, .. }) = self.to_keep.take_if(counts) {
             self.effects.push(Effect::Save { key, value });
         }
+    }
+
+    /// The engine has said something. When it is no to a mode, that comes instead of the mode.
+    pub(super) fn drop_refused_mode(&mut self) {
+        self.to_keep.take_if(|kept| matches!(kept.command, Command::SetPermissionMode { .. }));
     }
 
     // ---- The same for all of them ----
