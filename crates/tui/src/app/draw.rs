@@ -103,7 +103,8 @@ impl App {
         let agents = self.agents.running();
         let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
         let effort = self.effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
-        for (gap, words, style) in [("", effort, SOFT), ("   ", agents, TEXT)] {
+        let walls = if self.has_no_sandbox { "no sandbox".to_owned() } else { String::new() };
+        for (gap, words, style) in [("", effort, SOFT), ("   ", walls, SOFT), ("   ", agents, TEXT)] {
             if !words.is_empty() && left.width() + gap.len() + words.len() <= most {
                 left.push(gap, TEXT);
                 left.push(&words, style);

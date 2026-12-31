@@ -156,6 +156,7 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    has_no_sandbox: bool,
     look: Look,
     /// What the person's own command says, under everything else.
     own_lines: Vec<Line>,
@@ -312,6 +313,7 @@ impl App {
             custom: Vec::new(),
             models: Vec::new(),
             held: HeldBack::default(),
+            has_no_sandbox: false,
             look: Look::default(),
             own_lines: Vec::new(),
             menu: None,
@@ -695,6 +697,11 @@ impl App {
                 Dropped::Refused(why) => self.say(&why),
             }
         }
+    }
+
+    /// Commands run without walls. The status line says so for as long as the session lasts.
+    pub fn without_sandbox(&mut self) {
+        self.has_no_sandbox = true;
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.

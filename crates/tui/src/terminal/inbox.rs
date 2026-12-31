@@ -66,6 +66,7 @@ pub enum Message {
     Status(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
+    WithoutSandbox,
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
     Copied {
@@ -163,6 +164,11 @@ impl Inbox {
     /// The project would run these. They stay off until the person says yes.
     pub fn hold(&self, held: HeldBack) {
         self.system(Message::Held(held));
+    }
+
+    /// Commands run without walls in this session.
+    pub fn without_sandbox(&self) {
+        self.system(Message::WithoutSandbox);
     }
 
     pub fn line(&self, line: String) {

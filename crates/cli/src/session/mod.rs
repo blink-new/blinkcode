@@ -16,6 +16,7 @@ mod ground;
 mod live;
 mod notes;
 pub mod offered;
+mod outputs;
 mod parts;
 mod prompt;
 mod provider;
@@ -44,6 +45,7 @@ pub use facts::{brings_filters, run_git};
 use ground::Ground;
 pub use live::Live;
 use provider::{connect, other_provider};
+pub use walls::Held;
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -112,7 +114,6 @@ pub struct Assembled {
     pub held: Vec<HeldBack>,
     /// Skills and the person's own commands.
     pub skills: Vec<Skill>,
-    #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub handles: Handles,
 }
 

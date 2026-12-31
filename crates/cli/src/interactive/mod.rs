@@ -32,7 +32,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Live, Request, assemble},
+    session::{Assembled, Failure, Held, Live, Request, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -148,6 +148,7 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
+    held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
     /// What the project would run, and may not yet.
     held: HeldBack,
     commands: Vec<CustomCommand>,
@@ -159,7 +160,7 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, live, held, skills, .. } =
+    let Assembled { session, session_id, start, notes, scratch, config, live, held, skills, handles } =
         assemble(Request { args: &args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -182,7 +183,8 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     before.extend(notes.into_iter().map(notice));
     let held = waiting.hold(config.clone(), held, start);
     let commands = commands::of(skills);
-    Ok(Started { session, live, id, before, held, commands, facts, config, _scratch: scratch })
+    let held_by = handles.held_by;
+    Ok(Started { session, live, id, before, held_by, held, commands, facts, config, _scratch: scratch })
 }
 
 /// Something the person should know, beside what the session says.
@@ -263,7 +265,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, live, id, before, held, commands: own, mut facts, config, _scratch } =
+    let Started { session, live, id, before, held_by, held, commands: own, mut facts, config, _scratch } =
         match start.await {
             Ok(started) => started,
             Err(Failure { exit, message }) => {
@@ -278,6 +280,15 @@ async fn relay(
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
     inbox.commands(own);
+    if let Some(held_by) = held_by {
+        let unheld = inbox.clone();
+        tokio::task::spawn_blocking(move || {
+            // Whatever the mode is now: another one is one key away.
+            if held_by() != Held::Sandbox {
+                unheld.without_sandbox();
+            }
+        });
+    }
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let mut is_leaving = false;
