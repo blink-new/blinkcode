@@ -798,6 +798,7 @@ impl App {
                 why,
                 page,
                 command,
+                cwd,
                 reach,
                 reason,
                 destructive,
@@ -805,7 +806,8 @@ impl App {
             } => {
                 let agent = self.asker(event.agent_id);
                 self.notify("A secret is needed".to_owned());
-                let wanted = Wanted { name, label, why, page, command, reach, reason, destructive, keep };
+                let wanted =
+                    Wanted { name, label, why, page, command, cwd, reach, reason, destructive, keep };
                 self.questions.add(Pending::Secret(Box::new(SecretCard::new(request_id, agent, wanted))));
             }
             EventBody::SecretAnswered { request_id, name, given } => {

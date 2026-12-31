@@ -4,6 +4,8 @@
 //! What the agent says is marked as its words. The value stands only in the hidden field, and leaves
 //! it once: as a [`Secret`] for the session, never in a command, a draft or a log.
 
+use std::path::PathBuf;
+
 use blinkcode_protocol::{Keep, Reach, Secret};
 
 use crate::{
@@ -35,6 +37,8 @@ pub struct Wanted {
     pub page: Option<String>,
     /// The whole command that gets it, as it will run.
     pub command: Option<String>,
+    /// Where it runs. The yes counts there and nowhere else.
+    pub cwd: Option<PathBuf>,
     pub reach: Option<Reach>,
     /// Why the rules ask about that command. The yes here answers this too.
     pub reason: Option<String>,
@@ -119,14 +123,17 @@ impl SecretCard {
 
     fn choices(&self) -> Vec<Choice> {
         if self.is_typing() {
-            let once = match self.wanted.command {
-                Some(_) => "Give it to this command, once",
-                None => "Give it to one command, once",
-            };
-            let label = |keep: &Keep| match keep {
-                Keep::Command => once,
-                Keep::Session => "Give it to this command until this session ends",
-                Keep::Project => "Give it to this command in this project, and keep it in the keychain",
+            // Without a command nothing runs after the yes, so no answer may sound like that.
+            let has_command = self.wanted.command.is_some();
+            let label = |keep: &Keep| match (keep, has_command) {
+                (Keep::Command, true) => "Give it to this command, once",
+                (Keep::Session, true) => "Give it to this command until this session ends",
+                (Keep::Project, true) => {
+                    "Give it to this command in this project, and keep it in the keychain"
+                }
+                (Keep::Command, false) => "Keep it for one command",
+                (Keep::Session, false) => "Keep it until this session ends",
+                (Keep::Project, false) => "Keep it in the keychain, for this project",
             };
             return self.wanted.keep.iter().map(|keep| Choice::new(label(keep), "")).collect();
         }
@@ -225,7 +232,15 @@ impl SecretCard {
         Some(Said::Give(Given(field.take_exactly()), keep))
     }
 
-    pub fn rows(&mut self, width: usize, height: usize, armed: bool, more: usize) -> Panel {
+    /// `known` is the folder that the window names already.
+    pub fn rows(
+        &mut self,
+        width: usize,
+        height: usize,
+        armed: bool,
+        more: usize,
+        known: Option<&str>,
+    ) -> Panel {
         let who = self.agent.as_ref().map(|agent| format!("{}: ", text::exact(&agent.name)));
         let title = format!("{}A secret is needed", who.unwrap_or_default());
         let title = Line::new(&text::shorten(&title, width), TEXT.bold());
@@ -240,7 +255,7 @@ impl SecretCard {
         let has_keys = height >= choices::FOR_KEYS;
         let below = 1 + field + choices.len() + if has_keys { 2 } else { 0 };
         let room = height.saturating_sub(out.len() + below).max(1);
-        let facts = self.facts(width);
+        let facts = self.facts(known, width);
         self.whole.rows(facts, room, width, &mut out, &mut areas);
         out.push(Line::default());
         let mut cursor = None;
@@ -270,7 +285,7 @@ impl SecretCard {
         Panel { mark: self.marked.filter(|_| takes).map(|at| first + at), rows: out, cursor, areas }
     }
 
-    fn facts(&self, width: usize) -> Vec<Line> {
+    fn facts(&self, known: Option<&str>, width: usize) -> Vec<Line> {
         let wanted = &self.wanted;
         let mut out = Vec::new();
         let mut fact = |name: &str, words: &str, style: Style| {
@@ -285,13 +300,18 @@ impl SecretCard {
         }
         if let Some(command) = &wanted.command {
             // A row of its own for each line of the command, however many there are.
-            for (at, line) in command.trim_end().split('\n').enumerate() {
+            for (at, line) in command.trim_end_matches('\n').split('\n').enumerate() {
                 fact(if at == 0 { "Gets it" } else { "" }, line, TEXT.bold());
+            }
+            let folder = wanted.cwd.as_ref().map(|cwd| cwd.display().to_string());
+            if let Some(folder) = folder.filter(|folder| known != Some(folder.as_str())) {
+                fact("Folder", &folder, TEXT);
             }
             fact("As", &format!("${}", wanted.name), TEXT);
         } else {
-            let words = format!("a command, as ${}. You are asked again when it comes", wanted.name);
-            fact("Gets it", &words, TEXT);
+            // It is only kept, so nothing here says that something runs.
+            fact("Gets it", "No command yet. Each one that wants it is a question of its own", TEXT);
+            fact("As", &format!("${}", wanted.name), TEXT);
         }
         if let Some(reach) = &wanted.reach {
             let (words, style) = reach_in_words(reach);
@@ -316,7 +336,9 @@ pub fn reach_in_words(reach: &Reach) -> (String, Style) {
             let hosts = list.join(", ");
             (format!("{hosts} only. The command could still save it in a file"), TEXT)
         }
-        Reach::Nowhere | Reach::Hosts { .. } => ("nothing outside this computer".to_owned(), TEXT),
+        Reach::Nowhere | Reach::Hosts { .. } => {
+            ("nothing outside this computer. The command could still save it in a file".to_owned(), TEXT)
+        }
         Reach::Anywhere => {
             ("everything. Nothing holds this command, so it can send it anywhere".to_owned(), WARN)
         }
@@ -364,9 +386,9 @@ mod tests {
 
     /// What somebody sees after a moment. The first frame is on the terminal by then.
     fn shown(card: &mut SecretCard) -> String {
-        card.rows(76, 30, true, 0);
+        card.rows(76, 30, true, 0, None);
         card.shown();
-        card.rows(76, 30, true, 0).rows.iter().map(|row| format!("{}\n", row.text.trim_end())).collect()
+        card.rows(76, 30, true, 0, None).rows.iter().map(|row| format!("{}\n", row.text.trim_end())).collect()
     }
 
     fn press(card: &mut SecretCard, code: Code) -> Option<Said> {
@@ -460,7 +482,7 @@ mod tests {
         let mut card = card();
         let lines: Vec<String> = (1..60).map(|n| format!("echo {n}")).collect();
         card.wanted.command = Some(lines.join("\n"));
-        let first = card.rows(60, 20, true, 0);
+        let first = card.rows(60, 20, true, 0, None);
         card.shown();
         assert!(first.mark.is_none() && first.rows.len() <= 20);
         for _ in 0..20 {
@@ -469,18 +491,18 @@ mod tests {
                 break;
             }
             assert!(!card.is_typing());
-            card.rows(60, 20, true, 0);
+            card.rows(60, 20, true, 0, None);
             card.shown();
         }
         // Neither does a paste jump over what wasn't read.
         let mut hasty = self::card();
         hasty.wanted.command = Some(lines.join("\n"));
-        hasty.rows(60, 20, true, 0);
+        hasty.rows(60, 20, true, 0, None);
         hasty.paste("sk_live_4eC39Hq");
-        assert!(hasty.rows(60, 20, true, 0).mark.is_none());
+        assert!(hasty.rows(60, 20, true, 0, None).mark.is_none());
         assert!(press(&mut hasty, Code::Enter).is_none() && hasty.is_typing());
         let last: String =
-            card.rows(60, 20, true, 0).rows.iter().map(|row| format!("{}\n", row.text)).collect();
+            card.rows(60, 20, true, 0, None).rows.iter().map(|row| format!("{}\n", row.text)).collect();
         assert!(last.contains("echo 59") && last.contains("api.stripe.com"), "{last}");
     }
 
@@ -530,16 +552,43 @@ mod tests {
         for (width, height) in [(20, 9), (40, 10), (60, 14), (200, 60)] {
             for is_typing in [false, true] {
                 let mut card = card();
-                card.rows(width, height, true, 2);
+                card.rows(width, height, true, 2, None);
                 card.shown();
                 if is_typing {
                     card.begin_typing();
                 }
-                let panel = card.rows(width, height, true, 2);
+                let panel = card.rows(width, height, true, 2, None);
                 assert!(panel.rows.len() <= height.max(11), "{width}x{height}: {}", panel.rows.len());
                 assert!(panel.rows.iter().all(|row| row.width() <= width), "{width}x{height}");
                 assert_eq!(panel.cursor.is_some(), is_typing);
             }
         }
+    }
+
+    /// The yes counts for this command in this folder, so another folder than that of the window is named.
+    #[test]
+    fn another_folder_is_named() {
+        let mut card = with(Wanted { cwd: Some("/work/shop/api".into()), ..wanted() });
+        let text = |card: &mut SecretCard, known: &str| {
+            let rows = card.rows(76, 30, true, 0, Some(known)).rows;
+            rows.iter().map(|row| format!("{}\n", row.text)).collect::<String>()
+        };
+        assert!(text(&mut card, "/work/shop").contains("/work/shop/api"));
+        assert!(!text(&mut card, "/work/shop/api").contains("Folder"));
+        // The command stands there as it runs, also with a way into the folder that is known.
+        let command = Some("cd /work/shop/api && stripe payments list".into());
+        let mut card = with(Wanted { command, ..wanted() });
+        assert!(text(&mut card, "/work/shop/api").contains("cd /work/shop/api && stripe payments list"));
+    }
+
+    /// Without a command it is only kept, and nothing on the card sounds as if something ran.
+    #[test]
+    fn without_a_command_it_is_only_kept() {
+        let mut card = with(Wanted { command: None, reach: None, ..wanted() });
+        assert!(shown(&mut card).contains("No command yet."));
+        card.begin_typing();
+        let text = shown(&mut card);
+        assert!(!text.contains("this command") && text.contains("Keep it until this session ends"), "{text}");
+        assert!(text.contains("Keep it in the keychain, for this project"), "{text}");
     }
 }

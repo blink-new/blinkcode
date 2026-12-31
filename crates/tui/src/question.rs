@@ -512,8 +512,9 @@ impl Questions {
             return plan.rows(width, height, armed);
         }
         let more = self.len().saturating_sub(1);
+        let known = self.folder.clone();
         if let Some(card) = self.secret() {
-            return card.rows(width, height, armed, more);
+            return card.rows(width, height, armed, more, known.as_deref());
         }
         let words = self.is_writing.then(|| {
             let drawn = self.words.rows(width);
