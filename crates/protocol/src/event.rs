@@ -286,6 +286,10 @@ pub enum EventBody {
         /// False when only files went back and the conversation goes on as it was.
         #[serde(default = "yes")]
         conversation: bool,
+        /// How many files of the work came back, changed or were removed by it. Absent in older sessions, and
+        /// when only the conversation went back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<FileCount>,
     },
     /// Another agent left a job half done in this folder. Never written to the session file.
     TakeoverFound {
@@ -304,6 +308,13 @@ pub enum EventBody {
     RewindCounted {
         to_event: u64,
         files: FileCount,
+    },
+    /// The answer to `DiffTurn`: each file as it was before `from` and as the last change before `until` left it,
+    /// as Git writes it. Without `diff` nothing is known of that time. Never written to the session file.
+    TurnDiffed {
+        from: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<String>,
     },
     AgentStarted {
         id: String,
@@ -412,6 +423,7 @@ impl EventBody {
                 | Self::TakeoverShown { .. }
                 | Self::RewindPlanned { .. }
                 | Self::RewindCounted { .. }
+                | Self::TurnDiffed { .. }
         )
     }
 }
@@ -552,7 +564,8 @@ mod tests {
 
     #[test]
     fn a_rewind_says_whether_the_conversation_went_back() {
-        let json = round_trip(EventBody::Rewound { to_event: 3, files: vec![], conversation: false });
+        let json =
+            round_trip(EventBody::Rewound { to_event: 3, files: vec![], conversation: false, count: None });
         assert_eq!(json["conversation"], false);
         let old = r#"{"seq":1,"at":1,"type":"rewound","to_event":3,"files":[]}"#;
         let event: Event = serde_json::from_str(old).unwrap();

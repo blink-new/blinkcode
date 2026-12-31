@@ -239,13 +239,20 @@ impl Db {
     /// What this session's changes since `event`, and every other change after the first of
     /// them, did, oldest first.
     pub fn rows_since(&self, session: &str, event: u64) -> Result<Vec<Row>> {
+        self.rows_between(session, event, None)
+    }
+
+    /// The same, where only what the session did before `until` counts as its own.
+    pub fn rows_between(&self, session: &str, event: u64, until: Option<u64>) -> Result<Vec<Row>> {
         let first: Option<i64> = self.db.query_row(
             "SELECT MIN(id) FROM changes WHERE session = ?1 AND event >= ?2 AND done = 1",
             params![session, event as i64],
             |row| row.get(0),
         )?;
         let Some(first) = first else { return Ok(Vec::new()) };
-        self.rows("c.id >= ?1 AND c.done = 1", params![first], |s, e| s == session && e >= event)
+        self.rows("c.id >= ?1 AND c.done = 1", params![first], |s, e| {
+            s == session && e >= event && until.is_none_or(|until| e < until)
+        })
     }
 
     /// Changes made after one that was seen already.

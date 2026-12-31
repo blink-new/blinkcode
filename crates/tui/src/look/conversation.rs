@@ -2,7 +2,7 @@
 
 use super::{
     frame::{Place, put_row, put_sign},
-    rows::{BEFORE_DIFF, DIFF, TO_READ, counted},
+    rows::{BEFORE_DIFF, DIFF, TO_READ, went_back},
     signs,
 };
 use crate::{
@@ -100,13 +100,14 @@ fn draw_moment(screen: &mut Screen, place: &Place, row: usize, moment: Moment, n
             screen.highlight(place_of(head), row, place.right, Paper::None);
             screen.highlight(place_of(head.saturating_sub(light)), row, place_of(head), Paper::AddedWord);
         }
-        Moment::Counted { count, since } if now.saturating_sub(since) < MOMENT_MS => {
+        Moment::WentBack { back, since } if now.saturating_sub(since) < MOMENT_MS => {
+            let Some((count, _)) = back.parts().next() else { return };
             let so_far = count * eased(now - since) as u64 / 1_000;
             let mut line = Line::new(
                 &format!("{:>1$}", format::thousands(so_far), format::thousands(count).len()),
                 TEXT.bold(),
             );
-            let whole = counted(count);
+            let whole = went_back(&back);
             line.push_line(&whole.slice(format::thousands(count).len(), whole.text.len()));
             screen.put_line(place.left, row, place.right, &line);
         }

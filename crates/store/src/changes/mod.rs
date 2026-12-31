@@ -227,7 +227,12 @@ impl ChangeJournal {
 
     /// Files this session changed since just before an event, compared with then.
     pub fn changed_since(&self, event: u64) -> Result<Vec<ChangedFile>> {
-        self.core.changed_since(event)
+        self.core.changed_between(event, None)
+    }
+
+    /// The same for what it changed before `until`: how that left the files.
+    pub fn changed_between(&self, event: u64, until: Option<u64>) -> Result<Vec<ChangedFile>> {
+        self.core.changed_between(event, until)
     }
 
     /// A saved content, for a diff.
@@ -259,7 +264,8 @@ impl ChangeJournal {
     /// whether Git could have done it. At most `most` files are listed.
     pub fn describe(&self, plan: &RewindPlan, prompt: String, most: usize) -> report::RewindPlan {
         use report::RewindAction::{Remove, Restore, Revert};
-        let tracked = git::tracked(&self.core.path(""));
+        let root = self.core.path("");
+        let mut ignored = Ignored::new(root.clone());
         let contents = self.core.contents().ok();
         let text = |state: &FileState| match (state, &contents) {
             (FileState::Absent, _) => Some(Vec::new()),
@@ -280,16 +286,8 @@ impl ChangeJournal {
             // rights changed, stands for itself.
             .filter(|file| is_folder(&file.before) == is_folder(&file.after) || !holds.contains(&*file.path))
             .filter(|file| !plan.conflicts.iter().any(|conflict| conflict.path == file.path));
-        let root = self.core.path("");
-        let mut ignores = walk::Ignores::new(&root);
-        let mut files: Vec<(bool, &ChangedFile)> = files
-            .map(|file| {
-                // Git goes on with a file it knows, whatever an ignore file says later.
-                let is_tracked = tracked.as_ref().is_some_and(|tracked| tracked.contains(&file.path));
-                let is_ignored = ignores.name(&file.path) || walk::can_be_made_again(&root, &file.path);
-                (is_ignored && !is_tracked, file)
-            })
-            .collect();
+        let mut files: Vec<(bool, &ChangedFile)> =
+            files.map(|file| (ignored.has(&file.path), file)).collect();
         // What a person knows comes first, also when the list is cut.
         files.sort_by_key(|(is_ignored, _)| *is_ignored);
         let repository = plan.repository.iter().map(|path| report::FileRewind {
@@ -328,8 +326,7 @@ impl ChangeJournal {
                         lines: text(&file.before)
                             .zip(text(&file.after))
                             .and_then(|(old, new)| git::lines(&old, &new)),
-                        not_in_git: file.after != FileState::Absent
-                            && tracked.as_ref().is_none_or(|tracked| !tracked.contains(&file.path)),
+                        not_in_git: file.after != FileState::Absent && !ignored.is_tracked(&file.path),
                         is_ignored,
                     }
                 }))
@@ -367,6 +364,28 @@ impl ChangeJournal {
 
     pub(crate) fn clean(&self, session_exists: &dyn Fn(&str) -> bool) -> Result<u64> {
         self.core.clean(session_exists)
+    }
+}
+
+/// Which files nobody works on: an ignore file names them, or programs make them again.
+struct Ignored {
+    root: PathBuf,
+    ignores: walk::Ignores,
+    tracked: Option<HashSet<PathBuf>>,
+}
+
+impl Ignored {
+    fn new(root: PathBuf) -> Self {
+        Self { ignores: walk::Ignores::new(&root), tracked: git::tracked(&root), root }
+    }
+
+    fn is_tracked(&self, path: &Path) -> bool {
+        self.tracked.as_ref().is_some_and(|tracked| tracked.contains(path))
+    }
+
+    /// Git goes on with a file it knows, whatever an ignore file says later.
+    fn has(&mut self, path: &Path) -> bool {
+        (self.ignores.name(path) || walk::can_be_made_again(&self.root, path)) && !self.is_tracked(path)
     }
 }
 

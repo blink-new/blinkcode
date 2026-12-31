@@ -73,7 +73,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{self, Doing, Point, Transcript, View},
+    transcript::{self, Back, Doing, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
     words::Words,
@@ -429,8 +429,10 @@ pub struct App {
     rewound: Option<(u64, bool)>,
     /// What going back to before each prompt would bring back, as far as it is counted.
     rewinds: HashMap<u64, FileCount>,
-    /// Ignored files among those that go back now. The plan has told them apart from the others.
-    uncounted: u64,
+    /// The turn whose changes somebody wants to see, with its first event, until the answer is here.
+    turn_asked: Option<(Since, u64)>,
+    /// The prompt that somebody chose in the list, until the plan for it is here.
+    prompt_chosen: Option<u64>,
     /// The prompt that a step back has put into the line, as long as nothing came after it.
     given_back: Option<Words>,
     /// How full the conversation was after which event, for the way back.
@@ -649,7 +651,8 @@ pub struct Sight {
 enum What {
     /// The card, and over it what would be sent when the person asked for that.
     Takeover(Box<Takeover>, Option<takeover::Shown>),
-    Undo(RewindPlan),
+    /// And whether its prompt was chosen in the list.
+    Undo(RewindPlan, bool),
     Trust(trust::Question),
     Payer(payer::Question),
     /// One server, and how far its tools are scrolled.
@@ -661,7 +664,7 @@ impl What {
     fn count(&self) -> usize {
         match self {
             Self::Takeover(..) => 3,
-            Self::Undo(plan) => undo::choices(plan).len(),
+            Self::Undo(plan, chosen) => undo::choices(plan, *chosen).len(),
             Self::Trust(question) => question.choices().len(),
             Self::Payer(question) => question.answers().len(),
             Self::Server(server, _) => server.choices().0.len(),
@@ -780,7 +783,8 @@ impl App {
             redo: None,
             rewound: None,
             rewinds: HashMap::new(),
-            uncounted: 0,
+            turn_asked: None,
+            prompt_chosen: None,
             given_back: None,
             contexts: Vec::new(),
             plans: Vec::new(),
@@ -939,7 +943,21 @@ impl App {
                     *shown = Some(takeover::Shown::new(text));
                 }
             }
-            EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
+            EventBody::RewindPlanned { plan } => {
+                let is_chosen = self.prompt_chosen.take() == Some(plan.to_event);
+                self.open(What::Undo(plan, is_chosen));
+            }
+            EventBody::TurnDiffed { from, diff } => {
+                if let Some((since, _)) = self.turn_asked.take_if(|(_, asked)| *asked == from)
+                    && !self.has_gone_on(&since)
+                {
+                    match diff {
+                        Some(diff) => self.show_files(&since, changes::read(&diff)),
+                        // Undo is off, or this is a copy: the edits themselves are all there is.
+                        None => self.show_edits(&since),
+                    }
+                }
+            }
             EventBody::RewindCounted { to_event, files } => {
                 self.rewinds.insert(to_event, files);
                 if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Turn) {
@@ -1010,9 +1028,13 @@ impl App {
                     agent.was_stopped = stopped;
                 }
             }
-            EventBody::Rewound { to_event, files, conversation } => {
-                let files = files.len() as u64;
-                self.in_main_prompt(|app| app.rewound(event.seq, to_event, files, conversation));
+            EventBody::Rewound { to_event, files, conversation, count } => {
+                let back = Back::new(files.len(), count, conversation);
+                let has_files = count.is_some() || !files.is_empty();
+                if has_files {
+                    self.transcript_of(None).files_went_back(event.seq, to_event);
+                }
+                self.in_main_prompt(|app| app.rewound(event.seq, to_event, back, conversation));
             }
             body if is_main => self.in_main_prompt(|app| app.main_event(body)),
             body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
@@ -1249,7 +1271,7 @@ impl App {
         }
     }
 
-    fn rewound(&mut self, seq: u64, to_event: u64, files: u64, conversation: bool) {
+    fn rewound(&mut self, seq: u64, to_event: u64, back: Back, conversation: bool) {
         self.redo = Some(seq);
         let is_redo = self.rewound == Some((to_event, false));
         self.rewound = Some((seq, is_redo));
@@ -1271,11 +1293,11 @@ impl App {
             self.plan = before.and_then(|(_, plan)| plan.clone());
             self.plans.push((seq, self.plan.clone()));
         }
+        self.transcript_of(None).mark_what_is_undone();
         // After a return everything is as it was, and no note says that something was undone.
         if !is_redo {
-            let (now, uncounted) = (self.now, std::mem::take(&mut self.uncounted));
-            let known = files.saturating_sub(uncounted);
-            self.transcript_of(None).files_are_back(if known == 0 { files } else { known }, now);
+            let now = self.now;
+            self.transcript_of(None).went_back(back, now);
         }
     }
 
@@ -1696,10 +1718,7 @@ impl App {
 
     fn look_at_changes(&mut self, since: Since) {
         match since {
-            Since::Turn(turn) => match self.transcript.changes_of_turn(turn) {
-                Some(files) => self.show_files(&since, files),
-                None => self.no_changes(&since, "There is no such turn in this session"),
-            },
+            Since::Turn(turn) => self.look_at_turn(turn),
             since => self.effects.push(Effect::Changes(since)),
         }
     }
@@ -1709,16 +1728,16 @@ impl App {
     pub fn show_changes(&mut self, since: &Since, found: Result<Option<String>, String>) {
         let no_git = "This folder isn't in a Git repository";
         let is_from_a_page = self.changes_asked.is_some();
-        if is_from_a_page && !(self.changes_asked.as_ref() == Some(since) && self.is_on_changes()) {
-            // Whoever has gone on meanwhile isn't interrupted.
+        if self.has_gone_on(since) {
             return;
         }
         match found {
             Ok(Some(unified)) => self.show_files(since, changes::read(&unified)),
             Ok(None) if *since == Since::Commit && !is_from_a_page => {
-                match self.transcript.changes_of_turn(None) {
-                    Some(files) if !files.is_empty() => self.show_files(&Since::Turn(None), files),
-                    _ => self.say(&format!("{no_git}, and no file was changed in this session")),
+                if self.transcript.span_of_turn(None).is_some() {
+                    self.look_at_turn(None);
+                } else {
+                    self.say(&format!("{no_git}, and no file was changed in this session"));
                 }
             }
             Ok(None) => self.no_changes(since, no_git),
@@ -1726,8 +1745,32 @@ impl App {
         }
     }
 
+    /// Whoever asked on the page of the changes and has gone on meanwhile isn't interrupted.
+    fn has_gone_on(&self, since: &Since) -> bool {
+        self.changes_asked.as_ref().is_some_and(|asked| asked != since || !self.is_on_changes())
+    }
+
     fn is_on_changes(&self) -> bool {
         matches!(&self.page, Some(Page { about: About::Changes(_), .. }))
+    }
+
+    /// Asks how the files were before a turn and after it. Its edits one after the other would show lines that
+    /// the next one has changed again.
+    pub(super) fn look_at_turn(&mut self, turn: Option<usize>) {
+        let since = Since::Turn(turn);
+        match self.transcript.span_of_turn(turn) {
+            Some((from, until)) => {
+                self.turn_asked = Some((since, from));
+                self.commands.push(Command::DiffTurn { from, until });
+            }
+            None if turn.is_some() => self.no_changes(&since, "There is no such turn in this session"),
+            None => self.show_files(&since, Vec::new()),
+        }
+    }
+
+    fn show_edits(&mut self, since: &Since) {
+        let turn = if let Since::Turn(turn) = since { *turn } else { None };
+        self.show_files(since, self.transcript.changes_of_turn(turn).unwrap_or_default());
     }
 
     fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>) {

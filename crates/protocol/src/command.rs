@@ -85,6 +85,13 @@ pub enum Command {
     /// Ask what going back to before each prompt would take back. `RewindCounted` answers, once for each, the
     /// newest first.
     CountRewinds,
+    /// Ask what this session changed from one event on, and before another one if there is one. `TurnDiffed`
+    /// answers.
+    DiffTurn {
+        from: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
+    },
     /// Go on with the session offered in `TakeoverFound`. Only now may anything of it leave
     /// this machine.
     TakeOver {

@@ -231,6 +231,51 @@ fn a_plan_goes_back_with_the_conversation() {
     assert!(asks(&mut person).contains("Sort the shelves."));
 }
 
+/// A turn whose files were taken back says so and offers no undo, until a redo returns to before that. Going back
+/// with the conversation alone changes nothing about the files.
+#[test]
+fn a_turn_that_was_undone_says_so() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 40);
+    let mut prompts = Vec::new();
+    for (turn, lines) in [(1, 11), (2, 22)] {
+        person.sees(None, message("user", &format!("prompt {turn}")));
+        prompts.push(person.last_event());
+        let files =
+            json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": lines, "lines_removed": 0});
+        let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+        let receipt = json!({"checks": [], "unproved": [], "files": files, "usage": usage});
+        person.sees(None, json!({"type": "turn_receipt", "turn": turn, "receipt": receipt}));
+        person.turn_ends();
+    }
+    let mut back = |to: u64, files: bool| {
+        let count = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 0, "lines_removed": 0});
+        let (names, count) = if files { (json!(["a"]), count) } else { (json!([]), json!(null)) };
+        let event = json!({"type": "rewound", "to_event": to, "files": names, "count": count,
+            "conversation": !files});
+        person.sees(None, event);
+        let screen = person.screen();
+        (
+            person.last_event(),
+            screen.matches("1 changed   undone").count(),
+            screen.contains("1 file changed"),
+            screen,
+        )
+    };
+    let (second, undone, is_told, screen) = back(prompts[1], true);
+    assert!(undone == 1 && is_told && screen.contains("+11"), "the first turn stands as it was\n{screen}");
+    let (first, undone, is_told, screen) = back(prompts[0], true);
+    assert!(undone == 2 && !is_told && !screen.contains("/undo"), "{screen}");
+    let (_, undone, _, screen) = back(first, true);
+    assert_eq!(undone, 1, "back to where only the second one was undone\n{screen}");
+    let (_, undone, _, screen) = back(second, true);
+    assert_eq!(undone, 0, "{screen}");
+    let (alone, undone, _, screen) = back(prompts[1], false);
+    assert!(undone == 0 && screen.contains("The conversation went back"), "{screen}");
+    let (_, undone, _, screen) = back(alone, false);
+    assert!(undone == 0 && screen.contains("+22"), "{screen}");
+}
+
 /// The name of a session is the first thing to go where there is no room, and never takes any from the folder.
 #[test]
 fn the_name_of_the_session_stands_in_the_first_row() {

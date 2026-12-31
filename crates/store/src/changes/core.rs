@@ -20,7 +20,7 @@ use std::{
 };
 
 use blinkcode_api::{FileChange, ToolError, holds_a_home};
-use blinkcode_protocol::EventBody;
+use blinkcode_protocol::{EventBody, report::FileCount};
 use rusqlite::params;
 
 use super::{
@@ -1370,6 +1370,29 @@ impl Core {
         Ok(Kept { state, extra: place::extra_of(&file, &meta) })
     }
 
+    /// What going back does to the files somebody works on, or else to those that are ignored. A folder comes and
+    /// goes with its files.
+    fn count(&self, restores: &[Restore], repository: bool) -> FileCount {
+        let mut ignored = super::Ignored::new(self.path(""));
+        let mut counts = [FileCount::default(), FileCount::default()];
+        for one in restores {
+            let folder = |state: &FileState| matches!(state, FileState::Folder { .. });
+            let (now, to) = (&one.now.state, &one.to.state);
+            if folder(now) || folder(to) {
+                continue;
+            }
+            let count = &mut counts[usize::from(ignored.has(&one.path))];
+            match (now, to) {
+                (_, FileState::Absent) => count.deleted += 1,
+                (FileState::Absent, _) => count.created += 1,
+                _ => count.changed += 1,
+            }
+        }
+        let [mut work, by_the_way] = counts;
+        work.created += u64::from(repository);
+        if work == FileCount::default() { by_the_way } else { work }
+    }
+
     pub fn rewind(&self, plan: &RewindPlan, on_conflict: OnConflict) -> Result<RewindReport> {
         let conversation = plan.scope != RewindScope::Files;
         let last = self.session.last_seq();
@@ -1377,7 +1400,8 @@ impl Core {
             return Err(StoreError::NoSuchEvent { event: plan.to_event, last });
         }
         if plan.scope == RewindScope::Conversation {
-            let body = EventBody::Rewound { to_event: plan.to_event, files: Vec::new(), conversation };
+            let (to_event, files, count) = (plan.to_event, Vec::new(), None);
+            let body = EventBody::Rewound { to_event, files, conversation, count };
             let event = Some(self.session.append(None, body)?.event.seq);
             return Ok(RewindReport { event, ..RewindReport::default() });
         }
@@ -1414,7 +1438,8 @@ impl Core {
         if restores.len() > MOST_NAMES {
             names.push(format!("and {} more", restores.len() - MOST_NAMES));
         }
-        let body = EventBody::Rewound { to_event: plan.to_event, files: names, conversation };
+        let count = Some(self.count(&restores, now.repository.is_some()));
+        let body = EventBody::Rewound { to_event: plan.to_event, files: names, conversation, count };
         let change = {
             let rows: Vec<Difference> =
                 restores.iter().map(|r| (self.name(&r.path), r.now.clone(), r.to.clone())).collect();
@@ -1680,8 +1705,8 @@ impl Core {
         row.source == ChangeSource::Command && own.has(&self.path(&row.path))
     }
 
-    pub fn changed_since(&self, event: u64) -> Result<Vec<ChangedFile>> {
-        let rows = locked(&self.db).rows_since(self.session.id().as_str(), event)?;
+    pub fn changed_between(&self, event: u64, until: Option<u64>) -> Result<Vec<ChangedFile>> {
+        let rows = locked(&self.db).rows_between(self.session.id().as_str(), event, until)?;
         let contents = self.contents()?;
         let mut all: BTreeMap<String, (Kept, Kept, ChangeSource)> = BTreeMap::new();
         let own = self.own();
@@ -2087,7 +2112,8 @@ mod tests {
                     .transaction(|db| db::put_change(db, &core.origin("c", None), source, &rows, false))
                     .unwrap();
                 if source == ChangeSource::Rewind {
-                    let body = EventBody::Rewound { to_event: 1, files: vec![], conversation: true };
+                    let body =
+                        EventBody::Rewound { to_event: 1, files: vec![], conversation: true, count: None };
                     let text = serde_json::to_string(&body).unwrap();
                     locked(&core.db)
                         .db

@@ -18,13 +18,13 @@ use crate::{
 
 /// The rows of the screen, and which of them carries the mark of the chosen action.
 pub fn rows(
-    plan: &RewindPlan,
+    (plan, is_chosen): (&RewindPlan, bool),
     selected: usize,
     armed: bool,
     width: usize,
     height: usize,
 ) -> (Vec<Line>, usize) {
-    let choices = choices(plan);
+    let choices = choices(plan, is_chosen);
     // What stays and what is lost is always shown; the files that go back share the rest.
     let exceptions = exceptions(plan, width);
     let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
@@ -219,8 +219,8 @@ pub enum Act {
     Leave,
 }
 
-/// The answers, the likeliest first and the way out last.
-pub fn answers(plan: &RewindPlan) -> Vec<(Choice, Act)> {
+/// The answers, the likeliest first and the way out last. One whose prompt `is_chosen` came from the list.
+pub fn answers(plan: &RewindPlan, is_chosen: bool) -> Vec<(Choice, Act)> {
     let go = |files, conversation, overwrite| Act::Go { files, conversation, overwrite };
     let mut out = Vec::new();
     if plan.file_count == 0 && plan.conflicts.is_empty() {
@@ -237,14 +237,15 @@ pub fn answers(plan: &RewindPlan) -> Vec<(Choice, Act)> {
         out.push((Choice::new(label, ""), go(true, true, true)));
     }
     if !plan.is_only {
-        out.push((Choice::new("Go back further", ""), Act::Further));
+        let label = if is_chosen { "Choose another prompt" } else { "Go back further" };
+        out.push((Choice::new(label, ""), Act::Further));
     }
     out.push((Choice::new("Leave everything as it is", "esc"), Act::Leave));
     out
 }
 
-pub fn choices(plan: &RewindPlan) -> Vec<Choice> {
-    answers(plan).into_iter().map(|(choice, _)| choice).collect()
+pub fn choices(plan: &RewindPlan, is_chosen: bool) -> Vec<Choice> {
+    answers(plan, is_chosen).into_iter().map(|(choice, _)| choice).collect()
 }
 
 #[cfg(test)]
@@ -274,7 +275,7 @@ mod tests {
             "Changes made by commands can't be undone here, because this is your home folder. Edits can.";
         let plan = RewindPlan { notes: vec![note.into()], is_only: true, ..plan(1) };
         for width in [40, 100] {
-            let (rows, _) = rows(&plan, 0, true, width, 30);
+            let (rows, _) = rows((&plan, false), 0, true, width, 30);
             let text: Vec<&str> = rows.iter().map(|row| row.text.trim()).collect();
             assert_eq!(text[0], "1 file goes back");
             assert!(text.join(" ").contains(note), "{text:?}");
@@ -291,7 +292,7 @@ mod tests {
             (file.is_ignored, file.path) = (true, "__pycache__/a.pyc".into());
         }
         plan.ignored = 3;
-        let (rows, _) = rows(&plan, 0, true, 70, 20);
+        let (rows, _) = rows((&plan, false), 0, true, 70, 20);
         let text: String = rows.iter().map(|row| format!("{}\n", row.text)).collect();
         assert!(text.starts_with("2 files go back, nothing is lost\n"), "{text}");
         assert!(
@@ -309,7 +310,7 @@ mod tests {
     fn every_file_is_counted_and_the_choices_always_fit() {
         for (count, height) in [(1, 20), (3, 12), (50_000, 20), (50_000, 60), (200, 9)] {
             let plan = plan(count);
-            let (rows, mark) = rows(&plan, 0, true, 70, height);
+            let (rows, mark) = rows((&plan, false), 0, true, 70, height);
             let text: String = rows.iter().map(|row| format!("{}\n", row.text)).collect();
             assert!(rows.len() <= height, "{count} files in {height} rows\n{text}");
             assert!(rows[mark].text.contains("Undo files and conversation"));

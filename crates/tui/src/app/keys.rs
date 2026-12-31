@@ -1631,6 +1631,7 @@ impl App {
             Kind::Turn => {
                 self.draft = self.unsent.take().unwrap_or_default();
                 let to_event = item.value.and_then(|seq| seq.parse().ok());
+                self.prompt_chosen = to_event;
                 self.commands.push(Command::PlanRewind { to_event });
             }
             Kind::File => {
@@ -1843,7 +1844,7 @@ impl App {
                 return;
             }
             self.say(match what {
-                Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
+                Some(What::Undo(..)) => "Nothing was undone. /undo asks again",
                 Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
                 Some(What::Payer(_)) => "Nothing was changed. You are asked again after the next prompt",
                 _ => "Still off. Use /trust to review.",
@@ -1876,13 +1877,13 @@ impl App {
             }
             return;
         }
-        if let (What::Undo(plan), Code::Char('o'), true) = (&panel.what, key.code, key.ctrl) {
+        if let (What::Undo(plan, _), Code::Char('o'), true) = (&panel.what, key.code, key.ctrl) {
             let names = undo::names(plan);
             return self.open_words("What goes back", &names);
         }
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {
-            What::Takeover(..) | What::Undo(_) => (count - 1, false),
+            What::Takeover(..) | What::Undo(..) => (count - 1, false),
             What::Payer(question) => (question.leaves(), false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
@@ -1948,16 +1949,17 @@ impl App {
                     self.effects.push(Effect::Server { name: server.name, order });
                 }
             }
-            (What::Undo(plan), choice) => match undo::answers(&plan).get(choice).map(|(_, act)| *act) {
-                Some(undo::Act::Go { files, conversation, overwrite }) => {
-                    let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
-                    let to_event = plan.to_event;
-                    self.uncounted = plan.ignored;
-                    self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
+            (What::Undo(plan, chosen), choice) => {
+                match undo::answers(&plan, chosen).get(choice).map(|(_, act)| *act) {
+                    Some(undo::Act::Go { files, conversation, overwrite }) => {
+                        let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
+                        let to_event = plan.to_event;
+                        self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
+                    }
+                    Some(undo::Act::Further) => self.open_prompts(),
+                    Some(undo::Act::Leave) | None => {}
                 }
-                Some(undo::Act::Further) => self.open_prompts(),
-                Some(undo::Act::Leave) | None => {}
-            },
+            }
         }
     }
 }

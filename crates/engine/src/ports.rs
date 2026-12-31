@@ -225,6 +225,12 @@ pub trait Files: Send + Sync {
     /// record once for each, so nobody waits for it. It ends when `found` says no.
     fn count_rewinds(&self, _found: &mut dyn FnMut(u64, FileCount) -> bool) {}
 
+    /// What changed from one event on and before another one, as Git writes it: each file as it was and as it was
+    /// then. `None` when nothing is known of that time.
+    fn diff_between(&self, _from: u64, _until: Option<u64>) -> Option<String> {
+        None
+    }
+
     /// Goes back, files first. When this returns, the session file knows it.
     fn rewind(&self, _wish: &RewindWish) -> Result<WentBack, String> {
         Err("There is no undo in this session.".into())

@@ -154,8 +154,8 @@ impl App {
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => return self.draw_asked(screen, place, bottom),
             None if self.is_between() => return self.draw_between(screen, place, bottom),
-            Some(Panel { what: What::Undo(plan), selected, .. }) => {
-                let rows = undo::rows(plan, *selected, armed, place.width, height);
+            Some(Panel { what: What::Undo(plan, chosen), selected, .. }) => {
+                let rows = undo::rows((plan, *chosen), *selected, armed, place.width, height);
                 asks(screen, rows, *selected)
             }
             Some(Panel { what: What::Trust(question), selected, .. }) => {
@@ -194,7 +194,7 @@ impl App {
         self.draw_transcript(screen, place, first, bottom);
         self.draw_request(screen, place, first);
         self.draw_way_down(screen, place, bottom);
-        if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_), .. })) {
+        if matches!(&self.panel, Some(Panel { what: What::Undo(..) | What::Trust(_) | What::Payer(_), .. })) {
             screen.fade(bottom);
         }
         self.draw_menu(screen, place, above, above..above);

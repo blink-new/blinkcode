@@ -30,7 +30,7 @@ use crate::{
     takeover,
     terminal::{Arrived, Ended, Host, Inbox, columns},
     text,
-    transcript::{describe, one_line},
+    transcript::{Back, describe, one_line},
     trust,
     usage::Usage,
 };
@@ -257,8 +257,14 @@ impl Plain {
                 let more = url.as_ref().map(|url| format!(" {url}")).unwrap_or_default();
                 self.say(format!("Error: {}{more}", text::spoken(message)));
             }
-            EventBody::Rewound { files, .. } => {
-                self.say(format!("{} back.", format::plural(files.len(), "file is", "files are")));
+            EventBody::Rewound { files, count, conversation, .. } => {
+                let back = Back::new(files.len(), *count, *conversation);
+                let said: Vec<String> =
+                    back.parts().map(|(count, words)| format!("{count}{words}")).collect();
+                self.say(format!(
+                    "{}.",
+                    if said.is_empty() { back.without_files().into() } else { said.join(", ") }
+                ));
             }
             EventBody::TakeoverFound { takeover } if self.waiting.is_empty() => {
                 self.waiting.push(Waiting::Takeover(Box::new(takeover.clone()), event.at));

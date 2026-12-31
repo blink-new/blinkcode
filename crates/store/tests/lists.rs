@@ -302,7 +302,8 @@ fn prompts_that_were_taken_back_are_not_counted() {
         let one = place.store.list(&ListQuery::default()).unwrap().sessions.remove(0);
         (one.title, one.prompts)
     };
-    let rewound = |to_event: u64| EventBody::Rewound { to_event, files: Vec::new(), conversation: true };
+    let rewound =
+        |to_event: u64| EventBody::Rewound { to_event, files: Vec::new(), conversation: true, count: None };
     let first = add(&session, user("a wrong start"));
     add(&session, assistant("well"));
     add(&session, user("and more of it"));
@@ -551,7 +552,7 @@ fn everything(place: &Place) -> SessionId {
     add(&session, tool_finished("c1", &output));
     add(&session, results(vec![ToolResult::ok("c1", output)]));
     let oops = add(&session, user("oops, never mind"));
-    add(&session, EventBody::Rewound { to_event: oops, files: vec![], conversation: true });
+    add(&session, EventBody::Rewound { to_event: oops, files: vec![], conversation: true, count: None });
     add(&session, user("thanks"));
     session.id().clone()
 }

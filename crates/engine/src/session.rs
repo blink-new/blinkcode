@@ -688,6 +688,13 @@ impl Desk {
                     });
                 });
             }
+            Command::DiffTurn { from, until } => {
+                let (files, shared) = (Arc::clone(&shared.parts.files), Arc::clone(shared));
+                spawn_blocking(move || {
+                    let diff = files.diff_between(from, until);
+                    shared.outbox.emit(None, EventBody::TurnDiffed { from, diff });
+                });
+            }
             Command::Swarm(order) => self.swarm.order(&self.host, order),
             // The program that starts sessions takes these before they come here.
             Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {
