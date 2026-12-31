@@ -128,8 +128,8 @@ impl Server {
         Some(match &self.state {
             ServerState::Works { .. } | ServerState::Ready | ServerState::Off => return None,
             ServerState::Starting => "still starting".into(),
-            ServerState::NeedsSignIn => "needs a sign-in: /mcp".into(),
-            ServerState::Held(_) => "needs your trust: /trust".into(),
+            ServerState::NeedsSignIn => "needs a sign-in · /mcp".into(),
+            ServerState::Held(_) => "needs your trust · /trust".into(),
             ServerState::Blocked(why) | ServerState::Failed(why) => in_short(why),
         })
     }
@@ -423,10 +423,10 @@ mod tests {
             in_words(&all),
             [
                 "2 of 6 connected, 1 off",
-                "linear: needs a sign-in: /mcp",
+                "linear: needs a sign-in · /mcp",
                 "maps: uvx isn't installed",
                 "slow: no response after 30 s",
-                "team: needs your trust: /trust",
+                "team: needs your trust · /trust",
             ]
         );
         assert_eq!(in_words(&all[..2]), ["2 of 2 connected"]);

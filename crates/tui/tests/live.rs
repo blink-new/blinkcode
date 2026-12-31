@@ -289,7 +289,7 @@ fn a_server_is_looked_at_and_started_again() {
         terminal.wait_until("the view to take keys", is_ready).unwrap();
     };
     open("linear");
-    terminal.wait_for("mcp__linear__create_issue").unwrap();
+    terminal.wait_for("create_issue ").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for_marked("linear").unwrap();
     open("orders-db");

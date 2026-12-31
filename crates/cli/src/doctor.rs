@@ -156,7 +156,7 @@ async fn of_servers(config: Option<&Config>) -> Vec<(State, String)> {
     let reasons = found.iter().filter_map(|server| {
         let why = match &server.state {
             // Here nobody can type `/mcp`.
-            ServerState::NeedsSignIn => format!("needs a sign-in: blinkcode mcp login {}", server.name),
+            ServerState::NeedsSignIn => format!("needs a sign-in · blinkcode mcp login {}", server.name),
             ServerState::Starting => "no answer in 10 s".to_owned(),
             _ => server.trouble()?,
         };
