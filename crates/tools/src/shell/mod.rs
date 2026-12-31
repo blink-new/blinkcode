@@ -17,7 +17,7 @@ use blinkcode_api::{CommandRequest, Confinement, Tool, ToolContext, ToolError, T
 use blinkcode_protocol::{Access, ToolSpec};
 use output::Output;
 use regex::Regex;
-use running::{BY_THE_MODEL, Phase, Running, Start, Wake};
+use running::{BY_THE_MODEL, Phase, Running, STOPPED_WITHIN, Start, Wake};
 pub use running::{Background, LeftRunning, Shells};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -143,6 +143,10 @@ impl Tool for Bash {
 
     fn title(&self, input: &Value) -> String {
         shown(input, "command")
+    }
+
+    fn time_to_stop(&self) -> Duration {
+        STOPPED_WITHIN
     }
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
