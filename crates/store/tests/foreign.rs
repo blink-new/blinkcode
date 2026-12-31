@@ -143,6 +143,38 @@ fn claude_result(id: &str, text: &str, failed: bool) -> Value {
         {"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": text}], "is_error": failed}]}})
 }
 
+/// Some models count the ids of their calls from the start in every answer. Each result belongs to the call right
+/// before it.
+#[test]
+fn calls_with_the_same_id_keep_their_own_results() {
+    let case = Case::new();
+    let cwd = case.cwd();
+    let line = |uuid, parent, minute, rest| claude_line(&cwd, uuid, parent, minute, rest);
+    let folder: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let path = case.homes.claude_code.clone().unwrap().join("projects").join(folder).join("c-1.jsonl");
+    let edit = |file: &str| {
+        let input = json!({"file_path": file, "old_string": "a", "new_string": "b"});
+        json!({"type": "tool_use", "id": "call_0", "name": "Edit", "input": input})
+    };
+    let test = json!({"type": "tool_use", "id": "call_0", "name": "Bash", "input": {"command": "make test"}});
+    let go = json!({"type": "user", "message": {"role": "user", "content": "fix it"}});
+    let lines = [
+        line("u1", None, 0, go),
+        line("a1", Some("u1"), 1, claude_says("m1", edit("/p/fails.rs"))),
+        line("r1", Some("a1"), 1, claude_result("call_0", "not found", true)),
+        line("a2", Some("r1"), 2, claude_says("m2", edit("/p/works.rs"))),
+        line("r2", Some("a2"), 2, claude_result("call_0", "done", false)),
+        line("a3", Some("r2"), 3, claude_says("m3", test)),
+        line("r3", Some("a3"), 3, claude_result("call_0", "2 tests failed", true)),
+        line("a4", Some("r3"), 4, claude_says("m4", edit("/p/last.rs"))),
+        line("r4", Some("a4"), 4, claude_result("call_0", "done", false)),
+    ];
+    write(&path, &lines);
+    let summary = case.homes.summary(&case.only()).unwrap();
+    assert_eq!(summary.edited, [PathBuf::from("/p/works.rs"), PathBuf::from("/p/last.rs")]);
+    assert_eq!(summary.last_failure.as_deref(), Some("make test: 2 tests failed"));
+}
+
 /// CX-115: calls side by side, a rewound branch, a subagent, notes of the program, a limit.
 #[test]
 fn a_claude_code_session_goes_on_here() {
