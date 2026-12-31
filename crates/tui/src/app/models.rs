@@ -27,9 +27,10 @@ impl App {
 
     /// `Kimi K3.2 Flash`, or what requests call it as long as nobody has said more.
     pub(super) fn model_title(&self, id: &str) -> String {
-        let known =
-            self.models.iter().filter_map(|choice| choice.model.as_ref()).find(|model| model.id == id);
-        let name = known.map_or_else(|| id.rsplit('/').next().unwrap_or(id), |model| &model.name);
+        let mut known = self.models.iter().filter_map(|choice| choice.model.as_ref());
+        // Some providers have no other name for it than what requests call it.
+        let named = known.find(|model| model.id == id).map(|model| &*model.name).filter(|name| *name != id);
+        let name = named.unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id));
         text::exact(name).into_owned()
     }
 

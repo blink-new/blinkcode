@@ -270,9 +270,10 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
     terminal.type_text("/model").unwrap();
     terminal.wait_for_marked("/model").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for_marked("deepseek/deepseek-v4.1-flash").unwrap();
+    terminal.wait_for("Choose a model").unwrap();
+    terminal.wait_for_marked("DeepSeek V4.1 Flash").unwrap();
     terminal.type_text("kimi").unwrap();
-    terminal.wait_for_marked("moonshotai/kimi-k3.2-flash").unwrap();
+    terminal.wait_until("Kimi to be marked", |screen| screen.contains("›   Kimi K3.2 Flash")).unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(
         played.commands(1)[0],

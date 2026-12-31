@@ -277,7 +277,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     let asked = stage.asked();
     assert!(effort(&asked[0]) != "high" && effort(&asked[1]) == "high", "{asked:?}");
     terminal.type_text("/model test/other").unwrap();
-    terminal.wait_for_marked("/model test/other").unwrap();
+    terminal.wait_for_marked("test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("other    Asks first").unwrap();
     say(&terminal, "third");

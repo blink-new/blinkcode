@@ -148,7 +148,7 @@ impl App {
                 None => return false,
             }
         };
-        let below = transcript.tail(place.width, rows);
+        let below = transcript.tail(place.width, if rows > 0 { rows + side::BEGAN } else { 0 });
         side::Side { totals, columns, marked, began, below }.draw(screen, place, first, height);
         self.places.has_columns = true;
         true
