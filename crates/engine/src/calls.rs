@@ -297,6 +297,10 @@ impl AgentHost {
                 };
                 lock(&self.touched).ran(changed);
                 match outcome {
+                    // Whoever only looks works in a folder that can't be written, and tests can fail
+                    // for that reason alone.
+                    Ok(ToolOutput { exit_code: Some(code), .. })
+                        if *code != 0 && self.mode() == PermissionMode::Plan => {}
                     Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
                         evidence.ran(command, *code, &text_in(content), began, changed > 0);
                     }
