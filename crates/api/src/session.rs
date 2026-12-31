@@ -58,6 +58,16 @@ pub trait SessionHost: Send + Sync {
         Vec::new()
     }
 
+    /// A variable that a hook of the person has set for commands.
+    fn exported(&self, _name: &str) -> Option<String> {
+        None
+    }
+
+    /// Whether the person themselves gave the command, and no agent. It runs as in their own terminal.
+    fn is_of_the_person(&self) -> bool {
+        false
+    }
+
     /// Ask the person for a key or a password. The text for the model says whether it is there,
     /// and never what it is.
     async fn request_secret(&self, _wish: SecretWish) -> Result<ToolOutput, ToolError> {

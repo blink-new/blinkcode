@@ -434,6 +434,8 @@ fn programs_outside_are_not_found_where_commands_write() {
     let path = world.fill("ROOT/node_modules/.bin:/usr/bin::bin:HOME/link/bin:/tmp/x:HOME/.local/bin:/bin");
     let kept = engine.path_outside(path.as_ref());
     assert_eq!(kept.to_str().unwrap(), world.fill("/usr/bin:HOME/.local/bin:/bin"));
+    // An empty one would mean the folder where the command runs.
+    assert_eq!(engine.path_outside(world.fill("ROOT/bin").as_ref()), "/usr/bin:/bin");
 }
 
 /// What only reaches another computer, a judge may let out. What starts a program on the way, or goes to a device

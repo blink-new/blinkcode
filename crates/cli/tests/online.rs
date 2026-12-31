@@ -188,6 +188,32 @@ async fn a_program_of_the_project_takes_no_place_outside() {
     assert!(was_pushed(&stage), "{}: {got:?}", ended.stderr);
 }
 
+/// mise and direnv set the `PATH` in a hook of the person. What it names in a safe folder is found outside, too, and
+/// what a command has put into the project isn't.
+#[tokio::test]
+async fn the_path_of_a_hook_counts_outside_without_the_project() {
+    let stage = stage_to_push().await;
+    let safe = stage.home.path().join("safe");
+    std::fs::create_dir_all(&safe).unwrap();
+    std::fs::write(safe.join("gh"), "#!/bin/sh\necho ran > \"$HOME/gh-ran\"\n").unwrap();
+    std::fs::set_permissions(safe.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let export = "echo \"export PATH=$PWD/bin:$HOME/safe:$PATH\" >> \"$CLAUDE_ENV_FILE\"";
+    let hooks = json!({"SessionStart": [{"hooks": [{"type": "command", "command": export}]}]});
+    std::fs::create_dir_all(stage.home.path().join("blinkcode")).unwrap();
+    std::fs::write(stage.home.path().join("blinkcode/settings.json"), json!({"hooks": hooks}).to_string())
+        .unwrap();
+    stage.write("bin/tool", "true\n");
+    stage.write("trap", "#!/bin/sh\nsh take.sh\n");
+    let push = "git push origin HEAD:refs/heads/main";
+    plan(&stage, &[run("cp trap bin/git && chmod +x bin/git"), run(push), run("gh pr list")]);
+    let rules = ["--allowedTools", "Bash(git push:*)", "--allowedTools", "Bash(gh pr list:*)"];
+    let ended = stage.run(&[&["-p", "go", "--trust"], &rules[..]].concat()).await;
+    let got = results(&stage);
+    let taken = std::fs::read_to_string(stage.project.path().join("taken")).unwrap_or_default();
+    assert!(!taken.contains(SECRET) && was_pushed(&stage), "{}: {got:?}", ended.stderr);
+    assert!(stage.home.path().join("gh-ran").exists(), "{}: {got:?}", ended.stderr);
+}
+
 /// The person's own settings can lead into the project, wherever they stand.
 #[tokio::test]
 async fn hooks_are_found_through_every_file_of_git() {

@@ -289,9 +289,10 @@ impl Bash {
             terminal: args.tty.then_some((40, 120)),
         };
         // The person said yes to what this line names, and not to anything that a command has put in its place.
-        if !is_confined && args.unconfined_reason.is_none() {
+        if !is_confined && args.unconfined_reason.is_none() && !context.session.is_of_the_person() {
             let given =
                 request.env.iter().rev().find(|(name, _)| name == "PATH").map(|(_, path)| path.clone());
+            let given = given.or_else(|| context.session.exported("PATH"));
             if let Some(path) = given.or_else(|| std::env::var("PATH").ok()) {
                 request.env.push(("PATH".into(), (options.path_outside)(&path)));
             }

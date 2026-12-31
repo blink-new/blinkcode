@@ -123,6 +123,10 @@ struct ForPerson(Arc<AgentHost>);
 
 #[async_trait::async_trait]
 impl SessionHost for ForPerson {
+    fn is_of_the_person(&self) -> bool {
+        true
+    }
+
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
         self.0.ask(questions).await
     }

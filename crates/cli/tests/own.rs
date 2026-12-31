@@ -64,6 +64,20 @@ async fn a_command_of_the_person_runs_and_the_agent_knows() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// It runs as in the person's own terminal, with the tools that the project has in their `PATH`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_of_the_person_finds_the_tools_of_the_project() {
+    let stage = Stage::new([]).await;
+    let tool = stage.write("bin/tool-of-the-project", "#!/bin/sh\necho found by $((40 + 2))\n");
+    std::fs::set_permissions(tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", stage.project.path().join("bin").display(), std::env::var("PATH").unwrap());
+    let terminal = open(&stage, ASKS, &[("PATH", &path)]);
+    terminal.wait_for("Model    model").unwrap();
+    run(&terminal, "tool-of-the-project");
+    terminal.wait_for("found by 42").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// F-0587: a sign of its own, a history of its own, and the way back.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
