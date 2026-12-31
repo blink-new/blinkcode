@@ -3,7 +3,15 @@
 use std::path::Path;
 
 use blinkcode_config::{Config, Edit, Level, Options, Paths};
+use blinkcode_protocol::PermissionMode;
 use blinkcode_tui::Look;
+
+/// The modes that the company or the settings don't allow, so that nobody is offered one.
+pub fn forbidden_modes(config: &Config) -> Vec<PermissionMode> {
+    use PermissionMode::{AcceptEdits, Auto, Bypass, Default, DontAsk, Plan};
+    let all = [Default, AcceptEdits, Plan, Auto, DontAsk, Bypass];
+    all.into_iter().filter(|mode| config.may_use_mode(*mode).is_err()).collect()
+}
 
 /// What the settings say about the screen.
 pub fn of(config: &Config) -> Look {
