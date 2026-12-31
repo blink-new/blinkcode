@@ -330,7 +330,7 @@ impl History {
                     |part: &&Part| matches!(part, Part::Text { text } if Some(text.as_str()) == opening);
                 let ours = message.parts.first().filter(is_ours).map_or(0, estimate_part);
                 let room = left.saturating_sub(ours);
-                let fit = Fit { whole: room, shortened: room };
+                let fit = Fit { whole: room, shortened: room, texts: u64::MAX };
                 lost += fit_message(message, usize::from(ours > 0), fit, log);
                 self.entries[at].tokens = estimate_message(&self.entries[at].message);
                 // What the provider counted ends before it, so the count still holds.

@@ -49,7 +49,8 @@ pub use export::{ExportFormat, ExportOptions};
 pub use index::{IndexState, ListQuery, Page, SearchHit, SearchQuery, SessionSummary};
 pub use project::{Project, ProjectId};
 pub use session::{
-    AgentLeft, Appended, BrokenLine, EventKind, ForkPoint, LongText, NewSession, OutputFile, Prompt, Record,
-    RecordBody, Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter, Spent,
+    AgentLeft, Appended, BrokenLine, CommandLeft, EventKind, ForkPoint, LongText, NewSession, OutputFile,
+    Prompt, Record, RecordBody, Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter,
+    Spent,
 };
 pub use store::{CleanReport, CleanRules, Store};
