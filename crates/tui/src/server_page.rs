@@ -11,6 +11,8 @@ use crate::{
 
 /// Between two columns.
 const GAP: usize = 3;
+/// The tick and the space behind it.
+const TICK: usize = 2;
 /// A longer name is cut in its column, and stands whole below the marked row.
 const LONGEST_NAME: usize = 24;
 /// A narrower window has no room to say whose a server is.
@@ -132,9 +134,12 @@ impl ServerPage {
         let names = here.iter().map(|server| &server.name).chain(self.others().map(|other| &other.name));
         let names = names.map(|name| text::width(&text::exact(name))).max().unwrap_or(0);
         let columns = Columns { width, name: names.min(LONGEST_NAME).min(width / 3).max(1) };
+        // The others have a tick before their names, and what stands behind the names is one column for all.
+        let own =
+            Columns { name: columns.name + if self.others().next().is_some() { TICK } else { 0 }, width };
         for (at, server) in here.iter().enumerate() {
             sheet.choices.push(sheet.rows.len());
-            columns.of_server(server, at == marked, &mut sheet.rows);
+            own.of_server(server, at == marked, &mut sheet.rows);
         }
         let found = self.more.as_ref().map_or(0, |more| more.found.len());
         for (at, (other, tick)) in self.others().zip(&self.ticks).enumerate() {
@@ -169,8 +174,11 @@ impl ServerPage {
             // They can stand below the last row that fits.
             sheet.aside = format!("{could} more to add");
         }
-        if self.can_tick().any(|can| can) {
-            sheet.keys = vec![(' ', "tick"), ('a', if self.has_all() { "tick none" } else { "tick all" })];
+        if could > 0 {
+            let is_one =
+                marked.checked_sub(here.len()).is_some_and(|at| self.can_tick().nth(at) == Some(true));
+            sheet.keys.extend(is_one.then_some((' ', "tick")));
+            sheet.keys.push(('a', if self.has_all() { "tick none" } else { "tick all" }));
         }
         sheet
     }
@@ -286,7 +294,7 @@ impl Columns {
         });
         let (line, is_whole) = self.row((&sign, color), (&name, name_style), middle, &from);
         out.push(line);
-        let indent = 2;
+        let indent = TICK;
         if (is_marked || tick) && text::width(&name) > self.name {
             self.below(&name, TEXT, indent, out);
         }
