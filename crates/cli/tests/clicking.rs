@@ -39,8 +39,8 @@ async fn every_screen_can_be_clicked_through() {
     click(&terminal, "Edits the project");
     terminal.wait_for("▸▸ Accept edits on").unwrap();
     click(&terminal, "▸▸ Accept edits on");
-    terminal.wait_for("Asks before it writes").unwrap();
-    click(&terminal, "Asks before it writes");
+    terminal.wait_for("Asks before edits").unwrap();
+    click(&terminal, "Asks before edits");
     terminal.wait_for("▸▸ Ask first on").unwrap();
     terminal.type_text("/us").unwrap();
     terminal.wait_for("/usage").unwrap();
