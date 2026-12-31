@@ -84,8 +84,7 @@ async fn typed(provider: &str) -> Result<Option<Secret>, Failure> {
             format!("Give the key through a pipe: printenv KEY | blinkcode login {provider} --with-key");
         return Err(Failure::new(words, Exit::Usage));
     }
-    out::note(&format!("Paste your {provider} key. It is not shown."));
-    let mut field = SecretField::open()?;
+    let mut field = SecretField::open(&format!("Paste your {provider} key. It is not shown."))?;
     loop {
         match field.next().await {
             Input::Cancel => return Ok(None),
