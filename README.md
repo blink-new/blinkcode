@@ -29,6 +29,8 @@ pnpm, Yarn and Bun work as well, and `npx @blinkdotnew/blinkcode` starts it with
 - Sessions in the terminal, and single runs for scripts with `blinkcode -p "…"`.
 - Reading, searching and editing files. `/undo` takes back a turn, also what its commands changed in the project.
 - Commands in a sandbox that the system enforces, on macOS and Linux. They write only in the project and in temporary folders, can't read your keys, and have no network. One that needs more asks you first. [What it covers, and what not](docs/sandbox.md).
+- **Commands on Windows, without a sandbox,** in the Bash of [Git for Windows](https://git-scm.com/download/win). Those that only read run at once. Every other one waits for your yes, unless a rule of yours allows it.
+- **Rules for what may run,** `allow`, `ask` and `deny`, written as for Claude Code: `Bash(git status:*)`, `Read(./secrets/**)`. They stand under `permissions` in `~/.config/blinkcode/settings.json` (`%APPDATA%\blinkcode` on Windows), and those in `.claude/settings.json` count too. A refusal always wins.
 - Agents that work beside the main one, goals, and `blinkcode review` for a change.
 - `AGENTS.md`, `CLAUDE.md`, skills, hooks, plugins and MCP servers, as you have them for other tools. What a project brings along runs only after your yes.
 - Tokens and dollars on the screen all the time, and a limit with `--max-budget-usd`.
@@ -36,10 +38,11 @@ pnpm, Yarn and Bun work as well, and `npx @blinkdotnew/blinkcode` starts it with
 
 ## What doesn't work yet
 
-- **On Windows it runs no commands yet.** It reads and edits files there, and says which command is left for you to run.
+- **Windows has no sandbox.** After your yes, a command there can do whatever you can.
 - **Two gaps are known, and 0.1.1 is to close them.** A command in the background can swap a file for a link while the agent reads it, and the agent then reads a file from elsewhere. And a key that you press while the program stands still can answer a question that appears in that moment.
-- On Linux the sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) 0.5 or newer. Ubuntu also needs [three commands](scripts/dev/allow-sandbox.sh) that allow it. Without a sandbox, each command waits for your yes.
+- On Linux the sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) 0.5 or newer. Ubuntu also needs [three commands](scripts/dev/allow-sandbox.sh) that allow it. Without a sandbox, commands that only read run at once, and each other one waits for your yes or a rule.
 - A session stays with the provider it began with.
+- There is no list of your rules in the program. What you always allow is written to `.blinkcode/settings.local.json` in the project, and you take it back there.
 - There is no Homebrew formula and no installer. The programs for macOS are not signed with an Apple account. npm installs them without a question from the system.
 - There are no extensions for editors.
 
