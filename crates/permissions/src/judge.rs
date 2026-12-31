@@ -319,8 +319,10 @@ fn take(
     let keep = |given: &mut Given, what: What, value: Option<Word>| {
         if let Some(value) = &value {
             match what {
-                What::Read => given.reads.push(value.clone()),
-                What::Write => given.writes.push(value.clone()),
+                What::Read | What::From => given.reads.push(value.clone()),
+                What::Write | What::To => given.writes.push(value.clone()),
+                What::Data if value.start().starts_with('@') => given.reads.push(value.after(1)),
+                What::Form => given.reads.extend(files_of_a_form(value)),
                 What::Folder => given.folder = Some(value.clone()),
                 // Systems differ in which options take a number, so a path is never passed over.
                 What::Number if value.shown().contains(['/', '~']) => given.reads.push(value.clone()),
@@ -386,6 +388,26 @@ fn names_inside(word: &Word) -> BTreeSet<String> {
         !name.is_empty() && !name.starts_with('-') && !name.contains(['\0', '"', '\n']) && *name != text
     });
     found
+}
+
+/// Those in `name=@a,b;type=x` and in `name=<a`, as `curl -F` takes them.
+fn files_of_a_form(value: &Word) -> Vec<Word> {
+    let Some(at) = value.start().find('=').map(|at| at + 1) else { return Vec::new() };
+    if !value.start()[at..].starts_with(['@', '<']) {
+        return Vec::new();
+    }
+    let files = value.after(at + 1);
+    let Some(text) = files.literal() else { return vec![files] };
+    let text = text.split(';').next().unwrap_or_default();
+    text.split(',').map(|name| Word::text(name.trim_matches('"'))).collect()
+}
+
+/// `host:x`, `me@host:x` and `s3://x`. A single letter is a drive of Windows.
+fn is_on_another(word: &Word) -> bool {
+    word.literal().and_then(|text| text.split_once(':')).is_some_and(|(place, rest)| {
+        !place.contains(['/', '\\']) && (place.len() > 1 || !cfg!(windows)) && !place.is_empty()
+            || rest.starts_with("//")
+    })
 }
 
 impl Judge<'_> {
@@ -760,14 +782,19 @@ impl Judge<'_> {
             };
             let writes = given.writes_arguments;
             match argument.what {
-                What::Text | What::Command | What::Folder => {}
+                What::Text | What::Command | What::Folder | What::Data | What::Form => {}
+                What::From | What::To if is_on_another(word) => judged.network = true,
                 What::Number => {
                     if word.shown().contains(['/', '~']) {
                         judged.files.extend(self.file(word, &judged.cwds, false, Via::Argument));
                     }
                 }
-                What::Read => judged.files.extend(self.file(word, &judged.cwds, writes, Via::Argument)),
-                What::Write => judged.files.extend(self.file(word, &judged.cwds, true, Via::Argument)),
+                What::Read | What::From => {
+                    judged.files.extend(self.file(word, &judged.cwds, writes, Via::Argument))
+                }
+                What::Write | What::To => {
+                    judged.files.extend(self.file(word, &judged.cwds, true, Via::Argument))
+                }
                 What::Revision => self.revision(judged, word),
             }
         }
