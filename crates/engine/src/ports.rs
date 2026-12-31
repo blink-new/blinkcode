@@ -277,6 +277,11 @@ pub trait Servers: Send + Sync {
     /// The tools for one agent, whose model reads this many tokens at once.
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;
 
+    /// The names of those that are still starting.
+    fn starting(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Reads what a prompt named with `@server:address`. `None` when no server has that name.
     async fn read(&self, _mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
         None

@@ -120,8 +120,14 @@ pub struct ContextReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_at: Option<u64>,
     pub used: u64,
+    /// No provider has counted this conversation yet, so all numbers are our own estimate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_estimate: bool,
     /// The largest first.
     pub parts: Vec<ContextPart>,
+    /// MCP servers that are still starting. Nobody knows yet what they add.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starting: Vec<String>,
     /// What would make room, the most useful first. Empty when nothing stands out.
     pub advice: Vec<String>,
 }
