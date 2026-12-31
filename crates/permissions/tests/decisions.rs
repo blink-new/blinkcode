@@ -51,7 +51,7 @@ fn expected(class: &str, mode: PermissionMode, sandbox: bool, rules: bool) -> Op
     };
     Some(match (class, mode) {
         ("never", _) => vec![Deny],
-        ("refused", Bypass) => vec![Allow],
+        ("refused", Bypass) if !sandbox => vec![Allow],
         ("refused", _) => vec![Deny],
         ("always", Bypass) => vec![Ask],
         ("ask" | "always", _) => asks,

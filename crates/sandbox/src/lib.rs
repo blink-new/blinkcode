@@ -39,6 +39,8 @@ mod spawn;
 #[cfg(unix)]
 mod upstream;
 
+#[cfg(unix)]
+pub use folders::cache as cache_folder;
 pub use grant::Grant;
 pub use network::NetworkPolicy;
 #[cfg(unix)]
