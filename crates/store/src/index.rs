@@ -778,8 +778,8 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
                 EventBody::Goal { goal: Goal { text, rounds: 0, .. } }
                 | EventBody::Scheduled { schedule: Schedule { prompt: text, rounds: 0, .. } },
             ) => {
-                prompts += 1;
-                if first_prompt.is_empty() {
+                summary.prompts += 1;
+                if summary.prompts == 1 || first_prompt.is_empty() {
                     first_prompt = meta::one_line(text);
                 }
                 texts.push((record.seq, text.clone()));
