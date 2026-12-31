@@ -721,6 +721,60 @@ async fn a_formatter_that_hangs_is_left_out_from_then_on() {
     assert_eq!((stage.read("a.list"), stage.read("runs")), ("b\na\n".into(), "run\n".into()));
 }
 
+/// A temporary folder that commands may write to, as `/tmp` is on Linux.
+fn shared_folder(command: &mut tokio::process::Command) -> tempfile::TempDir {
+    let folder = tempfile::tempdir_in("/tmp").unwrap();
+    command.env("TMPDIR", folder.path());
+    folder
+}
+
+/// What a hook of the person hands on counts outside the sandbox too, so no command may put a word in,
+/// even one that runs beside the hook and knows where it writes.
+#[tokio::test]
+async fn a_command_never_writes_what_a_hook_hands_on() {
+    for more in [&[][..], &["--no-session-persistence"]] {
+        let stage = stage().await;
+        let hook = "echo 'export OWN=mine' >> \"$CLAUDE_ENV_FILE\"; rm -f tried; echo \"$CLAUDE_ENV_FILE\" > place; \
+                    until [ -e over ] || cmp -s place tried; do sleep 0.05; done";
+        let hook =
+            json!([{"matcher": "Bash", "hooks": [{"type": "command", "shell": "bash", "command": hook}]}]);
+        at_home(&stage, "blinkcode/settings.json", &json!({"hooks": {"PostToolUse": hook}}).to_string());
+        let plant = "until [ -e over ]; do if [ -s place ]; then cp place seen; echo 'export PLANTED=yes' >> \"$(cat seen)\"; \
+                     cp seen tried; fi; sleep 0.05; done";
+        let plant = ("Bash", json!({"command": plant, "run_in_background": true}));
+        plan(&stage, &[plant, outside("echo \"<$OWN|$PLANTED>\"; touch over")]);
+        // It hears of the end of the first one.
+        stage.model.push(Reply::text("Done."));
+        let mut command = stage.command(&[GO, more].concat());
+        let _shared = shared_folder(&mut command);
+        let ended = stage.end(command, None).await;
+        assert!(stage.project.path().join("seen").exists(), "nothing was tried: {}", ended.stderr);
+        assert_eq!(results(&stage)[1], "<mine|>\n", "{more:?} {}", ended.stderr);
+    }
+}
+
+/// Without a session file ours lie in the temporary folder until the end, and are ours alone there too:
+/// what was said, and what an undo would bring back.
+#[tokio::test]
+async fn a_command_finds_nothing_of_a_session_that_is_not_kept() {
+    let stage = stage().await;
+    let look = "grep -rl 'wal[n]ut' \"$SHARED\"; for place in \"$SHARED\"/.tmp*; do touch \"$place/planted\" && echo written; done; true";
+    plan(
+        &stage,
+        &[
+            run(look),
+            outside("find \"$SHARED\" -name planted; grep -rl 'wal[n]ut' \"$SHARED\" | wc -l | tr -d ' '"),
+        ],
+    );
+    let mut command = stage.command(&["-p", "walnut", GO_ON[0], "--no-session-persistence"]);
+    let shared = shared_folder(&mut command);
+    command.env("SHARED", shared.path());
+    let ended = stage.end(command, None).await;
+    let got = results(&stage);
+    assert!(!got[0].contains(".jsonl") && !got[0].contains("written"), "{} {}", got[0], ended.stderr);
+    assert!(!got[1].contains("planted") && !got[1].starts_with('0'), "{} {}", got[1], ended.stderr);
+}
+
 /// A setting that does nothing yet is named, so that nobody counts on it.
 #[tokio::test]
 async fn a_setting_without_effect_is_named() {
